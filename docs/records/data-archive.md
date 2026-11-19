@@ -542,12 +542,15 @@ to 2.094 mrad), then the owner's replays of the stored offsets for a video,
 which are not part of the result. Cited in
 [history.md](history.md#learning-between-trials-h0-and-h1-on-hardware-2026-11-12).
 Checksums taken 2026-11-19. The table lists the hardware bundles (by
-`manifest.toml`), their inputs and the analysis files. Not listed: the
-sitting notes (`notes.txt`) and `fel/`, which stay open until H2
-(feedback-error learning, prepared, not run) closes and are listed then;
-and the derived directories `sim/`, `report/`, `animation/` and
-`fel_prep_sigma0.12_superseded/` (simulations, figures and clips, no
-hardware telemetry).
+`manifest.toml`), their inputs, the analysis files and the sitting notes
+(`notes.txt`, now closed: the series is closed and nothing further runs in
+it). Not listed: the derived directories `sim/`, `report/`, `animation/`,
+`fel_prep_sigma0.12_superseded/`, `fel/` (the preparation of H2: the learn
+configuration, zero offset and weights, a simulated series, the settings
+search) and `home_tolerance_20261119/` (the home-sequence analysis of
+2026-11-19), which hold simulations, figures, clips and analyses, no
+hardware telemetry. H2 (feedback-error learning, prepared, not run) runs in
+a third series of its own, which gets its own section when H2 closes.
 
 | file | role | sha256 |
 |---|---|---|
@@ -576,6 +579,7 @@ hardware telemetry).
 | `anatomy_zero_2.json` | `anatomy` of `zero_2`: aggregate RMS 20.054 mrad, above 3 Hz 0.767 mrad | `25546e2b54505274513f8ed2db267673c03028b5b918796c091e9fd06eb84e16` |
 | `params_1_after_h0.toml` | Servo parameter dump after H0 (opening 1, same power-on session as the first series); byte-identical to the earlier dumps | `e9044e28528771295f98ee0c2b91bb4fd8e4513ef718c335bcc760c3de1305a9` |
 | `params_1_after_h1.toml` | Servo parameter dump after H1; byte-identical to every earlier dump of the session | `e9044e28528771295f98ee0c2b91bb4fd8e4513ef718c335bcc760c3de1305a9` |
+| `notes.txt` | Sitting notes of the series, closed (nothing further runs in the series) | `5b5767c8186b30258e7cb53792e377f570b2ef046933bc60f496dcb3ad7277ae` |
 | `zero_1/manifest.toml` | H0 run 1 (zero offset): success, home 13.8 mrad, worst tracking 106.0 mrad | `dbaefbd98875ef03a7fdb57b5f22cb7ca0439126f5f0e045ae12029582febde4` |
 | `zero_2/manifest.toml` | H0 run 2 (zero offset): success, home 12.3 mrad, worst tracking 106.7 mrad | `7df78e3de833105f61ab833d43ddf5046fdf39446f423db787c36dbacaa6c656` |
 | `trial_0/manifest.toml` | H0 run 3 and H1 trial 0 (zero offset): success, aggregate RMS 20.340 mrad | `5995e1e626462b84d00033bf4e1fbb5a21b3c448119578c85598c932a8a35e59` |

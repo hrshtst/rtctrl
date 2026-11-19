@@ -34,6 +34,7 @@ append-only in spirit — the decisions below are closed.
 | 11-03 | Control-rate E0 and E1, torque-off on the legacy read path: 200 Hz is the highest rate that passes every criterion, while some 500 Hz runs kept their frequency but failed the headroom criterion (no rate qualified for powered control); E1 calibration stopped because torque-off goal read-back does not work on the servos; checkpoint 1 decided the same day |
 | 11-04 | Control-rate torque-off runs on the bounded read path (Phase R): 1,000,929 reads without a transport fault and the same pass or fail as the legacy path; the reviewer closed Phase R for development, and the motion-only read and Fast Sync Read proceed |
 | 11-12 | Learning between follow trials on hardware: a first series ended in H0 (the 0.01 rad home tolerance lies inside the elbow's stick-slip band at home); the second series, at 0.02 rad, passed H0 and ran H1, ILC on one taught reference, aggregate RMS 20.340 to 2.094 mrad over five updates with no stop rule triggered; H2 (feedback-error learning) prepared, not run |
+| 11-19 | Learning trials, offline decisions: the home tolerance of 0.02 rad lies inside the elbow's resting range after the first home correction (7.7 to 23.0 mrad low over the 20 recorded runs); H2 is to run in a third series declared with 0.03 rad (a widening, at the owner's request on the reviewer's recommendation), the home-failure rule unchanged; the H2 numbers confirmed by the owner, with a triggered S4, S5 or S6 handled by the reviewer's ruling; the FEL settings kept after a rough search in simulation; H2 not run |
 
 ## Decision ledger
 
@@ -765,9 +766,42 @@ squares at gain 0.5, in the second series' directory under `fel/`. The
 regressor smoothing is 0.25 s instead of the simulation's 0.12 s: in an
 offline prediction on the hardware `trial_0` log, one least-squares update
 at gain 1 is refused by the 0.5 rad/s rate limit at 0.12 s (0.518 rad/s,
-elbow) and passes at 0.25 s (0.324 rad/s). On 2026-11-19 the H2 numbers
-proposed by the reviewer await the owner's confirmation, and the owner's
-request to relax the home-failure rule awaits a decision.
+elbow) and passes at 0.25 s (0.324 rad/s). The H2 numbers proposed by the
+reviewer were confirmed by the owner on 2026-11-19, and H2 moved to a third
+series (below).
+
+**Decisions of 2026-11-19 (offline; nothing ran on the arm).** An offline
+analysis of the home sequence of all 20 recorded runs of both series,
+replays included, found that after the first home correction (always the
+clamped 50 mrad) the elbow rests 7.7 to 23.0 mrad low, so the 0.02 rad
+tolerance lies inside its resting range. The eight H0 and H1 runs of the
+second series passed at the first check after one correction; one replay
+(`replay-20261113-002953/trial_5`) did not, and its further corrections let
+the elbow slip to 0.0 mrad. Further corrections are what move the elbow to
+the other side, so a tolerance inside the resting range makes the start
+posture less repeatable. With 0.03 rad all 20 runs would have passed at the
+first check, and H1's commands would have been the same
+([the home sequence](../hardware/learning-trials.md#the-home-sequence-and-the-third-series-tolerance)). What the owner had
+found too strict was the home tolerance, not the home-failure rule, which
+stays unchanged. At the owner's request, on the reviewer's recommendation,
+H2 runs in a third series, `learning-fel-20261119-220423`, declared before
+its first run with `[home] tolerance_rad = 0.03` as the only changed key, the
+tightened tracking gates kept: a widening of the home tolerance, recorded as
+such. The second series is closed. The owner confirmed the H2 numbers (S4 at
+1.5 mrad, S5 against the third series' own trial 0, S6 at 0.45 rad/s, S7 not
+applicable, success if the RMS falls over trials 0 to 3 and RMS(5) is at most
+half of RMS(0);
+[stage H2](../hardware/learning-trials.md#stage-h2-feedback-error-learning-and-the-transfer-check)).
+A triggered S4, S5 or S6 stops the series as written; after
+the reviewer's report, one repeat of the stopped trial with the same offset
+is allowed when the logs show a cause outside the learning, and otherwise a
+changed setting or number applies to a new series, which may start in the
+same sitting; the follower's own limits are never changed. A rough search of
+20 settings (*simulation and one-log predictions*) kept least squares at gain
+0.5 with regressor smoothing 0.25 s, and expects feedback-error learning to
+settle near 4 mrad on this reference, above the ILC result. The rebuild and
+full test suite at the branch head have not yet been run, and H2 has not
+been run.
 
 ## Consistency audit
 

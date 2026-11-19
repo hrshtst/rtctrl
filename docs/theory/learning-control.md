@@ -1095,8 +1095,15 @@ valid only for this reference, rate and mode.
 Feedback-error learning between trials is prepared as stage H2 (least
 squares at gain 0.5, regressor smoothing 0.25 s, set from offline
 predictions on the hardware trial-0 log) and has not been run; its numbers
-await the owner's confirmation
+were confirmed by the owner on 2026-11-19
 ([stage H2](../hardware/learning-trials.md#stage-h2-feedback-error-learning-and-the-transfer-check)).
+It is prepared for a third series with a home tolerance of 0.03 rad, a
+widening decided on 2026-11-19, since the elbow was found to rest up to
+23.0 mrad low after the first home correction
+([the home sequence](../hardware/learning-trials.md#the-home-sequence-and-the-third-series-tolerance));
+a rough search of its settings expects it to settle near 4 mrad on this
+reference (*a prediction from simulation and one hardware log*), above the
+2.094 mrad that ILC reached.
 Neither Slotine and Li form is proposed for hardware
 ([Slotine and Li in simulation](#slotine-and-li-in-simulation)).
 
