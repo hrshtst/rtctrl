@@ -793,15 +793,20 @@ applicable, success if the RMS falls over trials 0 to 3 and RMS(5) is at most
 half of RMS(0);
 [stage H2](../hardware/learning-trials.md#stage-h2-feedback-error-learning-and-the-transfer-check)).
 A triggered S4, S5 or S6 stops the series as written; after
-the reviewer's report, one repeat of the stopped trial with the same offset
-is allowed when the logs show a cause outside the learning, and otherwise a
-changed setting or number applies to a new series, which may start in the
-same sitting; the follower's own limits are never changed. A rough search of
+the reviewer's report, for S4 or S5 only, one repeat of the stopped trial
+with the same offset (bundle `trial_K.r`, at most one per series) is allowed
+when the logs show a cause outside the learning, and otherwise a changed
+setting or number applies to a new series, which may start in the same
+sitting with its own simulated series first; in this handling the
+follower's own limits are never changed. A triggered S6 leaves nothing to
+repeat. A rough search of
 20 settings (*simulation and one-log predictions*) kept least squares at gain
 0.5 with regressor smoothing 0.25 s, and expects feedback-error learning to
-settle near 4 mrad on this reference, above the ILC result. The rebuild and
-full test suite at the branch head have not yet been run, and H2 has not
-been run.
+settle near 4 mrad on this reference, above the ILC result. As of
+2026-11-19 the rebuild and full test suite at the branch head were still to
+do (they follow the last documentation commit before the sitting, and their
+commit and result go into the third series' notes), and H2 had not been
+run.
 
 ## Consistency audit
 

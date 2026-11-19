@@ -512,24 +512,34 @@ ruled how this is done, consistently with the rules above:
 
 - the rule stops the series as written;
 - the reviewer examines the logs and reports to the owner;
-- one repeat of the stopped trial, with the same offset, is allowed when the
-  logs show a cause outside the learning (for example a different home
-  sequence); both runs are kept and reported;
+- for S4 and S5 only, one repeat of the stopped trial, with the same offset,
+  is allowed when the logs show a cause outside the learning (for example a
+  different home sequence). The repeat runs the same `offset_K.csv` into a
+  bundle of its own, `trial_K.r` (its anatomy: `anatomy_K.r.json`). If it
+  triggers no stop rule, the series continues, and the next update reads the
+  repeat's log (with the same `offset_K.csv` and `weights_K.toml`); if it
+  triggers a stop rule again, the series ends. At most one repeat per
+  series. Both runs are kept and reported; the learning curve reports the
+  repeat's RMS for that trial and states the first run's value beside it;
 - otherwise, a changed setting or number applies to a new series directory,
   declared before its first run and started from the zero offset and zero
-  weights; it may start in the same sitting;
-- the follower's own limits (offset 0.15 rad and 0.5 rad/s, the tracking
-  gates) are never changed.
+  weights; it may start in the same sitting. Like any series, it needs its
+  own directory, its declaration in its notes before its first run, and its
+  own simulated series first (precondition 8; it takes well under a minute
+  offline);
+- in this handling, the follower's own limits (offset 0.15 rad and
+  0.5 rad/s, the tracking gates) are never changed.
 
 S6 is read from the update's report before any motion, so a trigger there
-stops the series before the new offset is run.
+stops the series before the new offset is run. No trial was run, so there is
+nothing to repeat: the only continuation is a new series.
 
 This amends, for H2, the bullet "A number is never changed during a
 sitting…" above in one point: a new series with a changed setting or number
 may start in the same sitting. Within a series a number is still never
-changed. The one repeat is likewise an exception, for S4, S5 and S6 in H2
-only, to the "no retry" of the [stop rules](#stage-h1-the-ilc-series); every
-other stop rule ends the series as written.
+changed. The one repeat is likewise an exception, for S4 and S5 in H2 only,
+to the "no retry" of the [stop rules](#stage-h1-the-ilc-series); every other
+stop rule ends the series as written.
 
 ## Stage H0: repeatability with a zero offset
 
@@ -805,9 +815,11 @@ of `[ilc]`. A run that ends `home_not_converged` falls under
 
 **Before any further hardware run**, H2 included, the binaries are rebuilt
 and the full test suite is rerun at the branch head, which has moved past
-`d06bf09`, the commit of the H0 and H1 runs; the new commit and its test
-result are recorded in the third series' notes (precondition 2). As of
-2026-11-19 this has not been done.
+`d06bf09`, the commit of the H0 and H1 runs (precondition 2). The build
+stamps the commit into the binaries, so the rebuild and the full suite
+follow this page's last commit before the sitting; the new commit and its
+test result are therefore recorded in the third series' notes, not on this
+page.
 
 Settings: `learn-fel.toml` is a copy of
 `config/follow_learn_example.toml` with
@@ -1202,7 +1214,7 @@ been exactly those that ran (each passed its first check below 20 mrad), so
 H1's result does not depend on the choice between 0.02 and 0.03 rad.
 
 **Joint 1.** The shoulder pitch (canonical joint 1) also rests away from home
-at that first check: 7.7 to 12.3 mrad high in sixteen runs, and 10.7 to
+at that first check: 7.7 to 13.8 mrad high in sixteen runs, and 10.7 to
 13.8 mrad low in four (the first series' `zero_2.1`; `trial_2`;
 `replay-20261113-002953/trial_0`; `replay-20261113-002953/trial_5`). All
 other joints ended homing within 5 mrad. Where the same offset ran from both
