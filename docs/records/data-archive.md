@@ -10,7 +10,10 @@ SHA-256 at the archival date stated by each section; the older tables
 below were archived on 2026-07-28. The control-rate sections (`e0/`,
 `e1_prod/`, `e1_cal/`, `r4_bounded/`; checksums taken 2026-11-04)
 are kept on a separate volume of the same private archive; their paths are
-relative to that volume's project folder. A citation in the project records
+relative to that volume's project folder. The learning-study sections
+(`learning-ilc-20261112-224931/`, `learning-ilc-20261112-234148/`;
+checksums taken 2026-11-19) are kept on the same separate volume; their
+paths are relative to the learning study's own folder there. A citation in the project records
 is verifiable by checking the named file against its hash. Project
 records and code comments cite these datasets by
 bare filename (e.g. `track8.csv`, `pass1.csv`, `p1_j1_survey_r2.csv`)
@@ -497,3 +500,94 @@ per run. The evidence for closing Phase R; cited in
 | `rate-e1-prod-position-1000hz-rt-loaded-bounded-20261104-1.csv` | Bounded-path torque-off production-traffic run, per-cycle log | `b36c7115106d68a4de7b2b34c20950685a2e3ce0cef290c7f06e17684db857b1` |
 | `rate-e1-prod-position-1000hz-rt-loaded-bounded-20261104-1.csv.run.txt` | Bounded-path torque-off production-traffic run, session record | `266c3bc51e0ebd71575eaef0888d6c496b00dfc9cda621fab15f8e006d5f4672` |
 | `rate-e1-prod-position-1000hz-rt-loaded-bounded-20261104-1.csv.summary.toml` | Bounded-path torque-off production-traffic run, probe summary | `484e92366dbc31b47e9686521c426d596d9c3bdef714c080f4799d7e97e75e30` |
+
+## `learning-ilc-20261112-224931/` — learning trials, first series (2026-11-12)
+
+The first series of the
+[learning trials](../hardware/learning-trials.md#the-first-series-and-the-home-tolerance)
+on the taught demonstration reference (`x7_follow` with an offset, position
+mode at 100 Hz, home tolerance 0.01 rad, at `d06bf09`): five zero-offset
+runs, three of which ended `home_not_converged` at the elbow; H0 was not
+completed and no learning trial was run. Cited in
+[history.md](history.md#learning-between-trials-h0-and-h1-on-hardware-2026-11-12).
+Checksums taken 2026-11-19. The table lists the hardware bundles (by
+`manifest.toml`), their inputs and the analysis files; the sitting notes
+(`notes.txt`) and the simulated series (`sim/`) are not listed.
+
+| file | role | sha256 |
+|---|---|---|
+| `follow.toml` | Follow configuration of the series: the baseline run's `[control]`, `[home]` (`tolerance_rad = 0.01`), `[reference_processing]` and `[finalization]`; the tightened `[safety]`; servo-like `[simulation]` | `1bc416e6388fadf3e222ac0f45489885e230cc494d4e309f60db748a65feb123` |
+| `learn.toml` | Learn configuration: `config/follow_learn_example.toml` with `[ilc] phi = 0.5` | `dba83d2e2d9f8795c0d3c851b3b58ebf3e0b558a4e445aeb632f27ca40c74e6a` |
+| `reference.zvs` | The taught reference; equals the reference of the archived position-mode baseline bundle | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `offset_0.csv` | Zero offset (trial 0) | `0897d49bc2ee3f5c342377dec4818aa8626f89a7ce56490b03d0cc7a120f54cb` |
+| `h0_repeat_2runs.json` | `repeat` over the two successful runs (`zero_1.1`, `zero_2.2`): repeatable 19.76 mrad (debiased), non-repeatable 0.82 mrad, initial-state spread 3.07 mrad | `d9753132808bbdafc1ffa750ac85c668ca294154cfd74f3d972e973d7205f612` |
+| `anatomy_zero_1.1.json` | `anatomy` of `zero_1.1/hardware.csv` | `78bd109571dd076f8c96663a8f5caad7fac946681055f2f8f0c467b542d43207` |
+| `anatomy_zero_2.2.json` | `anatomy` of `zero_2.2/hardware.csv` | `76d53dc72ea3d5fc6638d715023178ca6dbf539d2219465fa069e3472951fba9` |
+| `params_1_after.toml` | Servo parameter dump of opening 1 after the series' last run; byte-identical to `params_1_before.toml` and `params_1_first.toml` | `e9044e28528771295f98ee0c2b91bb4fd8e4513ef718c335bcc760c3de1305a9` |
+| `params_1_before.toml` | Servo parameter dump of opening 1 at power-on, before the first follower run | `e9044e28528771295f98ee0c2b91bb4fd8e4513ef718c335bcc760c3de1305a9` |
+| `params_1_first.toml` | Servo parameter dump of opening 1, named for after the first run but taken after the last | `e9044e28528771295f98ee0c2b91bb4fd8e4513ef718c335bcc760c3de1305a9` |
+| `zero_1/manifest.toml` | Zero-offset run, ended `home_not_converged` (elbow 15.3 mrad) | `63e2043f61ad751e96ad05249351a08325a2bacaa4523b4a423fdf175cd3fba8` |
+| `zero_1.1/manifest.toml` | Zero-offset run (repeat of `zero_1`): success, home 7.7 mrad, worst tracking 103.6 mrad | `6bf8b24a81355a08cd352e8d728bb17e5121cc1ed17ab3101c6db7ef2224a7e5` |
+| `zero_2/manifest.toml` | Zero-offset run, ended `home_not_converged` (elbow 19.9 mrad) | `8d51aa09ae22e8e9ac5276c659837b1d068f3982fd2f8f41a719361ec33c8761` |
+| `zero_2.1/manifest.toml` | Zero-offset run (repeat of `zero_2`), ended `home_not_converged` (elbow 21.5 mrad) | `07e8e69b2b2c465459a21de74ae6948b29bf19d0db1cb4caa2e2bdae97d2d25a` |
+| `zero_2.2/manifest.toml` | Zero-offset run (second repeat of `zero_2`): success, home 9.2 mrad, worst tracking 104.8 mrad | `e2e7e9d84f2dfc325bfdc3d52e5af943c768b3427de868bf1ee906a539542b5e` |
+
+## `learning-ilc-20261112-234148/` — learning trials, second series: H0 and H1 (2026-11-12)
+
+The second series of the
+[learning trials](../hardware/learning-trials.md#results), declared with
+home tolerance 0.02 rad and otherwise as the first, at `d06bf09`: H0 (three
+zero-offset runs) and H1 (five ILC updates and trials, aggregate RMS 20.340
+to 2.094 mrad), then the owner's replays of the stored offsets for a video,
+which are not part of the result. Cited in
+[history.md](history.md#learning-between-trials-h0-and-h1-on-hardware-2026-11-12).
+Checksums taken 2026-11-19. The table lists the hardware bundles (by
+`manifest.toml`), their inputs and the analysis files. Not listed: the
+sitting notes (`notes.txt`) and `fel/`, which stay open until H2
+(feedback-error learning, prepared, not run) closes and are listed then;
+and the derived directories `sim/`, `report/`, `animation/` and
+`fel_prep_sigma0.12_superseded/` (simulations, figures and clips, no
+hardware telemetry).
+
+| file | role | sha256 |
+|---|---|---|
+| `follow.toml` | Follow configuration: the first series' with `[home] tolerance_rad = 0.02` | `4a0dba9854f8d353e91dc3c0b028ec3826c03d971ceb22a3090ec022f770e0b1` |
+| `learn.toml` | Learn configuration: `config/follow_learn_example.toml` with `[ilc] phi = 0.5` (the first series' file) | `dba83d2e2d9f8795c0d3c851b3b58ebf3e0b558a4e445aeb632f27ca40c74e6a` |
+| `reference.zvs` | The taught reference (the first series' file) | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `offset_0.csv` | Zero offset (H0 runs and trial 0); equals the first series' file | `0897d49bc2ee3f5c342377dec4818aa8626f89a7ce56490b03d0cc7a120f54cb` |
+| `offset_1.csv` | Offset of update 1, from `trial_0`: max 50 mrad (elbow), trial-step clamp on 12 samples, max rate 0.147 rad/s | `2518bba0de160c14c0671e6031c3cc51b23d44e4e6a73d342c420bc5f0962307` |
+| `offset_2.csv` | Offset of update 2, from `trial_1` | `35f96c67bad07ae7f1329f219faa251410c5a3a4eb43e8b47e059d3dbd60a105` |
+| `offset_3.csv` | Offset of update 3, from `trial_2`: max 85 mrad, max rate 0.258 rad/s, no clamp | `0351176385e9a7ae6145f4bbcfbc47034abad4891cee4cbc0aea52596a273978` |
+| `offset_4.csv` | Offset of update 4, from `trial_3`: max 92 mrad, max rate 0.278 rad/s, no clamp | `5e06ba5eefb74297050d3759bcf16e10d51ca66ee034f25f6d15781ef3304c5d` |
+| `offset_5.csv` | Offset of update 5, from `trial_4`: max 96 mrad, max rate 0.286 rad/s, no clamp | `f052839b893eb73b661ac44e837b9d950ab7e20d86308360b9bb472f60bcd263` |
+| `report_1.toml` | Report of update 1 (reads `trial_0`, writes `offset_1.csv`) | `15ab9ce8c0e69dc7ea1977582c4ccd2f9127ccc73444ec48113782b31f1718c6` |
+| `report_2.toml` | Report of update 2 (reads `trial_1`, writes `offset_2.csv`) | `1995e7e04c1227f089a2e7d7317aaa701ec2ec4f3e650368a26f919bb8c92394` |
+| `report_3.toml` | Report of update 3 (reads `trial_2`, writes `offset_3.csv`) | `61c17da0513e2197d853943f14f37a3b6664d128fb716298df9e949d6dd58a38` |
+| `report_4.toml` | Report of update 4 (reads `trial_3`, writes `offset_4.csv`) | `acc38184be9ce6bee2b3b5e0a2c3d253df15eeb04d01a8270dd53d2d8d377216` |
+| `report_5.toml` | Report of update 5 (reads `trial_4`, writes `offset_5.csv`) | `21fbbdb5d0fd13fe729f34374a6f39de7be57b02198b0255e2f0767abc91ef04` |
+| `h0_repeat.json` | H0 `repeat` over `zero_1`, `zero_2` and `trial_0`: repeatable 20.070 mrad (debiased), non-repeatable 0.750 mrad (3.7 %), initial-state spread 1.534 mrad | `c9048199952f5601adb2dd5c7e09841aaedec3b48a2625fa4d42c0bb7db02ad2` |
+| `anatomy_trial_0.json` | `anatomy` of `trial_0`: aggregate RMS 20.340 mrad, above 3 Hz 0.788 mrad | `4276fe6256731ee7bd98fc3a8b18511103e3a60393cbcc0cb5e37ae28cb8eb8c` |
+| `anatomy_trial_1.json` | `anatomy` of `trial_1`: aggregate RMS 10.145 mrad, above 3 Hz 0.753 mrad | `bc7d33baccb9feabc4a1663e7910c866ba9f0e9274c3ab03e01c3dbcf186802d` |
+| `anatomy_trial_2.json` | `anatomy` of `trial_2`: aggregate RMS 6.011 mrad, above 3 Hz 0.719 mrad | `41101d7a7837e000f956fb371ce70138ccbee7989d216d314af593327a2a7111` |
+| `anatomy_trial_3.json` | `anatomy` of `trial_3`: aggregate RMS 3.853 mrad, above 3 Hz 0.766 mrad | `4c96f6e703fb29cb76595ebcd41050bf19e65e1597b7ee3f971f250b4a590c3f` |
+| `anatomy_trial_4.json` | `anatomy` of `trial_4`: aggregate RMS 2.658 mrad, above 3 Hz 0.771 mrad | `ae672c0d0bc78f4bf61ce01bf33e493886479edec6795fbaedec8a0f889ea2be` |
+| `anatomy_trial_5.json` | `anatomy` of `trial_5`: aggregate RMS 2.094 mrad, above 3 Hz 0.780 mrad | `383b0e380160f8f4fc12d445f58ff1314a6812542dade754b64edf6a63536446` |
+| `anatomy_zero_1.json` | `anatomy` of `zero_1`: aggregate RMS 19.854 mrad, above 3 Hz 0.764 mrad | `5d7d70894dcd13eff2ca500d3242493f3a68ba8e4c87ad08e2d24b9c7954ece9` |
+| `anatomy_zero_2.json` | `anatomy` of `zero_2`: aggregate RMS 20.054 mrad, above 3 Hz 0.767 mrad | `25546e2b54505274513f8ed2db267673c03028b5b918796c091e9fd06eb84e16` |
+| `params_1_after_h0.toml` | Servo parameter dump after H0 (opening 1, same power-on session as the first series); byte-identical to the earlier dumps | `e9044e28528771295f98ee0c2b91bb4fd8e4513ef718c335bcc760c3de1305a9` |
+| `params_1_after_h1.toml` | Servo parameter dump after H1; byte-identical to every earlier dump of the session | `e9044e28528771295f98ee0c2b91bb4fd8e4513ef718c335bcc760c3de1305a9` |
+| `zero_1/manifest.toml` | H0 run 1 (zero offset): success, home 13.8 mrad, worst tracking 106.0 mrad | `dbaefbd98875ef03a7fdb57b5f22cb7ca0439126f5f0e045ae12029582febde4` |
+| `zero_2/manifest.toml` | H0 run 2 (zero offset): success, home 12.3 mrad, worst tracking 106.7 mrad | `7df78e3de833105f61ab833d43ddf5046fdf39446f423db787c36dbacaa6c656` |
+| `trial_0/manifest.toml` | H0 run 3 and H1 trial 0 (zero offset): success, aggregate RMS 20.340 mrad | `5995e1e626462b84d00033bf4e1fbb5a21b3c448119578c85598c932a8a35e59` |
+| `trial_1/manifest.toml` | H1 trial 1 (offset 1): success, aggregate RMS 10.145 mrad | `18550cfc95c94d617875ed02b1ed2e646cb29c8a282d7510ab8a6dadf1f72a26` |
+| `trial_2/manifest.toml` | H1 trial 2 (offset 2): success, aggregate RMS 6.011 mrad | `1bde7b61c3401437cfc53fe136f21a5572e05098011ebec8830bd06fd0a0fdef` |
+| `trial_3/manifest.toml` | H1 trial 3 (offset 3): success, aggregate RMS 3.853 mrad | `f3b20d7bd09c35b21e92299c07987f19d3fecdd68a64e6c55642da54de0e3943` |
+| `trial_4/manifest.toml` | H1 trial 4 (offset 4): success, aggregate RMS 2.658 mrad | `cd1f4e9b8b9cb05f287e5ee826e7829f206a14bdfcb9ae7fc614db5bd6ed5257` |
+| `trial_5/manifest.toml` | H1 trial 5 (offset 5): success, aggregate RMS 2.094 mrad | `19204effe5602d36ccf6408615b4fb6003d323c5e9df378b3bb05bbf6148291d` |
+| `replay-20261113-002542/trial_0/manifest.toml` | Replay of offset 0 for the video, not part of the result | `88639212c6bc695da6dcb7dc2686dc6312c586f3c57c7be86fc0956e047829e9` |
+| `replay-20261113-002953/trial_0/manifest.toml` | Replay of offset 0 for the video, not part of the result | `403722135a1876a159967b112c10711ffd8e129be22834f885cc68873a78abc7` |
+| `replay-20261113-002953/trial_1/manifest.toml` | Replay of offset 1 for the video, not part of the result | `c66fdd46abe7d54d39359f0ef391716a073f016dd52299d075147f0a6b9ee913` |
+| `replay-20261113-002953/trial_2/manifest.toml` | Replay of offset 2 for the video, not part of the result | `d3518f607e6a55de093773aab5e23ec311c4b755735cf2663021032137bdcab0` |
+| `replay-20261113-002953/trial_3/manifest.toml` | Replay of offset 3 for the video, not part of the result | `ded3607a99e75de4d4ac7b53730748c9a67d31a48604e49874cca5eb6bb403af` |
+| `replay-20261113-002953/trial_4/manifest.toml` | Replay of offset 4 for the video, not part of the result | `2a78bbdd7051be13c5b09fa5a6160638b03ab83718a107451f361de23811edaa` |
+| `replay-20261113-002953/trial_5/manifest.toml` | Replay of offset 5 for the video, not part of the result | `00720095224c53968f9fd4d738f396d2bff3f09704ff55bb4ef8b52068072a7e` |

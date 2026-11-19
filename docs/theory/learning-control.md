@@ -4,7 +4,8 @@
 servo-side follower as a spring with lag, shows that a position offset
 acts as a feedforward torque, and restates three classical learning
 schemes in that position form; what the servo-like simulation showed is
-in [simulation acceptance](#simulation-acceptance), and the status of
+in [simulation acceptance](#simulation-acceptance), what the arm showed in
+the [hardware demonstration](#hardware-demonstration), and the status of
 each scheme in the [comparison](#comparison). Prerequisite reading:
 [dynamics foundations](dynamics-foundations.md) and
 [computed torque](computed-torque.md).*
@@ -128,8 +129,10 @@ planned (not taught) reference in current-based position mode,
 [gain decision record](../records/history.md#current-based-position-gain-decision-2026-08-27)
 (manifest:
 [gain sweep](../records/data-archive.md#follow-cbp-gain-sweep-20260827-servo-side-gain-sweep-2026-08-27)).
-There is no repeated position-mode run yet; measuring one is the first
-hardware step. Over all 8 joints, with the tool's 3 Hz band split:
+Repeated position-mode runs were measured later, on the demonstration
+reference, as the first stage of the hardware trials (see the
+[hardware demonstration](#hardware-demonstration)). Over all 8 joints,
+with the tool's 3 Hz band split:
 
 | Band | Repeatable (trial mean) | Non-repeatable |
 |---|---|---|
@@ -968,8 +971,8 @@ The project position is unchanged: the proper form stays in simulation.
 
 | Scheme | What is learned | Persists between trials | Transfers to a new trajectory | What the cited papers prove | What the position form adds | Status here |
 |---|---|---|---|---|---|---|
-| ILC (Arimoto) | offset signal $\delta(t)$ | $\delta(t)$ | no | convergence without gravity or with direct compensation; no delay | advance $\Delta$, zero-phase $Q$, identical start | simulation acceptance done ([verdict](#the-plan-and-its-verdict)); hardware not run and not approved |
-| FEL (Kawato), trial-wise | regressor weights $w$ | $w$ | yes, within the regressors' span | open-loop identifier converges in mean; no closed-loop proof | position-unit regressors, delayed pairing, batch update | simulation acceptance done ([results](#feedback-error-learning-between-trials)); hardware not run and not approved |
+| ILC (Arimoto) | offset signal $\delta(t)$ | $\delta(t)$ | no | convergence without gravity or with direct compensation; no delay | advance $\Delta$, zero-phase $Q$, identical start | simulation acceptance done ([verdict](#the-plan-and-its-verdict)); on the arm, demonstrated on one taught reference on 2026-11-12: aggregate RMS 20.34 to 2.09 mrad over five updates ([hardware demonstration](#hardware-demonstration)) |
+| FEL (Kawato), trial-wise | regressor weights $w$ | $w$ | yes, within the regressors' span | open-loop identifier converges in mean; no closed-loop proof | position-unit regressors, delayed pairing, batch update | simulation acceptance done ([results](#feedback-error-learning-between-trials)); hardware stage prepared, not run ([hardware demonstration](#hardware-demonstration)) |
 | Slotine and Li, desired-compensation form | parameters $\hat a$ | $\hat a$ | yes | stability with large gains and an auxiliary term (Sadegh and Horowitz) | servo PD as $-K_D s$, $D\dot q_d$ regressor | in the loop: works in simulation within a narrow stability window, not proposed for hardware ([study](#slotine-and-li-in-simulation)); between trials it is the FEL update |
 | Slotine and Li, proper form | parameters $\hat a$ | $\hat a$ | yes | Lyapunov stability for torque input, rigid model, no delay | host-side feedback through the 100 Hz lag | simulation only: in-loop adaptation drives the offset to its clamp for every $\Lambda > 0$ tested, while fixed physical weights are stable ([study](#slotine-and-li-in-simulation)) |
 
@@ -1008,6 +1011,94 @@ The project position is unchanged: the proper form stays in simulation.
   therefore also watch the above-3-Hz error and the offset rate.
 - **The follower's safety gates stay unchanged** and stay evaluated
   against the reference $q_d$, not against the command $q_d + \delta$.
+
+## Hardware demonstration
+
+ILC between trials ran on the arm on 2026-11-12, in stages H0 and H1 of the
+[learning trials](../hardware/learning-trials.md). The procedure page holds
+the full record, the numbers fixed before H1 and the stop rules
+([results](../hardware/learning-trials.md#results)); this section
+summarises it. Nothing in it changes the
+[simulation acceptance](#simulation-acceptance).
+
+**What was run.** The servo-side follower `x7_follow` with an offset, in
+plain position mode at 100 Hz, on the hand-taught
+[demonstration reference](#the-demonstration-reference), with the nominal
+ILC setting of the simulation acceptance (`phi = 0.5`, `psi_s = 0`,
+`advance_s = 0.05`, `cutoff_hz = 2.0`, a trial-step clamp of 0.05 rad,
+offset limits of 0.15 rad and 0.5 rad/s), for five updates (trials 0 to 5;
+trial 0 runs the zero offset). The follower's tracking gates were tightened
+by the owner below the follower's existing values (warning at 0.15 rad;
+abort at 0.2 rad for 0.2 s, or at 0.3 rad), still evaluated against $q_d$.
+The series is `learning-ilc-20261112-234148`, at commit `d06bf09`. A first
+series the same evening ended before any learning trial: the 0.01 rad home
+tolerance lies inside the elbow's stick-slip band at home, and the second
+series ran with 0.02 rad
+([the first series](../hardware/learning-trials.md#the-first-series-and-the-home-tolerance)).
+
+**Repeatability.** Three zero-offset runs (H0) gave a repeatable error of
+20.070 mrad RMS (debiased) against a non-repeatable 0.750 mrad (3.7 %),
+with an initial-state spread of 1.534 mrad, over all 8 joints. In position
+mode on this reference the error is mostly repeatable, as
+[provenance B](#evidence) had found in current-based position mode on
+another reference (18.06 against 0.98 mrad).
+
+**The learning curve** (H1; every value measured on the arm, except the
+hand error, which is computed from the measured joint angles):
+
+| Trial | Aggregate RMS [mrad] | Above 3 Hz [mrad] | Worst error [mrad] | Hand error RMS [mm] | Hand error max [mm] |
+|---|---|---|---|---|---|
+| 0 | 20.340 | 0.788 | 108.5 | 23.88 | 40.10 |
+| 1 | 10.145 | 0.753 | 58.6 | 11.66 | 20.55 |
+| 2 | 6.011 | 0.719 | 39.8 | 6.71 | 14.07 |
+| 3 | 3.853 | 0.766 | 32.0 | 3.97 | 10.99 |
+| 4 | 2.658 | 0.771 | 23.1 | 2.62 | 6.79 |
+| 5 | 2.094 | 0.780 | 21.0 | 1.91 | 6.24 |
+
+The worst error is the largest error of any joint over the tracking samples,
+against $q_d$. The hand error is the distance between the tool-link (TCP
+link) position of the logged joint angles and that of the reference, by the
+forward kinematics of the repository's model, along a hand path of
+1.108 m: a computed quantity, not a measurement of the hand.
+
+The aggregate RMS fell at every trial, to 0.103 of trial 0's after five
+updates, and met the predeclared success criterion (a fall over trials 0
+to 3, and RMS(5) at most 6.78 mrad, a third of RMS(0)); no stop rule
+triggered, and every trial ran at the first attempt. The elbow (canonical
+joint 3) carried the largest error throughout: 24.8 mrad RMS in trial 1 and
+4.52 mrad in trial 5. The offset stayed inside its limits: the trial-step
+clamp acted only in the first update (on 12 samples of the elbow), and the
+last update's offset reached 96 mrad and 0.286 rad/s. The servo parameter
+dumps taken before the first series, after it, after H0 and after H1 are
+byte-identical: the recorded fields are equal.
+
+**Against the simulation.** The series' own simulated series, run before H0
+in the servo-like simulation with the same reference, follow and learn
+configuration (*simulation, not hardware evidence*), gave 24.236, 12.267,
+6.334, 3.496, 2.251 and 1.810 mrad. Both fell at every trial; on the arm
+trial 0 was lower than in the simulation and trial 5 higher. No learned
+offset was carried from the simulation to the arm: the hardware series
+started from the zero offset.
+
+**What the result supports.** On this arm, in plain position mode at
+100 Hz, ILC acting between trials through the position command reduced the
+tracking error of one taught reference from 20.340 to 2.094 mrad aggregate
+RMS in five updates, inside the offset limits and the tightened tracking
+gates, without a stop rule.
+
+**What it does not support.** One reference, one sitting, one arm, five
+updates. The error above 3 Hz did not fall (0.79 to 0.78 mrad): the method
+does not act there. No transfer to another motion was tested. The offset is
+valid only for this reference, rate and mode.
+
+**Feedback-error learning and Slotine and Li** have no hardware result.
+Feedback-error learning between trials is prepared as stage H2 (least
+squares at gain 0.5, regressor smoothing 0.25 s, set from offline
+predictions on the hardware trial-0 log) and has not been run; its numbers
+await the owner's confirmation
+([stage H2](../hardware/learning-trials.md#stage-h2-feedback-error-learning-and-the-transfer-check)).
+Neither Slotine and Li form is proposed for hardware
+([Slotine and Li in simulation](#slotine-and-li-in-simulation)).
 
 ## References
 

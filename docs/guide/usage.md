@@ -971,9 +971,12 @@ reads and checks it and never computes or changes one. The schemes, their sign
 convention and their limits are in the
 [position-based learning control](../theory/learning-control.md) note.
 
-This section is the workflow in simulation, with `x7_follow_sim`. Applying a
-learned offset on the physical arm is not approved yet (see the note's
-[comparison](../theory/learning-control.md#comparison)); what the simulation
+This section is the workflow in simulation, with `x7_follow_sim`. On the
+physical arm, learned offsets have been applied under the
+[learning trials](../hardware/learning-trials.md) procedure, which
+demonstrated ILC on one taught reference on 2026-11-12 (see the note's
+[hardware demonstration](../theory/learning-control.md#hardware-demonstration)
+and [comparison](../theory/learning-control.md#comparison)); what the simulation
 showed is in the note's
 [simulation acceptance](../theory/learning-control.md#simulation-acceptance).
 

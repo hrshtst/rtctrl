@@ -33,6 +33,7 @@ append-only in spirit — the decisions below are closed.
 | 08-20 | Docs renamed lowercase and nested by nav section (published URLs changed; no redirects, by owner decision); Apache-2.0 license adopted; MITOU Target Program (IPA, FY2026) acknowledgment added; docs em-dash convention recorded with `docs/records/` exempt |
 | 11-03 | Control-rate E0 and E1, torque-off on the legacy read path: 200 Hz is the highest rate that passes every criterion, while some 500 Hz runs kept their frequency but failed the headroom criterion (no rate qualified for powered control); E1 calibration stopped because torque-off goal read-back does not work on the servos; checkpoint 1 decided the same day |
 | 11-04 | Control-rate torque-off runs on the bounded read path (Phase R): 1,000,929 reads without a transport fault and the same pass or fail as the legacy path; the reviewer closed Phase R for development, and the motion-only read and Fast Sync Read proceed |
+| 11-12 | Learning between follow trials on hardware: a first series ended in H0 (the 0.01 rad home tolerance lies inside the elbow's stick-slip band at home); the second series, at 0.02 rad, passed H0 and ran H1, ILC on one taught reference, aggregate RMS 20.340 to 2.094 mrad over five updates with no stop rule triggered; H2 (feedback-error learning) prepared, not run |
 
 ## Decision ledger
 
@@ -699,6 +700,74 @@ exclude interruptions during the receive transaction, and a reply span is a
 host observation of batched replies, not their arrival on the bus. USB
 tracing is the next diagnostic. The decisions are recorded in the
 [control-rate qualification](../hardware/control-rate.md#phase-r-on-hardware).
+
+## Learning between trials: H0 and H1 on hardware (2026-11-12)
+
+The first hardware stages of the
+[learning trials](../hardware/learning-trials.md) ran on 2026-11-12 in one
+power-on session, operated by the owner, with binaries and procedure at
+commit `d06bf09` (683/683 tests): ILC between trials through the position
+command of `x7_follow`, plain position mode at 100 Hz, on the taught
+demonstration reference, with the tracking gates the owner tightened that
+day (warning at 0.15 rad; abort at 0.2 rad for 0.2 s, or at 0.3 rad). The
+full record is the procedure page's
+[results](../hardware/learning-trials.md#results); the files are listed in
+the archive manifest
+([first series](data-archive.md#learning-ilc-20261112-224931-learning-trials-first-series-2026-11-12),
+[second series](data-archive.md#learning-ilc-20261112-234148-learning-trials-second-series-h0-and-h1-2026-11-12)).
+
+**First series** (`learning-ilc-20261112-224931`, 23:30 to 23:37, home
+tolerance 0.01 rad). Of five zero-offset runs, three ended
+`home_not_converged` at the elbow (15.3, 19.9 and 21.5 mrad) and two
+succeeded (`zero_1.1`, `zero_2.2`). The runs were repeated where the
+procedure said stop, and the console lines were not recorded. Finding: the
+elbow sticks. After the first +50 mrad home correction it rests 7.7 to
+13.8 mrad low; further corrections do not move it until about +30 mrad has
+accumulated, and it then slips to 15 to 21 mrad high. The 10 mrad tolerance
+lies inside that band, so convergence depended on where the joint came to
+rest. H0 gate: G1 not met; G2 to G4 held on the two successful runs only
+(non-repeatable 0.82 mrad, 4.2 %, spread 3.07 mrad). The series was closed
+without a learning trial.
+
+**Decision (2026-11-12).** The owner asked for the home gate to be relaxed.
+Declared for a new series before its first run: `[home] tolerance_rad =
+0.02` (`strict` stays true, `correction_retries` stays 5), everything else
+identical; and a run ending `home_not_converged` is a void attempt (it stops
+before tracking and carries no evidence about learning; it is recorded and
+the trial may be attempted again, at most three attempts per trial; a third
+home failure in one trial stops the series).
+
+**Second series** (`learning-ilc-20261112-234148`, 23:46 to 00:08 on
+2026-11-13). H0: three zero-offset runs, all `success` at the first attempt;
+repeatable 20.070 mrad (debiased), non-repeatable 0.750 mrad (3.7 %),
+initial-state spread 1.534 mrad; G1 to G4 met, G5 confirmed by the owner.
+The H1 numbers, fixed from H0 and approved by the owner "for now" (23:55):
+S4 at 1.5 mrad; S5 at 1.18 mrad aggregate above 3 Hz, or a joint above
+max(2 times its trial-0 value, 1.0 mrad); S6 at 0.45 rad/s; S7 as written;
+success if the RMS falls over trials 0 to 3 and RMS(5) is at most
+6.78 mrad. H1, with `[ilc] phi = 0.5` and the other learn settings at their
+defaults: aggregate RMS 20.340, 10.145, 6.011, 3.853, 2.658 and 2.094 mrad
+over trials 0 to 5 (ratio 0.103); worst tracking error 108.5 to 21.0 mrad;
+computed hand error RMS 23.88 to 1.91 mm; the error above 3 Hz did not fall
+(0.788 to 0.780 mrad). No stop rule triggered, every trial ran at the first
+attempt, and the success criterion was met. The servo parameter dumps
+before the first series, after it, after H0 and after H1 are byte-identical:
+the recorded fields are equal. Limits: one reference, one sitting, one arm,
+five updates; no transfer to another motion tested; the offset is valid only
+for this reference, rate and mode.
+
+**Replays.** After H1 the owner replayed the stored offsets for a video
+(`replay-20261113-002542/trial_0`, `replay-20261113-002953/trial_0` to
+`trial_5`, all `success`). They are not part of the result.
+
+**H2 prepared, not run (2026-11-13).** Feedback-error learning, least
+squares at gain 0.5, in the second series' directory under `fel/`. The
+regressor smoothing is 0.25 s instead of the simulation's 0.12 s: in an
+offline prediction on the hardware `trial_0` log, one least-squares update
+at gain 1 is refused by the 0.5 rad/s rate limit at 0.12 s (0.518 rad/s,
+elbow) and passes at 0.25 s (0.324 rad/s). On 2026-11-19 the H2 numbers
+proposed by the reviewer await the owner's confirmation, and the owner's
+request to relax the home-failure rule awaits a decision.
 
 ## Consistency audit
 
