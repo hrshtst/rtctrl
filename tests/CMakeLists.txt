@@ -290,6 +290,17 @@ set_tests_properties(timing_summary_regressions PROPERTIES
   PASS_REGULAR_EXPRESSION "timing summary regressions OK"
   LABELS unit)
 
+# Near-1 kHz feedback limits (rate windows, gap percentiles, failures)
+# on synthetic x7_bus_timing logs.
+add_test(NAME rate_limits_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_rate_limits.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(rate_limits_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "rate limits regressions OK"
+  LABELS unit)
+
 # SI profile flags: strict nonnegative doubles; raw and SI forms of
 # one register are mutually exclusive. Both reject before any bus
 # contact.
