@@ -34,15 +34,46 @@
 // with no status error and returns the model number the inventory found.
 //
 // Usage:
-//   x7_bus_timing [--config F] [--port P] --inventory [--out F.toml]
-//   x7_bus_timing [--config F] [--port P] --rate-hz R
+//   x7_bus_timing [--config F] [--port P] [--baud N] --inventory
+//       [--out F.toml]
+//   x7_bus_timing [--config F] [--port P] [--baud N] --rate-hz R
 //       --profile current|position|cbp --duration S --log F.csv
 //       [--summary F.toml] [--confirm-writes] [--drain]
+//       [--timing grid|reply [--min-period-us F] [--write-gap-us G]]
 //       [--rt-priority N --rt-cpu C] [--rt-lock-memory]
 //       [--fine-timer-slack]
 //       [--read-path legacy|bounded [--budget-ms B] [--guard-ms G]
 //        [--feedback full|motion [--aux-interval-ms A]]
 //        [--read-instruction sync|fast]]
+//
+// --baud overrides the config file's baudrate for this run (and for
+// --inventory): the line speed, the bounded read's profile check and the
+// analytic wire times all use it, and the outputs record it.
+//
+// --timing chooses what paces the cycles. grid (the default) is the host
+// timer: each cycle starts on the next boundary of a fixed grid at R Hz
+// (hw::PeriodicSchedule), and an overrun skips the boundaries it missed.
+// reply has no host timer: the next cycle's read starts as soon as this
+// cycle's write has returned, after an optional pause of G us
+// (--write-gap-us, default 0), and never sooner than F us after this
+// cycle's start (--min-period-us, default half of 1/R). The probe sleeps
+// only when that start is still ahead. On the arm the adapter's receive
+// tick then paces the loop and the floor should never bind; it bounds the
+// rate where no such tick does (an emulator answering at once).
+// floor_waits counts the starts the floor (not the gap) delayed. The gap
+// tests whether the servos take a read instruction right after a sync
+// write. R stays required as the nominal rate: it sets the default floor,
+// the auxiliary read interval, the ring size and the missed-tick count (a
+// cycle lasting D, from its start to the next cycle's start, or to its own
+// end for the run's last cycle, skipped llround(D * R) - 1 ticks, at least
+// 0; a cycle that skipped any is an overrun). Each CSV row's
+// scheduled_wake_ns is then the computed earliest start and wake_ns the
+// actual one. Calibration traffic (--confirm-writes, --drain) is refused
+// with reply timing.
+//
+// Every run's summary also has a feedback-interval histogram: the time
+// between consecutive successful reads' last status packet (the read's
+// end when the read path gives no reply stamp).
 //
 // --read-path chooses how the grouped feedback read receives (control-rate
 // Phase R). legacy (the default) is the DynamixelSDK's receive, as at
@@ -75,9 +106,10 @@
 // --duration is a deadline on the monotonic clock, not a cycle count: no
 // cycle starts once S seconds have passed since the first, so a rate the
 // bus cannot sustain runs fewer cycles, never longer. The check is made on
-// the scheduled next wake and again on the clock after each wake, so a
-// probe preempted or stopped in its sleep past the deadline starts no
-// further transaction; that wake's lateness goes to the summary
+// the scheduled next wake (with reply timing, the computed next start, or
+// the cycle's end when that is later) and again on the clock after each
+// wake, so a probe preempted or stopped in its sleep past the deadline
+// starts no further transaction; that wake's lateness goes to the summary
 // (late_wake_*), since it has no CSV row. The summary records the elapsed
 // time (elapsed_s, through the last cycle's end).
 //
@@ -118,6 +150,7 @@
 #include "rtctrl/hw/config.hpp"
 #include "rtctrl/hw/cycle_record.hpp"
 #include "rtctrl/hw/cycle_timing.hpp"
+#include "rtctrl/hw/reply_pacing.hpp"
 #include "rtctrl/util/async_writer.hpp"
 #include "rtctrl/util/realtime.hpp"
 #include "rtctrl/util/spsc_ring.hpp"
@@ -176,6 +209,12 @@ struct Args {
   bool aux_given = false;
   // --read-instruction fast (Phase B3): Fast Sync Read.
   bool fast = false;
+  // --timing reply: no host timer grid; the next read follows the write.
+  bool reply = false;
+  double min_period_us = -1.0;  // negative: half the nominal period
+  double write_gap_us = 0.0;
+  bool reply_limits_given = false;
+  int baud = 0;  // --baud; 0: the config file's baudrate
 };
 
 bool parseArgs(const std::vector<const char*>& rest, Args* a) {
@@ -228,6 +267,37 @@ bool parseArgs(const std::vector<const char*>& rest, Args* a) {
         return false;
       }
       a->fast = r == "fast";
+    } else if (flag == "--timing") {
+      if (!value(&v)) return false;
+      const std::string t = v;
+      if (t != "grid" && t != "reply") {
+        std::fprintf(stderr, "--timing: grid or reply\n");
+        return false;
+      }
+      a->reply = t == "reply";
+    } else if (flag == "--min-period-us" || flag == "--write-gap-us") {
+      if (!value(&v)) return false;
+      double d = 0.0;
+      if (!x7::parseStrictDouble(v, &d)) {
+        std::fprintf(stderr, "%s: not a number: %s\n", flag.c_str(), v);
+        return false;
+      }
+      if (!(d >= 0.0 && d <= 1e6)) {
+        std::fprintf(stderr, "%s must be within [0, 1000000]\n",
+                     flag.c_str());
+        return false;
+      }
+      (flag == "--min-period-us" ? a->min_period_us : a->write_gap_us) = d;
+      a->reply_limits_given = true;
+    } else if (flag == "--baud") {
+      if (!value(&v)) return false;
+      long n = 0;
+      if (!x7::parseStrictLong(v, &n) || n <= 0 || n > 100000000 ||
+          !dxl::baudRegisterFor(static_cast<int>(n))) {
+        std::fprintf(stderr, "--baud: not a Dynamixel X baudrate: %s\n", v);
+        return false;
+      }
+      a->baud = static_cast<int>(n);
     } else if (flag == "--aux-interval-ms") {
       if (!value(&v)) return false;
       if (!x7::parseStrictDouble(v, &a->aux_interval_ms)) {
@@ -311,6 +381,19 @@ bool parseArgs(const std::vector<const char*>& rest, Args* a) {
   if (a->aux_given && !a->motion_only) {
     std::fprintf(stderr, "--aux-interval-ms needs --feedback motion\n");
     return false;
+  }
+  if (a->reply_limits_given && !a->reply) {
+    std::fprintf(stderr, "--min-period-us and --write-gap-us need --timing "
+                         "reply\n");
+    return false;
+  }
+  if (a->reply && (a->confirm_writes || a->drain)) {
+    std::fprintf(stderr, "--timing reply runs production traffic only: "
+                         "--confirm-writes and --drain are refused\n");
+    return false;
+  }
+  if (a->reply && a->min_period_us < 0.0) {
+    a->min_period_us = 0.5e6 / a->rate_hz;
   }
   if (!(a->aux_interval_ms >= 0.0 && a->aux_interval_ms <= 60000.0)) {
     std::fprintf(stderr, "--aux-interval-ms must be within [0, 60000]\n");
@@ -603,6 +686,8 @@ struct RunResult {
   std::uint64_t ack_invalid = 0;
   std::uint64_t ring_drops = 0;
   std::uint64_t full_reads = 0;  // cycles that read the full window
+  // Reply timing: cycle starts the floor (not the gap) delayed.
+  std::uint64_t floor_waits = 0;
   double first_wake_s = 0.0;
   double last_wake_s = 0.0;
   double elapsed_s = 0.0;  // run start to the last cycle's end
@@ -616,6 +701,9 @@ struct RunResult {
   hw::LatencyHistogram completion_offset;  // C+ - bus_write_start
   hw::LatencyHistogram drain_offset;       // drain_return - bus_write_start
   hw::LatencyHistogram ack_round_trip;     // write_return -> ack_return
+  // Between consecutive successful reads' reply stamps: last_reply, or
+  // read_end when the read gave no reply stamp.
+  hw::LatencyHistogram feedback_interval;
 };
 
 double threadCpuSeconds() {
@@ -701,6 +789,45 @@ class Probe {
     auto scheduled = epoch;
     std::uint64_t full_due_in = 0;  // cycles until the next full read
     std::int64_t prev_wake = -1;
+    // The last successful read's reply stamp (feedback_interval).
+    std::int64_t prev_feedback = -1;
+    // Reply timing: the pause after the write and the floor after a
+    // cycle's start.
+    const auto us = [](double v) {
+      return std::chrono::duration_cast<Clock::duration>(
+          std::chrono::duration<double, std::micro>(v));
+    };
+    const Clock::duration write_gap = us(args_.write_gap_us);
+    const Clock::duration min_period = us(std::max(0.0, args_.min_period_us));
+    // A cycle closes with its missed-tick count: on the grid at its end;
+    // with reply timing when the next cycle starts (the count runs start
+    // to start), or at its own end when no cycle follows it.
+    const auto closeCycle = [&](ProbeRecord& rec, std::uint64_t skipped) {
+      hw::CycleRecord& cr = rec.cycle;
+      cr.skipped_periods = static_cast<std::uint32_t>(skipped);
+      result->skipped_periods += skipped;
+      if (skipped > 0) ++result->overruns;
+      hw::accumulateCycleTiming(cr, prev_wake, &result->timing);
+      prev_wake = cr.wake_ns;
+      if (!ring_.push(rec)) ++result->ring_drops;
+      ++result->cycles;
+      result->elapsed_s = cr.cycle_end_ns * 1e-9;
+    };
+    ProbeRecord pending;  // reply timing: the cycle not yet closed
+    bool have_pending = false;
+    bool floor_delayed = false;  // the floor delays the coming start
+    // Closes the pending cycle at the next cycle's start (negative: none
+    // follows, so at its own end).
+    const auto closePending = [&](std::int64_t next_start_ns) {
+      if (!have_pending) return;
+      const hw::CycleRecord& pc = pending.cycle;
+      const std::int64_t to = next_start_ns >= 0 ? next_start_ns
+                                                 : pc.cycle_end_ns;
+      closeCycle(pending,
+                 hw::replyPacedSkippedPeriods(
+                     std::chrono::nanoseconds(to - pc.wake_ns), period));
+      have_pending = false;
+    };
     const double cpu0 = threadCpuSeconds();
     for (std::uint64_t k = 1;; ++k) {
       // The stop rule on the actual clock: a wake past the deadline (the
@@ -712,6 +839,9 @@ class Probe {
         result->late_wake_lateness_s = (ns(woke) - ns(scheduled)) * 1e-9;
         break;
       }
+      if (floor_delayed) ++result->floor_waits;
+      floor_delayed = false;
+      closePending(ns(woke));
       ProbeRecord r;
       hw::CycleRecord& c = r.cycle;
       c.cycle = k;
@@ -747,6 +877,14 @@ class Probe {
         c.last_reply_ns = ns(t.last_reply);
       }
       if (!c.read_ok) ++result->read_failures;
+      if (c.read_ok) {
+        const std::int64_t stamp =
+            c.last_reply_ns >= 0 ? c.last_reply_ns : c.read_end_ns;
+        if (prev_feedback >= 0) {
+          result->feedback_interval.add((stamp - prev_feedback) * 1e-9);
+        }
+        prev_feedback = stamp;
+      }
 
       // The production write, unchanged in calibration runs too.
       for (std::size_t i = 0; i < n; ++i) {
@@ -765,7 +903,8 @@ class Probe {
           w = group_.writeGoals(currents, zeros, positions);
           break;
       }
-      c.write_return_ns = ns(Clock::now());
+      const auto write_returned = Clock::now();
+      c.write_return_ns = ns(write_returned);
       c.write_ok = w.ok();
       if (!c.write_ok) ++result->write_failures;
 
@@ -796,21 +935,31 @@ class Probe {
 
       const auto finished = Clock::now();
       c.cycle_end_ns = ns(finished);
-      const hw::DeadlineAdvance advance = schedule.closeIteration(finished);
-      c.skipped_periods = static_cast<std::uint32_t>(advance.skipped_periods);
-      result->skipped_periods += advance.skipped_periods;
-      if (advance.skipped_periods > 0) ++result->overruns;
-      hw::accumulateCycleTiming(c, prev_wake, &result->timing);
-      prev_wake = c.wake_ns;
-      if (!ring_.push(r)) ++result->ring_drops;
-      ++result->cycles;
-      result->elapsed_s = c.cycle_end_ns * 1e-9;
-      // The next wake is never before this cycle's end, so an overrun
-      // past the deadline ends the run here too.
-      if (advance.wake_time >= deadline) break;
-      scheduled = advance.wake_time;
-      std::this_thread::sleep_until(advance.wake_time);
+      if (!args_.reply) {
+        const hw::DeadlineAdvance advance = schedule.closeIteration(finished);
+        closeCycle(r, advance.skipped_periods);
+        // The next wake is never before this cycle's end, so an overrun
+        // past the deadline ends the run here too.
+        if (advance.wake_time >= deadline) break;
+        scheduled = advance.wake_time;
+        std::this_thread::sleep_until(advance.wake_time);
+        continue;
+      }
+      // Reply timing: the next read follows the write (after the gap),
+      // no sooner than the floor after this start. This cycle closes when
+      // the next one starts.
+      const hw::ReplyPacedStart next = hw::nextReplyPacedStart(
+          woke, write_returned, write_gap, min_period, finished);
+      pending = r;
+      have_pending = true;
+      // The next start is never before this cycle's end either.
+      if (std::max(next.start, finished) >= deadline) break;
+      scheduled = next.start;
+      floor_delayed = next.floor_wait;
+      if (next.wait) std::this_thread::sleep_until(next.start);
     }
+    // The run's last reply-paced cycle: no cycle followed it.
+    closePending(-1);
     result->cpu_s = threadCpuSeconds() - cpu0;
     result->wall_s =
         std::chrono::duration<double>(Clock::now() - epoch).count();
@@ -897,6 +1046,16 @@ int main(int argc, char* argv[]) {
   }
   const std::string port_path =
       cli.port_override.empty() ? config.port : cli.port_override;
+  // --baud: every use below (the line speed, the profile check, the wire
+  // times, the outputs) takes the overridden value.
+  const int config_baudrate = config.baudrate;
+  if (args.baud > 0) config.baudrate = args.baud;
+  const auto writeBaudOverride = [&](std::FILE* f) {
+    if (args.baud <= 0) return;
+    std::fprintf(f, "# --baud overrode the config file's baudrate\n"
+                    "config_baudrate = %d\n",
+                 config_baudrate);
+  };
 
   std::unique_ptr<dxl::Port> port;
   try {
@@ -920,8 +1079,10 @@ int main(int argc, char* argv[]) {
     std::FILE* f = createExclusive(args.out_path);
     if (f == nullptr) return 1;
     std::fprintf(f, "format = \"rtctrl-bus-inventory\"\nversion = 1\n");
-    std::fprintf(f, "port = %s\nbaudrate = %d\n\n",
+    std::fprintf(f, "port = %s\nbaudrate = %d\n",
                  tomlString(port_path).c_str(), config.baudrate);
+    writeBaudOverride(f);
+    std::fprintf(f, "\n");
     writeInventoryToml(f, servos, host);
     const bool ok = std::fflush(f) == 0 && std::ferror(f) == 0;
     if (std::fclose(f) != 0 || !ok) {
@@ -1059,6 +1220,15 @@ int main(int argc, char* argv[]) {
                            : ("every " + std::to_string(every) + " cycles")
                                  .c_str());
   }
+  if (args.reply) {
+    std::printf("timing: reply (no host timer; nominal %.1f Hz), floor "
+                "%.3f us after each start, write gap %.3f us; %d baud\n",
+                args.rate_hz, args.min_period_us, args.write_gap_us,
+                config.baudrate);
+  } else {
+    std::printf("timing: grid (host timer at %.1f Hz); %d baud\n",
+                args.rate_hz, config.baudrate);
+  }
 
   Probe probe(*port, config, args, config.baudrate,
               servos.back().return_delay_time, servos.back().model, drain_fd);
@@ -1107,6 +1277,15 @@ int main(int argc, char* argv[]) {
   std::fprintf(summary,
                "# duration_s is a monotonic-clock deadline: no cycle starts "
                "after it\n");
+  std::fprintf(summary, "timing = \"%s\"\n", args.reply ? "reply" : "grid");
+  if (args.reply) {
+    std::fprintf(summary,
+                 "# reply timing: rate_hz is nominal; the next read starts "
+                 "write_gap_us after the\n# write returned, no sooner than "
+                 "min_period_us after the cycle's start\n");
+    std::fprintf(summary, "min_period_us = %.9g\nwrite_gap_us = %.9g\n",
+                 args.min_period_us, args.write_gap_us);
+  }
   std::fprintf(summary, "confirm_writes = %s\ndrain = %s\n",
                args.confirm_writes ? "true" : "false",
                args.drain ? "true" : "false");
@@ -1129,6 +1308,7 @@ int main(int argc, char* argv[]) {
   }
   std::fprintf(summary, "port = %s\nbaudrate = %d\n",
                tomlString(port_path).c_str(), config.baudrate);
+  writeBaudOverride(summary);
   std::fprintf(summary, "log = %s\nlog_complete = %s\n",
                tomlString(args.log_path).c_str(),
                log_complete ? "true" : "false");
@@ -1163,6 +1343,13 @@ int main(int argc, char* argv[]) {
                static_cast<unsigned long long>(result.ring_drops));
   std::fprintf(summary, "full_reads = %llu\n",
                static_cast<unsigned long long>(result.full_reads));
+  if (args.reply) {
+    std::fprintf(summary,
+                 "# cycle starts the floor (min_period_us), not the write "
+                 "gap, delayed\n");
+    std::fprintf(summary, "floor_waits = %llu\n",
+                 static_cast<unsigned long long>(result.floor_waits));
+  }
   std::fprintf(summary, "mean_frequency_hz = %.9g\n", mean_hz);
   std::fprintf(summary, "cpu_duty = %.6g\n",
                result.wall_s > 0.0 ? result.cpu_s / result.wall_s : 0.0);
@@ -1240,6 +1427,7 @@ int main(int argc, char* argv[]) {
   writeHistogram(summary, "completion_offset", result.completion_offset);
   writeHistogram(summary, "drain_offset", result.drain_offset);
   writeHistogram(summary, "ack_round_trip", result.ack_round_trip);
+  writeHistogram(summary, "feedback_interval", result.feedback_interval);
   std::fprintf(summary, "\n");
   writeInventoryToml(summary, servos, host);
   const bool summary_ok = std::fflush(summary) == 0 && !std::ferror(summary);
@@ -1260,6 +1448,13 @@ int main(int argc, char* argv[]) {
                 static_cast<unsigned long long>(result.ack_invalid));
   }
   std::printf("\n");
+  if (args.reply) {
+    std::printf("timing: reply; floor waits %llu of %llu cycles (floor "
+                "%.3f us, write gap %.3f us)\n",
+                static_cast<unsigned long long>(result.floor_waits),
+                static_cast<unsigned long long>(result.cycles),
+                args.min_period_us, args.write_gap_us);
+  }
   if (result.late_wake_stop) {
     std::printf("woke %.3f ms late at %.3f s, past the deadline: no further "
                 "cycle started\n",
@@ -1284,6 +1479,7 @@ int main(int argc, char* argv[]) {
   printHistogram("host_work", t.host_work);
   printHistogram("completion_offset", result.completion_offset);
   printHistogram("drain_offset", result.drain_offset);
+  printHistogram("feedback_interval", result.feedback_interval);
 
   if (!result.started) {
     std::fprintf(stderr, "%s\n", result.error.c_str());
