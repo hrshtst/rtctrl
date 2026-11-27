@@ -16,6 +16,10 @@ add_executable(dxl_load_params bus/dxl_load_params.cpp)
 target_link_libraries(dxl_load_params PRIVATE rtctrl::rtctrl)
 target_include_directories(dxl_load_params PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+add_executable(dxl_set_baud bus/dxl_set_baud.cpp)
+target_link_libraries(dxl_set_baud PRIVATE rtctrl::rtctrl)
+target_include_directories(dxl_set_baud PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 add_executable(x7_bus_timing bus/x7_bus_timing.cpp)
 target_link_libraries(x7_bus_timing PRIVATE rtctrl::rtctrl)
 target_include_directories(x7_bus_timing PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
