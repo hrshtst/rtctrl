@@ -41,6 +41,7 @@ add_executable(unit_tests
   unit/track_common_test.cpp
   unit/two_mass_arm_test.cpp
   unit/lagged_arm_test.cpp
+  unit/gap_arm_test.cpp
   unit/command_current_test.cpp
   unit/vendor_gravity_test.cpp
   unit/efl_test.cpp
@@ -246,6 +247,7 @@ add_executable(integration_tests
   integration/pty_test.cpp
   integration/thread_test.cpp
   integration/gravity_sim_test.cpp
+  integration/gravity_1khz_sim_test.cpp
   integration/tracking_sim_test.cpp
   integration/ident_sim_test.cpp
   integration/quiesce_pty_test.cpp
