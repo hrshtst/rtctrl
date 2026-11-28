@@ -151,6 +151,9 @@ bool ReplyPacedArm::readState(JointState& state, CommandSnapshot* cmds) {
     if (read.ok) break;
     ++stats_.read_failures;
     ++failed_reads_row_;
+    stats_.max_consecutive_read_failures =
+        std::max(stats_.max_consecutive_read_failures,
+                 static_cast<std::uint64_t>(failed_reads_row_));
     // Retried at once with no write in between: the servos keep the last
     // goal current, and the transport's quiet guard spaces the retry.
     if (failed_reads_row_ >= options_.max_read_failures ||
@@ -166,6 +169,8 @@ bool ReplyPacedArm::readState(JointState& state, CommandSnapshot* cmds) {
   cycle_feedback_ = true;
   ++stats_.cycles;
   if (read.full) ++stats_.full_reads;
+  if (!have_feedback_) stats_.first_feedback_time_s = read.time;
+  stats_.last_feedback_time_s = read.time;
   if (have_feedback_) {
     const double interval = read.time - feedback_time_;
     stats_.max_feedback_interval_s =
@@ -200,6 +205,13 @@ bool ReplyPacedArm::writeCommand(const JointCommand& cmd,
                                  CommandReceipt* receipt) {
   if (receipt != nullptr) *receipt = {};
   if (!active_ || !cycle_feedback_ || cmd.mode != ControlMode::Current) {
+    return false;
+  }
+  // The feedback-gap rule on the command: positions older than the gap
+  // (a controller stalled that long) are not written against. Refused
+  // before the bus, so, like the refusals above, no sequence and no record.
+  if (hw_.now() - feedback_time_ > options_.max_feedback_gap_s) {
+    ++stats_.stale_feedback_refusals;
     return false;
   }
   const auto& joints = hw_.config().joints;

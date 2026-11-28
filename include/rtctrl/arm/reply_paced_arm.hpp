@@ -35,9 +35,12 @@ namespace rtctrl::arm {
 // failed reads, or when a read fails more than max_feedback_gap_s after the
 // last good feedback stamp (before the first good read of an activation:
 // after the activation), both on CraneX7's injectable clock; and at once
-// when the arm is quiesced or escalated. There is no write retry: a failed
-// write makes writeCommand() return false, and arm::run() then ends the run
-// (RunEnd::kCommandRejected).
+// when the arm is quiesced or escalated. writeCommand() refuses, sending
+// nothing, a command whose feedback is more than max_feedback_gap_s old on
+// that clock: a controller stalled that long must not send a command
+// computed from stale positions. There is no write retry: a failed or
+// refused write makes writeCommand() return false, and arm::run() then ends
+// the run (RunEnd::kCommandRejected).
 //
 // Safety layers stay armed and unchanged: every write goes through the
 // shared current limiter (hw::CraneX7::writeCycleCurrents); each successful
@@ -61,7 +64,7 @@ class ReplyPacedArm : public Arm {
     // Consecutive failed reads: readState gives up.
     int max_read_failures = 3;
     // No fresh feedback for this long since the last good one: readState
-    // gives up.
+    // gives up, and writeCommand refuses a command computed from it.
     double max_feedback_gap_s = 0.010;
   };
 
@@ -70,8 +73,17 @@ class ReplyPacedArm : public Arm {
     std::uint64_t cycles = 0;          // successful reads
     std::uint64_t full_reads = 0;      // of them, full feedback windows
     std::uint64_t read_failures = 0;   // failed reads (retried or final)
+    // The longest run of consecutive failed reads.
+    std::uint64_t max_consecutive_read_failures = 0;
     std::uint64_t write_failures = 0;  // writes that returned false
+    // Commands refused unsent because their feedback was older than
+    // max_feedback_gap_s (not write failures: nothing reached the bus).
+    std::uint64_t stale_feedback_refusals = 0;
     std::uint64_t floor_waits = 0;     // read starts the floor delayed
+    // The first and the latest successful read's feedback stamp (CraneX7's
+    // injectable clock); 0 until the first.
+    double first_feedback_time_s = 0.0;
+    double last_feedback_time_s = 0.0;
     // Between consecutive successful reads' feedback stamps (CraneX7's
     // injectable clock): the largest, and how many exceeded 1.5 and 5
     // nominal periods (one above 5 counts in both).
@@ -118,11 +130,15 @@ class ReplyPacedArm : public Arm {
   bool setMode(ControlMode mode) override;
   bool readState(JointState& state,
                  CommandSnapshot* cmds = nullptr) override;
-  // Current mode only, and only when the latest readState() succeeded: the
-  // torque goes through hw::commandCurrentFromTorque and is written against
-  // THAT read's feedback. Each call that reaches the hardware is a new
-  // target sequence (receipt.submitted_seq), successful or not; a failed
-  // write leaves the applied record as it was.
+  // Current mode only, only when the latest readState() succeeded, and only
+  // while that read's feedback is at most max_feedback_gap_s old (on
+  // CraneX7's clock): the torque goes through hw::commandCurrentFromTorque
+  // and is written against THAT read's feedback. Each call that reaches the
+  // hardware is a new target sequence (receipt.submitted_seq), successful
+  // or not; a failed write leaves the applied record as it was. A refusal
+  // (any condition above) sends nothing and, like every call that does not
+  // reach the hardware, takes no sequence and leaves both records as they
+  // were.
   bool writeCommand(const JointCommand& cmd,
                     CommandReceipt* receipt = nullptr) override;
   // No waiting: false once escalated or when the deadman expires.

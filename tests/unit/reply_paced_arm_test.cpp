@@ -639,10 +639,12 @@ TEST_CASE("failed reads are retried with no write in between, and the "
     REQUIRE(a.readState(state));
     CHECK(a.stats().read_failures ==
           static_cast<std::uint64_t>(failures + 2));
+    CHECK(a.stats().max_consecutive_read_failures == 2);
   } else {
     r.io.fail_reads = 3;
     CHECK_FALSE(a.readState(state));
     CHECK(a.stats().read_failures == 3);
+    CHECK(a.stats().max_consecutive_read_failures == 3);
     CHECK(r.io.traffic == repeat({"failed 10"}, 3));
     // Nothing to write against: no feedback for this cycle.
     CHECK_FALSE(a.writeCommand(cmd));
@@ -697,6 +699,89 @@ TEST_CASE("a feedback gap beyond 10 ms stops reads with fewer than three "
       CHECK(a.stats().read_failures == 2);
     }
   }
+  REQUIRE(a.deactivate());
+}
+
+TEST_CASE("a command from feedback older than 10 ms is refused unsent",
+          "[arm][reply][safety]") {
+  Rig r;
+  arm::ReplyPacedArm a(r.x7, noFloor());
+  REQUIRE(a.activate());
+  arm::JointState state;
+  arm::CommandSnapshot snap;
+  arm::CommandReceipt first;
+  const arm::JointCommand cmd = smallTorques();
+  r.clock = 70.0;
+  REQUIRE(a.readState(state));
+  REQUIRE(a.writeCommand(cmd, &first));
+  REQUIRE(a.step());
+  r.clock = 70.001;
+  REQUIRE(a.readState(state));
+  r.io.traffic.clear();
+  arm::JointCommand other = cmd;
+  zVecElemNC(other.tau.get(), 0) = 0.3;
+  arm::CommandReceipt receipt{true, 7, 1.0};
+
+  SECTION("9 ms after the read: written") {
+    r.clock = 70.010;
+    REQUIRE(a.writeCommand(other, &receipt));
+    CHECK(receipt.accepted);
+    CHECK(receipt.submitted_seq == first.submitted_seq + 1);
+    CHECK(r.io.traffic == std::vector<std::string>{"write"});
+    CHECK(a.stats().stale_feedback_refusals == 0);
+  }
+  SECTION("11 ms after the read: refused, with no traffic and no record") {
+    r.clock = 70.012;
+    CHECK_FALSE(a.writeCommand(other, &receipt));
+    CHECK_FALSE(receipt.accepted);
+    CHECK(receipt.submitted_seq == 0);
+    CHECK(r.io.traffic.empty());
+    CHECK(a.stats().stale_feedback_refusals == 1);
+    CHECK(a.stats().write_failures == 0);
+    CHECK(a.stats().reply_to_write_count == 1);  // the first write only
+    // The servo keeps the first command's goal.
+    CHECK(r.goalAmps(0) ==
+          Approx(commandAmps(r.config, cmd, 0)).margin(kAmpsLsb));
+    // Both records still describe the first write, and the refusal took
+    // no sequence: the next write is the first's successor.
+    REQUIRE(a.readState(state, &snap));
+    CHECK(snap.applied.target_seq == first.submitted_seq);
+    CHECK(snap.last_attempt.target_seq == first.submitted_seq);
+    CHECK(snap.last_attempt.ok);
+    REQUIRE(a.writeCommand(other, &receipt));
+    CHECK(receipt.submitted_seq == first.submitted_seq + 1);
+  }
+  REQUIRE(a.deactivate());
+}
+
+TEST_CASE("arm::run ends with a rejected command when the controller "
+          "stalls past the feedback gap",
+          "[arm][reply][safety]") {
+  Rig r;
+  r.io.read_advance_s = 0.001;  // each read takes one adapter tick
+  arm::ReplyPacedArm a(r.x7, noFloor());
+  REQUIRE(a.activate());
+  // The fifth update takes 11 ms on the injected clock.
+  struct Stalling : arm::Controller {
+    explicit Stalling(double* clock) : clock_(clock) {}
+    void update(const arm::JointState&, arm::JointCommand& cmd,
+                double) override {
+      fillSmallTorques(cmd);
+      if (++updates == 5) *clock_ += 0.011;
+    }
+    double* clock_;
+    long updates = 0;
+  } controller(&r.clock);
+  arm::RunReport report;
+  CHECK_FALSE(arm::run(a, controller, 1.0, nullptr, &report,
+                       arm::replyPaced1kHzPolicy()));
+  CHECK(report.end == arm::RunEnd::kCommandRejected);
+  CHECK(report.cycle == 4);
+  CHECK(controller.updates == 5);
+  CHECK(a.stats().stale_feedback_refusals == 1);
+  CHECK(a.stats().write_failures == 0);
+  CHECK(a.stats().reply_to_write_count == 4);
+  CHECK_FALSE(r.x7.escalated());
   REQUIRE(a.deactivate());
 }
 
@@ -927,8 +1012,12 @@ TEST_CASE("Stats count reads, intervals and the cycle's host times",
   CHECK(s.cycles == 7);
   CHECK(s.full_reads == 2);  // reads 1 and 6
   CHECK(s.read_failures == 1);
+  CHECK(s.max_consecutive_read_failures == 1);
   CHECK(s.write_failures == 0);
+  CHECK(s.stale_feedback_refusals == 0);
   CHECK(s.floor_waits == 0);
+  CHECK(s.first_feedback_time_s == 10.000);
+  CHECK(s.last_feedback_time_s == 10.012);
   CHECK(s.max_feedback_interval_s == Approx(0.006).margin(1e-9));
   CHECK(s.intervals_over_1_5_periods == 2);
   CHECK(s.intervals_over_5_periods == 1);
@@ -946,7 +1035,10 @@ TEST_CASE("Stats count reads, intervals and the cycle's host times",
   REQUIRE(a.activate());
   CHECK(a.stats().cycles == 0);
   CHECK(a.stats().read_failures == 0);
+  CHECK(a.stats().max_consecutive_read_failures == 0);
   CHECK(a.stats().max_feedback_interval_s == 0.0);
+  CHECK(a.stats().first_feedback_time_s == 0.0);
+  CHECK(a.stats().last_feedback_time_s == 0.0);
   REQUIRE(a.deactivate());
 }
 
