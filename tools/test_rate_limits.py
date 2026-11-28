@@ -5,7 +5,10 @@ Synthetic x7_bus_timing logs with known feedback times: each limit's pass
 and fail (and that a failure in one leaves the others passing), the first
 second's exclusion, the short-run path, the read_end_ns fallback, exact
 nearest-rank percentiles, malformed input (exit 2, never PASS), --check,
-the comparison table and the JSON output.
+the comparison table and the JSON output. Synthetic reply-paced x7_float
+logs: detection by their comment lines, exact feedback_time reading, the
+footer's failure counts, the same verdicts as a probe log of the same
+feedback times, and their malformed forms.
 """
 
 import importlib.util
@@ -77,6 +80,65 @@ def write(directory, name, body, header=HEADER):
 
 def analyze(path, **limits):
     return rl.analyze(rl.load(path), rl.Limits(**limits))
+
+
+# The x7_float column header, pinned here as above.
+FLOAT_HEADER = (
+    "t,feedback_time,feedback_seq,submitted_seq,submission_time,accepted,"
+    "applied_valid,applied_seq,latest_apply_time,"
+    "feedback_minus_latest_apply,released,operator_event") + "".join(
+    f",q{i},dqservo{i},tau_meas{i},tau_request{i},tau_applied{i},"
+    f"clamped{i},gated{i},goal_cnt{i},present_cnt{i}" for i in range(8))
+assert rl.FLOAT_HEADER == FLOAT_HEADER.split(",")
+FLOAT_HEAD = ["# run_mode: demonstration", "# loop: reply",
+              "# reply_loop: nominal_period_s=0.001 rt_priority=80 rt_cpu=3",
+              "# duration_s: 20.0", "# evaluation_window_s: 5",
+              "# events per row: ...",
+              "# command_torque_scale: 0.810455 0.669167 0.810455 0.810455 "
+              "0.810455 0.810455 0.810455 0.810455"]
+FLOAT_T0 = 68000 * S + 123_000  # feedback_time of the first row [ns]
+
+
+def float_footer(read_failures=0, write_failures=0, longest=0):
+    return [f"# reply_paced: cycles=1 read_failures={read_failures} "
+            f"max_consecutive_read_failures={longest} "
+            f"write_failures={write_failures}",
+            "# reply_paced: end=observer_veto rows=1"]
+
+
+def seconds(ns):
+    """Integer nanoseconds as the app prints them (%.6f seconds)."""
+    assert ns % 1000 == 0, ns
+    return f"{ns // S}.{ns % S // 1000:06d}"
+
+
+def float_rows(times):
+    """One row per feedback time [ns]; every other field a placeholder."""
+    width = len(FLOAT_HEADER.split(","))
+    out = []
+    for k, t in enumerate(times):
+        row = ["0"] * width
+        row[0] = f"{(t - times[0]) / S:.4f}"
+        row[1] = seconds(t)
+        row[2] = str(100 + k)
+        out.append(row)
+    return out
+
+
+def write_float(directory, name, body, head=None, footer=None,
+                header=FLOAT_HEADER):
+    path = pathlib.Path(directory) / name
+    lines = list(FLOAT_HEAD if head is None else head) + [header]
+    lines += [",".join(r) for r in body]
+    lines += float_footer() if footer is None else footer
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def float_times(span_s, rate_hz=1000, start=FLOAT_T0):
+    """Feedback times on a grid at rate_hz, in whole microseconds."""
+    return [start + (k * S // rate_hz) // 1000 * 1000
+            for k in range(round(span_s * rate_hz))]
 
 
 def failing(result):
@@ -380,5 +442,103 @@ with tempfile.TemporaryDirectory() as tmp:
     # Malformed input writes no JSON.
     assert cli("--json", d / "bad.json", d / "float.csv").returncode == 2
     assert not (d / "bad.json").exists()
+
+    # Reply-paced x7_float logs. A perfect 1 kHz run of 15 s passes: every
+    # row is a sample, run time zero is the first row's feedback_time, and
+    # the microsecond stamps are read exactly.
+    ftimes = float_times(15)
+    fperfect = write_float(d, "float_perfect.csv", float_rows(ftimes))
+    r = analyze(fperfect)
+    assert r["source"] == "x7_float", r["source"]
+    assert r["verdict"] == "PASS" and failing(r) == set(), r["limits"]
+    assert r["rows"] == r["successful_samples"] == 15000
+    assert r["t0_ns"] == FLOAT_T0 and r["samples_after_skip"] == 14000
+    assert not r["rate"]["short_run"] and r["rate"]["samples"] == 10000
+    g = r["gaps"]
+    assert g["n"] == 13999 and g["p50_ns"] == g["max_ns"] == MS, g
+    assert r["read_failures"] == r["write_failures"] == 0
+    assert r["longest_read_failure_run"] == 0
+    # A probe log of the same feedback times gives the same gaps and
+    # verdicts (its t0 is the first wake, LAST_REPLY earlier).
+    rp = analyze(write(d, "probe_same.csv",
+                       rows([t - LAST_REPLY for t in ftimes])))
+    assert rp["source"] == "x7_bus_timing"
+    assert rp["gaps"] == r["gaps"] and rp["verdict"] == r["verdict"], rp
+    assert rp["first_second_gaps"] == r["first_second_gaps"]
+    # The same limits bite: a 6 ms gap fails only the maximum, 985 Hz
+    # only the rate.
+    r = analyze(write_float(d, "float_gap6.csv",
+                            float_rows(shifted(ftimes, 8000, 5 * MS))))
+    assert failing(r) == {"gap_max"} and r["gaps"]["max_ns"] == 6 * MS, r
+    r = analyze(write_float(d, "float_slow.csv",
+                            float_rows(float_times(15, rate_hz=985))))
+    assert failing(r) == {"rate"}, r["limits"]
+    # Failed reads leave no row: the counts come from the footer.
+    body = float_rows(ftimes)
+    r = analyze(write_float(d, "float_readfail.csv", body,
+                            footer=float_footer(read_failures=2, longest=2)))
+    assert failing(r) == {"read_failures"}, r["limits"]
+    assert r["read_failures"] == 2 and r["longest_read_failure_run"] == 2
+    r = analyze(write_float(d, "float_writefail.csv", body,
+                            footer=float_footer(write_failures=1)))
+    assert failing(r) == {"write_failures"} and r["write_failures"] == 1
+    # The CLI: --check, the comparison with a probe log, the JSON source.
+    assert cli("--check", fperfect).returncode == 0
+    assert cli("--check", d / "float_readfail.csv").returncode == 1
+    run = cli(perfect, fperfect)
+    assert run.returncode == 0, run
+    table = run.stdout.split("comparison:\n", 1)[1].splitlines()
+    assert table[1].startswith("perfect.csv") and table[1].endswith("PASS")
+    assert table[2].startswith("float_perfect.csv"), table
+    assert table[2].endswith("PASS"), table
+    out = d / "float.json"
+    assert cli("--json", out, fperfect).returncode == 0
+    doc = json.loads(out.read_text())
+    assert doc["logs"][0]["source"] == "x7_float"
+    assert doc["logs"][0]["verdict"] == "PASS"
+
+    # Malformed x7_float logs: exit 2 with the reason, never a verdict.
+    grid_head = [c for c in FLOAT_HEAD if not c.startswith(
+        ("# loop:", "# reply_loop:"))]
+    malformed(write_float(d, "float_grid.csv", body, head=grid_head,
+                          footer=[]), "without '# loop: reply'")
+    malformed(write_float(d, "float_header.csv", body,
+                          header=FLOAT_HEADER.rsplit(",", 1)[0]),
+              "column header")
+    bad = float_rows(ftimes)
+    bad[5] = bad[5][:-1]
+    # 7 comment lines, the column header, then data rows from line 9.
+    malformed(write_float(d, "float_fields.csv", bad),
+              "line 14: 83 fields, expected 84")
+    for value in ("1e3", "nan", "-1.000000", "68000.5x", ""):
+        bad = float_rows(ftimes)
+        bad[100][1] = value
+        malformed(write_float(d, "float_time.csv", bad),
+                  "feedback_time is not a decimal number")
+    bad = float_rows(ftimes)
+    bad[100][1] = bad[99][1]
+    malformed(write_float(d, "float_repeat.csv", bad), "does not follow")
+    malformed(write_float(d, "float_nofooter.csv", body, footer=[]),
+              "no '# reply_paced:' footer")
+    malformed(write_float(d, "float_nokey.csv", body,
+                          footer=["# reply_paced: read_failures=0 "
+                                  "write_failures=0"]),
+              "footer: no max_consecutive_read_failures")
+    malformed(write_float(d, "float_negative.csv", body,
+                          footer=float_footer(read_failures=-1)),
+              "read_failures is not a nonnegative integer")
+    malformed(write_float(d, "float_twice.csv", body,
+                          footer=float_footer() + float_footer()),
+              "repeated")
+    malformed(write_float(d, "float_token.csv", body,
+                          footer=float_footer() + ["# reply_paced: oops"]),
+              "malformed key=value")
+    malformed(write_float(d, "float_trailing.csv", body,
+                          footer=["# another comment"] + float_footer()),
+              "unexpected trailing line")
+    malformed(write_float(d, "float_norows.csv", []), "no rows")
+    malformed(write_float(d, "float_brief.csv",
+                          float_rows(float_times(0.9))),
+              "0 successful feedback samples after")
 
 print("rate limits regressions OK")

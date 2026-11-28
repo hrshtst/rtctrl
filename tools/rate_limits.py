@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Check x7_bus_timing logs against the near-1 kHz feedback limits.
+"""Check near-1 kHz loop logs against the feedback limits.
 
 Reads one or more x7_bus_timing probe logs (one row per bus cycle; every
 _ns column is nanoseconds on one monotonic clock since the run's start,
--1 where not recorded) and evaluates the acceptance limits agreed with
-the owner for a near-1 kHz feedback loop, PASS or FAIL per limit:
+-1 where not recorded) or reply-paced x7_float logs (x7_float --loop
+reply; see below) and evaluates the acceptance limits agreed with the
+owner for a near-1 kHz feedback loop, PASS or FAIL per limit:
 
   rate      at least --min-rate-hz (990) successful feedback samples per
             second, averaged over every --window-s (10 s) window after
@@ -40,12 +41,26 @@ failures, the row count, the mean rate after the first second (the
 short-run formula over the whole run) and the same gap statistics for
 the first second alone.
 
+A reply-paced x7_float log is recognized by its leading comment lines
+(it starts with "#" and carries "# loop: reply"). Each data row is one
+successful feedback sample (failed reads leave no row), its feedback time
+the feedback_time column (seconds on the arm's monotonic clock, printed to
+the microsecond, read exactly). Run time zero is the first row's
+feedback_time. The read and write failure counts, and the longest run of
+consecutive read failures, come from the footer the app writes after the
+run ("# reply_paced: key=value ..." lines: read_failures, write_failures,
+max_consecutive_read_failures).
+
 Malformed input is an error (exit status 2), never a PASS: a header
 other than x7_bus_timing's, a missing or non-integer field, read_ok or
 write_ok other than 0 or 1, a stamp below -1, a first row without
 wake_ns, a successful sample with no feedback time, feedback times that
 do not increase, or fewer than two successful samples after the first
-second (no gap to evaluate). Otherwise the exit status is 0, or with
+second (no gap to evaluate). For an x7_float log: a log without
+"# loop: reply" (the 100 Hz grid loop), a column header other than the
+app's, a row with another field count or a feedback_time that is not a
+finite decimal number, or a missing or malformed footer. Otherwise the
+exit status is 0, or with
 --check 1 when any limit of any log fails. --json writes every number
 and verdict to a new file (never over an existing one), naming each log
 by its file name only. With several logs the report ends with one
@@ -63,6 +78,7 @@ import csv
 import json
 import math
 import pathlib
+import re
 import sys
 from fractions import Fraction
 from typing import NamedTuple
@@ -78,6 +94,21 @@ COLUMN = {name: i for i, name in enumerate(HEADER)}
 STAMPS = slice(COLUMN["scheduled_wake_ns"], COLUMN["cycle_end_ns"] + 1)
 assert all(name.endswith("_ns") for name in HEADER[STAMPS])
 assert sum(name.endswith("_ns") for name in HEADER) == len(HEADER[STAMPS])
+
+# The x7_float log's column header (shared columns, then nine per joint
+# for its eight joints).
+FLOAT_HEADER = (
+    "t,feedback_time,feedback_seq,submitted_seq,submission_time,accepted,"
+    "applied_valid,applied_seq,latest_apply_time,"
+    "feedback_minus_latest_apply,released,operator_event").split(",") + [
+    f"{c}{i}" for i in range(8)
+    for c in ("q", "dqservo", "tau_meas", "tau_request", "tau_applied",
+              "clamped", "gated", "goal_cnt", "present_cnt")]
+FLOAT_TIME = FLOAT_HEADER.index("feedback_time")
+REPLY_MARK = "# loop: reply"
+FOOTER_PREFIX = "# reply_paced:"
+FOOTER_COUNTS = ("read_failures", "write_failures",
+                 "max_consecutive_read_failures")
 
 NS_PER_S = 1_000_000_000
 NS_PER_MS = 1_000_000
@@ -102,9 +133,24 @@ class LogError(Exception):
     """Malformed input; reported with exit status 2, never a verdict."""
 
 
+def first_line(path: pathlib.Path) -> str:
+    """The file's first line ("" when empty), to tell the log kinds
+    apart."""
+    try:
+        with open(path, newline="") as stream:
+            return stream.readline()
+    except OSError as e:
+        raise LogError(f"cannot read: {e.strerror or e}") from None
+    except UnicodeDecodeError as e:
+        raise LogError(f"not a CSV text file: {e}") from None
+
+
 def load(path: pathlib.Path) -> dict:
     """The columns this tool uses, after checking every field of every
-    row."""
+    row: an x7_bus_timing log, or (leading comment lines) an x7_float
+    log."""
+    if first_line(path).startswith("#"):
+        return load_float(path)
     wake: list[int] = []
     last_reply: list[int] = []
     read_end: list[int] = []
@@ -152,8 +198,97 @@ def load(path: pathlib.Path) -> dict:
         raise LogError(f"not a CSV text file: {e}") from None
     if not wake:
         raise LogError("no rows")
-    return {"rows": len(wake), "wake_ns": wake, "last_reply_ns": last_reply,
-            "read_end_ns": read_end, "read_ok": read_ok, "write_ok": write_ok}
+    return {"source": "x7_bus_timing", "rows": len(wake), "wake_ns": wake,
+            "last_reply_ns": last_reply, "read_end_ns": read_end,
+            "read_ok": read_ok, "write_ok": write_ok}
+
+
+DECIMAL = re.compile(r"\d+(\.\d+)?")
+
+
+def seconds_to_ns(text: str, line: int) -> int:
+    """A feedback_time field (decimal seconds) as integer nanoseconds,
+    exactly: the app prints microseconds."""
+    if DECIMAL.fullmatch(text) is None:
+        raise LogError(f"line {line}: feedback_time is not a decimal "
+                       f"number of seconds: {text!r}")
+    return round(Fraction(text) * NS_PER_S)
+
+
+def parse_footer(lines: list[str]) -> dict:
+    """The footer's counts this tool uses, from its key=value tokens."""
+    if not lines:
+        raise LogError(f"no '{FOOTER_PREFIX}' footer: the run did not "
+                       "finish its log")
+    fields: dict[str, str] = {}
+    for line in lines:
+        if not line.startswith(FOOTER_PREFIX):
+            raise LogError(f"unexpected trailing line: {line[:40]!r}")
+        for token in line[len(FOOTER_PREFIX):].split():
+            key, sep, value = token.partition("=")
+            if not (sep and key and value):
+                raise LogError(f"footer: malformed key=value {token!r}")
+            if key in fields:
+                raise LogError(f"footer: {key} repeated")
+            fields[key] = value
+    counts = {}
+    for key in FOOTER_COUNTS:
+        if key not in fields:
+            raise LogError(f"footer: no {key}")
+        if not fields[key].isdigit():
+            raise LogError(f"footer: {key} is not a nonnegative integer: "
+                           f"{fields[key]!r}")
+        counts[key] = int(fields[key])
+    return counts
+
+
+def load_float(path: pathlib.Path) -> dict:
+    """A reply-paced x7_float log: the feedback times of its rows and the
+    footer's failure counts, after checking the header, every row's field
+    count and feedback_time, and the footer."""
+    try:
+        with open(path, newline="") as stream:
+            lines = stream.read().splitlines()
+    except OSError as e:
+        raise LogError(f"cannot read: {e.strerror or e}") from None
+    except UnicodeDecodeError as e:
+        raise LogError(f"not a CSV text file: {e}") from None
+    head = 0
+    while head < len(lines) and lines[head].startswith("#"):
+        head += 1
+    tail = len(lines)
+    while tail > head and lines[tail - 1].startswith("#"):
+        tail -= 1
+    if REPLY_MARK not in lines[:head]:
+        raise LogError(f"an x7_float log without '{REPLY_MARK}' (the 100 Hz "
+                       "grid loop): only a reply-paced log is checked "
+                       "against these limits")
+    try:
+        rows = list(csv.reader(lines[head:tail]))
+    except csv.Error as e:
+        raise LogError(f"not a CSV text file: {e}") from None
+    if not rows or rows[0] != FLOAT_HEADER:
+        raise LogError("not a reply-paced x7_float log: the column header "
+                       "is not x7_float's")
+    times: list[int] = []
+    for k, row in enumerate(rows[1:]):
+        line = head + 2 + k  # 1-based: the comments, then the header
+        if len(row) != len(FLOAT_HEADER):
+            raise LogError(f"line {line}: {len(row)} fields, expected "
+                           f"{len(FLOAT_HEADER)}")
+        t = seconds_to_ns(row[FLOAT_TIME], line)
+        if times and t <= times[-1]:
+            raise LogError(f"line {line}: feedback time {t} ns does not "
+                           f"follow the previous sample's {times[-1]} ns")
+        times.append(t)
+    if not times:
+        raise LogError("no rows")
+    counts = parse_footer(lines[tail:])
+    return {"source": "x7_float", "rows": len(times), "t0_ns": times[0],
+            "times": times, "read_failures": counts["read_failures"],
+            "write_failures": counts["write_failures"],
+            "longest_read_failure_run":
+                counts["max_consecutive_read_failures"]}
 
 
 def is_int(field: str) -> bool:
@@ -247,12 +382,22 @@ def to_ns(value: float, scale: int) -> int:
     return round(value * scale)
 
 
-def analyze(log: dict, limits: Limits) -> dict:
-    """Every number and verdict for one loaded log."""
+def samples(log: dict) -> tuple[int, list[int], int, int, int]:
+    """(t0, feedback times, read failures, write failures, longest run of
+    consecutive read failures) of a loaded log of either kind."""
+    if log.get("source") == "x7_float":
+        return (log["t0_ns"], log["times"], log["read_failures"],
+                log["write_failures"], log["longest_read_failure_run"])
     t0 = log["wake_ns"][0]
     if t0 < 0:
         raise LogError("the first row has no wake_ns: run time zero unknown")
-    times = feedback_times(log)
+    return (t0, feedback_times(log), log["rows"] - sum(log["read_ok"]),
+            log["rows"] - sum(log["write_ok"]), longest_run(log["read_ok"], 0))
+
+
+def analyze(log: dict, limits: Limits) -> dict:
+    """Every number and verdict for one loaded log."""
+    t0, times, read_failures, write_failures, longest = samples(log)
     skip_ns = to_ns(limits.skip_s, NS_PER_S)
     window_ns = to_ns(limits.window_s, NS_PER_S)
     begin = t0 + skip_ns
@@ -282,8 +427,6 @@ def analyze(log: dict, limits: Limits) -> dict:
                >= Fraction(limits.min_rate_hz))
 
     stats = gap_stats(gaps)
-    read_failures = log["rows"] - sum(log["read_ok"])
-    write_failures = log["rows"] - sum(log["write_ok"])
 
     def gap_limit(name, key, limit_ms):
         value = stats[key]
@@ -306,6 +449,7 @@ def analyze(log: dict, limits: Limits) -> dict:
         count_limit("write_failures", write_failures),
     ]
     return {
+        "source": log.get("source", "x7_bus_timing"),
         "rows": log["rows"],
         "t0_ns": t0,
         "successful_samples": len(times),
@@ -318,7 +462,7 @@ def analyze(log: dict, limits: Limits) -> dict:
         "first_second_gaps": gap_stats(before_gaps),
         "read_failures": read_failures,
         "write_failures": write_failures,
-        "longest_read_failure_run": longest_run(log["read_ok"], 0),
+        "longest_read_failure_run": longest,
         "limits": checks,
         "verdict": verdict(all(c["verdict"] == "PASS" for c in checks)),
     }
@@ -457,8 +601,9 @@ def nonnegative(text: str) -> float:
 def main(argv: list[str] | None = None) -> int:
     d = Limits()
     parser = argparse.ArgumentParser(
-        description="Check x7_bus_timing logs against the near-1 kHz "
-        "feedback limits (rate, feedback gaps, read and write failures).")
+        description="Check x7_bus_timing logs and reply-paced x7_float logs "
+        "against the near-1 kHz feedback limits (rate, feedback gaps, read "
+        "and write failures).")
     parser.add_argument("logs", nargs="+", type=pathlib.Path,
                         metavar="LOG.csv")
     parser.add_argument("--check", action="store_true",
