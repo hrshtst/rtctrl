@@ -224,6 +224,7 @@ bool CraneX7::activate() {
   bus_discovery_ = BusDiscovery{};
   passive_feedback_ready_ = false;
   drive_modes_verified_ = false;
+  inline_cycles_ = false;  // a fresh session begins its inline cycles anew
   const bool current_based_position = std::all_of(
       config_.joints.begin(), config_.joints.end(),
       [](const auto& joint) { return joint.operating_mode == 5; });
@@ -567,6 +568,7 @@ bool CraneX7::deactivate() {
   }
   activated_ = false;
   drive_modes_verified_ = false;  // the session's check ends with it
+  inline_cycles_ = false;
   disarmBoundedRead();  // no transmission: safe even when quiesced
   return ok && !quiesced_.load();
 }
@@ -773,6 +775,88 @@ bool CraneX7::writeCurrentBasedPositions(
     const std::vector<double>& current_limit_amps, WriteOutcome* out) {
   return writeCurrentBasedPositionsWithFeedback(
       rad, current_limit_amps, lastFeedback(), out);
+}
+
+bool CraneX7::requireInline(const char* what, bool begun) {
+  if (escalated_) {
+    last_error_ = std::string(what) + " rejected: escalated";
+    return false;
+  }
+  if (quiesced_.load()) {
+    // The bus must stay silent so the servo Bus Watchdogs stop the arm.
+    last_error_ = std::string(what) + " rejected: quiesced";
+    return false;
+  }
+  if (!requireActive(what)) return false;
+  if (thread_.joinable()) {
+    last_error_ = std::string(what) +
+                  " rejected: the background thread is running";
+    return false;
+  }
+  if (!requireMode(0, what)) return false;
+  if (begun && !inline_cycles_) {
+    last_error_ = std::string(what) +
+                  " rejected: inline cycles not begun in this activation";
+    return false;
+  }
+  return true;
+}
+
+bool CraneX7::beginInlineCycles() {
+  inline_cycles_ = false;
+  if (!requireInline("inline cycles", /*begun=*/false)) return false;
+  // As the background thread seeds its own: voltage and temperature for
+  // the motion-only read come from the last feedback (activation's or a
+  // later read's) until the first inline full read refreshes them. Reserved
+  // here, so the full reads' copies into it never allocate.
+  inline_auxiliary_.reserve(config_.joints.size());
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    inline_auxiliary_ = feedback_;
+  }
+  inline_full_due_in_ = 0;  // the first inline read is a full one
+  inline_cycles_ = true;
+  return true;
+}
+
+CraneX7::CycleRead CraneX7::readCycle(std::vector<dxl::Feedback>& out) {
+  CycleRead result;
+  if (!requireInline("inline read", /*begun=*/true)) return result;
+  // The full window every read (1), every n reads from the first, or never
+  // (0); inline_full_due_in_ counts the reads until the next one. The
+  // background thread's schedule, kept apart from it.
+  const std::uint64_t full_every = fullReadEvery();
+  const bool full =
+      full_every == 1 || (full_every > 1 && inline_full_due_in_ == 0);
+  result.full = full;
+  const bool fresh =
+      readFeedback(out, full,
+                   options_.feedback_read.motion_only ? &inline_auxiliary_
+                                                      : nullptr);
+  if (full_every > 1) {
+    // A failed full read stays due.
+    if (!full) {
+      --inline_full_due_in_;
+    } else if (fresh) {
+      inline_full_due_in_ = full_every - 1;
+    }
+  }
+  if (!fresh) {
+    last_error_ = "inline read failed";
+    return result;
+  }
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  result.ok = true;
+  result.time = feedback_time_;
+  result.seq = feedback_seq_;
+  return result;
+}
+
+bool CraneX7::writeCycleCurrents(const std::vector<double>& amps,
+                                 const std::vector<dxl::Feedback>& feedback,
+                                 WriteOutcome* out) {
+  if (!requireInline("inline current command", /*begun=*/true)) return false;
+  return writeCurrentsWithFeedback(amps, feedback, out);
 }
 
 bool CraneX7::writeCurrentBasedPositionsWithFeedback(

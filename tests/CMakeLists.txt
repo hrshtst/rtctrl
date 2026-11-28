@@ -34,6 +34,7 @@ add_executable(unit_tests
   unit/hw_test.cpp
   unit/hw_bounded_read_test.cpp
   unit/hw_modes_test.cpp
+  unit/reply_paced_arm_test.cpp
   unit/gravity_test.cpp
   unit/runner_test.cpp
   unit/computed_torque_test.cpp
@@ -248,7 +249,8 @@ add_executable(integration_tests
   integration/tracking_sim_test.cpp
   integration/ident_sim_test.cpp
   integration/quiesce_pty_test.cpp
-  integration/bounded_read_pty_test.cpp)
+  integration/bounded_read_pty_test.cpp
+  integration/reply_paced_pty_test.cpp)
 target_link_libraries(integration_tests PRIVATE rtctrl::rtctrl
   Catch2::Catch2WithMain)
 # ident_sim_test drives the app-layer IdentRun and TwoMassArm fixture.

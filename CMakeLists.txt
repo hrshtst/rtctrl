@@ -49,6 +49,7 @@ add_library(rtctrl
   src/hw/bus_profile.cpp
   src/hw/crane_x7.cpp
   src/arm/real_arm.cpp
+  src/arm/reply_paced_arm.cpp
   src/util/async_writer.cpp
   src/util/realtime.cpp)
 add_library(rtctrl::rtctrl ALIAS rtctrl)

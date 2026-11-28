@@ -321,6 +321,52 @@ class CraneX7 {
   // acquisition newer than last_seen opens its same-cycle command window.
   std::uint64_t waitFeedback(std::uint64_t last_seen);
 
+  // Inline cycle IO for a single-thread, reply-paced loop
+  // (arm::ReplyPacedArm). Valid only while activated, in current mode on
+  // every joint, with the background thread NOT running; each call refuses
+  // otherwise (lastError()).
+  // The calling thread does the bus IO itself: one read, then one write of
+  // currents limited against that read's feedback. No thread, no condition
+  // variable, and (with the caller's buffers reserved) no heap allocation
+  // per cycle. The safety layers stay as they are: the shared current
+  // limiter gates every write, each successful write feeds the deadman
+  // (the inline write IS the controller's submission, so write freshness is
+  // controller liveness; the caller still calls checkDeadman() each cycle),
+  // and the servo Bus Watchdog armed by activate() stops the servos if the
+  // bus falls silent. Once quiesced or escalated, every call refuses
+  // without bus traffic.
+  struct CycleRead {
+    bool ok = false;
+    // This call read (when !ok, tried to read) the full feedback window
+    // rather than the motion-only one.
+    bool full = false;
+    double time = 0.0;        // now_() at the successful read (feedback stamp)
+    std::uint64_t seq = 0;    // feedback sequence after this read
+  };
+  // Checks the preconditions, seeds the motion-only read's auxiliary values
+  // (voltage, temperature) from the last feedback, and resets the full-read
+  // schedule so that the first inline read is a full one. Required once per
+  // activation before readCycle and writeCycleCurrents; issues no bus
+  // traffic.
+  bool beginInlineCycles();
+  // One feedback read, honouring Options::feedback_read as the background
+  // thread does: the full window every read, or the motion-only window with
+  // a full read every fullReadEvery() reads (counted against
+  // Options::control_cycle_s, as the thread counts its cycles) starting with
+  // the first; a failed full read stays due, and voltage and temperature
+  // come from the last full read. Updates the cached feedback, its stamp and
+  // its sequence exactly like the thread's read. `out` keeps its capacity.
+  CycleRead readCycle(std::vector<dxl::Feedback>& out);
+  // writeCurrents behind the inline preconditions: THE shared current
+  // limiter (effort/current clamp and the soft position-limit gates against
+  // `feedback`, which must be this cycle's readCycle output), then one
+  // grouped goal-current write; success feeds the deadman.
+  bool writeCycleCurrents(const std::vector<double>& amps,
+                          const std::vector<dxl::Feedback>& feedback,
+                          WriteOutcome* out);
+  // The injectable clock used for feedback stamps and the deadman.
+  double now() const { return now_(); }
+
   // Thread-safe command targets consumed by the background thread.
   // False (with lastError()) on a size mismatch. Each successful
   // submission also feeds the deadman's submission-freshness check and
@@ -477,6 +523,10 @@ class CraneX7 {
   bool requireMode(std::uint8_t mode, const char* what);
   bool requireSize(std::size_t n, const char* what);
   bool requireActive(const char* what);
+  // The inline cycle IO's state checks (active, not escalated or quiesced,
+  // no background thread, current mode on every joint); `begun` also
+  // requires beginInlineCycles() in this activation.
+  bool requireInline(const char* what, bool begun);
   bool writeVelocitiesWithFeedback(
       const std::vector<double>& rad_s,
       const std::vector<dxl::Feedback>& feedback, WriteOutcome* out);
@@ -560,6 +610,12 @@ class CraneX7 {
   std::int64_t target_submit_ns_ = -1;
   std::condition_variable feedback_cv_;
   std::condition_variable target_cv_;
+
+  // Inline cycle IO (beginInlineCycles): its own schedule, apart from the
+  // background thread's local one. Used by the calling thread only.
+  bool inline_cycles_ = false;  // begun in this activation
+  std::vector<dxl::Feedback> inline_auxiliary_;  // voltage/temperature source
+  std::uint64_t inline_full_due_in_ = 0;  // reads until the next full one
 
   std::thread thread_;
   std::atomic<bool> thread_run_{false};
