@@ -46,10 +46,43 @@ A reply-paced x7_float log is recognized by its leading comment lines
 successful feedback sample (failed reads leave no row), its feedback time
 the feedback_time column (seconds on the arm's monotonic clock, printed to
 the microsecond, read exactly). Run time zero is the first row's
-feedback_time. The read and write failure counts, and the longest run of
-consecutive read failures, come from the footer the app writes after the
-run ("# reply_paced: key=value ..." lines: read_failures, write_failures,
-max_consecutive_read_failures).
+feedback_time. The footer the app writes after the run ("# reply_paced:
+key=value ..." lines) adds:
+  - the final sample: when last_feedback_time_s is later than the last
+    row's feedback_time, the run ended on a sample that has no row (the
+    runner stops before its observer writes the row: an interval or a
+    sequence abort, a rejected command, the duration reached). It is a
+    successful feedback sample like the others: it counts toward the
+    rate and its interval is evaluated. A last_feedback_time_s earlier
+    than the last row's is an error, unless the run ended on
+    backward_clock (that sample went back in time: no interval);
+  - the largest interval: max_feedback_interval_s, the loop's own over
+    the whole run, against the largest interval of the rows and the
+    final sample over the whole run (the first second included). Both
+    come from stamps printed to the microsecond, so they agree within
+    1 us. A footer value larger by more than that is an interval the
+    rows do not show: it is taken as the maximum for the gap max limit
+    and the report says so. A row interval larger than the footer's is
+    reported and stands;
+  - the failure counts: read_failures, write_failures and
+    max_consecutive_read_failures (the longest run);
+  - the run outcome, from end= and the marker flags:
+      normal    completed, or observer_veto with window_complete=1;
+      void      observer_veto with marker_timeout=1 ("marker timeout":
+                no release marker in time, a void attempt but not a loop
+                failure): the timing verdict stands, labelled as such;
+      abnormal  any other end (read_failed, sample_interval,
+                command_rejected, step_failed, backward_clock,
+                sequence_gap, cycle_cap, invalid_duration, or
+                observer_veto with neither flag): the verdict is FAIL
+                whatever the timing limits give, and names the end.
+    Footer keys this tool does not know are tolerated and listed in the
+    report, never judged.
+For a reply-paced log the verdict line, the comparison table and --json
+also label a short run (no full rate window after the first second): its
+rate is a short-run measurement, judged against the same limit, so a
+short run can FAIL, and its PASS reads "PASS (short run)" (--check exits
+0 for it).
 
 Malformed input is an error (exit status 2), never a PASS: a header
 other than x7_bus_timing's, a missing or non-integer field, read_ok or
@@ -59,12 +92,18 @@ do not increase, or fewer than two successful samples after the first
 second (no gap to evaluate). For an x7_float log: a log without
 "# loop: reply" (the 100 Hz grid loop), a column header other than the
 app's, a row with another field count or a feedback_time that is not a
-finite decimal number, or a missing or malformed footer. Otherwise the
-exit status is 0, or with
---check 1 when any limit of any log fails. --json writes every number
-and verdict to a new file (never over an existing one), naming each log
-by its file name only. With several logs the report ends with one
-comparison row per log.
+finite decimal number, or a missing or malformed footer. The footer must
+carry read_failures, write_failures, max_consecutive_read_failures,
+last_feedback_time_s, max_feedback_interval_s, end, window_complete and
+marker_timeout (every reply-paced footer has: a log without one cannot be
+judged); an unknown end, a flag other than 0 or 1, contradictory flags
+(both set, or either with an end other than observer_veto) or a
+last_feedback_time_s before the last row's (but on backward_clock) is
+malformed too. Otherwise the exit status is 0, or with --check 1 when
+any log's verdict is FAIL (a failed limit, or a reply-paced log's
+abnormal end). --json writes every number and verdict to a new file
+(never over an existing one), naming each log by its file name only.
+With several logs the report ends with one comparison row per log.
 
   uv run --project tools python tools/rate_limits.py [--check] \\
       [--json OUT.json] run1.csv [run2.csv ...]
@@ -109,6 +148,36 @@ REPLY_MARK = "# loop: reply"
 FOOTER_PREFIX = "# reply_paced:"
 FOOTER_COUNTS = ("read_failures", "write_failures",
                  "max_consecutive_read_failures")
+FOOTER_TIMES = ("last_feedback_time_s", "max_feedback_interval_s")
+FOOTER_FLAGS = ("window_complete", "marker_timeout")
+# Every key x7_float's footer writes (appendReplyFooter): any other key
+# is tolerated and listed in the report, never judged.
+FOOTER_KEYS = frozenset((
+    "cycles", "full_reads", "read_failures", "max_consecutive_read_failures",
+    "write_failures", "stale_feedback_refusals", "floor_waits",
+    "first_feedback_time_s", "last_feedback_time_s",
+    "max_feedback_interval_s", "intervals_over_1_5_periods",
+    "intervals_over_5_periods", "reply_to_write_count",
+    "mean_reply_to_write_s", "max_reply_to_write_s", "max_write_to_read_s",
+    "end", "end_cycle", "long_intervals", "max_interval_s", "duplicates",
+    "rows", "released", "window_complete", "marker_timeout"))
+# The footer's end= tokens (x7_float's runEndToken) and what each means
+# (the runner's describe()).
+RUN_ENDS = {
+    "completed": "the run reached its duration",
+    "observer_veto": "the observer stopped the run",
+    "read_failed": "feedback read failed",
+    "sample_interval": "feedback interval too long",
+    "command_rejected": "command rejected",
+    "step_failed": "arm step failed",
+    "backward_clock": "feedback timestamp went backwards",
+    "sequence_gap": "feedback sequence gap",
+    "cycle_cap": "cycle cap reached",
+    "invalid_duration": "invalid duration",
+}
+# feedback_time and last_feedback_time_s are printed to the microsecond:
+# an interval between two of them is within this of the loop's own.
+STAMP_NS = 1000
 
 NS_PER_S = 1_000_000_000
 NS_PER_MS = 1_000_000
@@ -206,17 +275,27 @@ def load(path: pathlib.Path) -> dict:
 DECIMAL = re.compile(r"\d+(\.\d+)?")
 
 
-def seconds_to_ns(text: str, line: int) -> int:
-    """A feedback_time field (decimal seconds) as integer nanoseconds,
-    exactly: the app prints microseconds."""
+def decimal_ns(text: str) -> int | None:
+    """Decimal seconds as integer nanoseconds, exactly (the app prints
+    microseconds or nanoseconds); None when not a decimal number."""
     if DECIMAL.fullmatch(text) is None:
-        raise LogError(f"line {line}: feedback_time is not a decimal "
-                       f"number of seconds: {text!r}")
+        return None
     return round(Fraction(text) * NS_PER_S)
 
 
+def seconds_to_ns(text: str, line: int) -> int:
+    """A feedback_time field (decimal seconds) as integer nanoseconds,
+    exactly: the app prints microseconds."""
+    ns = decimal_ns(text)
+    if ns is None:
+        raise LogError(f"line {line}: feedback_time is not a decimal "
+                       f"number of seconds: {text!r}")
+    return ns
+
+
 def parse_footer(lines: list[str]) -> dict:
-    """The footer's counts this tool uses, from its key=value tokens."""
+    """The footer's fields this tool uses, from its key=value tokens,
+    after checking them; the keys it does not know under "extra"."""
     if not lines:
         raise LogError(f"no '{FOOTER_PREFIX}' footer: the run did not "
                        "finish its log")
@@ -231,21 +310,51 @@ def parse_footer(lines: list[str]) -> dict:
             if key in fields:
                 raise LogError(f"footer: {key} repeated")
             fields[key] = value
-    counts = {}
-    for key in FOOTER_COUNTS:
+    for key in FOOTER_COUNTS + FOOTER_TIMES + ("end",) + FOOTER_FLAGS:
         if key not in fields:
-            raise LogError(f"footer: no {key}")
+            raise LogError(f"footer: no {key} (a reply-paced log cannot be "
+                           "judged without it)")
+    footer: dict = {}
+    for key in FOOTER_COUNTS:
         if not fields[key].isdigit():
             raise LogError(f"footer: {key} is not a nonnegative integer: "
                            f"{fields[key]!r}")
-        counts[key] = int(fields[key])
-    return counts
+        footer[key] = int(fields[key])
+    for key in FOOTER_TIMES:
+        ns = decimal_ns(fields[key])
+        if ns is None:
+            raise LogError(f"footer: {key} is not a decimal number of "
+                           f"seconds: {fields[key]!r}")
+        footer[key.removesuffix("_s") + "_ns"] = ns
+    for key in FOOTER_FLAGS + ("released",):
+        if key in fields and fields[key] not in ("0", "1"):
+            raise LogError(f"footer: {key} is {fields[key]!r}, not 0 or 1")
+        footer[key] = int(fields[key]) if key in fields else None
+    end = fields["end"]
+    if end not in RUN_ENDS:
+        raise LogError(f"footer: unknown end={end!r}")
+    if footer["window_complete"] and footer["marker_timeout"]:
+        raise LogError("footer: contradictory end: both window_complete=1 "
+                       "and marker_timeout=1")
+    if (footer["window_complete"] or footer["marker_timeout"]) and \
+            end != "observer_veto":
+        raise LogError(f"footer: contradictory end: end={end} with a "
+                       "marker flag set (only the observer sets them)")
+    footer["end"] = end
+    cycle = fields.get("end_cycle")
+    if cycle is not None and not is_int(cycle):
+        raise LogError(f"footer: end_cycle is not an integer: {cycle!r}")
+    footer["end_cycle"] = int(cycle) if cycle is not None else None
+    footer["extra"] = {k: v for k, v in fields.items()
+                       if k not in FOOTER_KEYS}
+    return footer
 
 
 def load_float(path: pathlib.Path) -> dict:
-    """A reply-paced x7_float log: the feedback times of its rows and the
-    footer's failure counts, after checking the header, every row's field
-    count and feedback_time, and the footer."""
+    """A reply-paced x7_float log: the feedback times of its rows (and of
+    a final sample without a row) and the footer, after checking the
+    header, every row's field count and feedback_time, and the
+    footer."""
     try:
         with open(path, newline="") as stream:
             lines = stream.read().splitlines()
@@ -283,12 +392,22 @@ def load_float(path: pathlib.Path) -> dict:
         times.append(t)
     if not times:
         raise LogError("no rows")
-    counts = parse_footer(lines[tail:])
-    return {"source": "x7_float", "rows": len(times), "t0_ns": times[0],
-            "times": times, "read_failures": counts["read_failures"],
-            "write_failures": counts["write_failures"],
+    footer = parse_footer(lines[tail:])
+    rows = len(times)
+    final = footer["last_feedback_time_ns"]
+    if final > times[-1]:
+        # The run ended on a sample the observer never logged.
+        times.append(final)
+    elif final < times[-1] and footer["end"] != "backward_clock":
+        raise LogError(f"footer: last_feedback_time_s ({final} ns) precedes "
+                       f"the last row's feedback_time ({times[-1]} ns), and "
+                       f"the run ended on {footer['end']}, not backward_clock")
+    return {"source": "x7_float", "rows": rows, "t0_ns": times[0],
+            "times": times, "rowless_final": len(times) > rows,
+            "footer": footer, "read_failures": footer["read_failures"],
+            "write_failures": footer["write_failures"],
             "longest_read_failure_run":
-                counts["max_consecutive_read_failures"]}
+                footer["max_consecutive_read_failures"]}
 
 
 def is_int(field: str) -> bool:
@@ -395,6 +514,59 @@ def samples(log: dict) -> tuple[int, list[int], int, int, int]:
             log["rows"] - sum(log["write_ok"]), longest_run(log["read_ok"], 0))
 
 
+def run_outcome(footer: dict) -> tuple[str, str]:
+    """(class, description) of a reply-paced run's end: "normal",
+    "void" (a marker timeout: a void attempt, not a loop failure) or
+    "abnormal" (the verdict fails)."""
+    end = footer["end"]
+    if end == "completed":
+        return "normal", RUN_ENDS[end]
+    if end == "observer_veto":
+        if footer["window_complete"]:
+            return "normal", "the evaluation window completed"
+        if footer["marker_timeout"]:
+            return "void", ("no release marker in time: a void attempt, "
+                            "not a loop failure")
+        return "abnormal", ("the observer stopped the run with neither "
+                            "window_complete nor marker_timeout")
+    return "abnormal", RUN_ENDS[end]
+
+
+def reply_paced(log: dict, times: list[int], begin: int) -> dict:
+    """A reply-paced log's footer findings: the run outcome, the final
+    sample without a row, and the footer's largest interval against the
+    largest one the rows (and that sample) show over the whole run."""
+    footer = log["footer"]
+    kind, description = run_outcome(footer)
+    outcome = {"end": footer["end"], "class": kind,
+               "description": description, "end_cycle": footer["end_cycle"],
+               "window_complete": footer["window_complete"],
+               "marker_timeout": footer["marker_timeout"],
+               "released": footer["released"],
+               "max_consecutive_read_failures":
+                   footer["max_consecutive_read_failures"],
+               "extra_footer": footer["extra"]}
+    rowless = log["rowless_final"]
+    final_sample = {
+        "rowless": rowless,
+        "time_s": (footer["last_feedback_time_ns"] - log["t0_ns"]) / NS_PER_S,
+        "interval_ns": times[-1] - times[-2] if rowless else None,
+        "evaluated": rowless and times[-2] >= begin}
+    shown = max(b - a for a, b in zip(times, times[1:]))
+    stated = footer["max_feedback_interval_ns"]
+    if stated - shown > STAMP_NS:
+        relation = "footer_larger"
+    elif shown - stated > STAMP_NS:
+        relation = "rows_larger"
+    else:
+        relation = "consistent"
+    footer_max = {"footer_ns": stated, "shown_ns": shown,
+                  "resolution_ns": STAMP_NS, "relation": relation,
+                  "used_for_gap_max": relation == "footer_larger"}
+    return {"outcome": outcome, "final_sample": final_sample,
+            "footer_max_interval": footer_max}
+
+
 def analyze(log: dict, limits: Limits) -> dict:
     """Every number and verdict for one loaded log."""
     t0, times, read_failures, write_failures, longest = samples(log)
@@ -404,8 +576,10 @@ def analyze(log: dict, limits: Limits) -> dict:
     split = bisect.bisect_left(times, begin)
     before, after = times[:split], times[split:]
     if len(after) < 2:
+        ended = (f" (the run ended on {log['footer']['end']})"
+                 if "footer" in log else "")
         raise LogError(f"{len(after)} successful feedback samples after t0 + "
-                       f"{limits.skip_s:g} s: no gap to evaluate")
+                       f"{limits.skip_s:g} s: no gap to evaluate{ended}")
     last = after[-1]
     gaps = [b - a for a, b in zip(after, after[1:])]
     before_gaps = [b - a for a, b in zip(before, before[1:])]
@@ -427,9 +601,15 @@ def analyze(log: dict, limits: Limits) -> dict:
                >= Fraction(limits.min_rate_hz))
 
     stats = gap_stats(gaps)
+    reply = reply_paced(log, times, begin) if "footer" in log else None
+    # The maximum the gap max limit judges: the evaluated gaps', or a
+    # larger interval the footer reports and the rows do not show.
+    gap_max_ns = (reply["footer_max_interval"]["footer_ns"]
+                  if reply and reply["footer_max_interval"]["used_for_gap_max"]
+                  else stats["max_ns"])
 
     def gap_limit(name, key, limit_ms):
-        value = stats[key]
+        value = gap_max_ns if key == "max_ns" else stats[key]
         return {"name": name, "value": value / NS_PER_MS, "unit": "ms",
                 "comparison": "<=", "limit": limit_ms,
                 "verdict": verdict(value <= to_ns(limit_ms, NS_PER_MS))}
@@ -448,7 +628,8 @@ def analyze(log: dict, limits: Limits) -> dict:
         count_limit("read_failures", read_failures),
         count_limit("write_failures", write_failures),
     ]
-    return {
+    timing_ok = all(c["verdict"] == "PASS" for c in checks)
+    result = {
         "source": log.get("source", "x7_bus_timing"),
         "rows": log["rows"],
         "t0_ns": t0,
@@ -464,8 +645,20 @@ def analyze(log: dict, limits: Limits) -> dict:
         "write_failures": write_failures,
         "longest_read_failure_run": longest,
         "limits": checks,
-        "verdict": verdict(all(c["verdict"] == "PASS" for c in checks)),
+        "verdict": verdict(timing_ok),
     }
+    if reply is not None:
+        # A reply-paced log: the run outcome joins the verdict, and the
+        # verdict says what qualifies it.
+        abnormal = reply["outcome"]["class"] == "abnormal"
+        result.update(reply)
+        result["timing_verdict"] = result["verdict"]
+        result["verdict"] = verdict(timing_ok and not abnormal)
+        result["short_run"] = rate["short_run"]
+        result["fail_reasons"] = failed_limits(result) + (
+            [f"end={reply['outcome']['end']}"] if abnormal else [])
+        result["verdict_label"] = verdict_label(result)
+    return result
 
 
 def verdict(ok: bool) -> str:
@@ -474,6 +667,33 @@ def verdict(ok: bool) -> str:
 
 def failed_limits(result: dict) -> list[str]:
     return [c["name"] for c in result["limits"] if c["verdict"] != "PASS"]
+
+
+def qualifiers(result: dict) -> list[str]:
+    """What qualifies a reply-paced log's verdict (none for a probe
+    log): an abnormal end, a void attempt, a short run, a gap max taken
+    from the footer."""
+    if "outcome" not in result:
+        return []
+    out = []
+    outcome = result["outcome"]
+    if outcome["class"] == "abnormal":
+        out.append(f"run end: {outcome['end']}")
+    elif outcome["class"] == "void":
+        out.append("marker timeout: void attempt")
+    if result["rate"]["short_run"]:
+        out.append("short run")
+    if result["footer_max_interval"]["used_for_gap_max"]:
+        out.append("gap max from the footer")
+    return out
+
+
+def verdict_label(result: dict) -> str:
+    """The verdict with its failed limits, then its qualifiers:
+    "FAIL (gap_max; run end: sample_interval)", "PASS (short run)"."""
+    failed = failed_limits(result)
+    parts = ([", ".join(failed)] if failed else []) + qualifiers(result)
+    return result["verdict"] + (f" ({'; '.join(parts)})" if parts else "")
 
 
 def ms(ns: int) -> str:
@@ -493,6 +713,63 @@ LIMIT_TITLES = {"rate": "rate", "gap_p99": "gap p99", "gap_p999": "gap p99.9",
                 "write_failures": "write failures"}
 
 
+def ms6(ns: int) -> str:
+    """Whole nanoseconds as milliseconds, exactly."""
+    return f"{ns / NS_PER_MS:.6f}"
+
+
+def footer_max_used(r: dict) -> bool:
+    return "footer_max_interval" in r and \
+        r["footer_max_interval"]["used_for_gap_max"]
+
+
+def reply_lines(r: dict, skip: str) -> list[str]:
+    """A reply-paced log's footer findings, before its limits: how the
+    run ended, the final sample without a row, the footer's largest
+    interval, the footer keys this tool does not know."""
+    o = r["outcome"]
+    flags = ""
+    if o["end"] == "observer_veto":
+        flags = (f" (window_complete={o['window_complete']}, "
+                 f"marker_timeout={o['marker_timeout']})")
+    title = {"normal": "normal end", "void": "MARKER TIMEOUT",
+             "abnormal": "ABNORMAL end, the verdict fails"}[o["class"]]
+    cycle = f"; end_cycle {o['end_cycle']}" if o["end_cycle"] is not None \
+        else ""
+    lines = [f"  run end         {o['end']}{flags}: {title} "
+             f"({o['description']}{cycle}; longest run of consecutive read "
+             f"failures {o['max_consecutive_read_failures']})"]
+    f = r["final_sample"]
+    if f["rowless"]:
+        where = ("its interval evaluated" if f["evaluated"]
+                 else f"its interval within the first {skip}, not evaluated")
+        lines.append(f"  final sample    no row: the footer's "
+                     f"last_feedback_time_s is {ms6(f['interval_ns'])} ms "
+                     f"after the last row (t0 + {f['time_s']:.6f} s); counted "
+                     f"as a sample, {where}")
+    m = r["footer_max_interval"]
+    shown = "the rows and the final sample" if f["rowless"] else "the rows"
+    tolerance = f"{m['resolution_ns'] // 1000} us"
+    if m["relation"] == "footer_larger":
+        note = (f"larger than any interval {shown} show "
+                f"({ms6(m['shown_ns'])} ms) by more than {tolerance}: an "
+                "interval without its rows, taken as the gap max below")
+    elif m["relation"] == "rows_larger":
+        note = (f"{shown} show {ms6(m['shown_ns'])} ms, more than "
+                f"{tolerance} above the footer's (a missing row?): theirs "
+                "stands")
+    else:
+        note = (f"{shown} show {ms6(m['shown_ns'])} ms: consistent within "
+                f"{tolerance}")
+    lines.append(f"  footer max      {ms6(m['footer_ns']):>11} ms  "
+                 f"(max_feedback_interval_s, whole run; {note})")
+    if o["extra_footer"]:
+        extra = " ".join(f"{k}={v}" for k, v in o["extra_footer"].items())
+        lines.append(f"  footer extras   {extra} (keys this tool does not "
+                     "know: not judged)")
+    return lines
+
+
 def report(label: str, r: dict, limits: Limits) -> list[str]:
     """The per-log block: one line per limit, then the descriptive
     numbers."""
@@ -500,6 +777,8 @@ def report(label: str, r: dict, limits: Limits) -> list[str]:
     lines = [f"{label}: {r['rows']} rows, {r['successful_samples']} "
              f"successful feedback samples ({r['samples_after_skip']} from "
              f"t0 + {skip})"]
+    if "outcome" in r:
+        lines += reply_lines(r, skip)
     rate = r["rate"]
     for c in r["limits"]:
         if c["name"] == "rate":
@@ -518,15 +797,16 @@ def report(label: str, r: dict, limits: Limits) -> list[str]:
             value = f"{c['value']:.6f} ms"
             limit = f"<= {c['limit']:g} ms"
             note = f"over {r['gaps']['n']} gaps after t0 + {skip}"
+            if c["name"] == "gap_max" and footer_max_used(r):
+                note = ("the footer's max_feedback_interval_s; the evaluated "
+                        f"gaps reach {ms6(r['gaps']['max_ns'])} ms")
         else:
             value = f"{c['value']}"
             limit = "== 0"
             note = "whole run"
         lines.append(f"  {LIMIT_TITLES[c['name']]:<15} {value:>14}  "
                      f"{limit:<12} {c['verdict']:<5} ({note})")
-    failed = failed_limits(r)
-    lines.append(f"  verdict         {r['verdict']}"
-                 + (f" ({', '.join(failed)})" if failed else ""))
+    lines.append(f"  verdict         {verdict_label(r)}")
     lines.append("  descriptive (no verdict):")
     lines.append(f"    after t0 + {skip}: mean rate {r['mean_rate_hz']:.3f} Hz "
                  f"({r['mean_rate_samples']} samples in "
@@ -543,30 +823,59 @@ def report(label: str, r: dict, limits: Limits) -> list[str]:
 def comparison(labels: list[str], results: list[dict]) -> list[str]:
     """One row per log: the compact comparison of several runs."""
     head = ["log", "min rate Hz", "mean Hz", "p50 ms", "p99 ms", "p99.9 ms",
-            "max ms", "read fail", "write fail", "verdict"]
+            "max ms", "read fail", "write fail", "outcome", "verdict"]
     rows = []
     for label, r in zip(labels, results):
         g = r["gaps"]
+        gap_max = {c["name"]: c for c in r["limits"]}["gap_max"]["value"]
         rows.append([label,
                      f"{r['rate']['rate_hz']:.3f}"
                      + ("*" if r["rate"]["short_run"] else ""),
                      f"{r['mean_rate_hz']:.3f}", ms(g["p50_ns"]),
-                     ms(g["p99_ns"]), ms(g["p999_ns"]), ms(g["max_ns"]),
+                     ms(g["p99_ns"]), ms(g["p999_ns"]),
+                     f"{gap_max:.3f}" + ("^" if footer_max_used(r) else ""),
                      str(r["read_failures"]), str(r["write_failures"]),
-                     r["verdict"]])
+                     outcome_cell(r), table_verdict(r)])
     widths = [max(len(row[i]) for row in [head] + rows)
               for i in range(len(head))]
 
     def fmt(row):
+        # The log and the outcome to the left, the numbers to the right.
         cells = [row[0].ljust(widths[0])]
-        cells += [cell.rjust(w) for cell, w in zip(row[1:-1], widths[1:-1])]
+        cells += [cell.rjust(w) for cell, w in zip(row[1:-2], widths[1:-2])]
+        cells.append(row[-2].ljust(widths[-2]))
         return "  ".join(cells + [row[-1]])
 
     out = ["comparison:", fmt(head)] + [fmt(row) for row in rows]
     if any(r["rate"]["short_run"] for r in results):
         out.append("* short run: one rate over the whole span after the "
                    "first second, no full window")
+    if any(footer_max_used(r) for r in results):
+        out.append("^ the footer's max_feedback_interval_s: larger than any "
+                   "interval the rows show")
     return out
+
+
+def outcome_cell(r: dict) -> str:
+    """How a reply-paced run ended, for the table ("-" for a probe
+    log)."""
+    if "outcome" not in r:
+        return "-"
+    o = r["outcome"]
+    if o["end"] == "observer_veto":
+        if o["class"] == "normal":
+            return "window_complete"
+        if o["class"] == "void":
+            return "marker_timeout (void)"
+    return o["end"] + (" (abnormal)" if o["class"] == "abnormal" else "")
+
+
+def table_verdict(r: dict) -> str:
+    """The verdict for the table: the outcome column names the end, the
+    other qualifiers follow the verdict."""
+    marks = [q for q in qualifiers(r)
+             if not q.startswith(("run end:", "marker timeout:"))]
+    return r["verdict"] + (f" ({', '.join(marks)})" if marks else "")
 
 
 def labels(paths: list[pathlib.Path]) -> list[str]:
@@ -607,7 +916,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("logs", nargs="+", type=pathlib.Path,
                         metavar="LOG.csv")
     parser.add_argument("--check", action="store_true",
-                        help="exit 1 if any limit of any log fails")
+                        help="exit 1 if any log's verdict is FAIL (a failed "
+                        "limit, or a reply-paced log's abnormal end)")
     parser.add_argument("--json", type=pathlib.Path, metavar="OUT",
                         help="write every number and verdict to OUT (a new "
                         "file)")

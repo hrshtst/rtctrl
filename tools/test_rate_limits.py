@@ -5,15 +5,22 @@ Synthetic x7_bus_timing logs with known feedback times: each limit's pass
 and fail (and that a failure in one leaves the others passing), the first
 second's exclusion, the short-run path, the read_end_ns fallback, exact
 nearest-rank percentiles, malformed input (exit 2, never PASS), --check,
-the comparison table and the JSON output. Synthetic reply-paced x7_float
-logs: detection by their comment lines, exact feedback_time reading, the
-footer's failure counts, the same verdicts as a probe log of the same
-feedback times, and their malformed forms.
+the comparison table and the JSON output, all unchanged by the
+reply-paced findings. Synthetic reply-paced x7_float logs: detection by
+their comment lines, exact feedback_time reading, the footer's failure
+counts, the same verdicts as a probe log of the same feedback times; the
+row-less final sample (a 12 ms interval that ended the run fails), the
+run outcome (an abnormal end fails whatever the timing, a marker timeout
+is a labelled void attempt), the labelled short run, the footer's
+largest interval against the rows', the comparison table's outcome
+column and the JSON keys; and their malformed forms (a footer key the
+verdict needs is missing: exit 2).
 """
 
 import importlib.util
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -82,6 +89,15 @@ def analyze(path, **limits):
     return rl.analyze(rl.load(path), rl.Limits(**limits))
 
 
+# A probe log's result keys, pinned: the reply-paced footer findings add
+# keys to an x7_float log's result only.
+PROBE_KEYS = {"source", "rows", "t0_ns", "successful_samples",
+              "samples_after_skip", "rate", "mean_rate_hz",
+              "mean_rate_samples", "mean_rate_span_ns", "gaps",
+              "first_second_gaps", "read_failures", "write_failures",
+              "longest_read_failure_run", "limits", "verdict"}
+
+
 # The x7_float column header, pinned here as above.
 FLOAT_HEADER = (
     "t,feedback_time,feedback_seq,submitted_seq,submission_time,accepted,"
@@ -99,17 +115,60 @@ FLOAT_HEAD = ["# run_mode: demonstration", "# loop: reply",
 FLOAT_T0 = 68000 * S + 123_000  # feedback_time of the first row [ns]
 
 
-def float_footer(read_failures=0, write_failures=0, longest=0):
-    return [f"# reply_paced: cycles=1 read_failures={read_failures} "
-            f"max_consecutive_read_failures={longest} "
-            f"write_failures={write_failures}",
-            "# reply_paced: end=observer_veto rows=1"]
-
-
 def seconds(ns):
     """Integer nanoseconds as the app prints them (%.6f seconds)."""
     assert ns % 1000 == 0, ns
     return f"{ns // S}.{ns % S // 1000:06d}"
+
+
+def nanoseconds(text):
+    """A %.6f feedback_time field back to integer nanoseconds; None for
+    the deliberately malformed ones."""
+    whole, dot, micro = text.partition(".")
+    if not (dot and whole.isdigit() and micro.isdigit() and len(micro) == 6):
+        return None
+    return int(whole) * S + int(micro) * 1000
+
+
+def float_footer(body, read_failures=0, write_failures=0, longest=0,
+                 end="observer_veto", window_complete=1, marker_timeout=0,
+                 released=1, last=None, max_interval=None, drop=(),
+                 extra=()):
+    """The two footer lines appendReplyFooter writes, every key in its
+    order, consistent with the rows unless told otherwise:
+    last_feedback_time_s the last row's feedback_time (or last [ns]),
+    max_feedback_interval_s the largest row interval (or max_interval
+    [ns]). Keys in drop are left out; extra (key, value) pairs follow."""
+    times = [t for t in (nanoseconds(r[1]) for r in body) if t is not None]
+    if last is None:
+        last = times[-1] if times else 0
+    if max_interval is None:
+        max_interval = max((b - a for a, b in zip(times, times[1:])),
+                           default=0)
+    cycles = len(body) + (1 if times and last > times[-1] else 0)
+    first = [("cycles", cycles), ("full_reads", cycles // 100),
+             ("read_failures", read_failures),
+             ("max_consecutive_read_failures", longest),
+             ("write_failures", write_failures),
+             ("stale_feedback_refusals", 0), ("floor_waits", 0),
+             ("first_feedback_time_s", body[0][1] if body else "0.000000"),
+             ("last_feedback_time_s", seconds(last)),
+             ("max_feedback_interval_s",
+              f"{max_interval // S}.{max_interval % S:09d}"),
+             ("intervals_over_1_5_periods", 0),
+             ("intervals_over_5_periods", 0),
+             ("reply_to_write_count", len(body)),
+             ("mean_reply_to_write_s", "0.000080000"),
+             ("max_reply_to_write_s", "0.000120000"),
+             ("max_write_to_read_s", "0.000050000")]
+    second = [("end", end), ("end_cycle", len(body)), ("long_intervals", 0),
+              ("max_interval_s", "0.001000000"), ("duplicates", 0),
+              ("rows", len(body)), ("released", released),
+              ("window_complete", window_complete),
+              ("marker_timeout", marker_timeout)] + list(extra)
+    return ["# reply_paced: " + " ".join(f"{k}={v}" for k, v in line
+                                         if k not in drop)
+            for line in (first, second)]
 
 
 def float_rows(times):
@@ -130,7 +189,7 @@ def write_float(directory, name, body, head=None, footer=None,
     path = pathlib.Path(directory) / name
     lines = list(FLOAT_HEAD if head is None else head) + [header]
     lines += [",".join(r) for r in body]
-    lines += float_footer() if footer is None else footer
+    lines += float_footer(body) if footer is None else footer
     path.write_text("\n".join(lines) + "\n")
     return path
 
@@ -407,16 +466,46 @@ with tempfile.TemporaryDirectory() as tmp:
     run = cli(short)
     assert run.returncode == 0 and "short run: no full 10 s window" in \
         run.stdout, run.stdout
+    # A probe log's report and result are those of the tool before the
+    # reply-paced footer findings (no outcome, no qualified verdict).
+    assert set(analyze(perfect)) == PROBE_KEYS
+    assert set(analyze(short)) == PROBE_KEYS
+    assert cli(perfect).stdout == "\n".join([
+        "perfect.csv: 15000 rows, 15000 successful feedback samples (14000 "
+        "from t0 + 1 s)",
+        "  rate               1000.000 Hz  >= 990 Hz    PASS  (minimum of 4 "
+        "windows of 10 s: 10000 samples from t0 + 1 s)",
+        "  gap p99            1.000000 ms  <= 1.1 ms    PASS  (over 13999 "
+        "gaps after t0 + 1 s)",
+        "  gap p99.9          1.000000 ms  <= 2.1 ms    PASS  (over 13999 "
+        "gaps after t0 + 1 s)",
+        "  gap max            1.000000 ms  <= 5 ms      PASS  (over 13999 "
+        "gaps after t0 + 1 s)",
+        "  read failures                0  == 0         PASS  (whole run)",
+        "  write failures               0  == 0         PASS  (whole run)",
+        "  verdict         PASS",
+        "  descriptive (no verdict):",
+        "    after t0 + 1 s: mean rate 999.957 Hz (13999 samples in "
+        "13.999602 s); 13999 gaps, p50 1.000, p99 1.000, p99.9 1.000, max "
+        "1.000 ms; > 1.5 ms: 0, > 2.5 ms: 0, > 5 ms: 0",
+        "    first 1 s: 999 gaps, p50 1.000, p99 1.000, p99.9 1.000, max "
+        "1.000 ms; > 1.5 ms: 0, > 2.5 ms: 0, > 5 ms: 0",
+        "    longest run of consecutive read failures: 0", ""])
+    run = cli(short)
+    assert "verdict         PASS\n" in run.stdout, run.stdout
 
     # Several logs end with one comparison row each, labelled by file name.
     run = cli(perfect, slow, short)
     assert run.returncode == 0, run
     table = run.stdout.split("comparison:\n", 1)[1].splitlines()
     assert table[0].split()[:3] == ["log", "min", "rate"], table
-    assert table[0].rstrip().endswith("verdict"), table
+    assert table[0].rstrip().endswith("outcome  verdict"), table
     assert table[1].startswith("perfect.csv") and table[1].endswith("PASS")
     assert table[2].startswith("slow.csv") and table[2].endswith("FAIL")
     assert table[3].startswith("short.csv") and "*" in table[3]
+    # A probe log has no run outcome; its verdict cell is unqualified.
+    assert [row.split()[-2:] for row in table[1:4]] == [
+        ["-", "PASS"], ["-", "FAIL"], ["-", "PASS"]], table
     assert table[4].startswith("* short run"), table
 
     # --json holds every log's numbers and verdicts, and never overwrites.
@@ -476,11 +565,12 @@ with tempfile.TemporaryDirectory() as tmp:
     # Failed reads leave no row: the counts come from the footer.
     body = float_rows(ftimes)
     r = analyze(write_float(d, "float_readfail.csv", body,
-                            footer=float_footer(read_failures=2, longest=2)))
+                            footer=float_footer(body, read_failures=2,
+                                                longest=2)))
     assert failing(r) == {"read_failures"}, r["limits"]
     assert r["read_failures"] == 2 and r["longest_read_failure_run"] == 2
     r = analyze(write_float(d, "float_writefail.csv", body,
-                            footer=float_footer(write_failures=1)))
+                            footer=float_footer(body, write_failures=1)))
     assert failing(r) == {"write_failures"} and r["write_failures"] == 1
     # The CLI: --check, the comparison with a probe log, the JSON source.
     assert cli("--check", fperfect).returncode == 0
@@ -496,6 +586,239 @@ with tempfile.TemporaryDirectory() as tmp:
     doc = json.loads(out.read_text())
     assert doc["logs"][0]["source"] == "x7_float"
     assert doc["logs"][0]["verdict"] == "PASS"
+    # The perfect float: a normal end, no row-less sample, the footer's
+    # maximum consistent with the rows.
+    r = analyze(fperfect)
+    assert r["timing_verdict"] == "PASS" and r["verdict_label"] == "PASS"
+    assert r["outcome"]["end"] == "observer_veto", r["outcome"]
+    assert r["outcome"]["class"] == "normal" and r["fail_reasons"] == []
+    assert not r["short_run"] and not r["final_sample"]["rowless"]
+    assert r["footer_max_interval"] == {
+        "footer_ns": MS, "shown_ns": MS, "resolution_ns": 1000,
+        "relation": "consistent", "used_for_gap_max": False}
+
+    # The row-less final sample (review finding). A clean 14 s stretch,
+    # then a 12 ms interval that stopped the run (end=sample_interval)
+    # before the observer wrote its row: only the footer has it, as
+    # last_feedback_time_s 12 ms after the last row and as
+    # max_feedback_interval_s. The sample counts and its interval is the
+    # maximum: FAIL on gap max, and the outcome is named. (Read from the
+    # rows alone, as before, this log passed every limit.)
+    clean = float_rows(float_times(14))
+    last_row = nanoseconds(clean[-1][1])
+    abort = write_float(d, "float_abort.csv", clean,
+                        footer=float_footer(clean, end="sample_interval",
+                                            window_complete=0,
+                                            last=last_row + 12 * MS,
+                                            max_interval=12 * MS))
+    r = analyze(abort)
+    assert r["verdict"] == r["timing_verdict"] == "FAIL", r["limits"]
+    assert failing(r) == {"gap_max"}, r["limits"]
+    assert r["gaps"]["max_ns"] == 12 * MS and r["gaps"]["p999_ns"] == MS
+    assert r["gaps"]["above_5_ms"] == 1
+    assert r["rows"] == 14000 and r["successful_samples"] == 14001
+    assert r["samples_after_skip"] == 13001
+    assert r["final_sample"] == {"rowless": True, "time_s": 14.011,
+                                 "interval_ns": 12 * MS, "evaluated": True}
+    assert r["outcome"]["end"] == "sample_interval"
+    assert r["outcome"]["class"] == "abnormal"
+    assert r["outcome"]["description"] == "feedback interval too long"
+    assert r["footer_max_interval"]["relation"] == "consistent"
+    assert r["fail_reasons"] == ["gap_max", "end=sample_interval"]
+    assert r["verdict_label"] == "FAIL (gap_max; run end: sample_interval)"
+    run = cli("--check", abort)
+    assert run.returncode == 1, run
+    assert "verdict         FAIL (gap_max; run end: sample_interval)" in \
+        run.stdout, run.stdout
+    assert "run end         sample_interval: ABNORMAL end" in run.stdout
+    assert "final sample    no row: the footer's last_feedback_time_s is " \
+        "12.000000 ms after the last row" in run.stdout, run.stdout
+    assert "gap max           12.000000 ms" in run.stdout, run.stdout
+    # The same rows ending normally pass: the final sample decides.
+    r = analyze(write_float(d, "float_clean14.csv", clean))
+    assert r["verdict"] == "PASS" and r["successful_samples"] == 14000
+
+    # end=read_failed with clean rows (readState can fail with no failed
+    # read counted: the arm quiesced or escalated): every limit passes,
+    # and the outcome fails the run.
+    readfail_end = write_float(d, "float_end_readfail.csv", body,
+                               footer=float_footer(body, end="read_failed",
+                                                   window_complete=0))
+    r = analyze(readfail_end)
+    assert failing(r) == set() and r["timing_verdict"] == "PASS", r["limits"]
+    assert r["verdict"] == "FAIL" and r["fail_reasons"] == ["end=read_failed"]
+    assert r["verdict_label"] == "FAIL (run end: read_failed)"
+    assert not r["final_sample"]["rowless"]
+    run = cli("--check", readfail_end)
+    assert run.returncode == 1, run
+    assert "verdict         FAIL (run end: read_failed)" in run.stdout
+    assert "longest run of consecutive read failures 0)" in run.stdout
+    assert cli(readfail_end).returncode == 0  # a verdict only with --check
+    # With its failed reads counted, both reasons are named.
+    r = analyze(write_float(d, "float_end_readfail3.csv", body,
+                            footer=float_footer(body, end="read_failed",
+                                                window_complete=0,
+                                                read_failures=3, longest=3)))
+    assert r["fail_reasons"] == ["read_failures", "end=read_failed"]
+    assert r["outcome"]["max_consecutive_read_failures"] == 3
+    # Every other abnormal end fails the same way. Those the runner takes
+    # before the observer (command_rejected, sequence_gap) leave a
+    # row-less final sample, here 1 ms on; observer_veto with neither
+    # marker flag is abnormal too.
+    for end, after_ns in (("step_failed", 0), ("cycle_cap", 0),
+                          ("invalid_duration", 0), ("observer_veto", 0),
+                          ("command_rejected", MS), ("sequence_gap", MS)):
+        r = analyze(write_float(d, f"float_end_{end}.csv", body,
+                                footer=float_footer(
+                                    body, end=end, window_complete=0,
+                                    last=ftimes[-1] + after_ns)))
+        assert failing(r) == set() and r["verdict"] == "FAIL", (end, r)
+        assert r["fail_reasons"] == [f"end={end}"], (end, r["fail_reasons"])
+        assert r["final_sample"]["rowless"] == (after_ns > 0), end
+        assert r["successful_samples"] == 15000 + (after_ns > 0), end
+    # backward_clock: the offending sample went back in time, so the
+    # footer's last stamp precedes the last row's: accepted, no interval,
+    # FAIL on the outcome.
+    r = analyze(write_float(d, "float_end_backward.csv", body,
+                            footer=float_footer(body, end="backward_clock",
+                                                window_complete=0,
+                                                last=ftimes[-1] - 3 * MS)))
+    assert failing(r) == set() and r["fail_reasons"] == ["end=backward_clock"]
+    assert not r["final_sample"]["rowless"] and r["successful_samples"] == 15000
+    # completed (a feel-check's normal end): the sample that reached the
+    # duration has no row; it counts, and the run passes.
+    r = analyze(write_float(d, "float_end_completed.csv", body,
+                            footer=float_footer(body, end="completed",
+                                                window_complete=0,
+                                                last=ftimes[-1] + MS)))
+    assert r["verdict_label"] == "PASS" and r["outcome"]["class"] == "normal"
+    assert r["final_sample"]["rowless"] and r["successful_samples"] == 15001
+
+    # A normal short run: a float with a 5 s window after its marker ends
+    # about 8 s in (observer_veto, window_complete=1), with no full 10 s
+    # window after the first second. Its rate is a short-run measurement,
+    # judged against the same limit: PASS (short run), --check exits 0.
+    sbody = float_rows(float_times(8))
+    fshort = write_float(d, "float_short.csv", sbody)
+    r = analyze(fshort)
+    assert r["verdict"] == "PASS" and r["short_run"] and r["rate"]["short_run"]
+    assert r["outcome"]["class"] == "normal" and r["fail_reasons"] == []
+    assert r["verdict_label"] == "PASS (short run)"
+    run = cli("--check", fshort)
+    assert run.returncode == 0, run
+    assert "verdict         PASS (short run)" in run.stdout, run.stdout
+    assert "short run: no full 10 s window" in run.stdout
+    # A short run can fail.
+    r = analyze(write_float(d, "float_shortslow.csv",
+                            float_rows(float_times(8, rate_hz=985))))
+    assert r["verdict_label"] == "FAIL (rate; short run)", r["verdict_label"]
+
+    # A marker timeout: no marker within 8 s (observer_veto,
+    # marker_timeout=1). A void attempt, not a loop failure: the timing
+    # verdict stands, labelled, and --check exits 0 on its PASS.
+    tbody = float_rows(float_times(8.002))
+    ftimeout = write_float(d, "float_timeout.csv", tbody,
+                           footer=float_footer(tbody, window_complete=0,
+                                               marker_timeout=1, released=0))
+    r = analyze(ftimeout)
+    assert r["verdict"] == r["timing_verdict"] == "PASS", r
+    assert r["outcome"]["class"] == "void" and r["fail_reasons"] == []
+    assert r["verdict_label"] == "PASS (marker timeout: void attempt; " \
+        "short run)", r["verdict_label"]
+    run = cli("--check", ftimeout)
+    assert run.returncode == 0, run
+    assert "run end         observer_veto (window_complete=0, " \
+        "marker_timeout=1): MARKER TIMEOUT" in run.stdout, run.stdout
+
+    # The footer's maximum larger than any interval the rows show (more
+    # than the 1 us stamp resolution): an interval without its rows. It
+    # is the maximum the gap max limit judges, and the report says so.
+    def footer_max(name, ns):
+        return analyze(write_float(d, name, body, footer=float_footer(
+            body, max_interval=ns)))
+
+    r = footer_max("float_fmax3.csv", 3 * MS)
+    assert failing(r) == set() and r["gaps"]["max_ns"] == MS, r["limits"]
+    assert {c["name"]: c["value"] for c in r["limits"]}["gap_max"] == 3.0
+    assert r["footer_max_interval"]["relation"] == "footer_larger"
+    assert r["footer_max_interval"]["used_for_gap_max"]
+    assert r["verdict_label"] == "PASS (gap max from the footer)"
+    r = footer_max("float_fmax7.csv", 7 * MS)
+    assert failing(r) == {"gap_max"}, r["limits"]
+    assert r["verdict_label"] == "FAIL (gap_max; gap max from the footer)"
+    run = cli("--check", d / "float_fmax7.csv")
+    assert run.returncode == 1 and "an interval without its rows" in \
+        run.stdout, run.stdout
+    # Within the resolution the two agree; one nanosecond past it they
+    # do not.
+    r = footer_max("float_fmax_edge.csv", MS + 1000)
+    assert r["footer_max_interval"]["relation"] == "consistent"
+    assert r["verdict_label"] == "PASS"
+    r = footer_max("float_fmax_over.csv", MS + 1001)
+    assert r["footer_max_interval"]["used_for_gap_max"]
+    assert {c["name"]: c["value"] for c in r["limits"]}["gap_max"] == 1.001001
+    # A footer maximum below the rows' (a missing row): reported, and the
+    # rows' larger value stands.
+    r = footer_max("float_fmax_low.csv", MS // 2)
+    assert r["footer_max_interval"]["relation"] == "rows_larger"
+    assert r["verdict_label"] == "PASS" and r["gaps"]["max_ns"] == MS
+    # The footer covers the whole run: a long interval in the first second
+    # matches it, and stays out of the limits.
+    first = [FLOAT_T0 + k * MS for k in range(500)]
+    first += [first[-1] + 8 * MS + k * MS for k in range(15000)]
+    fbody = float_rows(first)
+    r = analyze(write_float(d, "float_fmax_first.csv", fbody))
+    assert r["footer_max_interval"]["footer_ns"] == 8 * MS
+    assert r["footer_max_interval"]["relation"] == "consistent"
+    assert r["verdict_label"] == "PASS" and r["gaps"]["max_ns"] == MS
+
+    # Footer keys this tool does not know are tolerated and listed.
+    r = analyze(write_float(d, "float_extra.csv", body, footer=float_footer(
+        body, extra=[("stop_reason", "none")])))
+    assert r["verdict_label"] == "PASS"
+    assert r["outcome"]["extra_footer"] == {"stop_reason": "none"}
+    assert "footer extras   stop_reason=none" in cli(
+        d / "float_extra.csv").stdout
+
+    # The comparison table's outcome column ("-" for a probe log) and
+    # verdict cells, its max cell from the footer marked.
+    run = cli(perfect, abort, fshort, ftimeout, d / "float_fmax3.csv")
+    assert run.returncode == 0, run
+    table = run.stdout.split("comparison:\n", 1)[1].splitlines()
+    assert table[0].split()[-2:] == ["outcome", "verdict"], table
+    cells = [line.split("  ") for line in table[1:6]]
+    cells = [[c.strip() for c in row if c.strip()] for row in cells]
+    assert cells[0][0] == "perfect.csv" and cells[0][-2:] == ["-", "PASS"]
+    assert cells[1][0] == "float_abort.csv", cells[1]
+    assert cells[1][-2:] == ["sample_interval (abnormal)", "FAIL"], cells[1]
+    assert cells[1][6] == "12.000", cells[1]
+    assert cells[2][-2:] == ["window_complete", "PASS (short run)"], cells[2]
+    assert cells[2][1].endswith("*"), cells[2]
+    assert cells[3][-2:] == ["marker_timeout (void)", "PASS (short run)"]
+    assert cells[4][6] == "3.000^", cells[4]
+    assert cells[4][-1] == "PASS (gap max from the footer)", cells[4]
+    assert table[6].startswith("* short run") and table[7].startswith("^ ")
+
+    # --json: the reply-paced keys; a probe log keeps exactly its own.
+    out = d / "reply.json"
+    assert cli("--json", out, perfect, abort, fshort, ftimeout).returncode == 0
+    doc = json.loads(out.read_text())
+    assert doc["verdict"] == "FAIL"
+    probe, fa, fs, ft = doc["logs"]
+    assert set(probe) == PROBE_KEYS | {"file", "label"}, set(probe)
+    reply_keys = {"timing_verdict", "verdict_label", "fail_reasons",
+                  "short_run", "outcome", "final_sample",
+                  "footer_max_interval"}
+    assert set(fa) == PROBE_KEYS | {"file", "label"} | reply_keys, set(fa)
+    assert fa["verdict"] == "FAIL" and fa["timing_verdict"] == "FAIL"
+    assert fa["fail_reasons"] == ["gap_max", "end=sample_interval"]
+    assert fa["outcome"]["end"] == "sample_interval"
+    assert fa["outcome"]["class"] == "abnormal"
+    assert fa["final_sample"]["interval_ns"] == 12 * MS
+    assert fa["gaps"]["max_ns"] == 12 * MS
+    assert fs["short_run"] is True and fs["verdict"] == "PASS"
+    assert fs["verdict_label"] == "PASS (short run)"
+    assert ft["outcome"]["class"] == "void" and ft["verdict"] == "PASS"
 
     # Malformed x7_float logs: exit 2 with the reason, never a verdict.
     grid_head = [c for c in FLOAT_HEAD if not c.startswith(
@@ -525,20 +848,67 @@ with tempfile.TemporaryDirectory() as tmp:
                                   "write_failures=0"]),
               "footer: no max_consecutive_read_failures")
     malformed(write_float(d, "float_negative.csv", body,
-                          footer=float_footer(read_failures=-1)),
+                          footer=float_footer(body, read_failures=-1)),
               "read_failures is not a nonnegative integer")
     malformed(write_float(d, "float_twice.csv", body,
-                          footer=float_footer() + float_footer()),
+                          footer=float_footer(body) + float_footer(body)),
               "repeated")
     malformed(write_float(d, "float_token.csv", body,
-                          footer=float_footer() + ["# reply_paced: oops"]),
+                          footer=float_footer(body)
+                          + ["# reply_paced: oops"]),
               "malformed key=value")
     malformed(write_float(d, "float_trailing.csv", body,
-                          footer=["# another comment"] + float_footer()),
+                          footer=["# another comment"] + float_footer(body)),
               "unexpected trailing line")
     malformed(write_float(d, "float_norows.csv", []), "no rows")
     malformed(write_float(d, "float_brief.csv",
                           float_rows(float_times(0.9))),
               "0 successful feedback samples after")
+    # The footer keys the verdict needs. Every reply-paced footer has
+    # carried them, so a log without one cannot be judged: exit 2.
+    mbody = float_rows(float_times(3))
+    for key in ("last_feedback_time_s", "max_feedback_interval_s", "end",
+                "window_complete", "marker_timeout"):
+        malformed(write_float(d, f"float_no_{key}.csv", mbody,
+                              footer=float_footer(mbody, drop={key})),
+                  f"footer: no {key} (a reply-paced log cannot be judged")
+    # A run that ended in its first second is no gap to evaluate, and the
+    # message names its end.
+    malformed(write_float(d, "float_brief_abort.csv",
+                          float_rows(float_times(0.5)),
+                          footer=float_footer(float_rows(float_times(0.5)),
+                                              end="sample_interval",
+                                              window_complete=0)),
+              "no gap to evaluate (the run ended on sample_interval)")
+    malformed(write_float(d, "float_end_unknown.csv", mbody,
+                          footer=float_footer(mbody, end="exploded")),
+              "footer: unknown end='exploded'")
+    malformed(write_float(d, "float_flag2.csv", mbody,
+                          footer=float_footer(mbody, window_complete=2)),
+              "window_complete is '2', not 0 or 1")
+    malformed(write_float(d, "float_flags.csv", mbody,
+                          footer=float_footer(mbody, marker_timeout=1)),
+              "both window_complete=1 and marker_timeout=1")
+    malformed(write_float(d, "float_flag_end.csv", mbody,
+                          footer=float_footer(mbody, end="completed")),
+              "contradictory end: end=completed with a marker flag set")
+    malformed(write_float(d, "float_last_early.csv", mbody,
+                          footer=float_footer(
+                              mbody, last=nanoseconds(mbody[-1][1]) - MS)),
+              "precedes the last row's feedback_time")
+    def with_value(key, value):
+        """The consistent footer with one key's value replaced."""
+        return [re.sub(rf"(?<= ){key}=\S+", f"{key}={value}", line)
+                for line in float_footer(mbody)]
+
+    for key, value in (("last_feedback_time_s", "nan"),
+                       ("last_feedback_time_s", "-3.000000"),
+                       ("max_feedback_interval_s", "1e-3")):
+        malformed(write_float(d, "float_time_bad.csv", mbody,
+                              footer=with_value(key, value)),
+                  f"footer: {key} is not a decimal number of seconds")
+    malformed(write_float(d, "float_cycle_bad.csv", mbody,
+                          footer=with_value("end_cycle", "x")),
+              "end_cycle is not an integer")
 
 print("rate limits regressions OK")
