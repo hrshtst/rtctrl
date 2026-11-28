@@ -63,8 +63,9 @@ The loop's own behaviour:
 | Event | Behaviour |
 |---|---|
 | Feedback interval up to 10 ms | carry on with the measured time; intervals above 5 ms are counted and reported |
-| Feedback interval above 10 ms | the run stops and the arm is released |
-| Three failed reads in a row, or 10 ms without fresh feedback | the run stops and the arm is released |
+| Feedback more than 10 ms after the previous sample (after activation, for the first sample) | the sample is refused, no command follows, the run stops and the arm is released |
+| A read that could not leave within those 10 ms | not sent; the run stops and the arm is released |
+| Three failed reads in a row | the run stops and the arm is released |
 | A command computed from feedback older than 10 ms | refused; the run stops and the arm is released |
 | A failed write | the run stops and the arm is released |
 
@@ -73,17 +74,34 @@ current, torque off, and bus silence (so the servo watchdogs act) if that
 does not complete. As with any stop of a current-mode session, the arm then
 falls limp.
 
+The arm enforces the 10 ms deadline itself, from its activation on, so it
+does not depend on the runner (whose policy is a second layer and exempts
+its first pair of samples for the 100 Hz arm). The arm also records why it
+stopped, and the app prints and logs that reason.
+
 A failed read is retried without a write in between, so the servos keep
 their last goal current meanwhile. In `x7_float --loop reply` a reply later
 than 3 ms counts as a failed read and the bus then stays quiet for 2 ms
 (one adapter tick plus a full reply) before the retry. One lost or corrupted
-reply therefore costs an interval of about 6 ms and the run carries on; a
-second failure in a row passes the 10 ms rule and stops it. The host deadman
-(250 ms) and the servo Bus Watchdog (100 ms) stay armed and unchanged behind
-these rules.
+reply therefore costs an interval of about 6 ms and the run carries on.
+After a second failure in a row, about 8.5 ms after the last good sample,
+the quiet period would hold a third read past the deadline, so the arm stops
+there without sending it; the release writes leave when the quiet period
+ends, about 10.5 ms after the last good sample (measured on the emulator).
+The host deadman (250 ms) and the servo Bus Watchdog (100 ms) stay armed and
+unchanged behind these rules; during a complete stall of the host process
+only the servo watchdog acts.
+
+The goal-current write is a broadcast with no acknowledgement: a servo can
+miss one while the next read succeeds. The "applied" values in a log are
+therefore the host's record of what it sent; the measured current and the
+posture are the evidence of what the servos did.
 
 `tools/rate_limits.py` computes the first table from a probe log or from a
-reply-paced `x7_float` log, and prints PASS or FAIL per limit.
+reply-paced `x7_float` log, and prints PASS or FAIL per limit. For a float
+log it also judges how the run ended: a run stopped by the loop fails
+whatever its timing shows, the final sample that has no log row is included,
+and a run too short to hold a full 10 s window is labelled a short run.
 
 ## Measurements (2026-11-28, torque off)
 
@@ -128,7 +146,11 @@ cycle. The logs are in the data archive under `near1k-20261128/`
   app runs on the pty emulator in reply mode, including the position-mode
   start, the preloaded switch to current mode, the release marker and the
   marker timeout. A scripted lost reply costs one read failure and the run
-  continues. The emulator answers on its own polling tick of about 1.05 ms,
+  continues; two in a row stop the reads at about 8.5 ms with no third read.
+  With the console's reader stalled at the marker, the loop keeps its timing,
+  the run ends 50 ms after ENTER with the release never counted, and the
+  reader later sees the cue directly followed by its retraction. These
+  tests presume a quiet host. The emulator answers on its own polling tick of about 1.05 ms,
   so it shows about 950 Hz and cannot meet the rate limit; that is a
   property of the emulator.
 - **Host work per cycle** on the emulator: about 2 us from the reply to the
@@ -154,7 +176,17 @@ check, the gravity preload, the release marker and the verified shutdown
   because nothing retransmits the preload afterwards and the first cycle
   must follow the switch at once;
 - the once-per-second console report is dropped, and a loop summary (rate,
-  intervals, failures, reply-to-write times) is printed after the run;
+  intervals, failures, reply-to-write times, and why the arm stopped the
+  loop, if it did) is printed after the run;
+- the control thread never waits for the console. The RELEASED cue is
+  written without blocking, and the release counts only once the console has
+  taken the cue line, within 50 ms of ENTER. If it has not (a stalled pipe, a
+  flow-stopped terminal, earlier output still unread), the run ends as a
+  void attempt while the operator is still supporting the arm, and a
+  `RELEASE CUE VOID` line follows any cue that was written. On a terminal
+  the operating system only shows that the line was accepted, not that it
+  was drawn: a frozen terminal window with buffer space left is not
+  detected, so the operator lets go only on a cue they have actually read;
 - the log carries `# loop: reply`, the loop's parameters, and a footer with
   its counters. `check_float_log.py --reply` validates it; every other mode
   of the checker refuses it, since the float acceptance was defined at

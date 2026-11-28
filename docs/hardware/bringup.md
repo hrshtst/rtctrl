@@ -20,7 +20,12 @@ Run the steps **in order**; do not skip ahead.
   A dropped command is reported and makes the run exit nonzero even if
   communication recovers before the host deadman expires.
 - First motion is the **wrist (canonical joint 6, DXL id 8)** only,
-  small and slow, before any multi-joint motion.
+  small and slow, before any multi-joint motion. The rule covers commanded
+  motion: a trajectory, a setpoint change, or a new feedback controller,
+  which each start on the wrist alone. The gravity float (`x7_float`, on
+  either loop) commands no motion and is not a first motion in this sense:
+  it puts every joint in current mode under its own protocol, with the
+  operator supporting the arm until the release cue.
 
 ## One-time host setup
 
@@ -122,7 +127,10 @@ Feature coverage is mapped in [parity.md](../records/parity.md).
 
 Hardware loops run at 100 Hz, the only validated rate. Measuring and
 qualifying higher rates follows [control-rate qualification](control-rate.md),
-starting with the torque-off `x7_bus_timing` probe.
+starting with the torque-off `x7_bus_timing` probe. The reply-paced loop for
+current-mode control near 1 kHz is described in
+[near-1 kHz control](near-1khz.md); it is experimental until its first
+powered sitting.
 
 `x7_follow_sim` and `x7_follow` are the servo-side trajectory-following route.
 They do not unpark `x7_track`: feedback remains inside the Dynamixel servo.
