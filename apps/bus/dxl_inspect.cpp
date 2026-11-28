@@ -3,7 +3,7 @@
 // and the pty emulator (dxl_emu).
 //
 // Usage:
-//   dxl_inspect --port <dev> [--baud 3000000] scan
+//   dxl_inspect --port <dev> [--baud 4000000] scan
 //   dxl_inspect --port <dev> dump <id>
 //   dxl_inspect --port <dev> dump-params <file|-> [id ...]
 //   dxl_inspect --port <dev> read <id> <register|addr> [len]
@@ -196,7 +196,7 @@ int dumpParameters(dxl::Port& port, const std::string& path,
 
 int main(int argc, char* argv[]) {
   std::string device;
-  int baud = 3000000;
+  int baud = 4000000;
   int argi = 1;
   for (; argi < argc - 1; ++argi) {
     if (std::strcmp(argv[argi], "--port") == 0) {

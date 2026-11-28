@@ -156,7 +156,7 @@ TEST_CASE("a matching bus arms the bounded read after the watchdog and "
     CAPTURE(static_cast<int>(servo.id));
     CHECK(servo.return_delay_time == 0);
     CHECK(servo.status_return_level == 2);
-    CHECK(servo.baud_register == 5);  // 3 Mbps
+    CHECK(servo.baud_register == 6);  // 4 Mbps
     CHECK(servo.firmware == 44);
   }
   // 100 ms in 20 ms units, read back from every joint.
@@ -389,12 +389,12 @@ TEST_CASE("the bus profile check only reads", "[hw][bounded]") {
   std::string error;
   SECTION("a matching bus") {
     setReturnDelay(bus, 0);
-    CHECK(hw::checkBusProfile(io, ids, 3000000, hw::BusProfile{}, &report,
-                              &error));
+    CHECK(hw::checkBusProfile(io, ids, config.baudrate, hw::BusProfile{},
+                              &report, &error));
     CHECK(report.servos.size() == 8);
   }
   SECTION("a refused bus") {
-    CHECK_FALSE(hw::checkBusProfile(io, ids, 3000000, hw::BusProfile{},
+    CHECK_FALSE(hw::checkBusProfile(io, ids, config.baudrate, hw::BusProfile{},
                                     &report, &error));
     CHECK(contains(error, "id 2 has Return Delay Time 250"));
     CHECK(report.servos.size() == 1);  // what was read until the refusal

@@ -30,7 +30,7 @@ struct JointConfig {
 
 struct Config {
   std::string port = "/dev/ttyUSB0";
-  int baudrate = 3000000;
+  int baudrate = 4000000;
   std::vector<JointConfig> joints;
 
   // Parses config/crane_x7.toml (throws std::runtime_error with context

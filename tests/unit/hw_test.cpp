@@ -48,7 +48,7 @@ TEST_CASE("config TOML loads with bus settings and canonical joints",
           "[hw]") {
   const auto config = craneConfig();
   CHECK(config.port == "/dev/ttyUSB0");
-  CHECK(config.baudrate == 3000000);
+  CHECK(config.baudrate == 4000000);
   REQUIRE(config.joints.size() == 8);
   CHECK(config.joints[0].id == 2);
   CHECK(config.joints[1].model_number == dxl::kModelXm540W270);

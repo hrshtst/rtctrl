@@ -1,7 +1,7 @@
 // Transactional loader for versioned dxl_inspect parameter dumps.
 //
 // Usage:
-//   dxl_load_params --port <dev> [--baud 3000000] <file> [id ...]
+//   dxl_load_params --port <dev> [--baud 4000000] <file> [id ...]
 
 // Only keys present in each [motor.parameters] table are considered. Every
 // selected motor must match its recorded model and report torque disabled.
@@ -63,7 +63,7 @@ void usage() {
 
 int main(int argc, char* argv[]) {
   std::string device;
-  int baud = 3000000;
+  int baud = 4000000;
   int argi = 1;
   while (argi < argc) {
     if (std::strcmp(argv[argi], "--port") == 0) {

@@ -227,7 +227,7 @@ final Enter confirms that the arm is supported before shutdown. See the
 
 ## Troubleshooting
 
-- `no response from id N`: check baud (3 Mbps), cabling, power.
+- `no response from id N`: check baud (4 Mbps), cabling, power.
 - `firmware vNN lacks Bus Watchdog`: update servo firmware with the
   ROBOTIS tools before proceeding; activation intentionally refuses.
 - `DEADMAN: command stream stale`: the host silenced the bus and the

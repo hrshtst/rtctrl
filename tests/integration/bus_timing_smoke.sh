@@ -416,18 +416,18 @@ done
 
 # --baud overrides the config file's baudrate: the inventory records it,
 # and the bounded read's profile check holds the servos to it (the
-# emulated ones keep the 3 Mbps register, so 1 Mbps is refused).
+# emulated ones keep the 4 Mbps register, so 1 Mbps is refused).
 "$PROBE" --port "$LINK" --baud 1000000 --inventory \
   --out "$ROOT/inventory-baud.toml" >"$ROOT/inventory-baud.log" 2>&1 ||
   fail "inventory with --baud failed" "$ROOT/inventory-baud.log"
 grep -q '^baudrate = 1000000' "$ROOT/inventory-baud.toml"
-grep -q '^config_baudrate = 3000000' "$ROOT/inventory-baud.toml"
+grep -q '^config_baudrate = 4000000' "$ROOT/inventory-baud.toml"
 if "$PROBE" --port "$LINK" --baud 1000000 --read-path bounded \
     --timing reply --rate-hz 1000 --profile cbp --duration 0.3 \
     --log "$ROOT/baud.csv" >"$ROOT/baud.log" 2>&1; then
   fail "the bounded read accepted servos at another baudrate"
 fi
-grep -q 'bounded read: id 2 has Baud Rate register 5, not the 3 of 1000000' \
+grep -q 'bounded read: id 2 has Baud Rate register 6, not the 3 of 1000000' \
   "$ROOT/baud.log"
 test ! -e "$ROOT/baud.csv"
 

@@ -1141,7 +1141,7 @@ For tools and experiments below the bridge:
 #include "rtctrl/dxl/port.hpp"
 #include "rtctrl/dxl/sync_group.hpp"
 
-dxl::Port port("/dev/ttyUSB0", 3000000);
+dxl::Port port("/dev/ttyUSB0", 4000000);
 dxl::SyncGroup group(port, {2, 3, 4, 5, 6, 7, 8, 9});
 group.setupIndirect();                 // once, torque OFF (EEPROM-gated)
 
