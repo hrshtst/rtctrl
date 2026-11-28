@@ -29,7 +29,22 @@ as acceptance. Both additionally require the vendor-equivalent scales,
 a released transition, marker-anchored termination at the declared
 evaluation_window_s, and tau_applied == scale * tau_request on every
 applied row. The archived five-second acceptance protocol remains valid
-only through --legacy --vendor."""
+only through --legacy --vendor.
+
+A reply-paced log (x7_float --loop reply: its header carries
+"# loop: reply") is NEVER M-GC3 evidence, whose acceptance was defined at
+100 Hz: every mode above refuses it, and only --reply validates it (on its
+own; --gate-free may be added). --reply refuses a log without that line and
+checks, besides the structural checks above and the header contract of its
+declared run_mode: the vendor scales; the "# reply_loop:" parameter line;
+the "# reply_paced: key=value ..." footer, consistent with the rows (row
+count, cycle count by end reason, failure counts by end reason, first and
+last feedback stamps, largest interval); feedback_seq and submitted_seq
+strictly +1 per row and feedback_time strictly increasing; the applied
+record on each row is exactly the previous row's submission, and its
+torque is scale * that row's request on every joint the limiter left alone;
+and the marker outcome the footer reports (completed window, marker
+timeout, feel-check deadline)."""
 import csv
 import hashlib
 import math
@@ -76,9 +91,13 @@ demo = "--demo" in args
 feel = "--feel" in args
 legacy = "--legacy" in args  # pre-run_mode archived evidence ONLY
 gate_free = "--gate-free" in args  # instrumented j1 sessions: VOID on gates
+reply = "--reply" in args  # reply-paced (--loop reply) logs, and only those
 assert sum((vendor, demo, feel)) <= 1, (
     "--vendor, --demo and --feel are mutually exclusive")
 assert not (legacy and demo), "--legacy never validates as a demonstration"
+assert not (reply and (vendor or demo or feel or legacy)), (
+    "--reply validates a reply-paced log on its own (never with --vendor, "
+    "--demo, --feel or --legacy)")
 path = next(a for a in args if not a.startswith("--"))
 
 with open(path, "rb") as f:
@@ -87,6 +106,19 @@ lines = raw.decode().splitlines()
 comments = []
 while lines and lines[0].startswith("#"):
     comments.append(lines.pop(0))
+footer = []  # a reply-paced log's trailing "# reply_paced:" lines
+while lines and lines[-1].startswith("#"):
+    footer.insert(0, lines.pop())
+reply_loop = "# loop: reply" in comments
+if reply:
+    assert reply_loop, "--reply: not a reply-paced log (no '# loop: reply')"
+else:
+    # M-GC3 acceptance (and every protocol built on it) was defined at
+    # 100 Hz: a reply-paced log must never pass as that evidence.
+    assert not reply_loop, (
+        "a reply-paced log (# loop: reply) is never M-GC3 evidence; "
+        "validate it with --reply")
+    assert not footer, "trailing comment lines in a grid-paced log"
 assert any(c.startswith("# events per row:") for c in comments), \
     "semantics header missing"
 scale_lines = [c for c in comments
@@ -95,19 +127,31 @@ assert scale_lines, "scale header missing"
 scales = [float(v) for v in scale_lines[0].split(":", 1)[1].split()]
 assert len(scales) == DOF
 mode_lines = [c for c in comments if c.startswith("# run_mode:")]
+run_mode = None
+# The protocol the header must describe: the flag's, or with --reply the
+# declared run_mode's (a reply-paced log is evidence of none of them).
+is_feel, is_demo = feel, demo
 if mode_lines:
     # a header-bearing log is NEVER legacy — --legacy must not weaken
     # classification for any new log (review finding)
     assert not legacy, "--legacy rejected: this log carries run_mode"
     run_mode = mode_lines[0].split(":", 1)[1].strip()
-    # Feel-check and demonstration logs must never pass as acceptance.
-    expected_mode = (
-        "feel-check" if feel else ("demonstration" if demo else "acceptance"))
-    assert run_mode == expected_mode, run_mode
+    if reply:
+        assert run_mode in ("acceptance", "demonstration", "feel-check"), (
+            run_mode)
+        is_feel = run_mode == "feel-check"
+        is_demo = run_mode == "demonstration"
+    else:
+        # Feel-check and demonstration logs must never pass as acceptance.
+        expected_mode = (
+            "feel-check" if feel
+            else ("demonstration" if demo else "acceptance"))
+        assert run_mode == expected_mode, run_mode
 else:
     # --legacy admits ONLY the pre-run_mode archived evidence
     # (float2/float3, 2026-07-30); new logs always carry the header,
     # so classification is never weakened for them.
+    assert not reply, "run_mode header missing"
     assert legacy, "run_mode header missing (use --legacy only for " \
                    "pre-run_mode archived evidence)"
     role = LEGACY_EVIDENCE.get(hashlib.sha256(raw).hexdigest())
@@ -129,7 +173,7 @@ evaluation_window_s = (
     float(window_lines[0].split(":", 1)[1]) if window_lines else None)
 if not legacy:
     assert requested_s is not None, "duration_s header missing"
-    if feel:
+    if is_feel:
         assert evaluation_window_s is None, (
             "feel-check log must not declare an evaluation window")
     else:
@@ -137,7 +181,7 @@ if not legacy:
             "evaluation_window_s header missing")
         assert 5.0 <= evaluation_window_s <= 50.0, (
             f"evaluation window out of range: {evaluation_window_s}")
-        if demo:
+        if is_demo:
             assert evaluation_window_s != 10.0, (
                 "demonstration log uses the acceptance window")
         else:
@@ -226,7 +270,156 @@ for k, r in enumerate(rows):
 
 assert valid_seen >= len(rows) - STARTUP_ROWS, "too few valid applied rows"
 
-if vendor or demo:
+
+def key_values(line):
+    """The key=value tokens after a comment line's first colon."""
+    out = {}
+    for token in line.split(":", 1)[1].split():
+        key, sep, value = token.partition("=")
+        assert sep and key and value, f"malformed key=value: {token!r}"
+        assert key not in out, f"key {key} repeated"
+        out[key] = value
+    return out
+
+
+# The reply-paced log's contract (x7_float --loop reply).
+REPLY_LOOP_KEYS = (
+    "nominal_period_s", "min_period_s", "max_read_failures",
+    "max_feedback_gap_s", "max_seq_gap", "max_sample_interval_s",
+    "long_sample_interval_s", "read_budget_s", "read_guard_s", "rt_priority",
+    "rt_cpu")
+REPLY_FOOTER_KEYS = (
+    "cycles", "full_reads", "read_failures", "max_consecutive_read_failures",
+    "write_failures", "stale_feedback_refusals", "floor_waits",
+    "first_feedback_time_s", "last_feedback_time_s",
+    "max_feedback_interval_s", "intervals_over_1_5_periods",
+    "intervals_over_5_periods", "reply_to_write_count",
+    "mean_reply_to_write_s", "max_reply_to_write_s", "max_write_to_read_s",
+    "end", "end_cycle", "long_intervals", "max_interval_s", "duplicates",
+    "rows", "released", "window_complete", "marker_timeout")
+# Runner ends whose final successful read gets no row (the run ends before
+# the observer); every other end follows its last read's row, or a failed
+# read.
+NO_ROW_ENDS = {"completed", "command_rejected", "sample_interval",
+               "sequence_gap", "backward_clock"}
+ROW_ENDS = {"read_failed", "observer_veto", "step_failed", "cycle_cap"}
+REPLY_TORQUE_TOL = 2e-4  # two %.4f print roundings, at most scale 1
+STAMP_TOL = 2e-6         # %.6f stamps: one rounding at each end
+
+reply_summary = ""
+if reply:
+    for i, s in enumerate(scales):
+        assert abs(s - VENDOR_SCALES[i]) < 1e-9, (
+            f"reply-paced run without vendor scales (j{i} = {s})")
+    loop_lines = [c for c in comments if c.startswith("# reply_loop:")]
+    assert len(loop_lines) == 1, "one '# reply_loop:' parameter line expected"
+    params = key_values(loop_lines[0])
+    for key in REPLY_LOOP_KEYS:
+        assert key in params, f"reply_loop parameter {key} missing"
+    fields = {}
+    for line in footer:
+        assert line.startswith("# reply_paced:"), (
+            f"unexpected footer line: {line[:60]}")
+        for key, value in key_values(line).items():
+            assert key not in fields, f"footer key {key} repeated"
+            fields[key] = value
+    assert footer, "the '# reply_paced:' footer is missing"
+    for key in REPLY_FOOTER_KEYS:
+        assert key in fields, f"footer key {key} missing"
+    # Every footer value but the end and the times (_s) is an integer.
+    count = {k: int(v) for k, v in fields.items()
+             if k != "end" and not k.endswith("_s")}
+    n = len(rows)
+    end = fields["end"]
+    assert end in NO_ROW_ENDS | ROW_ENDS, f"unknown run end {end}"
+    # Every row the observer logged reached the file; each successful
+    # read has its row, except a final one that ended the run first.
+    assert count["rows"] == n, f"footer rows {count['rows']}, file {n}"
+    assert count["cycles"] == n + (1 if end in NO_ROW_ENDS else 0), (
+        f"{count['cycles']} cycles for {n} rows ending {end}")
+    assert count["duplicates"] == 0, "duplicate samples in a reply loop"
+    # Failures by end reason: there is no write retry, so a failed or
+    # refused write ends the run; a run that ended on a read had one.
+    refused = count["write_failures"] + count["stale_feedback_refusals"]
+    assert refused <= 1, "more than one failed or refused write"
+    assert (refused == 1) == (end == "command_rejected"), (
+        f"{refused} failed or refused writes, end {end}")
+    if end == "read_failed":
+        assert count["read_failures"] >= 1, "read_failed without a failure"
+    assert count["max_consecutive_read_failures"] <= min(
+        count["read_failures"], int(params["max_read_failures"])), (
+        "longest failure run inconsistent")
+    # Sequences and stamps: one fresh sample and one submission per row.
+    times = [float(r["feedback_time"]) for r in rows]
+    for k in range(1, n):
+        assert int(rows[k]["feedback_seq"]) == int(
+            rows[k - 1]["feedback_seq"]) + 1, f"row {k}: feedback_seq gap"
+        assert times[k] > times[k - 1], f"row {k}: feedback_time not after"
+        assert int(rows[k]["submitted_seq"]) == int(
+            rows[k - 1]["submitted_seq"]) + 1, f"row {k}: submitted_seq gap"
+    assert rows[0]["applied_valid"] == "0", (
+        "row 0: an applied record before the loop's first write")
+    assert fields["first_feedback_time_s"] == rows[0]["feedback_time"], (
+        "footer first_feedback_time_s is not row 0's feedback_time")
+    last = float(fields["last_feedback_time_s"])
+    if end in NO_ROW_ENDS:
+        assert last > times[-1], "the row-less final read is not the latest"
+    else:
+        assert fields["last_feedback_time_s"] == rows[-1]["feedback_time"], (
+            "footer last_feedback_time_s is not the last row's")
+    intervals = [times[k] - times[k - 1] for k in range(1, n)]
+    largest = max(intervals) if intervals else 0.0
+    assert largest <= float(fields["max_feedback_interval_s"]) + STAMP_TOL, (
+        f"a row interval {largest} exceeds the footer's largest")
+    assert largest <= float(params["max_sample_interval_s"]) + STAMP_TOL, (
+        f"a row interval {largest} exceeds the stop limit")
+    # The applied record on row k is row k - 1's submission, and the
+    # calibration applies exactly once: tau_applied = scale * the request,
+    # on every joint the limiter did not clamp or gate (its flags say so).
+    checked = limited = 0
+    for k in range(1, n):
+        r, p = rows[k], rows[k - 1]
+        assert r["applied_valid"] == "1", f"row {k}: applied record invalid"
+        assert r["applied_seq"] == p["submitted_seq"], (
+            f"row {k}: applied_seq {r['applied_seq']} is not the previous "
+            f"row's submission {p['submitted_seq']}")
+        assert r["latest_apply_time"] == p["submission_time"], (
+            f"row {k}: latest_apply_time is not the previous submission's")
+        for i in range(DOF):
+            if r[f"clamped{i}"] == "1" or r[f"gated{i}"] == "1":
+                limited += 1
+                continue
+            tau_req = float(p[f"tau_request{i}"])
+            tau_app = float(r[f"tau_applied{i}"])
+            assert abs(tau_app - scales[i] * tau_req) <= REPLY_TORQUE_TOL, (
+                f"row {k} j{i}: tau_applied {tau_app} != {scales[i]} * "
+                f"{tau_req} (previous row's request)")
+            checked += 1
+    assert checked > 100, "too few scaled-torque comparisons"
+    # The marker outcome the footer reports, against the rows.
+    t_end = float(rows[-1]["t"])
+    assert count["released"] == (0 if t_marker is None else 1), (
+        "footer released disagrees with the rows")
+    if count["window_complete"]:
+        assert not is_feel and t_marker is not None, (
+            "window_complete without a marker, or in a feel-check")
+        assert end == "observer_veto", f"window_complete, end {end}"
+        assert evaluation_window_s - 0.2 <= t_end - t_marker \
+            <= evaluation_window_s + 0.3, (
+            f"run did not terminate ~{evaluation_window_s:g} s after the "
+            f"marker (marker {t_marker}, end {t_end})")
+    if count["marker_timeout"]:
+        assert t_marker is None and end == "observer_veto", (
+            "marker_timeout with a marker, or another end")
+        assert 8.0 < t_end <= 8.3, f"marker timeout ended at {t_end} s"
+    assert not (count["window_complete"] and count["marker_timeout"])
+    if is_feel and t_marker is not None and end == "completed":
+        assert t_end >= requested_s - 0.5, (
+            f"feel session ended at {t_end} s, requested {requested_s} s")
+    reply_summary = (
+        f", reply-paced loop verified ({count['cycles']} cycles, end {end}, "
+        f"{checked} scaled-torque pairs, {limited} limited skipped)")
+elif vendor or demo:
     for i, s in enumerate(scales):
         assert abs(s - VENDOR_SCALES[i]) < 1e-9, (
             f"scale j{i} = {s}, expected {VENDOR_SCALES[i]}")
@@ -287,4 +480,5 @@ mode_summary = (
 print(
     f"float log ok: {len(rows)} rows, {len(expected)} columns, "
     f"{valid_seen} applied-valid{event_summary}{mode_summary}"
+    f"{reply_summary}"
 )

@@ -251,8 +251,7 @@ add_executable(integration_tests
   integration/tracking_sim_test.cpp
   integration/ident_sim_test.cpp
   integration/quiesce_pty_test.cpp
-  integration/bounded_read_pty_test.cpp
-  integration/reply_paced_pty_test.cpp)
+  integration/bounded_read_pty_test.cpp)
 target_link_libraries(integration_tests PRIVATE rtctrl::rtctrl
   Catch2::Catch2WithMain)
 # ident_sim_test drives the app-layer IdentRun and TwoMassArm fixture.
@@ -261,6 +260,18 @@ target_include_directories(integration_tests PRIVATE
 catch_discover_tests(integration_tests
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PROPERTIES LABELS integration)
+
+# The reply-paced arm over the pty emulator. Its own executable so that it
+# can run alone (RUN_SERIAL): the lost-reply case uses a 4 ms read budget
+# and the loop's 10 ms stop rule, which a normally scheduled emulator meets
+# only without the parallel suite's load (observed 2026-11-28 under
+# ctest -j 8: a read failed before the scripted fault).
+add_executable(reply_paced_pty_tests integration/reply_paced_pty_test.cpp)
+target_link_libraries(reply_paced_pty_tests PRIVATE rtctrl::rtctrl
+  Catch2::Catch2WithMain)
+catch_discover_tests(reply_paced_pty_tests
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PROPERTIES LABELS integration RUN_SERIAL TRUE)
 
 # The bounded read's deadline with a receiver paused across it. This
 # executable defines read() (one armed call pauses), so it stays apart from
@@ -428,6 +439,69 @@ add_test(NAME x7_float_rejects_malformed_scale
 set_tests_properties(x7_float_rejects_malformed_scale PROPERTIES
   PASS_REGULAR_EXPRESSION "command_torque_scale"
   FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+# --loop (near-1 kHz) and the reply loop's real-time options: a malformed
+# or misplaced value is refused BEFORE any bus contact (no "bus:" line).
+add_test(NAME x7_float_rejects_bogus_loop COMMAND x7_float --loop bogus)
+set_tests_properties(x7_float_rejects_bogus_loop PROPERTIES
+  PASS_REGULAR_EXPRESSION "--loop must be grid or reply, not bogus"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_valueless_loop COMMAND x7_float --loop)
+set_tests_properties(x7_float_rejects_valueless_loop PROPERTIES
+  PASS_REGULAR_EXPRESSION "--loop requires a value"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_flag_as_loop_value
+  COMMAND x7_float --loop --feel 20)
+set_tests_properties(x7_float_rejects_flag_as_loop_value PROPERTIES
+  PASS_REGULAR_EXPRESSION "--loop requires a value"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_rt_priority_without_reply
+  COMMAND x7_float --rt-priority 80 --rt-cpu 3 20)
+set_tests_properties(x7_float_rejects_rt_priority_without_reply PROPERTIES
+  PASS_REGULAR_EXPRESSION "apply to --loop reply only"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_rt_cpu_with_grid_loop
+  COMMAND x7_float --loop grid --rt-cpu 3 20)
+set_tests_properties(x7_float_rejects_rt_cpu_with_grid_loop PROPERTIES
+  PASS_REGULAR_EXPRESSION "apply to --loop reply only"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+# util::validateRealtimePolicy: a SCHED_FIFO priority needs a dedicated
+# cpu (the bounded read busy-polls), and the ranges are its.
+add_test(NAME x7_float_rejects_rt_priority_without_cpu
+  COMMAND x7_float --loop reply --rt-priority 80 20)
+set_tests_properties(x7_float_rejects_rt_priority_without_cpu PROPERTIES
+  PASS_REGULAR_EXPRESSION "requires a dedicated cpu"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_out_of_range_rt_priority
+  COMMAND x7_float --loop reply --rt-priority 100 --rt-cpu 3 20)
+set_tests_properties(x7_float_rejects_out_of_range_rt_priority PROPERTIES
+  PASS_REGULAR_EXPRESSION "real-time priority must be 0 \\(off\\) or 1..99"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_malformed_rt_priority
+  COMMAND x7_float --loop reply --rt-priority high --rt-cpu 3 20)
+set_tests_properties(x7_float_rejects_malformed_rt_priority PROPERTIES
+  PASS_REGULAR_EXPRESSION "--rt-priority: not a valid integer: high"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_valueless_rt_cpu
+  COMMAND x7_float --loop reply --rt-priority 80 --rt-cpu)
+set_tests_properties(x7_float_rejects_valueless_rt_cpu PROPERTIES
+  PASS_REGULAR_EXPRESSION "--rt-cpu requires a value"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+# Every pre-bus gate still holds in reply mode: the approved vendor
+# calibration, then the required log (a valid reply-loop command line
+# reaches it, and no real-time policy is applied before it).
+add_test(NAME x7_float_reply_rejects_uncalibrated
+  COMMAND x7_float --loop reply 30
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(x7_float_reply_rejects_uncalibrated PROPERTIES
+  PASS_REGULAR_EXPRESSION "APPROVED vendor calibration"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_reply_requires_log
+  COMMAND x7_float --config config/crane_x7_vendor_scale.toml --loop reply
+          --rt-priority 80 --rt-cpu 3 20
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(x7_float_reply_requires_log PROPERTIES
+  PASS_REGULAR_EXPRESSION "--log is REQUIRED"
+  FAIL_REGULAR_EXPRESSION "bus:|real-time policy refused" LABELS unit)
 
 # x7_gravity_demo (the simplified demonstration app): CLI gates fail
 # fast BEFORE any bus contact — the kt bounds in operator units (the
@@ -594,6 +668,29 @@ add_test(NAME x7_float_log_smoke
           ${CMAKE_BINARY_DIR}/float_log_smoke
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(x7_float_log_smoke PROPERTIES LABELS integration)
+
+# x7_float --loop reply (near-1 kHz) over the pty emulator: the
+# reply-paced loop end to end, its log in check_float_log.py's reply mode
+# (and refused as 100 Hz evidence), rate_limits.py on it (through uv: the
+# build-local cache keeps the test hermetic), and the marker timeout.
+# RUN_SERIAL: the loop keeps its 1 kHz limits here (a reply later than
+# 3 ms is a failed read; 10 ms without fresh feedback stops the run),
+# which the normally scheduled emulator meets only without the parallel
+# suite's load (observed 2026-11-28 under ctest -j 8 with a 5 ms read
+# budget: one lost reply and its retry made a 10.0 ms interval, and the
+# run stopped as designed). The test runs alone rather than with any
+# limit widened.
+add_test(NAME x7_float_reply_smoke
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    bash ${CMAKE_SOURCE_DIR}/tests/integration/float_reply_smoke.sh
+      $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_float>
+      $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/float_reply_smoke)
+set_tests_properties(x7_float_reply_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "float reply smoke OK"
+  RUN_SERIAL TRUE
+  LABELS integration)
 
 add_test(NAME x7_teach_smoke
   COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/teach_smoke.sh

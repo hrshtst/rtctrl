@@ -1081,6 +1081,38 @@ exactly this pattern; see the
 [theory documents](../theory/gravity-compensation.md) and their
 sources for worked examples.
 
+### The reply-paced 1 kHz loop (experimental)
+
+`arm::ReplyPacedArm` is a second real-robot `arm::Arm`, for current-mode
+control near 1 kHz. It has no background thread and no host timer: the
+calling thread sends the feedback read, waits for the reply and writes the
+command straight after it, so the USB adapter's 1 ms receive tick paces the
+loop. Drive it with `arm::run(..., &report, arm::replyPaced1kHzPolicy())`,
+the limits agreed for that regime. The design, the limits and the torque-off
+measurements are on [near-1 kHz control](../hardware/near-1khz.md).
+
+`x7_float --loop reply` runs the gravity float on this loop. Every gate of
+the default loop stays as it is (vendor calibration, exclusive `--log`,
+soft-limit start check, gravity preload, release marker, verified shutdown).
+The option is experimental until its first supervised hardware sitting; the
+default, `--loop grid`, is the session accepted at 100 Hz.
+
+```sh
+./build/apps/x7_float --config config/crane_x7_vendor_scale.toml \
+  --loop reply --rt-priority 80 --rt-cpu 3 --log float-reply-01.csv \
+  --evaluation-time 5 15
+```
+
+`--rt-priority N --rt-cpu C` run the control thread under SCHED_FIFO on a
+dedicated CPU, since the bounded read busy-polls; a refused policy stops the
+app before any bus contact, and a run without a priority warns that its
+timing is not representative. The log keeps the default loop's columns and
+adds `# loop: reply` with the loop's parameters to the header and
+`# reply_paced:` lines with its counters and end reason as a footer.
+`tests/integration/check_float_log.py --reply` validates such a log, and
+every other mode refuses it (the M-GC3 acceptance was defined at 100 Hz);
+`tools/rate_limits.py` checks it against the 1 kHz limits.
+
 ### Logging from a control loop
 
 Do not write files from `update()`, a `CycleObserver`, or anything else on the

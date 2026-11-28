@@ -133,10 +133,13 @@ struct Session {
 // opens (e.g. x7_gravity_demo writes its kt-derived command scales);
 // the mutated config is re-validated, so a customization that breaks
 // the reviewed bounds refuses before any bus contact — exactly like
-// load() itself.
+// load() itself. options (optional) are the CraneX7's; the default is
+// the 100 Hz session every app ran with before (x7_float --loop reply
+// passes its near-1 kHz read path).
 inline Session openSession(
     const Cli& cli, int operating_mode_override = -1,
-    const std::function<void(rtctrl::hw::Config&)>& customize = {}) {
+    const std::function<void(rtctrl::hw::Config&)>& customize = {},
+    const rtctrl::hw::CraneX7::Options& options = {}) {
   Session s;
   s.config = rtctrl::hw::Config::load(cli.config_path);
   if (!cli.port_override.empty()) s.config.port = cli.port_override;
@@ -154,7 +157,7 @@ inline Session openSession(
               s.config.baudrate, s.config.joints.size());
   s.port = std::make_unique<rtctrl::dxl::Port>(s.config.port,
                                                s.config.baudrate);
-  s.arm = std::make_unique<rtctrl::hw::CraneX7>(*s.port, s.config);
+  s.arm = std::make_unique<rtctrl::hw::CraneX7>(*s.port, s.config, options);
   // Deadman escalation ends with a silent bus so the servo-side
   // watchdogs are guaranteed to fire.
   rtctrl::dxl::Port* port = s.port.get();

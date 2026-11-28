@@ -42,7 +42,9 @@
 // (the commanded duration is only the outer deadline).
 //
 // Usage: x7_float [--config path] [--port dev] [--log out.csv]
-//                 [--evaluation-time seconds] [--feel] [seconds]
+//                 [--evaluation-time seconds] [--feel]
+//                 [--loop grid|reply [--rt-priority N --rt-cpu C]]
+//                 [seconds]
 //   --config MUST carry the approved vendor scales in every mode
 //   (config/crane_x7_vendor_scale.toml) — refused before bus contact
 //   otherwise; the repo default config is deliberately NOT accepted.
@@ -96,28 +98,69 @@
 //   hardware CSVs land at the repo root gitignored and belong in the
 //   private archive (docs/records/data-archive.md); use a unique filename per
 //   attempt.
+//   --loop chooses what paces the control loop. grid (the default) is the
+//   session accepted on the arm at 100 Hz: arm::RealArm, whose background
+//   thread reads, limits and writes on a host-timer grid and retransmits
+//   the latest command. reply is the near-1 kHz loop
+//   (docs/hardware/near-1khz.md), EXPERIMENTAL until its first supervised
+//   hardware sitting: arm::ReplyPacedArm, whose bus IO runs on this thread
+//   with no host timer (the feedback reply, delivered on the USB adapter's
+//   1 ms tick, paces the loop), over the bounded Fast Sync Read of the
+//   motion-only feedback window, with the runner's 1 kHz sample policy
+//   (arm::replyPaced1kHzPolicy). replyLoop() below holds every number.
+//   Every gate above is unchanged. What differs, in reply mode only:
+//    * --rt-priority N --rt-cpu C run this thread under SCHED_FIFO N on
+//      CPU C with 1 ns timer slack (util::RealtimePolicy; --rt-cpu alone
+//      pins without a priority). The policy is applied before any bus
+//      contact and after the log's writer thread exists, so that thread
+//      keeps normal scheduling: a thread created afterwards would inherit
+//      the policy and starve behind the busy-polling control thread.
+//      Without a priority a warning says the timing is not representative.
+//    * no background thread retransmits anything, and the servos' 100 ms
+//      Bus Watchdog stops them when the bus falls silent: the arm,
+//      controller and observer are built and the operator instructions
+//      printed BEFORE the switch to current mode, and the first cycle
+//      follows the switch with no output, file I/O or setup in between.
+//    * no once-per-second measured-vs-predicted print (it computed a
+//      second gravity vector and wrote to the terminal inside the cycle);
+//      the RELEASED and EVENT MARK lines stay.
+//    * the log keeps every column, and its applied record is the PREVIOUS
+//      cycle's write (applied_seq = the previous row's submitted_seq). The
+//      header adds "# loop: reply" and a "# reply_loop:" parameter line;
+//      "# reply_paced: key=value ..." footer lines record the loop's
+//      counters and how the run ended. check_float_log.py --reply validates
+//      such a log, and every other mode refuses it: the M-GC3 acceptance
+//      was defined at 100 Hz. tools/rate_limits.py reads it.
+//    * the end of the run prints a loop summary (rate, intervals,
+//      failures, reply-to-write times).
 
 #include <fcntl.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "rtctrl/arm/gravity_comp.hpp"
 #include "rtctrl/arm/real_arm.hpp"
+#include "rtctrl/arm/reply_paced_arm.hpp"
 #include "rtctrl/arm/runner.hpp"
 #include "rtctrl/dxl/conversions.hpp"
+#include "rtctrl/dxl/sync_group.hpp"
 #include "rtctrl/hw/command_current.hpp"
 #include "rtctrl/model/chain_model.hpp"
 #include "rtctrl/model/joint_map.hpp"
 #include "rtctrl/model/zvector.hpp"
 #include "rtctrl/util/async_writer.hpp"
+#include "rtctrl/util/realtime.hpp"
 #include "common/timing_log.hpp"
 #include "common/x7_common.hpp"
 #include "gravity/gravity_support.hpp"
@@ -284,7 +327,7 @@ struct FloatLogObserver : arm::CycleObserver {
       // A dropped row or failed write latches in the writer and voids the
       // attempt after the run (main checks close()); the run itself goes
       // on, since aborting here would de-torque a released arm.
-      (void)log_->commitRow();
+      if (log_->commitRow()) ++rows_logged;
     }
     // Marker-anchored termination (docs/records/history.md gravity calibration M-GC1):
     // the full evaluation window is always logged; a run past the
@@ -310,7 +353,216 @@ struct FloatLogObserver : arm::CycleObserver {
   bool feel_;
   double outer_deadline_s_;
   double evaluation_window_s_;
+  std::uint64_t rows_logged = 0;  // rows the writer accepted
 };
+
+// --loop reply (docs/hardware/near-1khz.md): every number of the
+// reply-paced loop, in one place.
+struct ReplyLoop {
+  hw::CraneX7::Options session;     // the CraneX7's read path
+  arm::ReplyPacedArm::Options arm;  // its stop rules and floor
+  arm::SamplePolicy policy;         // the runner's limits
+  // The log writer's queue (util::AsyncWriter::Options::capacity_bytes).
+  std::size_t log_capacity_bytes = 0;
+};
+
+ReplyLoop replyLoop() {
+  ReplyLoop loop;
+  hw::CraneX7::Options& s = loop.session;
+  // The adapter's 1 ms receive tick paces the loop; the full-feedback
+  // schedule counts this cycle.
+  s.control_cycle_s = 0.001;
+  // Current, velocity and position by one Fast Sync Read every cycle; the
+  // full window (adding voltage and temperature) every 100 ms.
+  s.feedback_read.motion_only = true;
+  s.feedback_read.aux_interval_s = 0.1;
+  s.feedback_read.instruction = rtctrl::dxl::GroupedRead::kFastSync;
+  // The bounded read. A reply normally arrives within 1 ms of its request
+  // and within 2 ms after a missed adapter tick; one later than 3 ms
+  // counts as a failed read. After a failure the bus stays quiet for the
+  // 2 ms guard: one adapter tick plus a full reply at 4 Mbps. A lost or
+  // corrupted reply is therefore retried 5 ms after its request and
+  // answered about 6 ms after the last good feedback, which leaves 4 ms
+  // to the 10 ms stop; a second failure in a row passes it. With 5 ms for
+  // host scheduling and 2 ms for the transport, the longest silence on
+  // the bus (12 ms) stays below the 100 ms Bus Watchdog less one 20 ms
+  // unit, which activation verifies. The bus profile is the default one
+  // (Return Delay Time 0, replies on, adapter latency timer 1 ms where
+  // exposed).
+  s.bounded_read.enabled = true;
+  s.bounded_read.budget = std::chrono::milliseconds(3);
+  s.bounded_read.guard = std::chrono::milliseconds(2);
+  s.bounded_read.scheduling_allowance = std::chrono::milliseconds(5);
+  s.bounded_read.transport_allowance = std::chrono::milliseconds(2);
+  // The owner-approved limits of the 1 kHz regime, as the library defines
+  // them: three failed reads in a row or 10 ms without fresh feedback stop
+  // the arm (and a command from feedback that old is refused); an interval
+  // above 10 ms stops the run; one above 5 ms is counted.
+  loop.arm = arm::ReplyPacedArm::Options{};
+  loop.policy = arm::replyPaced1kHzPolicy();
+  // The log queue. A row is about 0.5 kB (0.47 kB measured on the
+  // emulator; about 0.6 kB with every field at its widest), so the default
+  // 4 MiB queue would absorb only about 8 s of a stalled writer at
+  // 1000 rows/s, where the 100 Hz log has about 30 s. A dropped row voids
+  // the attempt, so the queue holds the whole longest session instead:
+  // 48 MiB is 60 s at 1000 rows/s of rows up to 0.8 kB. The writer
+  // reserves it twice (queue and batch); pages are touched only as far as
+  // the queue ever fills (a few kB per 20 ms flush while the writer keeps
+  // up).
+  loop.log_capacity_bytes = std::size_t{48} << 20;
+  return loop;
+}
+
+// The run's end as one word, for the log footer.
+const char* runEndToken(arm::RunEnd end) {
+  switch (end) {
+    case arm::RunEnd::kCompleted: return "completed";
+    case arm::RunEnd::kInvalidDuration: return "invalid_duration";
+    case arm::RunEnd::kReadFailed: return "read_failed";
+    case arm::RunEnd::kBackwardClock: return "backward_clock";
+    case arm::RunEnd::kSequenceGap: return "sequence_gap";
+    case arm::RunEnd::kSampleInterval: return "sample_interval";
+    case arm::RunEnd::kCommandRejected: return "command_rejected";
+    case arm::RunEnd::kObserverVeto: return "observer_veto";
+    case arm::RunEnd::kStepFailed: return "step_failed";
+    case arm::RunEnd::kCycleCap: return "cycle_cap";
+  }
+  return "unknown";
+}
+
+// The header's reply-mode lines: the marker the checker keys on, then the
+// loop's parameters as key=value (rt_* "none" when not given).
+void appendReplyLoopHeader(rtctrl::util::AsyncWriter& log,
+                           const ReplyLoop& loop,
+                           const rtctrl::util::RealtimePolicy& realtime,
+                           int baudrate) {
+  const auto& s = loop.session;
+  const auto seconds = [](std::chrono::nanoseconds d) {
+    return std::chrono::duration<double>(d).count();
+  };
+  log.appendf("# loop: reply\n");
+  log.appendf(
+      "# reply_loop: nominal_period_s=%.9g min_period_s=%.9g "
+      "max_read_failures=%d max_feedback_gap_s=%.9g max_seq_gap=%llu "
+      "max_sample_interval_s=%.9g long_sample_interval_s=%.9g "
+      "control_cycle_s=%.9g feedback=%s aux_interval_s=%.9g "
+      "read_instruction=%s read_budget_s=%.9g read_guard_s=%.9g "
+      "scheduling_allowance_s=%.9g transport_allowance_s=%.9g "
+      "baudrate=%d log_capacity_bytes=%zu",
+      loop.arm.nominal_period_s, loop.arm.min_period_s,
+      loop.arm.max_read_failures, loop.arm.max_feedback_gap_s,
+      static_cast<unsigned long long>(loop.policy.max_seq_gap),
+      loop.policy.max_sample_interval, loop.policy.long_sample_interval,
+      s.control_cycle_s, s.feedback_read.motion_only ? "motion" : "full",
+      s.feedback_read.aux_interval_s,
+      s.feedback_read.instruction == rtctrl::dxl::GroupedRead::kFastSync
+          ? "fast_sync"
+          : "sync",
+      seconds(s.bounded_read.budget), seconds(s.bounded_read.guard),
+      seconds(s.bounded_read.scheduling_allowance),
+      seconds(s.bounded_read.transport_allowance), baudrate,
+      loop.log_capacity_bytes);
+  if (realtime.priority > 0) {
+    log.appendf(" rt_priority=%d", realtime.priority);
+  } else {
+    log.appendf(" rt_priority=none");
+  }
+  if (realtime.cpu >= 0) {
+    log.appendf(" rt_cpu=%d\n", realtime.cpu);
+  } else {
+    log.appendf(" rt_cpu=none\n");
+  }
+}
+
+// The footer of a reply-paced log, appended after the shutdown: the loop's
+// counters (ReplyPacedArm::Stats), then how the run ended. Plain
+// "# reply_paced: key=value ..." lines; every key appears once.
+bool appendReplyFooter(rtctrl::util::AsyncWriter& log,
+                       const arm::ReplyPacedArm::Stats& s,
+                       const arm::RunReport& report,
+                       const ReleaseMarker& marker, std::uint64_t rows) {
+  const auto u = [](std::uint64_t v) {
+    return static_cast<unsigned long long>(v);
+  };
+  log.appendf(
+      "# reply_paced: cycles=%llu full_reads=%llu read_failures=%llu "
+      "max_consecutive_read_failures=%llu write_failures=%llu "
+      "stale_feedback_refusals=%llu floor_waits=%llu "
+      "first_feedback_time_s=%.6f last_feedback_time_s=%.6f "
+      "max_feedback_interval_s=%.9f intervals_over_1_5_periods=%llu "
+      "intervals_over_5_periods=%llu reply_to_write_count=%llu "
+      "mean_reply_to_write_s=%.9f max_reply_to_write_s=%.9f "
+      "max_write_to_read_s=%.9f\n",
+      u(s.cycles), u(s.full_reads), u(s.read_failures),
+      u(s.max_consecutive_read_failures), u(s.write_failures),
+      u(s.stale_feedback_refusals), u(s.floor_waits),
+      s.first_feedback_time_s, s.last_feedback_time_s,
+      s.max_feedback_interval_s, u(s.intervals_over_1_5_periods),
+      u(s.intervals_over_5_periods), u(s.reply_to_write_count),
+      s.meanReplyToWriteS(), s.max_reply_to_write_s, s.max_write_to_read_s);
+  log.appendf(
+      "# reply_paced: end=%s end_cycle=%ld long_intervals=%llu "
+      "max_interval_s=%.9f duplicates=%llu rows=%llu released=%d "
+      "window_complete=%d marker_timeout=%d\n",
+      runEndToken(report.end), report.cycle, u(report.long_intervals),
+      report.max_interval, u(report.duplicates), u(rows),
+      marker.released ? 1 : 0, marker.window_complete ? 1 : 0,
+      marker.marker_timeout ? 1 : 0);
+  return log.commitRow();
+}
+
+// The end-of-run loop summary on the console (reply mode).
+void printReplySummary(const arm::ReplyPacedArm::Stats& s,
+                       const arm::RunReport& report,
+                       const arm::SamplePolicy& policy) {
+  const auto u = [](std::uint64_t v) {
+    return static_cast<unsigned long long>(v);
+  };
+  const double span = s.last_feedback_time_s - s.first_feedback_time_s;
+  const double rate =
+      s.cycles > 1 && span > 0.0 ? static_cast<double>(s.cycles - 1) / span
+                                 : 0.0;
+  std::printf("reply-paced loop: %llu cycles, mean %.2f Hz over %.3f s of "
+              "feedback stamps\n",
+              u(s.cycles), rate, span);
+  std::printf("  feedback intervals: %llu over 1.5 ms, %llu over 5 ms, "
+              "largest %.3f ms; runner: %llu over %.0f ms, largest "
+              "accepted %.3f ms\n",
+              u(s.intervals_over_1_5_periods), u(s.intervals_over_5_periods),
+              1e3 * s.max_feedback_interval_s, u(report.long_intervals),
+              1e3 * policy.long_sample_interval, 1e3 * report.max_interval);
+  std::printf("  read failures %llu (longest run %llu), write failures "
+              "%llu, stale-feedback refusals %llu, floor waits %llu\n",
+              u(s.read_failures), u(s.max_consecutive_read_failures),
+              u(s.write_failures), u(s.stale_feedback_refusals),
+              u(s.floor_waits));
+  std::printf("  reply to write: mean %.3f ms, max %.3f ms; write to next "
+              "read: max %.3f ms\n",
+              1e3 * s.meanReplyToWriteS(), 1e3 * s.max_reply_to_write_s,
+              1e3 * s.max_write_to_read_s);
+}
+
+// The operator's instructions before the run (both loops; the same text).
+void printOperatorInstructions(bool feel, bool demonstration,
+                               double duration_s,
+                               double evaluation_window_s) {
+  if (feel) {
+    std::printf("FEEL-CHECK session (outer deadline %.0f s) — press "
+                "ENTER while still supporting (deadline %.0f s), "
+                "release on the cue, then back-drive each joint; the "
+                "run lasts until the deadline. After release, press "
+                "ENTER again at each notch — every press is logged "
+                "as a timestamped EVENT MARK\n",
+                duration_s, kMarkerDeadlineS);
+  } else {
+    std::printf("floating%s (outer deadline %.0f s) — press ENTER "
+                "while still supporting to mark release (deadline "
+                "%.0f s), then release on the cue; the run ends "
+                "%.1f s after the marker\n",
+                demonstration ? " DEMONSTRATION" : "", duration_s,
+                kMarkerDeadlineS, evaluation_window_s);
+  }
+}
 
 // fopen only — BEFORE any bus contact, so a bad path fails without
 // ever torquing the arm. EXCLUSIVE creation ("x"): an existing file
@@ -322,10 +574,13 @@ std::FILE* openFloatLogFile(const std::string& path) {
   return std::fopen(path.c_str(), "wx");
 }
 
+// reply (--loop reply only) adds the reply-mode lines after run_mode; null
+// leaves the grid header exactly as it was.
 void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
                          const hw::Config& config, bool feel,
                          bool demonstration, double duration_s,
-                         double evaluation_window_s) {
+                         double evaluation_window_s, const ReplyLoop* reply,
+                         const rtctrl::util::RealtimePolicy& realtime) {
   // The log self-classifies: feel-check and non-default demonstration
   // windows must never be readable as acceptance evidence. The requested
   // duration and evaluation window let the checker prove that the selected
@@ -334,6 +589,11 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
   const char* run_mode =
       feel ? "feel-check" : (demonstration ? "demonstration" : "acceptance");
   log.appendf("# run_mode: %s\n", run_mode);
+  // A reply-paced log is never M-GC3 evidence (defined at 100 Hz): the
+  // checker refuses "# loop: reply" in every mode but --reply.
+  if (reply != nullptr) {
+    appendReplyLoopHeader(log, *reply, realtime, config.baudrate);
+  }
   log.appendf("# duration_s: %.1f\n", duration_s);
   if (!feel) {
     log.appendf("# evaluation_window_s: %.17g\n", evaluation_window_s);
@@ -388,10 +648,47 @@ int main(int argc, char* argv[]) {
   bool feel_mode = false;
   std::string log_path;
   std::string evaluation_window_token;
+  bool reply = false;  // --loop reply
+  rtctrl::util::RealtimePolicy realtime;
+  bool realtime_given = false;
   const auto& rest = cli.rest;
   for (std::size_t i = 0; i < rest.size(); ++i) {
     if (std::strcmp(rest[i], "--feel") == 0) {
       feel_mode = true;
+    } else if (std::strcmp(rest[i], "--loop") == 0) {
+      // As --log: a flag-looking next token is a missing value.
+      if (i + 1 >= rest.size() ||
+          std::strncmp(rest[i + 1], "--", 2) == 0) {
+        std::fprintf(stderr, "--loop requires a value (grid or reply)\n");
+        return 1;
+      }
+      const std::string loop = rest[++i];
+      if (loop != "grid" && loop != "reply") {
+        std::fprintf(stderr, "--loop must be grid or reply, not %s\n",
+                     loop.c_str());
+        return 1;
+      }
+      reply = loop == "reply";
+    } else if (std::strcmp(rest[i], "--rt-priority") == 0 ||
+               std::strcmp(rest[i], "--rt-cpu") == 0) {
+      const bool priority = std::strcmp(rest[i], "--rt-priority") == 0;
+      long value = 0;
+      // A negative cpu is a value here, not a flag: parsed strictly.
+      if (i + 1 >= rest.size() ||
+          std::strncmp(rest[i + 1], "--", 2) == 0) {
+        std::fprintf(stderr, "%s requires a value\n", rest[i]);
+        return 1;
+      }
+      if (!x7::parseStrictLong(rest[i + 1], &value) || value < -1000 ||
+          value > 100000) {
+        std::fprintf(stderr, "%s: not a valid integer: %s\n", rest[i],
+                     rest[i + 1]);
+        return 1;
+      }
+      ++i;
+      (priority ? realtime.priority : realtime.cpu) =
+          static_cast<int>(value);
+      realtime_given = true;
     } else if (std::strcmp(rest[i], "--log") == 0) {
       // A flag-looking next token is a MISSING value, not a filename —
       // otherwise "--log --bogus" silently creates ./--bogus and
@@ -422,7 +719,8 @@ int main(int argc, char* argv[]) {
     } else if (duration_given) {
       std::fprintf(stderr, "usage: x7_float [--config path] [--port dev] "
                            "[--log out.csv] [--evaluation-time seconds] "
-                           "[--feel] [seconds]\n");
+                           "[--feel] [--loop grid|reply [--rt-priority N "
+                           "--rt-cpu C]] [seconds]\n");
       return 1;
     } else if (!x7::parseStrictDouble(rest[i], &duration_s)) {
       std::fprintf(stderr, "invalid duration: %s\n", rest[i]);
@@ -485,6 +783,23 @@ int main(int argc, char* argv[]) {
                  duration_s, kMaxDurationS);
     return 1;
   }
+  // The real-time policy is the reply-paced loop's (its thread does the
+  // bus IO); the grid loop's background thread has none. Checked here,
+  // before any bus contact; applied after the log writer starts (below).
+  if (realtime_given && !reply) {
+    std::fprintf(stderr, "--rt-priority and --rt-cpu apply to --loop "
+                         "reply only\n");
+    return 1;
+  }
+  if (realtime_given) {
+    realtime.fine_timer_slack = true;  // as the bus timing probe ran
+    const std::string why = rtctrl::util::validateRealtimePolicy(realtime);
+    if (!why.empty()) {
+      std::fprintf(stderr, "%s\n", why.c_str());
+      return 1;
+    }
+  }
+  const ReplyLoop loop = replyLoop();
 
   // Declared outside the try so every exit path drains the queue.
   std::unique_ptr<rtctrl::util::AsyncWriter> log;
@@ -536,16 +851,68 @@ int main(int argc, char* argv[]) {
       }
       return 1;
     }
-    log = std::make_unique<rtctrl::util::AsyncWriter>(
-        log_file, rtctrl::util::AsyncWriter::AdoptStream{});
+    if (reply) {
+      // 1000 rows/s (see replyLoop): the queue holds the whole session.
+      rtctrl::util::AsyncWriter::Options log_options;
+      log_options.capacity_bytes = loop.log_capacity_bytes;
+      log = std::make_unique<rtctrl::util::AsyncWriter>(
+          log_file, rtctrl::util::AsyncWriter::AdoptStream{}, log_options);
+    } else {
+      log = std::make_unique<rtctrl::util::AsyncWriter>(
+          log_file, rtctrl::util::AsyncWriter::AdoptStream{});
+    }
+    if (reply) {
+      // THREADS: the log's writer thread exists from here on, and it is
+      // the only other thread of this process in reply mode (dxl::Port and
+      // CraneX7 start none without the background cycle, which this loop
+      // never starts). It was created under the normal policy and keeps
+      // it. Only now may this thread take the real-time policy: a thread
+      // created after it would inherit SCHED_FIFO and the CPU pin and
+      // starve behind the busy-polling control loop (dropped log rows).
+      // Applied before any bus contact, so a refusal never reaches the arm.
+      if (!realtime.isDefault()) {
+        std::string why;
+        if (!rtctrl::util::applyRealtimePolicy(realtime, &why)) {
+          std::fprintf(stderr, "real-time policy refused: %s\n",
+                       why.c_str());
+          return 1;
+        }
+        std::printf("control thread: %s\n",
+                    rtctrl::util::describeRealtimeState(
+                        rtctrl::util::currentRealtimeState())
+                        .c_str());
+      }
+      if (realtime.priority == 0) {
+        std::printf("WARNING: --loop reply without --rt-priority runs "
+                    "under normal scheduling: its timing is not "
+                    "representative of the arm's loop\n");
+      }
+    }
     // POSITION-mode session: activation holds the arm (goals snap to
     // the present posture) — no free-fall instant. The switch to
     // current mode below carries the calibrated gravity preload.
-    auto session = x7::openSession(cli, /*operating_mode_override=*/3);
+    // Reply mode arms the bounded Fast Sync Read at that activation.
+    auto session = x7::openSession(
+        cli, /*operating_mode_override=*/3, {},
+        reply ? loop.session : hw::CraneX7::Options{});
     if (log != nullptr) {
       writeFloatLogHeader(*log, session.config, feel_mode,
                           demonstration_mode, duration_s,
-                          evaluation_window_s);
+                          evaluation_window_s, reply ? &loop : nullptr,
+                          realtime);
+    }
+    if (reply) {
+      std::printf("loop: reply-paced (no host timer, nominal %.1f ms); "
+                  "bounded Fast Sync Read (budget %.0f ms, guard %.0f "
+                  "ms), motion-only with the full window every %.0f ms\n",
+                  1e3 * loop.arm.nominal_period_s,
+                  1e3 * std::chrono::duration<double>(
+                            loop.session.bounded_read.budget)
+                            .count(),
+                  1e3 * std::chrono::duration<double>(
+                            loop.session.bounded_read.guard)
+                            .count(),
+                  1e3 * loop.session.feedback_read.aux_interval_s);
     }
     std::printf("command_torque_scale:");
     for (const auto& joint : session.config.joints) {
@@ -589,6 +956,27 @@ int main(int argc, char* argv[]) {
     // shared torque boundary (scale applied exactly once).
     const auto preload = x7::gravity::gravityPreload(
         session.config, chain, map, fb);
+    // ORDER AROUND TORQUE in reply mode: no background thread retransmits
+    // the preload after the switch, and the servos' Bus Watchdog (100 ms)
+    // stops them once no instruction packet arrives. So the arm (no bus
+    // access until its first read), the controller and the observer are
+    // built and the operator is told BEFORE the switch. Between the
+    // switch's return and the first read there is only the arm's
+    // activation (no bus traffic) and the runner's setup: no output, no
+    // file I/O. The grid loop keeps its order: its thread starts
+    // retransmitting the preload at once.
+    ReleaseMarker marker;
+    std::optional<arm::ReplyPacedArm> reply_arm;
+    std::optional<arm::GravityComp> reply_controller;
+    std::optional<FloatLogObserver> reply_observer;
+    if (reply) {
+      reply_arm.emplace(*session.arm, loop.arm);
+      reply_controller.emplace(chain, map);
+      reply_observer.emplace(log.get(), &marker, &session.config, feel_mode,
+                             duration_s, evaluation_window_s);
+      printOperatorInstructions(feel_mode, demonstration_mode, duration_s,
+                                evaluation_window_s);
+    }
     std::printf("switching to current mode in place (calibrated gravity "
                 "preload armed)...\n");
     if (!session.arm->switchToCurrentModeWithPreload(preload)) {
@@ -618,39 +1006,47 @@ int main(int argc, char* argv[]) {
     }
     for (auto& joint : session.config.joints) joint.operating_mode = 0;
 
-    arm::RealArm robot(*session.arm);
-    if (!robot.activate()) {  // already active: starts the thread,
-                              // which retransmits the preload
-      std::fprintf(stderr, "thread start failed: %s\n",
-                   session.arm->lastError().c_str());
-      shutdown.run();
-      return 1;
-    }
-    ReleaseMarker marker;
-    ReportingGravityComp controller(chain, map);
-    FloatLogObserver observer(log.get(), &marker, &session.config, feel_mode,
-                              duration_s, evaluation_window_s);
-    if (feel_mode) {
-      std::printf("FEEL-CHECK session (outer deadline %.0f s) — press "
-                  "ENTER while still supporting (deadline %.0f s), "
-                  "release on the cue, then back-drive each joint; the "
-                  "run lasts until the deadline. After release, press "
-                  "ENTER again at each notch — every press is logged "
-                  "as a timestamped EVENT MARK\n",
-                  duration_s, kMarkerDeadlineS);
-    } else {
-      std::printf("floating%s (outer deadline %.0f s) — press ENTER "
-                  "while still supporting to mark release (deadline "
-                  "%.0f s), then release on the cue; the run ends "
-                  "%.1f s after the marker\n",
-                  demonstration_mode ? " DEMONSTRATION" : "",
-                  duration_s, kMarkerDeadlineS, evaluation_window_s);
-    }
     arm::RunReport report;
-    const bool ran =
-        arm::run(robot, controller, duration_s, &observer, &report);
-    const x7::ArmEndState arm_end = x7::captureArmEnd(*session.arm);
-    const bool clean = shutdown.run();
+    bool ran = false;
+    x7::ArmEndState arm_end;
+    arm::ReplyPacedArm::Stats loop_stats;
+    bool clean = false;
+    if (reply) {
+      // Already active: begins the inline cycles, with no bus traffic.
+      if (!reply_arm->activate()) {
+        std::fprintf(stderr, "reply-paced loop start failed: %s\n",
+                     session.arm->lastError().c_str());
+        shutdown.run();
+        return 1;
+      }
+      ran = arm::run(*reply_arm, *reply_controller, duration_s,
+                     &*reply_observer, &report, loop.policy);
+      arm_end = x7::captureArmEnd(*session.arm);
+      loop_stats = reply_arm->stats();
+      clean = shutdown.run();
+      // The outcome, after the release: queued in memory like the rows.
+      if (log != nullptr) {
+        (void)appendReplyFooter(*log, loop_stats, report, marker,
+                                reply_observer->rows_logged);
+      }
+    } else {
+      arm::RealArm robot(*session.arm);
+      if (!robot.activate()) {  // already active: starts the thread,
+                                // which retransmits the preload
+        std::fprintf(stderr, "thread start failed: %s\n",
+                     session.arm->lastError().c_str());
+        shutdown.run();
+        return 1;
+      }
+      ReportingGravityComp controller(chain, map);
+      FloatLogObserver observer(log.get(), &marker, &session.config,
+                                feel_mode, duration_s, evaluation_window_s);
+      printOperatorInstructions(feel_mode, demonstration_mode, duration_s,
+                                evaluation_window_s);
+      ran = arm::run(robot, controller, duration_s, &observer, &report);
+      arm_end = x7::captureArmEnd(*session.arm);
+      clean = shutdown.run();
+    }
     // Drains the queued rows: file I/O only after the arm is released.
     const bool log_ok = log == nullptr || log->close();
     // Verdict. Acceptance: ONLY a completed evaluation window is
@@ -664,8 +1060,16 @@ int main(int argc, char* argv[]) {
                   : marker.window_complete;
     // Any attempt that did not succeed says why the run ended. A
     // completed window also ends the run through the observer, so the
-    // runner's result alone cannot decide this.
-    if (!success_pending) x7::printRunEnd(report, arm_end);
+    // runner's result alone cannot decide this. The reply loop has no
+    // background CycleStats; its own summary follows in every case.
+    if (!success_pending) {
+      if (reply) {
+        x7::printRunEndReason(report, arm_end);
+      } else {
+        x7::printRunEnd(report, arm_end);
+      }
+    }
+    if (reply) printReplySummary(loop_stats, report, loop.policy);
     if (!clean) {
       std::printf("SHUTDOWN FAULT (run %s)\n",
                   success_pending ? "done" : "ABORTED");
