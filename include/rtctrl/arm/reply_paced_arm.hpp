@@ -28,19 +28,50 @@ namespace rtctrl::arm {
 // near 200 us, or the reply misses the next tick and the cycle takes 2 ms
 // (Stats shows both parts).
 //
-// Stop rules (owner-approved limits for the 1 kHz regime): a failed read is
-// counted and retried at once, with no write in between, so the servos keep
-// the last goal current (the transport's quiet guard spaces the retry).
-// readState() gives up (returns false) after max_read_failures consecutive
-// failed reads, or when a read fails more than max_feedback_gap_s after the
-// last good feedback stamp (before the first good read of an activation:
-// after the activation), both on CraneX7's injectable clock; and at once
-// when the arm is quiesced or escalated. writeCommand() refuses, sending
-// nothing, a command whose feedback is more than max_feedback_gap_s old on
-// that clock: a controller stalled that long must not send a command
-// computed from stale positions. There is no write retry: a failed or
-// refused write makes writeCommand() return false, and arm::run() then ends
-// the run (RunEnd::kCommandRejected).
+// Stop rules (owner-approved limits for the 1 kHz regime). The arm itself
+// enforces ONE freshness deadline on CraneX7's injectable clock: fresh
+// feedback is stamped at most max_feedback_gap_s after the last good
+// feedback stamp (before the first good read of an activation: after
+// activate() succeeded). A gap equal to the limit is accepted; a longer
+// one stops. readState() gives up (returns false; writeCommand() then has
+// no feedback to write against and refuses):
+//  * before any transmission, a cycle's first read or a retry, whose
+//    earliest moment to leave (now() plus the transport's hold,
+//    CraneX7::transmitHoldS: the quiet guard still to run) is already
+//    past the deadline: nothing is sent (Stop::kFeedbackGap). Leaving
+//    exactly at the deadline is still allowed, as a sample stamped there
+//    would be accepted;
+//  * after a successful read stamped past the deadline: the sample is
+//    refused (Stop::kLateFeedback), though Stats count it, and it does not
+//    become the last good feedback, so the deadline stays passed and no
+//    later read of this activation is sent;
+//  * after max_read_failures consecutive failed reads
+//    (Stop::kReadFailures);
+//  * at once when the arm is quiesced or escalated.
+// A failed read is retried at once, with no write in between, so the
+// servos keep the last goal current; the transport's quiet guard spaces
+// the retry. writeCommand() refuses, sending nothing, a command whose
+// feedback is more than max_feedback_gap_s old: a controller stalled that
+// long must not send a command computed from stale positions
+// (Stop::kStaleCommand). There is no write retry: a failed or refused
+// write makes writeCommand() return false, and arm::run() then ends the
+// run (RunEnd::kCommandRejected). These rules do not depend on the runner:
+// its interval policy is a second layer, and the first interval it exempts
+// (for an arm that starts on cached feedback) is covered here.
+//
+// The stop latency when no reply comes (a 3 ms read budget and a 2 ms
+// guard, as x7_float sets them; times from the last good stamp, the lost
+// request leaving just after it): the first read times out at about 3 ms;
+// the retry leaves when the guard ends, at about 5 ms, and times out at
+// about 8 ms. readState() gives up there, without a third read: the guard
+// would hold that request until about 10 ms, past the deadline. The
+// release writes the app then sends (deactivate) wait out the same guard
+// and leave at about 10 ms. In general the decision comes at most one read
+// budget after the deadline: a read that left before it may finish, since
+// its reply can still be fresh. The check before a transmission cannot see
+// a preemption during the guard's wait; a read it allowed may then leave
+// late, and its sample is refused when stamped past the deadline.
+// stop() records which rule stopped the arm.
 //
 // Safety layers stay armed and unchanged: every write goes through the
 // shared current limiter (hw::CraneX7::writeCycleCurrents); each successful
@@ -68,9 +99,32 @@ class ReplyPacedArm : public Arm {
     double max_feedback_gap_s = 0.010;
   };
 
+  // Why readState(), writeCommand() or step() returned false: the first
+  // such condition of this activation, kNone while there is none; reset by
+  // activate(), kept by deactivate(). A record, not a gate: after a
+  // deadline stop (kFeedbackGap, kLateFeedback, kStaleCommand) every later
+  // readState() of the activation gives up as well, since only an accepted
+  // sample moves the deadline; after the others a later call is tried as
+  // before. describe() names each in a short phrase.
+  enum class Stop {
+    kNone,
+    kNotActive,       // a cycle call while not activated
+    kQuiesced,        // the bus is quiesced: no instruction packet
+    kEscalated,       // the arm has escalated
+    kDeadman,         // step(): the host deadman expired (and escalated)
+    kReadFailures,    // max_read_failures failed reads in a row
+    kFeedbackGap,     // no read could leave before the feedback deadline
+    kLateFeedback,    // a read succeeded, stamped past the deadline
+    kNoFeedback,      // writeCommand() without this cycle's feedback
+    kNotCurrentMode,  // writeCommand() of a command in another mode
+    kStaleCommand,    // writeCommand() after the feedback deadline
+    kWriteFailed,     // the goal-current write failed
+  };
+
   // Per activation; cheap to maintain, never allocates.
   struct Stats {
-    std::uint64_t cycles = 0;          // successful reads
+    // Successful reads, a late one (late_feedback_refusals) included.
+    std::uint64_t cycles = 0;
     std::uint64_t full_reads = 0;      // of them, full feedback windows
     std::uint64_t read_failures = 0;   // failed reads (retried or final)
     // The longest run of consecutive failed reads.
@@ -79,14 +133,20 @@ class ReplyPacedArm : public Arm {
     // Commands refused unsent because their feedback was older than
     // max_feedback_gap_s (not write failures: nothing reached the bus).
     std::uint64_t stale_feedback_refusals = 0;
+    // Successful reads refused because their stamp came past the feedback
+    // deadline (Stop::kLateFeedback); at most one per activation.
+    std::uint64_t late_feedback_refusals = 0;
     std::uint64_t floor_waits = 0;     // read starts the floor delayed
     // The first and the latest successful read's feedback stamp (CraneX7's
-    // injectable clock); 0 until the first.
+    // injectable clock), a late one included; 0 until the first.
     double first_feedback_time_s = 0.0;
     double last_feedback_time_s = 0.0;
+    // From activate() to the first successful read's stamp (CraneX7's
+    // injectable clock), a late one included; 0 until the first.
+    double first_feedback_delay_s = 0.0;
     // Between consecutive successful reads' feedback stamps (CraneX7's
-    // injectable clock): the largest, and how many exceeded 1.5 and 5
-    // nominal periods (one above 5 counts in both).
+    // injectable clock), a late one included: the largest, and how many
+    // exceeded 1.5 and 5 nominal periods (one above 5 counts in both).
     double max_feedback_interval_s = 0.0;
     std::uint64_t intervals_over_1_5_periods = 0;
     std::uint64_t intervals_over_5_periods = 0;
@@ -120,10 +180,11 @@ class ReplyPacedArm : public Arm {
   // hw.activate() (true at once when already active: apps activate in
   // position mode, switch with switchToCurrentModeWithPreload, then call
   // this), then hw.beginInlineCycles(). No read of its own: the first
-  // readState() reads fresh feedback. Refused with no bus access unless
-  // every joint is configured for current mode. A failure or throw after
-  // that runs the verified shutdown: hw.deactivate(), and
-  // hw.requestQuiesce() when that is unclean or throws.
+  // readState() reads fresh feedback, within max_feedback_gap_s of this
+  // call's success. Refused with no bus access unless every joint is
+  // configured for current mode. A failure or throw after that runs the
+  // verified shutdown: hw.deactivate(), and hw.requestQuiesce() when that
+  // is unclean or throws. Resets Stats and stop().
   bool activate() override;
   bool deactivate() override;
   // Current only, verified against the config; only while deactivated.
@@ -146,16 +207,20 @@ class ReplyPacedArm : public Arm {
 
   const Options& options() const { return options_; }
   const Stats& stats() const { return stats_; }
+  Stop stop() const { return stop_; }
 
  private:
   using Clock = std::chrono::steady_clock;
 
   void release();  // the verified shutdown of a failed activation
+  // Records `why` unless a stop is already recorded; returns false.
+  bool stopped(Stop why);
 
   hw::CraneX7& hw_;
   Options options_;
   Clock::duration min_period_{};
   Stats stats_;
+  Stop stop_ = Stop::kNone;
   bool active_ = false;
   // This cycle's feedback (CraneX7::readCycle) and command buffers, sized
   // once so that the cycle path never allocates.
@@ -179,5 +244,8 @@ class ReplyPacedArm : public Arm {
   bool wrote_since_read_ = false;
   Clock::time_point write_return_{};
 };
+
+// A short phrase for a stop, for a console line or a log footer.
+const char* describe(ReplyPacedArm::Stop stop);
 
 }  // namespace rtctrl::arm

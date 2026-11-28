@@ -221,3 +221,92 @@ TEST_CASE("a lost reply costs one read failure and the run continues after "
   checkGoalCurrents(r, cmd);
   REQUIRE(a.deactivate());
 }
+
+TEST_CASE("two lost replies stop the reads at about 8 ms with no third "
+          "read, and the release leaves after the guard",
+          "[pty][reply]") {
+  // x7_float's limits: a 3 ms read budget and a 2 ms quiet guard. The
+  // emulator records when it took each instruction off the pty (at or
+  // after its transmission); the port records when the last request's
+  // write() returned and when its guard ends. All on the steady clock,
+  // which is also CraneX7's default clock.
+  constexpr auto kBudget3 = milliseconds(3);
+  constexpr auto kGuard2 = milliseconds(2);
+  const auto seconds = [](Clock::time_point t) {
+    return std::chrono::duration<double>(t.time_since_epoch()).count();
+  };
+  Rig r(kBudget3, kGuard2);
+  arm::ReplyPacedArm a(r.x7);
+  REQUIRE(a.activate());
+  const std::size_t start = r.bus.pty().arrivals().size();
+  arm::JointCommand cmd;
+  fillCommand(cmd);
+  arm::JointState state;
+  std::uint64_t seq = 0;
+  double last_good = 0.0;
+  constexpr int kCycles = 25;
+  runCycles(a, kCycles, cmd, state, &seq, &last_good);
+  // A slow emulator reply in these cycles would add a retried read.
+  const std::uint64_t failures = a.stats().read_failures;
+  const std::size_t before = start + 2 * kCycles + failures;
+  REQUIRE(r.bus.waitArrivals(before).size() == before);
+  const std::uint64_t timeouts = r.port.boundedReadStats().timeouts;
+  r.bus.pty().scriptSyncReadFaults(
+      {{emu::ReplyFault::Kind::kDrop, milliseconds(0), 0, {}},
+       {emu::ReplyFault::Kind::kDrop, milliseconds(0), 0, {}}});
+
+  // The next cycle's read: lost, retried after the guard, lost again.
+  CHECK_FALSE(a.readState(state));
+  const double gave_up = r.x7.now();
+  CHECK(a.stop() == arm::ReplyPacedArm::Stop::kFeedbackGap);
+  CHECK(a.stats().read_failures == failures + 2);
+  CHECK(r.port.boundedReadStats().timeouts == timeouts + 2);
+  REQUIRE(r.port.quietGuardPending());
+  const Clock::time_point guard_end = r.port.quietUntil();
+  const double retry_sent =
+      seconds(r.port.lastSyncReadTiming().instruction_sent);
+  // The release at once, while the second read's guard still runs.
+  REQUIRE(a.deactivate());
+
+  // On the wire: the lost read, its recovery read, then only the release's
+  // single-register writes (zero goal, torque off, watchdog off per servo):
+  // no third read and no goal-current sync write after the first loss.
+  const std::size_t release = 3 * kDof;
+  const auto arrivals = r.bus.waitArrivals(before + 2 + release);
+  REQUIRE(arrivals.size() == before + 2 + release);
+  CHECK(arrivals[before].instruction == kFastSyncRead);
+  CHECK(arrivals[before + 1].instruction == kFastSyncRead);
+  CHECK(arrivals[before + 1].data_length ==
+        arrivals[before].data_length + 1);
+  for (std::size_t i = before + 2; i < arrivals.size(); ++i) {
+    CAPTURE(i);
+    CHECK(arrivals[i].instruction == kWrite);
+  }
+
+  // The timing, from the last good feedback stamp. The guard spaces the
+  // two requests by at least the budget and the guard (5 ms), so the
+  // second times out at least 8 ms after the stamp, and its guard ends at
+  // least 10 ms after it: a third read would have left past the 10 ms
+  // deadline. The arm gives up at that second timeout, before 10 ms.
+  const double first_seen = seconds(arrivals[before].at) - last_good;
+  const double retry = retry_sent - last_good;
+  const double stop = gave_up - last_good;
+  const double guard = seconds(guard_end) - last_good;
+  const double release_seen = seconds(arrivals[before + 2].at) - last_good;
+  INFO("from the last good stamp: first request seen " << first_seen
+       << " s, retry sent " << retry << " s, gave up " << stop
+       << " s, guard ends " << guard << " s, first release write seen "
+       << release_seen << " s");
+  CHECK(retry >= 0.005);
+  CHECK(stop >= 0.008);
+  CHECK(stop < 0.010);
+  CHECK(guard >= 0.010);
+  // The release's first write left only when the guard had ended.
+  CHECK(arrivals[before + 2].at >= guard_end);
+  r.bus.withBus([](emu::MotorBus& b) {
+    for (const auto& motor : b.motors()) {
+      CHECK(motor.peek(reg::kTorqueEnable) == 0);
+      CHECK(motor.peek(reg::kGoalCurrent) == 0);
+    }
+  });
+}

@@ -37,6 +37,25 @@ ReplyPacedArm::Options checked(const ReplyPacedArm::Options& o) {
 
 }  // namespace
 
+const char* describe(ReplyPacedArm::Stop stop) {
+  using Stop = ReplyPacedArm::Stop;
+  switch (stop) {
+    case Stop::kNone: return "none";
+    case Stop::kNotActive: return "arm not active";
+    case Stop::kQuiesced: return "bus quiesced";
+    case Stop::kEscalated: return "escalated";
+    case Stop::kDeadman: return "host deadman expired";
+    case Stop::kReadFailures: return "consecutive feedback reads failed";
+    case Stop::kFeedbackGap: return "no feedback read within the gap";
+    case Stop::kLateFeedback: return "feedback came after the gap";
+    case Stop::kNoFeedback: return "command without this cycle's feedback";
+    case Stop::kNotCurrentMode: return "command not in current mode";
+    case Stop::kStaleCommand: return "command from feedback older than the gap";
+    case Stop::kWriteFailed: return "goal-current write failed";
+  }
+  return "unknown";
+}
+
 ReplyPacedArm::ReplyPacedArm(hw::CraneX7& hw)
     : ReplyPacedArm(hw, Options()) {}
 
@@ -62,7 +81,13 @@ void ReplyPacedArm::release() {
   }
 }
 
+bool ReplyPacedArm::stopped(Stop why) {
+  if (stop_ == Stop::kNone) stop_ = why;
+  return false;
+}
+
 bool ReplyPacedArm::activate() {
+  stop_ = Stop::kNone;
   active_ = false;
   cycle_feedback_ = false;
   have_feedback_ = false;
@@ -122,9 +147,9 @@ bool ReplyPacedArm::readState(JointState& state, CommandSnapshot* cmds) {
   const Clock::time_point entered = Clock::now();
   // Until this read succeeds there is no feedback for this cycle's write.
   cycle_feedback_ = false;
-  if (!active_ || !hw_.activated() || hw_.quiesced() || hw_.escalated()) {
-    return false;
-  }
+  if (hw_.quiesced()) return stopped(Stop::kQuiesced);
+  if (hw_.escalated()) return stopped(Stop::kEscalated);
+  if (!active_ || !hw_.activated()) return stopped(Stop::kNotActive);
   if (wrote_since_read_) {
     stats_.max_write_to_read_s = std::max(
         stats_.max_write_to_read_s,
@@ -144,7 +169,16 @@ bool ReplyPacedArm::readState(JointState& state, CommandSnapshot* cmds) {
   hw::CraneX7::CycleRead read;
   for (;;) {
     // Once quiesced or escalated, no further instruction packet.
-    if (hw_.quiesced() || hw_.escalated()) return false;
+    if (hw_.quiesced()) return stopped(Stop::kQuiesced);
+    if (hw_.escalated()) return stopped(Stop::kEscalated);
+    // The freshness deadline, before every transmission: a read that
+    // cannot leave by then (the transport's quiet guard included) cannot
+    // bring fresh feedback, and would only feed the servos' Bus Watchdog.
+    // The hold is a duration, added to CraneX7's injectable clock.
+    if (hw_.now() + hw_.transmitHoldS() - feedback_time_ >
+        options_.max_feedback_gap_s) {
+      return stopped(Stop::kFeedbackGap);
+    }
     read_start_ = Clock::now();
     have_read_start_ = true;
     read = hw_.readCycle(feedback_);
@@ -154,34 +188,45 @@ bool ReplyPacedArm::readState(JointState& state, CommandSnapshot* cmds) {
     stats_.max_consecutive_read_failures =
         std::max(stats_.max_consecutive_read_failures,
                  static_cast<std::uint64_t>(failed_reads_row_));
+    if (failed_reads_row_ >= options_.max_read_failures) {
+      return stopped(Stop::kReadFailures);
+    }
     // Retried at once with no write in between: the servos keep the last
     // goal current, and the transport's quiet guard spaces the retry.
-    if (failed_reads_row_ >= options_.max_read_failures ||
-        hw_.now() - feedback_time_ > options_.max_feedback_gap_s) {
-      return false;
-    }
   }
   read_return_ = Clock::now();
   if (feedback_.size() != static_cast<std::size_t>(kCanonicalDof)) {
-    return false;
+    // Unreachable with a validated Config, which has the canonical joints.
+    return stopped(Stop::kReadFailures);
   }
   failed_reads_row_ = 0;
-  cycle_feedback_ = true;
   ++stats_.cycles;
   if (read.full) ++stats_.full_reads;
-  if (!have_feedback_) stats_.first_feedback_time_s = read.time;
+  // From the last good stamp, or from the activation before the first.
+  const double gap = read.time - feedback_time_;
+  if (stats_.cycles == 1) {
+    stats_.first_feedback_time_s = read.time;
+    stats_.first_feedback_delay_s = gap;
+  }
   stats_.last_feedback_time_s = read.time;
   if (have_feedback_) {
-    const double interval = read.time - feedback_time_;
     stats_.max_feedback_interval_s =
-        std::max(stats_.max_feedback_interval_s, interval);
-    if (interval > 1.5 * options_.nominal_period_s) {
+        std::max(stats_.max_feedback_interval_s, gap);
+    if (gap > 1.5 * options_.nominal_period_s) {
       ++stats_.intervals_over_1_5_periods;
     }
-    if (interval > 5.0 * options_.nominal_period_s) {
+    if (gap > 5.0 * options_.nominal_period_s) {
       ++stats_.intervals_over_5_periods;
     }
   }
+  // The freshness deadline, after a successful read: a sample stamped past
+  // it is refused (no feedback for this cycle, so no write), and it is not
+  // the last good feedback, so the deadline stays passed.
+  if (gap > options_.max_feedback_gap_s) {
+    ++stats_.late_feedback_refusals;
+    return stopped(Stop::kLateFeedback);
+  }
+  cycle_feedback_ = true;
   have_feedback_ = true;
   feedback_seq_ = read.seq;
   feedback_time_ = read.time;
@@ -204,15 +249,17 @@ bool ReplyPacedArm::readState(JointState& state, CommandSnapshot* cmds) {
 bool ReplyPacedArm::writeCommand(const JointCommand& cmd,
                                  CommandReceipt* receipt) {
   if (receipt != nullptr) *receipt = {};
-  if (!active_ || !cycle_feedback_ || cmd.mode != ControlMode::Current) {
-    return false;
+  if (!active_) return stopped(Stop::kNotActive);
+  if (!cycle_feedback_) return stopped(Stop::kNoFeedback);
+  if (cmd.mode != ControlMode::Current) {
+    return stopped(Stop::kNotCurrentMode);
   }
   // The feedback-gap rule on the command: positions older than the gap
   // (a controller stalled that long) are not written against. Refused
   // before the bus, so, like the refusals above, no sequence and no record.
   if (hw_.now() - feedback_time_ > options_.max_feedback_gap_s) {
     ++stats_.stale_feedback_refusals;
-    return false;
+    return stopped(Stop::kStaleCommand);
   }
   const auto& joints = hw_.config().joints;
   for (int i = 0; i < kCanonicalDof; ++i) {
@@ -260,11 +307,20 @@ bool ReplyPacedArm::writeCommand(const JointCommand& cmd,
     }
   } else {
     ++stats_.write_failures;
+    // The writer refuses once quiesced or escalated: say so rather than
+    // blame the bus.
+    (void)stopped(hw_.quiesced()    ? Stop::kQuiesced
+                  : hw_.escalated() ? Stop::kEscalated
+                                    : Stop::kWriteFailed);
   }
   if (receipt != nullptr) *receipt = {ok, target_seq_, time};
   return ok;
 }
 
-bool ReplyPacedArm::step() { return !hw_.escalated() && hw_.checkDeadman(); }
+bool ReplyPacedArm::step() {
+  if (hw_.escalated()) return stopped(Stop::kEscalated);
+  if (!hw_.checkDeadman()) return stopped(Stop::kDeadman);
+  return true;
+}
 
 }  // namespace rtctrl::arm

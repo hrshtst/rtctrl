@@ -366,6 +366,14 @@ class CraneX7 {
                           WriteOutcome* out);
   // The injectable clock used for feedback stamps and the deadman.
   double now() const { return now_(); }
+  // [s] How much longer the transport would hold a transmission attempted
+  // now (PacketIO::transmitHold: the bounded read's quiet guard still to
+  // run), as a duration, so that now() + transmitHoldS() is the earliest
+  // moment the next instruction can leave on the injectable clock. Zero
+  // when nothing holds it. No bus traffic; for the thread doing the IO.
+  double transmitHoldS() const {
+    return std::chrono::duration<double>(io_.transmitHold()).count();
+  }
 
   // Thread-safe command targets consumed by the background thread.
   // False (with lastError()) on a size mismatch. Each successful

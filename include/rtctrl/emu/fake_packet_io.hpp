@@ -34,6 +34,12 @@ class FakePacketIO : public dxl::PacketIO {
   dxl::SyncReadTiming lastSyncReadTiming() const override {
     return last_sync_read_timing_;
   }
+  // A transmit hold as dxl::Port's quiet guard reports one, for tests on an
+  // injected clock: transmitHold() returns what was set, unchanged, until
+  // the test sets another. This transport never waits for it (it has no
+  // clock); a test that models the wait advances its own clock.
+  void setTransmitHold(std::chrono::nanoseconds hold) { hold_ = hold; }
+  std::chrono::nanoseconds transmitHold() const override { return hold_; }
 
   // Fault injection: all transactions fail with this comm code.
   void setCommFailure(int comm_code) { forced_comm_ = comm_code; }
@@ -57,6 +63,7 @@ class FakePacketIO : public dxl::PacketIO {
  private:
   MotorBus& bus_;
   dxl::SyncReadTiming last_sync_read_timing_;
+  std::chrono::nanoseconds hold_{0};
   int forced_comm_ = 0;
   int forced_write_comm_ = 0;
   int forced_read_comm_ = 0;

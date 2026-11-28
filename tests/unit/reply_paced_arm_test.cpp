@@ -6,8 +6,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,6 +31,7 @@ namespace emu = rtctrl::emu;
 namespace hw = rtctrl::hw;
 namespace reg = rtctrl::dxl::reg;
 using std::chrono::milliseconds;
+using Stop = arm::ReplyPacedArm::Stop;
 
 namespace {
 
@@ -56,7 +59,11 @@ emu::MotorBus busFor(const hw::Config& config) {
 // transaction, and records in order each grouped read (with its length)
 // and each sync write. It can fail the next fail_reads grouped reads or
 // the next full window read, advances the injected clock by read_advance_s
-// on every grouped read, and calls on_write before each single write.
+// on every grouped read (and once by next_read_delay_s, a late reply), and
+// calls on_write before each single write. Like dxl::Port's quiet guard, a
+// failed read sets a transmit hold of fail_hold, and every transaction
+// first waits out a pending hold (the test's own or a failed read's): the
+// injected clock advances by it and the hold ends.
 class CycleIO : public emu::FakePacketIO {
  public:
   CycleIO(emu::MotorBus& bus, double* clock)
@@ -64,16 +71,19 @@ class CycleIO : public emu::FakePacketIO {
 
   dxl::IoResult ping(std::uint8_t id, std::uint16_t* model) override {
     ++ops;
+    waitHold();
     return emu::FakePacketIO::ping(id, model);
   }
   dxl::IoResult read(std::uint8_t id, std::uint16_t addr, std::uint8_t* data,
                      std::uint16_t len) override {
     ++ops;
+    waitHold();
     return emu::FakePacketIO::read(id, addr, data, len);
   }
   dxl::IoResult write(std::uint8_t id, std::uint16_t addr,
                       const std::uint8_t* data, std::uint16_t len) override {
     ++ops;
+    waitHold();
     if (on_write && len == 1) on_write(id, addr, data[0]);
     return emu::FakePacketIO::write(id, addr, data, len);
   }
@@ -81,7 +91,9 @@ class CycleIO : public emu::FakePacketIO {
                          const std::vector<std::uint8_t>& ids,
                          std::vector<std::uint8_t>& out) override {
     ++ops;
-    if (read_advance_s != 0.0) *clock_ += read_advance_s;
+    waitHold();
+    *clock_ += read_advance_s + next_read_delay_s;
+    next_read_delay_s = 0.0;
     const std::string length = std::to_string(len);
     if (fail_reads > 0 ||
         (fail_next_full && len == dxl::SyncGroup::kFeedbackSlots)) {
@@ -91,6 +103,7 @@ class CycleIO : public emu::FakePacketIO {
         fail_next_full = false;
       }
       traffic.push_back("failed " + length);
+      setTransmitHold(fail_hold);
       return {-3001, dxl::kErrNone};  // the SDK's COMM_RX_TIMEOUT
     }
     traffic.push_back("read " + length);
@@ -100,6 +113,7 @@ class CycleIO : public emu::FakePacketIO {
                           const std::vector<std::uint8_t>& ids,
                           const std::vector<std::uint8_t>& data) override {
     ++ops;
+    waitHold();
     traffic.push_back("write");
     return emu::FakePacketIO::syncWrite(addr, len, ids, data);
   }
@@ -111,10 +125,20 @@ class CycleIO : public emu::FakePacketIO {
   int fail_reads = 0;
   bool fail_next_full = false;
   double read_advance_s = 0.0;
+  double next_read_delay_s = 0.0;
+  std::chrono::nanoseconds fail_hold{0};
   std::vector<std::string> traffic;
   std::function<void(std::uint8_t, std::uint16_t, std::uint8_t)> on_write;
 
  private:
+  void waitHold() {
+    const std::chrono::nanoseconds held = transmitHold();
+    if (held > std::chrono::nanoseconds::zero()) {
+      *clock_ += std::chrono::duration<double>(held).count();
+      setTransmitHold(std::chrono::nanoseconds::zero());
+    }
+  }
+
   double* clock_;
 };
 
@@ -177,6 +201,13 @@ std::vector<std::string> repeat(const std::vector<std::string>& unit,
   std::vector<std::string> out;
   for (int i = 0; i < n; ++i) out.insert(out.end(), unit.begin(), unit.end());
   return out;
+}
+
+// Goal-current writes (sync writes) in a traffic record.
+long writes(const std::vector<std::string>& traffic) {
+  long n = 0;
+  for (const auto& entry : traffic) n += entry == "write" ? 1 : 0;
+  return n;
 }
 
 // A current command of small, distinct torques on every joint.
@@ -441,11 +472,13 @@ TEST_CASE("ReplyPacedArm refuses outside its preconditions",
     CHECK(a.setMode(arm::ControlMode::Current));
     CHECK_FALSE(a.setMode(arm::ControlMode::Position));
     CHECK_FALSE(a.readState(state));
+    CHECK(a.stop() == Stop::kNotActive);
     CHECK_FALSE(a.writeCommand(cmd, &receipt));
     CHECK_FALSE(receipt.accepted);
     CHECK(receipt.submitted_seq == 0);
     CHECK(r.io.ops == 0);
     REQUIRE(a.activate());
+    CHECK(a.stop() == Stop::kNone);  // reset by the activation
     CHECK_FALSE(a.setMode(arm::ControlMode::Current));  // only while inactive
     REQUIRE(a.deactivate());
   }
@@ -481,6 +514,7 @@ TEST_CASE("a reply-paced cycle reads fresh feedback, writes the limited "
           "[arm][reply]") {
   Rig r;
   arm::ReplyPacedArm a(r.x7, noFloor());
+  r.clock = 200.0;  // the first read follows within the feedback gap
   REQUIRE(a.activate());
   // Activation made no read of its own, and the first readState reads
   // fresh: the controller never sees activation-era feedback.
@@ -555,6 +589,7 @@ TEST_CASE("a reply-paced cycle reads fresh feedback, writes the limited "
                                  "read 10", "write"});
   CHECK(a.stats().cycles == 7);
   CHECK(a.stats().full_reads == 2);
+  CHECK(a.stop() == Stop::kNone);
   REQUIRE(a.deactivate());
   for (const auto& motor : r.bus.motors()) {
     CHECK(motor.peek(reg::kTorqueEnable) == 0);
@@ -640,16 +675,19 @@ TEST_CASE("failed reads are retried with no write in between, and the "
     CHECK(a.stats().read_failures ==
           static_cast<std::uint64_t>(failures + 2));
     CHECK(a.stats().max_consecutive_read_failures == 2);
+    CHECK(a.stop() == Stop::kNone);
   } else {
     r.io.fail_reads = 3;
     CHECK_FALSE(a.readState(state));
     CHECK(a.stats().read_failures == 3);
     CHECK(a.stats().max_consecutive_read_failures == 3);
     CHECK(r.io.traffic == repeat({"failed 10"}, 3));
+    CHECK(a.stop() == Stop::kReadFailures);
     // Nothing to write against: no feedback for this cycle.
     CHECK_FALSE(a.writeCommand(cmd));
     CHECK(r.io.traffic == repeat({"failed 10"}, 3));
     CHECK(a.stats().write_failures == 0);
+    CHECK(a.stop() == Stop::kReadFailures);  // the first stop is kept
     // The servos keep the last goal current; the caller shuts down.
     CHECK(r.goalAmps(0) ==
           Approx(commandAmps(r.config, cmd, 0)).margin(kAmpsLsb));
@@ -665,41 +703,436 @@ TEST_CASE("a feedback gap beyond 10 ms stops reads with fewer than three "
   arm::ReplyPacedArm a(r.x7, noFloor());
   arm::JointState state;
 
-  SECTION("measured from activation before the first good read") {
+  SECTION("measured from activation before the first good read: a read "
+          "11 ms after it is not sent") {
     r.clock = 50.0;
     REQUIRE(a.activate());
+    r.io.traffic.clear();
     r.clock = 50.011;
     r.io.fail_reads = 1;
     CHECK_FALSE(a.readState(state));
-    CHECK(a.stats().read_failures == 1);
+    CHECK(r.io.traffic.empty());
+    CHECK(r.io.fail_reads == 1);  // never reached the bus
+    CHECK(a.stats().read_failures == 0);
+    CHECK(a.stop() == Stop::kFeedbackGap);
   }
   SECTION("measured from the last good feedback stamp") {
-    REQUIRE(a.activate());
     r.clock = 60.0;
+    REQUIRE(a.activate());
     REQUIRE(a.readState(state));
     REQUIRE(a.writeCommand(smallTorques()));
-    SECTION("a failure 11 ms after it gives up at once") {
+    r.io.traffic.clear();
+    SECTION("a read 11 ms after it is not sent") {
       r.clock = 60.011;
       r.io.fail_reads = 1;
       CHECK_FALSE(a.readState(state));
-      CHECK(a.stats().read_failures == 1);
+      CHECK(r.io.traffic.empty());
+      CHECK(a.stats().read_failures == 0);
+      CHECK(a.stop() == Stop::kFeedbackGap);
     }
     SECTION("a failure 9 ms after it is retried") {
       r.clock = 60.009;
       r.io.fail_reads = 1;
       CHECK(a.readState(state));
       CHECK(a.stats().read_failures == 1);
+      CHECK(a.stop() == Stop::kNone);
     }
     SECTION("the gap grows across retries") {
-      // Each read takes 6 ms on the injected clock: the second failure
-      // comes 12 ms after the last good feedback.
+      // Each read takes 6 ms on the injected clock: after the second
+      // failure, 12 ms after the last good feedback, nothing is sent.
       r.io.read_advance_s = 0.006;
       r.io.fail_reads = 2;
       CHECK_FALSE(a.readState(state));
       CHECK(a.stats().read_failures == 2);
+      CHECK(r.io.traffic == repeat({"failed 10"}, 2));
+      CHECK(a.stop() == Stop::kFeedbackGap);
     }
   }
   REQUIRE(a.deactivate());
+}
+
+TEST_CASE("the feedback deadline runs from activation to the first sample, "
+          "and nothing is written after it",
+          "[arm][reply][safety]") {
+  // The review's startup case: the first read 12 ms late.
+  Rig r;
+  arm::ReplyPacedArm a(r.x7, noFloor());
+  arm::JointState state;
+  r.clock = 50.0;
+  REQUIRE(a.activate());
+  r.io.traffic.clear();
+  std::vector<std::string> sent;
+  SECTION("the read would leave 12 ms after activation: not sent") {
+    r.clock = 50.012;
+    CHECK_FALSE(a.readState(state));
+    CHECK(a.stop() == Stop::kFeedbackGap);
+    CHECK(a.stats().cycles == 0);
+  }
+  SECTION("its reply comes 12 ms after activation: refused") {
+    r.io.next_read_delay_s = 0.012;
+    CHECK_FALSE(a.readState(state));
+    CHECK(a.stop() == Stop::kLateFeedback);
+    sent = {"read 13"};
+    const auto& s = a.stats();
+    CHECK(s.cycles == 1);  // a successful read, refused
+    CHECK(s.late_feedback_refusals == 1);
+    CHECK(s.first_feedback_time_s == r.clock);
+    CHECK(s.first_feedback_delay_s == Approx(0.012).margin(1e-9));
+    CHECK(s.max_feedback_interval_s == 0.0);  // no interval yet
+  }
+  CHECK(r.io.traffic == sent);
+  // No command follows, and no later read is sent: the deadline stays
+  // passed for this activation.
+  CHECK_FALSE(a.writeCommand(smallTorques()));
+  CHECK_FALSE(a.readState(state));
+  CHECK(r.io.traffic == sent);
+  CHECK(writes(r.io.traffic) == 0);
+  CHECK(a.stats().write_failures == 0);
+  // Activation snapped the goals to zero current; nothing changed them.
+  for (int i = 0; i < kDof; ++i) CHECK(r.goalAmps(i) == 0.0);
+  REQUIRE(a.deactivate());
+}
+
+TEST_CASE("a feedback gap after the first write stops before a second "
+          "write",
+          "[arm][reply][safety]") {
+  // The review's second case: 12 ms between the first write and the next
+  // read, which the runner's first interval would not catch.
+  Rig r;
+  arm::ReplyPacedArm a(r.x7, noFloor());
+  arm::JointState state;
+  r.clock = 50.0;
+  REQUIRE(a.activate());
+  r.io.traffic.clear();
+  REQUIRE(a.readState(state));
+  REQUIRE(a.writeCommand(smallTorques()));
+  REQUIRE(a.step());
+  std::vector<std::string> sent{"read 13", "write"};
+  SECTION("the next read would leave 12 ms after the sample: not sent") {
+    r.clock += 0.012;
+    CHECK_FALSE(a.readState(state));
+    CHECK(a.stop() == Stop::kFeedbackGap);
+    CHECK(a.stats().cycles == 1);
+  }
+  SECTION("the next reply comes 12 ms after the sample: refused") {
+    r.io.next_read_delay_s = 0.012;
+    CHECK_FALSE(a.readState(state));
+    CHECK(a.stop() == Stop::kLateFeedback);
+    sent.push_back("read 10");
+    const auto& s = a.stats();
+    CHECK(s.cycles == 2);
+    CHECK(s.late_feedback_refusals == 1);
+    // The gap stays visible in the interval statistics.
+    CHECK(s.max_feedback_interval_s == Approx(0.012).margin(1e-9));
+    CHECK(s.intervals_over_5_periods == 1);
+    CHECK(s.last_feedback_time_s == r.clock);
+  }
+  CHECK_FALSE(a.writeCommand(smallTorques()));
+  CHECK_FALSE(a.readState(state));
+  CHECK(r.io.traffic == sent);
+  CHECK(writes(r.io.traffic) == 1);  // the first, inside the deadline
+  REQUIRE(a.deactivate());
+}
+
+TEST_CASE("arm::run ends at an expired feedback deadline with no command "
+          "after it",
+          "[arm][reply][safety]") {
+  // The review's reproduction, one delay at a time, under the 1 kHz
+  // policy: the runner exempts its first interval, the arm does not.
+  Rig r;
+  r.io.read_advance_s = 0.001;  // each read takes one adapter tick
+  arm::ReplyPacedArm a(r.x7, noFloor());
+  struct Constant : arm::Controller {
+    void update(const arm::JointState&, arm::JointCommand& cmd,
+                double) override {
+      fillSmallTorques(cmd);
+      ++updates;
+    }
+    long updates = 0;
+  } controller;
+  // Acts once, after the first write (the observer follows writeCommand).
+  struct AfterFirstWrite : arm::CycleObserver {
+    bool observe(double, const arm::JointState&, const arm::CommandSnapshot&,
+                 const arm::JointCommand&,
+                 const arm::CommandReceipt&) override {
+      if (calls++ == 0 && action) action();
+      return true;
+    }
+    std::function<void()> action;
+    long calls = 0;
+  } observer;
+  r.clock = 50.0;
+  REQUIRE(a.activate());
+  r.io.traffic.clear();
+  long cycle = 0;
+  Stop stop = Stop::kNone;
+  std::vector<std::string> sent;
+  SECTION("the first read would leave 12 ms after activation") {
+    r.clock += 0.012;
+    stop = Stop::kFeedbackGap;
+  }
+  SECTION("the first reply comes 12 ms after activation") {
+    r.io.next_read_delay_s = 0.011;  // with the 1 ms read
+    stop = Stop::kLateFeedback;
+    sent = {"read 13"};
+  }
+  SECTION("12 ms pass after the first write") {
+    observer.action = [&r] { r.clock += 0.012; };
+    cycle = 1;
+    stop = Stop::kFeedbackGap;
+    sent = {"read 13", "write"};
+  }
+  SECTION("the reply after the first write comes 12 ms after the sample") {
+    observer.action = [&r] { r.io.next_read_delay_s = 0.011; };
+    cycle = 1;
+    stop = Stop::kLateFeedback;
+    sent = {"read 13", "write", "read 10"};
+  }
+  arm::RunReport report;
+  CHECK_FALSE(arm::run(a, controller, 1.0, &observer, &report,
+                       arm::replyPaced1kHzPolicy()));
+  CHECK(report.end == arm::RunEnd::kReadFailed);
+  CHECK(report.cycle == cycle);
+  CHECK(report.long_intervals == 0);
+  CHECK(a.stop() == stop);
+  CHECK(controller.updates == cycle);
+  // The bus record: at most the first cycle's write, none after the
+  // deadline.
+  CHECK(r.io.traffic == sent);
+  CHECK(writes(r.io.traffic) == cycle);
+  CHECK_FALSE(r.x7.escalated());
+  REQUIRE(a.deactivate());
+}
+
+TEST_CASE("a feedback gap equal to the limit carries on, a longer one "
+          "stops",
+          "[arm][reply][safety]") {
+  // Stamps near zero, where a 10 ms difference is exact in doubles. The
+  // reference is the activation, or the first good read (stamped 0).
+  struct Case {
+    const char* what;
+    double leave;  // when the read is attempted
+    double delay;  // how long after that its reply is stamped
+    bool fresh;
+  };
+  const double gap = arm::ReplyPacedArm::Options{}.max_feedback_gap_s;
+  const double over = std::nextafter(gap, 1.0);
+  const std::vector<Case> cases{
+      {"leaves at the limit", gap, 0.0, true},
+      {"leaves just below it", 0.0099, 0.0, true},
+      {"would leave just past it", over, 0.0, false},
+      {"its reply is stamped at the limit", 0.0, gap, true},
+      {"its reply is stamped just past it", 0.0, over, false},
+  };
+  for (const bool established : {false, true}) {
+    for (const Case& c : cases) {
+      CAPTURE(established, c.what);
+      Rig r;
+      arm::ReplyPacedArm a(r.x7, noFloor());
+      arm::JointState state;
+      r.clock = 0.0;
+      REQUIRE(a.activate());
+      if (established) {
+        REQUIRE(a.readState(state));
+        REQUIRE(state.t == 0.0);
+        REQUIRE(a.writeCommand(smallTorques()));
+      }
+      r.io.traffic.clear();
+      r.clock = c.leave;
+      r.io.next_read_delay_s = c.delay;
+      const std::string read = established ? "read 10" : "read 13";
+      if (c.fresh) {
+        CHECK(a.readState(state));
+        CHECK(state.t == c.leave + c.delay);
+        CHECK(a.writeCommand(smallTorques()));
+        CHECK(r.io.traffic == std::vector<std::string>{read, "write"});
+        CHECK(a.stop() == Stop::kNone);
+      } else if (c.leave > gap) {
+        CHECK_FALSE(a.readState(state));
+        CHECK(r.io.traffic.empty());
+        CHECK(a.stop() == Stop::kFeedbackGap);
+      } else {
+        CHECK_FALSE(a.readState(state));
+        CHECK(r.io.traffic == std::vector<std::string>{read});
+        CHECK(a.stop() == Stop::kLateFeedback);
+      }
+      REQUIRE(a.deactivate());
+    }
+  }
+  {
+    // The command: written exactly the limit after its feedback, refused
+    // just past it.
+    Rig r;
+    arm::ReplyPacedArm a(r.x7, noFloor());
+    arm::JointState state;
+    r.clock = 0.0;
+    REQUIRE(a.activate());
+    REQUIRE(a.readState(state));  // stamped 0
+    r.clock = gap;
+    CHECK(a.writeCommand(smallTorques()));
+    CHECK(a.stop() == Stop::kNone);
+    r.clock = over;
+    CHECK_FALSE(a.writeCommand(smallTorques()));
+    CHECK(a.stop() == Stop::kStaleCommand);
+    REQUIRE(a.deactivate());
+  }
+}
+
+TEST_CASE("a read the transport would hold past the feedback deadline is "
+          "not sent",
+          "[arm][reply][safety]") {
+  for (const bool established : {false, true}) {
+    for (const bool fits : {true, false}) {
+      CAPTURE(established, fits);
+      Rig r;
+      arm::ReplyPacedArm a(r.x7, noFloor());
+      arm::JointState state;
+      r.clock = 60.0;
+      REQUIRE(a.activate());
+      if (established) {
+        REQUIRE(a.readState(state));  // stamped 60.0
+        REQUIRE(a.writeCommand(smallTorques()));
+      }
+      r.io.traffic.clear();
+      // 1 ms on, the transport still holds transmissions (a quiet guard):
+      // the read could leave at 9 ms, or only at 11 ms.
+      r.clock = 60.001;
+      const milliseconds hold(fits ? 8 : 10);
+      r.io.setTransmitHold(hold);
+      REQUIRE(r.x7.transmitHoldS() == Approx(fits ? 0.008 : 0.010));
+      const std::string read = established ? "read 10" : "read 13";
+      if (fits) {
+        CHECK(a.readState(state));
+        // It left when the hold ended; its reply is stamped there.
+        CHECK(r.io.traffic == std::vector<std::string>{read});
+        CHECK(state.t == Approx(60.009).margin(1e-9));
+        CHECK(a.writeCommand(smallTorques()));
+        CHECK(a.stop() == Stop::kNone);
+      } else {
+        CHECK_FALSE(a.readState(state));
+        CHECK(r.io.traffic.empty());  // no read instruction left
+        CHECK(a.stats().read_failures == 0);
+        CHECK(a.stop() == Stop::kFeedbackGap);
+        CHECK(r.io.transmitHold() == hold);  // the arm left the hold alone
+        CHECK_FALSE(a.writeCommand(smallTorques()));
+        CHECK(r.io.traffic.empty());
+      }
+      r.io.setTransmitHold(std::chrono::nanoseconds::zero());
+      REQUIRE(a.deactivate());
+    }
+  }
+}
+
+TEST_CASE("under the quiet guard a second lost reply stops the reads at "
+          "about 8 ms, with no third read",
+          "[arm][reply][safety]") {
+  // dxl::Port's dead-reply timing on the injected clock, as x7_float sets
+  // it: a read takes up to its 3 ms budget, and a failed one leaves a 2 ms
+  // quiet guard.
+  Rig r;
+  arm::ReplyPacedArm a(r.x7, noFloor());
+  arm::JointState state;
+  const arm::JointCommand cmd = smallTorques();
+  r.clock = 60.0;
+  REQUIRE(a.activate());
+  REQUIRE(a.readState(state));  // the last good stamp: 60.0
+  REQUIRE(a.writeCommand(cmd));
+  REQUIRE(a.step());
+  r.io.traffic.clear();
+  r.io.read_advance_s = 0.003;
+  r.io.fail_hold = milliseconds(2);
+  r.clock = 60.0002;  // the next request leaves 0.2 ms after the stamp
+
+  SECTION("one lost reply: the retry leaves at 5.2 ms and its reply is "
+          "fresh") {
+    r.io.fail_reads = 1;
+    REQUIRE(a.readState(state));
+    CHECK(r.io.traffic == std::vector<std::string>{"failed 10", "read 10"});
+    CHECK(state.t == Approx(60.0082).margin(1e-9));  // 0.2 + 3 + 2 + 3 ms
+    CHECK(a.stats().read_failures == 1);
+    CHECK(a.writeCommand(cmd));
+    CHECK(a.stop() == Stop::kNone);
+    REQUIRE(a.deactivate());
+  }
+  SECTION("two lost replies: the reads stop at the second timeout") {
+    r.io.fail_reads = 2;
+    CHECK_FALSE(a.readState(state));
+    CHECK(a.stop() == Stop::kFeedbackGap);
+    CHECK(a.stats().read_failures == 2);
+    // The second timeout came at 8.2 ms; the guard would hold a third read
+    // until 10.2 ms, past the 10 ms deadline, so none was sent.
+    CHECK(r.clock == Approx(60.0082).margin(1e-9));
+    CHECK(r.io.traffic ==
+          std::vector<std::string>{"failed 10", "failed 10"});
+    CHECK_FALSE(a.writeCommand(cmd));
+    CHECK(writes(r.io.traffic) == 0);
+    // The release waits out the guard: its writes leave at 10.2 ms.
+    REQUIRE(a.deactivate());
+    CHECK(r.clock == Approx(60.0102).margin(1e-9));
+  }
+}
+
+TEST_CASE("stop() keeps the first stop of an activation until the next "
+          "activation",
+          "[arm][reply]") {
+  Rig r;
+  arm::ReplyPacedArm a(r.x7, noFloor());
+  arm::JointState state;
+  arm::JointCommand cmd = smallTorques();
+  CHECK(a.stop() == Stop::kNone);
+  REQUIRE(a.activate());
+  Stop want = Stop::kNone;
+  SECTION("a command before the first read") {
+    CHECK_FALSE(a.writeCommand(cmd));
+    want = Stop::kNoFeedback;
+  }
+  SECTION("a command in another mode, then a stale one") {
+    REQUIRE(a.readState(state));
+    cmd.mode = arm::ControlMode::Position;
+    CHECK_FALSE(a.writeCommand(cmd));
+    // A later refusal of another kind does not replace the first.
+    r.clock += 0.011;
+    cmd.mode = arm::ControlMode::Current;
+    CHECK_FALSE(a.writeCommand(cmd));
+    CHECK(a.stats().stale_feedback_refusals == 1);
+    want = Stop::kNotCurrentMode;
+  }
+  SECTION("a write the quiesced bus refuses") {
+    REQUIRE(a.readState(state));
+    r.x7.requestQuiesce();
+    CHECK_FALSE(a.writeCommand(cmd));
+    CHECK(a.stats().write_failures == 1);
+    CHECK(a.stop() == Stop::kQuiesced);
+    CHECK_FALSE(a.deactivate());  // quiesced: nothing more is sent
+    return;  // a quiesce is one-way: no new activation
+  }
+  CHECK(a.stop() == want);
+  REQUIRE(a.deactivate());
+  CHECK(a.stop() == want);  // kept by the deactivation
+  REQUIRE(a.activate());
+  CHECK(a.stop() == Stop::kNone);  // reset by the next activation
+  REQUIRE(a.readState(state));
+  REQUIRE(a.writeCommand(smallTorques()));
+  CHECK(a.stop() == Stop::kNone);
+  REQUIRE(a.deactivate());
+}
+
+TEST_CASE("describe names every stop distinctly", "[arm][reply]") {
+  const std::vector<Stop> all{
+      Stop::kNone,          Stop::kNotActive,    Stop::kQuiesced,
+      Stop::kEscalated,     Stop::kDeadman,      Stop::kReadFailures,
+      Stop::kFeedbackGap,   Stop::kLateFeedback, Stop::kNoFeedback,
+      Stop::kNotCurrentMode, Stop::kStaleCommand, Stop::kWriteFailed};
+  std::set<std::string> phrases;
+  for (const Stop stop : all) {
+    const std::string phrase = arm::describe(stop);
+    CAPTURE(phrase);
+    CHECK_FALSE(phrase.empty());
+    CHECK(phrase != "unknown");
+    phrases.insert(phrase);
+  }
+  CHECK(phrases.size() == all.size());
+  CHECK(std::string(arm::describe(Stop::kNone)) == "none");
 }
 
 TEST_CASE("a command from feedback older than 10 ms is refused unsent",
@@ -739,17 +1172,16 @@ TEST_CASE("a command from feedback older than 10 ms is refused unsent",
     CHECK(a.stats().stale_feedback_refusals == 1);
     CHECK(a.stats().write_failures == 0);
     CHECK(a.stats().reply_to_write_count == 1);  // the first write only
+    CHECK(a.stop() == Stop::kStaleCommand);
     // The servo keeps the first command's goal.
     CHECK(r.goalAmps(0) ==
           Approx(commandAmps(r.config, cmd, 0)).margin(kAmpsLsb));
-    // Both records still describe the first write, and the refusal took
-    // no sequence: the next write is the first's successor.
-    REQUIRE(a.readState(state, &snap));
-    CHECK(snap.applied.target_seq == first.submitted_seq);
-    CHECK(snap.last_attempt.target_seq == first.submitted_seq);
-    CHECK(snap.last_attempt.ok);
-    REQUIRE(a.writeCommand(other, &receipt));
-    CHECK(receipt.submitted_seq == first.submitted_seq + 1);
+    // The feedback deadline has passed, so no later read of this
+    // activation is sent, and no command follows: the caller releases.
+    CHECK_FALSE(a.readState(state, &snap));
+    CHECK_FALSE(a.writeCommand(other, &receipt));
+    CHECK(r.io.traffic.empty());
+    CHECK(a.stop() == Stop::kStaleCommand);  // the first stop is kept
   }
   REQUIRE(a.deactivate());
 }
@@ -778,6 +1210,7 @@ TEST_CASE("arm::run ends with a rejected command when the controller "
   CHECK(report.end == arm::RunEnd::kCommandRejected);
   CHECK(report.cycle == 4);
   CHECK(controller.updates == 5);
+  CHECK(a.stop() == Stop::kStaleCommand);
   CHECK(a.stats().stale_feedback_refusals == 1);
   CHECK(a.stats().write_failures == 0);
   CHECK(a.stats().reply_to_write_count == 4);
@@ -807,6 +1240,7 @@ TEST_CASE("a failed write returns false and leaves the applied record",
   CHECK_FALSE(failed.accepted);
   CHECK(failed.submitted_seq == first.submitted_seq + 1);
   CHECK(a.stats().write_failures == 1);
+  CHECK(a.stop() == Stop::kWriteFailed);
   // The servo keeps the first command's goal.
   CHECK(r.goalAmps(0) ==
         Approx(commandAmps(r.config, cmd, 0)).margin(kAmpsLsb));
@@ -840,14 +1274,19 @@ TEST_CASE("step() fails once escalated or when the deadman expires",
   }
   REQUIRE_FALSE(r.x7.escalated());
 
+  REQUIRE(a.stop() == Stop::kNone);
+  Stop want = Stop::kNone;
   SECTION("the deadman: no write for longer than the timeout") {
     r.clock += 0.06;
     CHECK_FALSE(a.step());
+    want = Stop::kDeadman;
   }
   SECTION("a direct escalation") {
     r.x7.escalate();
     CHECK_FALSE(a.step());
+    want = Stop::kEscalated;
   }
+  CHECK(a.stop() == want);
   CHECK(r.x7.escalated());
   CHECK(silenced);
   for (const auto& motor : r.bus.motors()) {
@@ -871,10 +1310,12 @@ TEST_CASE("a quiesce stops reads and writes with no bus traffic",
   r.x7.requestQuiesce();
   const long before = r.io.ops;
   CHECK_FALSE(a.readState(state));
+  CHECK(a.stop() == Stop::kQuiesced);
   CHECK_FALSE(a.writeCommand(cmd));
   CHECK_FALSE(a.deactivate());  // the quiesced cleanup sends nothing
   CHECK(r.io.ops == before);
   CHECK(a.stats().read_failures == 0);
+  CHECK(a.stop() == Stop::kQuiesced);
   // Silence is the stop: the servos' own Bus Watchdog takes over.
   CHECK(r.motor(0).peek(reg::kTorqueEnable) == 1);
 }
@@ -1015,6 +1456,7 @@ TEST_CASE("Stats count reads, intervals and the cycle's host times",
   CHECK(s.max_consecutive_read_failures == 1);
   CHECK(s.write_failures == 0);
   CHECK(s.stale_feedback_refusals == 0);
+  CHECK(s.late_feedback_refusals == 0);
   CHECK(s.floor_waits == 0);
   CHECK(s.first_feedback_time_s == 10.000);
   CHECK(s.last_feedback_time_s == 10.012);
@@ -1039,6 +1481,8 @@ TEST_CASE("Stats count reads, intervals and the cycle's host times",
   CHECK(a.stats().max_feedback_interval_s == 0.0);
   CHECK(a.stats().first_feedback_time_s == 0.0);
   CHECK(a.stats().last_feedback_time_s == 0.0);
+  CHECK(a.stats().first_feedback_delay_s == 0.0);
+  CHECK(a.stats().late_feedback_refusals == 0);
   REQUIRE(a.deactivate());
 }
 
@@ -1062,6 +1506,7 @@ TEST_CASE("arm::run drives a current-mode controller over the reply-paced "
   CHECK(arm::run(a, controller, 0.3, nullptr, &report));
   CHECK(report.end == arm::RunEnd::kCompleted);
   CHECK(report.duplicates == 0);
+  CHECK(a.stop() == Stop::kNone);
   const auto& s = a.stats();
   CHECK(s.cycles >= 300);
   CHECK(s.cycles <= 305);

@@ -101,6 +101,9 @@ class Port : public PacketIO {
   void setTransmitInhibit(const std::atomic<bool>* flag) override {
     inhibit_ = flag;
   }
+  // The quiet guard still to run (quietUntil() less now, on the monotonic
+  // clock) while one is pending; zero otherwise, and once it has run out.
+  std::chrono::nanoseconds transmitHold() const override;
 
   // Stop all bus traffic: the loss-of-comms escalation path — after
   // this the servo-side Bus Watchdogs necessarily fire.
