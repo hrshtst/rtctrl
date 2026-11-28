@@ -78,6 +78,7 @@ nav:
   - Hardware:
       - Bring-up checklist: hardware/bringup.md
       - Control-rate qualification: hardware/control-rate.md
+      - Near-1 kHz control: hardware/near-1khz.md
       - Gravity demo (x7_gravity_demo): hardware/gravity-demo.md
   - Project records:
       - Project history: records/history.md
