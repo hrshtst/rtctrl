@@ -27,7 +27,7 @@ MotorEmulator::MotorEmulator(const Config& config) : config_(config) {
   poke(reg::kModelNumber, config_.model_number);
   poke(reg::kFirmwareVersion, config_.firmware_version);
   poke(reg::kId, config_.id);
-  poke(reg::kBaudRate, 5);  // 3 Mbps
+  poke(reg::kBaudRate, 6);  // 4 Mbps
   poke(reg::kReturnDelayTime, 250);
   poke(reg::kSecondaryId, 255);
   poke(reg::kProtocolType, 2);
