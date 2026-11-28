@@ -497,3 +497,21 @@ per run. The evidence for closing Phase R; cited in
 | `rate-e1-prod-position-1000hz-rt-loaded-bounded-20261104-1.csv` | Bounded-path torque-off production-traffic run, per-cycle log | `b36c7115106d68a4de7b2b34c20950685a2e3ce0cef290c7f06e17684db857b1` |
 | `rate-e1-prod-position-1000hz-rt-loaded-bounded-20261104-1.csv.run.txt` | Bounded-path torque-off production-traffic run, session record | `266c3bc51e0ebd71575eaef0888d6c496b00dfc9cda621fab15f8e006d5f4672` |
 | `rate-e1-prod-position-1000hz-rt-loaded-bounded-20261104-1.csv.summary.toml` | Bounded-path torque-off production-traffic run, probe summary | `484e92366dbc31b47e9686521c426d596d9c3bdef714c080f4799d7e97e75e30` |
+
+## `near1k-20261128/` — near-1 kHz sitting 1, torque off (2026-11-28)
+
+`x7_bus_timing` runs on the arm with torque off (profile `current`, bounded
+read path, Fast Sync Read, motion-only feedback, SCHED_FIFO 80 on CPU 3):
+the host-timer baseline and the reply-paced loop at 3 Mbps, the reply-paced
+loop at 4 Mbps after the servos were switched with `dxl_set_baud`, and four
+15 s reply-paced runs at 4 Mbps with a pause of 100, 200, 300 and 400 us
+after each write. Kept on the same volume as the control-rate sections;
+checksums taken 2026-11-28.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 14 files (seven per-cycle logs and their probe summaries, 33 MiB); verified against the originals after copying | `2626be72dc49d822deb6b0485d21b9b0413b457e5902c683ff12a9f4bd102824` |
+| `r1-grid-3m.csv` | Host timer at 1000 Hz, 3 Mbps, 60 s: mean 658.1 Hz | `8a71c34e151ad4d1e3d8694bc2a699ebe6574a51671b73773f61f21a0752c100` |
+| `r2-reply-3m.csv` | Reply-paced, 3 Mbps, 60 s: mean 999.994 Hz, two gaps near 2 ms (both on full-feedback cycles) | `90476a82669b9052df1e77cab89c9ae7c3efdb70817402b26051128a79a5f664` |
+| `r3-reply-4m.csv` | Reply-paced, 4 Mbps, 60 s: mean 1000.025 Hz, largest gap 1.126 ms | `9233ba5fab4baa2568907e5a1d405621747bea86fead8e2164c02af4e01966ef` |
+| `s-gap400-4m.csv` | Reply-paced, 4 Mbps, 400 us pause, 15 s: mean 944.5 Hz (the pause no longer fits) | `6cbb247aefe782d959701b9502df51dbf3db3ad167e30c812190c5903807310a` |
