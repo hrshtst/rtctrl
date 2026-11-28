@@ -487,7 +487,11 @@ class CraneX7 {
   //    not drop a held arm. The caller must deactivate (and verify)
   //    before exiting.
   //  * Mid-sequence failure: best-effort release of every servo,
-  //    activated() becomes false.
+  //    activated() becomes false, and lastError() says whether that
+  //    release was confirmed (every servo acknowledged its stop writes)
+  //    or NOT. Either way the caller should run its verified shutdown
+  //    (deactivate(), which repeats and checks the stop writes) before
+  //    telling the operator anything about the arm.
   // On success the config's operating modes and the thread's default
   // targets are updated to current/preload.
   bool switchToCurrentModeWithPreload(const std::vector<double>& amps);
@@ -527,7 +531,12 @@ class CraneX7 {
   bool readFeedback(std::vector<dxl::Feedback>& out, bool full,
                     std::vector<dxl::Feedback>* auxiliary);
   bool activateSteps();
-  void bestEffortRelease();
+  // Zero goal current (once Drive Mode is verified) and torque off on every
+  // servo, then the Bus Watchdog cleared on each servo whose stop writes
+  // were acknowledged. True only when every servo acknowledged them; the
+  // watchdog clears are not part of that (a failed clear leaves a stopped
+  // servo's watchdog armed, the safe side).
+  bool bestEffortRelease();
   bool requireMode(std::uint8_t mode, const char* what);
   bool requireSize(std::size_t n, const char* what);
   bool requireActive(const char* what);

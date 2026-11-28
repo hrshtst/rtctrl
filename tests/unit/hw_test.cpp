@@ -1317,6 +1317,100 @@ TEST_CASE("in-place position->current switch: preload lands before "
 
 namespace {
 
+// The last servo (id 9) refuses torque-on, so the in-place switch fails
+// after ids 2..8 are torqued again; with release_fault, id 5 then refuses
+// every torque-off as well (the release after the failure, and the app's
+// verified shutdown after that). Armed after activation, which writes the
+// same registers.
+class SwitchFaultIO : public emu::FakePacketIO {
+ public:
+  explicit SwitchFaultIO(emu::MotorBus& bus) : emu::FakePacketIO(bus) {}
+  dxl::IoResult write(std::uint8_t id, std::uint16_t addr,
+                      const std::uint8_t* data, std::uint16_t len) override {
+    if (armed && addr == reg::kTorqueEnable.addr && len >= 1) {
+      if (id == 9 && data[0] == 1) {
+        torque_on_failed = true;
+        return {-3001, dxl::kErrNone};
+      }
+      if (release_fault && torque_on_failed && id == 5 && data[0] == 0) {
+        return {-3001, dxl::kErrNone};
+      }
+    }
+    return emu::FakePacketIO::write(id, addr, data, len);
+  }
+  bool armed = false;
+  bool release_fault = false;
+  bool torque_on_failed = false;
+};
+
+}  // namespace
+
+TEST_CASE("a mid-sequence switch failure says whether its release was "
+          "confirmed",
+          "[hw][safety]") {
+  // Review finding: the switch released the arm best-effort and reported
+  // nothing, so an app could tell the operator the arm was released when
+  // a torque-off write had failed.
+  const auto config = craneConfig();  // position mode per the config
+  std::vector<double> preload(config.joints.size(), 0.0);
+  preload[1] = 0.5;
+
+  SECTION("every stop write acknowledged") {
+    auto bus = busFor(config);
+    SwitchFaultIO io(bus);
+    hw::CraneX7 arm(io, config);
+    REQUIRE(arm.activate());
+    io.armed = true;
+    CHECK_FALSE(arm.switchToCurrentModeWithPreload(preload));
+    CHECK(io.torque_on_failed);
+    CHECK_FALSE(arm.activated());
+    CHECK(arm.lastError().find("mid-sequence; release confirmed") !=
+          std::string::npos);
+    for (const auto& joint : config.joints) {
+      auto* motor = bus.find(joint.id);
+      CHECK(motor->peek(reg::kTorqueEnable) == 0);
+      CHECK(motor->peek(reg::kGoalCurrent) == 0);
+      CHECK(motor->peek(reg::kBusWatchdog) == 0);  // cleared after the stop
+    }
+    // The app's verified shutdown repeats the stop writes and confirms.
+    CHECK(arm.deactivate());
+  }
+
+  SECTION("a torque-off write fails as well") {
+    auto bus = busFor(config);
+    SwitchFaultIO io(bus);
+    hw::CraneX7 arm(io, config);
+    REQUIRE(arm.activate());
+    io.armed = true;
+    io.release_fault = true;
+    CHECK_FALSE(arm.switchToCurrentModeWithPreload(preload));
+    CHECK_FALSE(arm.activated());
+    CHECK(arm.lastError().find("mid-sequence; release NOT confirmed") !=
+          std::string::npos);
+    for (const auto& joint : config.joints) {
+      auto* motor = bus.find(joint.id);
+      if (joint.id == 5) {
+        // Torqued again before id 9 failed, never released: its watchdog
+        // stays armed, so bus silence still stops it.
+        CHECK(motor->peek(reg::kTorqueEnable) == 1);
+        CHECK(motor->peek(reg::kBusWatchdog) == 5);
+      } else {
+        CHECK(motor->peek(reg::kTorqueEnable) == 0);
+        CHECK(motor->peek(reg::kBusWatchdog) == 0);
+      }
+    }
+    // The verified shutdown cannot confirm it either: the app must report
+    // the arm's state as unconfirmed (x7_float, ShutdownGuard).
+    CHECK_FALSE(arm.deactivate());
+    CHECK(bus.find(5)->peek(reg::kTorqueEnable) == 1);
+    io.release_fault = false;
+    CHECK(arm.deactivate());
+    CHECK(bus.find(5)->peek(reg::kTorqueEnable) == 0);
+  }
+}
+
+namespace {
+
 // Fails the next fail_reads grouped reads and records, in order, each
 // grouped read's outcome and each sync write. The background thread only
 // appends; the test reads them after stopThread().

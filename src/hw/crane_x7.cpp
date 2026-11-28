@@ -250,7 +250,7 @@ bool CraneX7::activate() {
     // A mid-sequence failure must not leave a partially torqued arm:
     // best-effort release of everything the sequence may have touched
     // (preserves last_error_ from the failing step).
-    bestEffortRelease();
+    (void)bestEffortRelease();
     disarmBoundedRead();
     return false;
   }
@@ -303,7 +303,8 @@ bool CraneX7::readPassiveFeedback(std::vector<dxl::Feedback>& out) {
   return true;
 }
 
-void CraneX7::bestEffortRelease() {
+bool CraneX7::bestEffortRelease() {
+  bool confirmed = true;
   for (const auto& joint : config_.joints) {
     // Until Drive Mode is verified, a goal write could itself enable
     // torque: torque off alone releases the servo.
@@ -315,8 +316,13 @@ void CraneX7::bestEffortRelease() {
     // clear it only after a confirmed torque-off (and zero goal current,
     // when one is written). A servo whose stop is unconfirmed keeps its
     // watchdog, so bus silence still stops it.
-    if (zeroed && off) io_.write8(joint.id, reg::kBusWatchdog.addr, 0);
+    if (zeroed && off) {
+      io_.write8(joint.id, reg::kBusWatchdog.addr, 0);
+    } else {
+      confirmed = false;
+    }
   }
+  return confirmed;
 }
 
 bool CraneX7::verifyFeedbackRead() {
@@ -1529,8 +1535,15 @@ bool CraneX7::switchToCurrentModeWithPreload(
     }
   }
   if (!ok) {
-    last_error_ = "mode switch failed mid-sequence — releasing";
-    bestEffortRelease();
+    // Whether the release took is part of the error: a caller must not
+    // report a released arm when a stop write failed.
+    last_error_ =
+        bestEffortRelease()
+            ? "mode switch failed mid-sequence; release confirmed (every "
+              "servo acknowledged zero current and torque off)"
+            : "mode switch failed mid-sequence; release NOT confirmed (a "
+              "stop write failed; those servos keep their Bus Watchdog "
+              "armed)";
     activated_ = false;
     return false;
   }
