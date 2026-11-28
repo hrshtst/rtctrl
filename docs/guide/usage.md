@@ -1108,10 +1108,45 @@ dedicated CPU, since the bounded read busy-polls; a refused policy stops the
 app before any bus contact, and a run without a priority warns that its
 timing is not representative. The log keeps the default loop's columns and
 adds `# loop: reply` with the loop's parameters to the header and
-`# reply_paced:` lines with its counters and end reason as a footer.
+`# reply_paced:` lines with its counters, why the arm stopped (`stop=`), the
+end reason and the release cue's outcome as a footer.
 `tests/integration/check_float_log.py --reply` validates such a log, and
 every other mode refuses it (the M-GC3 acceptance was defined at 100 Hz);
 `tools/rate_limits.py` checks it against the 1 kHz limits.
+
+The thread that writes the release cue is the one doing the bus IO, so it
+must never wait for the terminal: a stalled console (a flow-stopped
+terminal, a full pipe) could otherwise hold the cue until after the loop
+had stopped and torque was gone. In reply mode the release therefore counts
+only once its cue is confirmed:
+
+1. At the first ENTER (the operator still supports the arm) the `RELEASED`
+   line is written in one non-blocking write, through a file description of
+   its own (standard output's flags are left alone). If earlier output is
+   still unread, or the line is not accepted in full, the cue has failed.
+2. On each later cycle the cue is confirmed as soon as nothing written to
+   the console is still pending. Only then do the marker, the log's
+   `released` column and the evaluation window start.
+3. A cue that has failed, or is not confirmed within 50 ms, ends the run at
+   once: untaken output is discarded where the OS allows it (a terminal), a
+   `RELEASE CUE VOID: KEEP SUPPORTING THE ARM` line is written right after
+   whatever part of the cue reached the console, and the verified shutdown
+   removes torque. The app then reports the void attempt and exits nonzero;
+   the footer carries `cue_failed=1`. A run that ends for any other reason
+   while the cue is pending gets the same retraction.
+
+What "pending" can mean depends on where standard output goes. For a pipe
+it is data the reading process has not read yet. For a socket it is data
+the peer has not taken. For a pseudo-terminal (any terminal emulator, ssh,
+tmux) Linux reports nothing pending at any time, so there the cue is
+confirmed when the terminal accepted the whole line without blocking. A
+flow-stopped terminal (Ctrl-S) refuses the write, and so does one whose
+emulator has left about 16 kB unread; an emulator that has stopped reading
+with room left in that buffer, or is merely slow to draw, is not visible. A regular file or `/dev/null` has nothing pending. Any other kind
+of standard output is refused before any bus contact. ENTER while the cue
+is pending is ignored, an `EVENT MARK` line the console refuses is dropped
+and counted (the row keeps its event), and nothing else is printed during
+the run.
 
 ### Logging from a control loop
 

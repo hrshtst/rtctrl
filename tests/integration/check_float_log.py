@@ -43,8 +43,12 @@ last feedback stamps, largest interval); feedback_seq and submitted_seq
 strictly +1 per row and feedback_time strictly increasing; the applied
 record on each row is exactly the previous row's submission, and its
 torque is scale * that row's request on every joint the limiter left alone;
-and the marker outcome the footer reports (completed window, marker
-timeout, feel-check deadline)."""
+the marker outcome the footer reports (completed window, marker timeout,
+feel-check deadline); why the arm stopped (stop=, consistent with the end
+and the refusal counters); and the release cue: released flips only on a
+cue confirmed within the declared release_cue_bound_s of the ENTER press
+(cue_press_t_s), and a failed cue (cue_failed=1, the observer's end) is a
+valid void attempt whose rows never set released."""
 import csv
 import hashlib
 import math
@@ -286,8 +290,8 @@ def key_values(line):
 REPLY_LOOP_KEYS = (
     "nominal_period_s", "min_period_s", "max_read_failures",
     "max_feedback_gap_s", "max_seq_gap", "max_sample_interval_s",
-    "long_sample_interval_s", "read_budget_s", "read_guard_s", "rt_priority",
-    "rt_cpu")
+    "long_sample_interval_s", "read_budget_s", "read_guard_s",
+    "release_cue_bound_s", "rt_priority", "rt_cpu")
 REPLY_FOOTER_KEYS = (
     "cycles", "full_reads", "read_failures", "max_consecutive_read_failures",
     "write_failures", "stale_feedback_refusals", "floor_waits",
@@ -295,14 +299,26 @@ REPLY_FOOTER_KEYS = (
     "max_feedback_interval_s", "intervals_over_1_5_periods",
     "intervals_over_5_periods", "reply_to_write_count",
     "mean_reply_to_write_s", "max_reply_to_write_s", "max_write_to_read_s",
+    "stop", "late_feedback_refusals", "first_feedback_delay_s",
     "end", "end_cycle", "long_intervals", "max_interval_s", "duplicates",
-    "rows", "released", "window_complete", "marker_timeout")
+    "rows", "released", "window_complete", "marker_timeout", "cue_failed",
+    "cue_retracted", "console_lines_dropped", "cue_press_t_s")
 # Runner ends whose final successful read gets no row (the run ends before
 # the observer); every other end follows its last read's row, or a failed
 # read.
 NO_ROW_ENDS = {"completed", "command_rejected", "sample_interval",
                "sequence_gap", "backward_clock"}
 ROW_ENDS = {"read_failed", "observer_veto", "step_failed", "cycle_cap"}
+# Why the arm stopped (x7_float's stopToken), by the runner end it causes:
+# a refused read, a refused write or a failed step; "none" for every end
+# the runner decides on its own (no arm call returned false).
+READ_STOPS = {"not_active", "quiesced", "escalated",
+              "consecutive_read_failures", "feedback_gap", "late_feedback"}
+WRITE_STOPS = {"not_active", "quiesced", "escalated", "no_feedback",
+               "not_current_mode", "stale_command", "write_failed"}
+STEP_STOPS = {"escalated", "deadman"}
+ARM_ENDS = {"read_failed": READ_STOPS, "command_rejected": WRITE_STOPS,
+            "step_failed": STEP_STOPS}
 REPLY_TORQUE_TOL = 2e-4  # two %.4f print roundings, at most scale 1
 STAMP_TOL = 2e-6         # %.6f stamps: one rounding at each end
 
@@ -326,16 +342,43 @@ if reply:
     assert footer, "the '# reply_paced:' footer is missing"
     for key in REPLY_FOOTER_KEYS:
         assert key in fields, f"footer key {key} missing"
-    # Every footer value but the end and the times (_s) is an integer.
+    # Every footer value but the end, the stop and the times (_s) is an
+    # integer.
     count = {k: int(v) for k, v in fields.items()
-             if k != "end" and not k.endswith("_s")}
+             if k not in ("end", "stop") and not k.endswith("_s")}
     n = len(rows)
     end = fields["end"]
     assert end in NO_ROW_ENDS | ROW_ENDS, f"unknown run end {end}"
+    # Why the arm stopped: only a false arm call ends the run on a read,
+    # a write or a step, and each names its own kind of stop.
+    stop = fields["stop"]
+    assert stop in READ_STOPS | WRITE_STOPS | STEP_STOPS | {"none"}, (
+        f"unknown arm stop {stop}")
+    if end in ARM_ENDS:
+        assert stop in ARM_ENDS[end], f"end {end} with arm stop {stop}"
+    else:
+        assert stop == "none", f"end {end} with arm stop {stop}"
+    late = count["late_feedback_refusals"]
+    assert late == (1 if stop == "late_feedback" else 0), (
+        f"{late} late-feedback refusals with arm stop {stop}")
+    assert (count["stale_feedback_refusals"] == 1) == (
+        stop == "stale_command"), "stale-command refusal and stop disagree"
+    if stop == "write_failed":
+        assert count["write_failures"] == 1, "write_failed without a failure"
+    if stop == "consecutive_read_failures":
+        assert count["max_consecutive_read_failures"] == int(
+            params["max_read_failures"]), "read-failure stop below the limit"
+    # The first sample came within the freshness deadline of activation
+    # (it has a row, so the arm accepted it).
+    delay = float(fields["first_feedback_delay_s"])
+    assert 0.0 <= delay <= float(params["max_feedback_gap_s"]) + 1e-9, (
+        f"first feedback {delay} s after activation")
     # Every row the observer logged reached the file; each successful
-    # read has its row, except a final one that ended the run first.
+    # read has its row, except a final one that ended the run first or
+    # came past the freshness deadline.
+    rowless = end in NO_ROW_ENDS or late == 1
     assert count["rows"] == n, f"footer rows {count['rows']}, file {n}"
-    assert count["cycles"] == n + (1 if end in NO_ROW_ENDS else 0), (
+    assert count["cycles"] == n + (1 if rowless else 0), (
         f"{count['cycles']} cycles for {n} rows ending {end}")
     assert count["duplicates"] == 0, "duplicate samples in a reply loop"
     # Failures by end reason: there is no write retry, so a failed or
@@ -362,7 +405,7 @@ if reply:
     assert fields["first_feedback_time_s"] == rows[0]["feedback_time"], (
         "footer first_feedback_time_s is not row 0's feedback_time")
     last = float(fields["last_feedback_time_s"])
-    if end in NO_ROW_ENDS:
+    if rowless:
         assert last > times[-1], "the row-less final read is not the latest"
     else:
         assert fields["last_feedback_time_s"] == rows[-1]["feedback_time"], (
@@ -411,14 +454,69 @@ if reply:
     if count["marker_timeout"]:
         assert t_marker is None and end == "observer_veto", (
             "marker_timeout with a marker, or another end")
-        assert 8.0 < t_end <= 8.3, f"marker timeout ended at {t_end} s"
+        # The app ends the run on the first sample with t > 8 s. The t
+        # column prints 0.1 ms, which a 1 kHz row just past the deadline
+        # rounds down to 8.0000, so the run time is taken from the
+        # feedback stamps (1 us): t counts from the second row's sample,
+        # the runner's origin.
+        t_end_stamps = (float(rows[-1]["feedback_time"]) -
+                        float(rows[1]["feedback_time"]))
+        assert 8.0 < t_end_stamps <= 8.3, (
+            f"marker timeout ended at {t_end_stamps:.6f} s")
     assert not (count["window_complete"] and count["marker_timeout"])
+    # The release cue (x7_float --loop reply): released flips on the row
+    # of the cycle that confirmed the cue, within the bound of the press;
+    # a failed cue ends the run through the observer with released never
+    # set; a cue still pending at another end is retracted.
+    bound = float(params["release_cue_bound_s"])
+    press = fields["cue_press_t_s"]
+    press_t = None if press == "none" else float(press)
+    cue_failed, cue_retracted = count["cue_failed"], count["cue_retracted"]
+    dropped = count["console_lines_dropped"]
+    assert cue_failed in (0, 1) and cue_retracted in (0, 1), (
+        "cue flags must be 0 or 1")
+    T_TOL = 1e-4  # the t column is printed to 0.1 ms
+    if press_t is None:
+        assert t_marker is None and not cue_failed and not cue_retracted, (
+            "a release, failed cue or retraction without an ENTER press")
+    else:
+        assert not count["marker_timeout"], "marker_timeout after a press"
+        assert float(rows[0]["t"]) - T_TOL <= press_t <= t_end + T_TOL, (
+            f"cue press at {press_t} s outside the run")
+    if t_marker is not None:
+        assert press_t is not None and not cue_failed and \
+            not cue_retracted, "a release with a failed or retracted cue"
+        assert 0.0 < t_marker - press_t <= bound + T_TOL, (
+            f"release at {t_marker} s not confirmed within {bound} s of the "
+            f"press at {press_t} s")
+    if cue_failed:
+        assert end == "observer_veto", f"cue_failed, end {end}"
+        assert not count["window_complete"], "cue_failed with a window"
+        # At the press (unread output, refused line) or past the bound,
+        # within one cycle of the longest accepted interval.
+        late_by = t_end - press_t
+        assert -T_TOL <= late_by <= bound + float(
+            params["max_sample_interval_s"]) + T_TOL, (
+            f"cue failed {late_by} s after the press")
+        assert late_by <= T_TOL or late_by > bound - T_TOL, (
+            f"cue failed {late_by} s after the press, inside the bound")
+    elif press_t is not None and t_marker is None:
+        # Pending when the run ended for another reason: retracted.
+        assert end != "observer_veto" and cue_retracted, (
+            f"an unconfirmed cue at end {end} without its retraction")
+    # A refused retraction is the only dropped line besides event marks.
+    assert dropped <= event_rows + cue_retracted, (
+        f"{dropped} console lines dropped, {event_rows} event marks")
     if is_feel and t_marker is not None and end == "completed":
         assert t_end >= requested_s - 0.5, (
             f"feel session ended at {t_end} s, requested {requested_s} s")
+    cue = ("cue failed (void attempt)" if cue_failed
+           else "cue confirmed" if t_marker is not None
+           else "cue retracted" if cue_retracted else "no cue")
     reply_summary = (
         f", reply-paced loop verified ({count['cycles']} cycles, end {end}, "
-        f"{checked} scaled-torque pairs, {limited} limited skipped)")
+        f"arm stop {stop}, {cue}, {checked} scaled-torque pairs, {limited} "
+        "limited skipped)")
 elif vendor or demo:
     for i, s in enumerate(scales):
         assert abs(s - VENDOR_SCALES[i]) < 1e-9, (
