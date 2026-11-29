@@ -147,6 +147,7 @@ cycle. The logs are in the data archive under `near1k-20261128/`
   start, the preloaded switch to current mode, the release marker and the
   marker timeout. A scripted lost reply costs one read failure and the run
   continues; two in a row stop the reads at about 8.5 ms with no third read.
+  A second ENTER ends the run, and one within 1 s of the marker is ignored.
   With the console's reader stalled (a pipe, and a terminal that resumes
   reading only after the app has exited), the loop keeps its timing, the run
   ends normally, and nothing the reader sees afterwards tells it to let go.
@@ -168,7 +169,27 @@ cycle. The logs are in the data archive under `near1k-20261128/`
 Every gate of the 100 Hz float stays as it is: the approved vendor
 calibration, the exclusive log, the position-mode start with the soft-limit
 check, the gravity preload, the release marker and the verified shutdown
-(see [usage](../guide/usage.md)). What differs in reply mode:
+(see [usage](../guide/usage.md)).
+
+The release procedure is the same on both loops (owner decision
+2026-11-29), and the program never tells the operator when to let go. Text
+on a terminal can be shown late (the system only reports that a line was
+accepted, not that it was drawn), so a "release now" line could appear
+after the run had ended and the arm was limp. Both transitions therefore
+happen at the operator's command:
+
+1. A `READY` line says the float has started and to keep supporting the
+   arm. Keys typed before the first cycle are discarded.
+2. The operator presses ENTER as they let go. ENTER only marks the time.
+3. The arm floats for as long as the operator wants. To end, they take hold
+   of the arm again and then press ENTER a second time: the run ends and
+   the arm goes limp in their hands. An ENTER within 1 s of the first is
+   ignored, so a double press cannot end the run at the moment of release.
+4. The timers are backstops. Without a second ENTER the run ends the
+   evaluation time after the first; without any ENTER it ends 8 s after the
+   start. Either way the arm then goes limp, so a hand stays under it.
+
+What differs in reply mode:
 
 - the control thread takes the real-time policy before any bus contact, and
   a refused policy stops the app there;
@@ -178,18 +199,9 @@ check, the gravity preload, the release marker and the verified shutdown
 - the once-per-second console report is dropped, and a loop summary (rate,
   intervals, failures, reply-to-write times, and why the arm stopped the
   loop, if it did) is printed after the run;
-- the program never tells the operator when to let go. Text on a terminal
-  can be shown late (the system only reports that a line was accepted, not
-  that it was drawn), so a "release now" line could appear after the run had
-  ended and the arm was limp. In reply mode the operator therefore releases
-  on their own decision: a `READY` line says the float has started and to keep
-  supporting; the operator presses ENTER as they let go, and ENTER only
-  marks the time. It is accepted only while the run is live: keys typed
-  before the first cycle are discarded. The run ends the evaluation time
-  after ENTER, or 8 s after the start without one, and the arm then goes
-  limp;
 - the control thread never waits for the console. Its few lines (`READY`,
-  the marker acknowledgement, event marks) are written without blocking; a
+  the marker acknowledgement, an ignored press, event marks) are written
+  without blocking; a
   line the console refuses is dropped and counted, and the run carries on.
   A regular file as standard output is refused, because a write to it can
   wait on its storage; pipe the output instead;

@@ -25,7 +25,7 @@ Run the steps **in order**; do not skip ahead.
   which each start on the wrist alone. The gravity float (`x7_float`, on
   either loop) commands no motion and is not a first motion in this sense:
   it puts every joint in current mode under its own protocol, with the
-  operator supporting the arm until the release cue.
+  operator supporting the arm until they release it themselves.
 
 ## One-time host setup
 
@@ -210,6 +210,13 @@ final Enter confirms that the arm is supported before shutdown. See the
 >     --config config/crane_x7_vendor_scale.toml \
 >     --log float_demo.csv --evaluation-time 20 30
 >   ```
+>
+>   **Release procedure (owner decision 2026-11-29):** the app no longer
+>   prints a cue to let go. The operator presses ENTER as they release the
+>   arm themselves, and a second ENTER, pressed once they hold the arm
+>   again, ends the run; the evaluation window is the backstop when no
+>   second ENTER comes. A run ended by the second ENTER is never acceptance
+>   evidence (see [usage](../guide/usage.md)).
 >
 >   The archived M-GC3 evidence used its original 5 s protocol. Keep the
 >   power cutoff within reach. Full record:

@@ -1109,38 +1109,49 @@ app before any bus contact, and a run without a priority warns that its
 timing is not representative. The log keeps the default loop's columns and
 adds `# loop: reply` with the loop's parameters to the header and
 `# reply_paced:` lines with its counters, why the arm stopped (`stop=`), the
-end reason and the number of console lines dropped as a footer.
+end reason (`operator_end=1` for the operator's second ENTER), the number of
+ignored presses and the number of console lines dropped as a footer.
 `tests/integration/check_float_log.py --reply` validates such a log, and
 every other mode refuses it (the M-GC3 acceptance was defined at 100 Hz);
 `tools/rate_limits.py` checks it against the 1 kHz limits.
 
-In reply mode the program never tells the operator when to let go. The
+`x7_float` never tells the operator when to let go, on either loop, and
+both transitions of a normal run happen at the operator's command. The
 operating system only reports that a line was accepted, not that anyone has
 seen it: on a pseudo-terminal (any terminal emulator, ssh, tmux) whose
 reader has stopped, a line can be displayed long after it was written, even
 after the run has ended and the arm is limp. So no output may be what
-authorizes a physical release, and the release is the operator's own
-decision:
+authorizes a physical release:
 
 1. Before the switch to current mode the instructions say to keep
-   supporting the arm, that the program never says when to let go, and
-   that ENTER marks the operator's own release. They also say when the run
-   ends (the evaluation time after ENTER, or 8 s after the start without
-   one) and that the arm then goes limp; in a feel-check, that torque
-   stays enabled until the outer deadline after ENTER.
+   supporting the arm, that the program never says when to let go, that
+   the first ENTER marks the operator's own release and that a second
+   ENTER ends the run. They also give the timers: the run ends the
+   evaluation time after the first ENTER when no second one comes, or 8 s
+   after the start without any, and the arm then goes limp. In a
+   feel-check, torque stays enabled until the outer deadline after ENTER.
 2. In the first cycle, whatever is waiting on standard input was typed
    before the run was live and is discarded (at most 16 reads). A `READY`
    line says that the float has started and to keep supporting the arm.
 3. When the arm is steady, the operator presses ENTER while releasing it.
-   ENTER only marks the time: from the second cycle on, the first press
-   sets the marker, the log's `released` column and the evaluation window
-   in that cycle, as in the default loop, and a `release marker recorded`
-   line says when the run ends (in a feel-check: that torque remains
-   enabled until the outer deadline). Later presses are `EVENT MARK`s.
-   Without ENTER within 8 s the run ends as a void attempt.
+   ENTER only marks the time: the first press after the first cycle sets
+   the marker and the log's `released` column in that cycle, and a
+   `release marker recorded` line says how the run ends. Without ENTER
+   within 8 s the run ends as a void attempt.
+4. To end the run, the operator takes hold of the arm again and then
+   presses ENTER a second time: the run ends in that cycle and the arm
+   goes limp in their hands. The press is the last row's `operator_event`.
+   An ENTER within 1 s of the marker is ignored (`ENTER ignored`), so a
+   double press cannot end the run at the moment of release. Without a
+   second ENTER the evaluation time is the backstop, so keep a hand under
+   the arm. A run the operator ended is never acceptance evidence:
+   `check_float_log.py` validates it only with `--operator-end` (a
+   reply-paced log says `operator_end=1` in its footer).
+5. In a feel-check there is no second-ENTER end: presses after the marker
+   are `EVENT MARK`s and torque remains enabled until the outer deadline.
 
-The thread that writes these lines is the one doing the bus IO, so it never
-waits for the terminal. Each line is written once, without blocking,
+In reply mode the thread that writes these lines is the one doing the bus
+IO, so it never waits for the terminal. Each line is written once, without blocking,
 through a file description of its own (standard output's flags are left
 alone). A line the console refuses (a flow-stopped terminal, one whose
 emulator has left about 16 kB unread, a full pipe) is dropped and counted
