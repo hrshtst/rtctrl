@@ -1109,44 +1109,49 @@ app before any bus contact, and a run without a priority warns that its
 timing is not representative. The log keeps the default loop's columns and
 adds `# loop: reply` with the loop's parameters to the header and
 `# reply_paced:` lines with its counters, why the arm stopped (`stop=`), the
-end reason and the release cue's outcome as a footer.
+end reason and the number of console lines dropped as a footer.
 `tests/integration/check_float_log.py --reply` validates such a log, and
 every other mode refuses it (the M-GC3 acceptance was defined at 100 Hz);
 `tools/rate_limits.py` checks it against the 1 kHz limits.
 
-The thread that writes the release cue is the one doing the bus IO, so it
-must never wait for the terminal: a stalled console (a flow-stopped
-terminal, a full pipe) could otherwise hold the cue until after the loop
-had stopped and torque was gone. In reply mode the release therefore counts
-only once its cue is confirmed:
+In reply mode the program never tells the operator when to let go. The
+operating system only reports that a line was accepted, not that anyone has
+seen it: on a pseudo-terminal (any terminal emulator, ssh, tmux) whose
+reader has stopped, a line can be displayed long after it was written, even
+after the run has ended and the arm is limp. So no output may be what
+authorizes a physical release, and the release is the operator's own
+decision:
 
-1. At the first ENTER (the operator still supports the arm) the `RELEASED`
-   line is written in one non-blocking write, through a file description of
-   its own (standard output's flags are left alone). If earlier output is
-   still unread, or the line is not accepted in full, the cue has failed.
-2. On each later cycle the cue is confirmed as soon as nothing written to
-   the console is still pending. Only then do the marker, the log's
-   `released` column and the evaluation window start.
-3. A cue that has failed, or is not confirmed within 50 ms, ends the run at
-   once: untaken output is discarded where the OS allows it (a terminal), a
-   `RELEASE CUE VOID: KEEP SUPPORTING THE ARM` line is written right after
-   whatever part of the cue reached the console, and the verified shutdown
-   removes torque. The app then reports the void attempt and exits nonzero;
-   the footer carries `cue_failed=1`. A run that ends for any other reason
-   while the cue is pending gets the same retraction.
+1. Before the switch to current mode the instructions say to keep
+   supporting the arm, that the program never says when to let go, and
+   that ENTER marks the operator's own release. They also say when the run
+   ends (the evaluation time after ENTER, or 8 s after the start without
+   one) and that the arm then goes limp; in a feel-check, that torque
+   stays enabled until the outer deadline after ENTER.
+2. In the first cycle, whatever is waiting on standard input was typed
+   before the run was live and is discarded (at most 16 reads). A `READY`
+   line says that the float has started and to keep supporting the arm.
+3. When the arm is steady, the operator presses ENTER while releasing it.
+   ENTER only marks the time: from the second cycle on, the first press
+   sets the marker, the log's `released` column and the evaluation window
+   in that cycle, as in the default loop, and a `release marker recorded`
+   line says when the run ends (in a feel-check: that torque remains
+   enabled until the outer deadline). Later presses are `EVENT MARK`s.
+   Without ENTER within 8 s the run ends as a void attempt.
 
-What "pending" can mean depends on where standard output goes. For a pipe
-it is data the reading process has not read yet. For a socket it is data
-the peer has not taken. For a pseudo-terminal (any terminal emulator, ssh,
-tmux) Linux reports nothing pending at any time, so there the cue is
-confirmed when the terminal accepted the whole line without blocking. A
-flow-stopped terminal (Ctrl-S) refuses the write, and so does one whose
-emulator has left about 16 kB unread; an emulator that has stopped reading
-with room left in that buffer, or is merely slow to draw, is not visible. A regular file or `/dev/null` has nothing pending. Any other kind
-of standard output is refused before any bus contact. ENTER while the cue
-is pending is ignored, an `EVENT MARK` line the console refuses is dropped
-and counted (the row keeps its event), and nothing else is printed during
-the run.
+The thread that writes these lines is the one doing the bus IO, so it never
+waits for the terminal. Each line is written once, without blocking,
+through a file description of its own (standard output's flags are left
+alone). A line the console refuses (a flow-stopped terminal, one whose
+emulator has left about 16 kB unread, a full pipe) is dropped and counted
+in the footer's `console_lines_dropped`; it is never retried and never ends
+or changes the run, since the operator may already have let go. A line
+that reaches the operator late, after the run, still tells nobody to let
+go. Standard output may be a terminal, a pipe, a socket or `/dev/null`. A
+regular file is refused before any bus contact, because a write to it can
+wait on its storage inside the control loop; pipe the output instead
+(`| tee float-reply-01.txt`). Any other kind of standard output is refused
+too. Nothing else is printed during the run.
 
 ### Logging from a control loop
 

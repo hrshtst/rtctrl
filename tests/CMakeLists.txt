@@ -55,7 +55,7 @@ add_executable(unit_tests
   unit/dxl_parameters_test.cpp
   unit/baud_switch_test.cpp
   unit/x7_common_test.cpp
-  unit/operator_cue_test.cpp)
+  unit/operator_console_test.cpp)
 target_link_libraries(unit_tests PRIVATE rtctrl::rtctrl Catch2::Catch2WithMain)
 # track_common_test preserves the backed-up practical app orchestration
 # (settle gate and latency verification) directly from apps.
@@ -465,19 +465,36 @@ add_test(NAME x7_float_rejects_rt_cpu_with_grid_loop
 set_tests_properties(x7_float_rejects_rt_cpu_with_grid_loop PROPERTIES
   PASS_REGULAR_EXPRESSION "apply to --loop reply only"
   FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
-# The reply loop writes its release cue without ever blocking, which
-# needs a standard output whose reader it can observe: anything else
-# (here /dev/zero, a character device that is neither a terminal nor
-# /dev/null) is refused before the log or the bus is touched (the port is
-# never opened).
+# The reply loop writes its console lines without ever blocking, which
+# needs a terminal, a pipe, a socket or /dev/null as standard output:
+# anything else (here /dev/zero, a character device that is neither a
+# terminal nor /dev/null) is refused before the log or the bus is touched
+# (the port is never opened).
 add_test(NAME x7_float_reply_rejects_unobservable_stdout
   COMMAND bash -c "\"$0\" --config config/crane_x7_vendor_scale.toml \
 --port /nonexistent-rtctrl-port --loop reply \
 --log /nonexistent-rtctrl-dir/f.csv 20 >/dev/zero" $<TARGET_FILE:x7_float>
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(x7_float_reply_rejects_unobservable_stdout PROPERTIES
-  PASS_REGULAR_EXPRESSION "refuses this standard output: .*cannot be observed"
+  PASS_REGULAR_EXPRESSION
+    "refuses this standard output: .*cannot be written without blocking"
   FAIL_REGULAR_EXPRESSION "cannot open log file|error:" LABELS unit)
+# A regular file is refused the same way, since a write to it can wait on
+# its storage inside the control loop (pipe the output instead), and the
+# refusal says so. Standard error is the test's own, so the message is
+# seen; nothing reaches the file.
+add_test(NAME x7_float_reply_rejects_regular_file_stdout
+  COMMAND bash -c "\"$0\" --config config/crane_x7_vendor_scale.toml \
+--port /nonexistent-rtctrl-port --loop reply \
+--log /nonexistent-rtctrl-dir/f.csv 20 >\"$1\"; \
+if [ -s \"$1\" ]; then echo 'standard output reached the file'; fi"
+    $<TARGET_FILE:x7_float> ${CMAKE_BINARY_DIR}/x7_float_reply_stdout.txt
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(x7_float_reply_rejects_regular_file_stdout PROPERTIES
+  PASS_REGULAR_EXPRESSION
+    "refuses this standard output: standard output is a regular file.*tee"
+  FAIL_REGULAR_EXPRESSION "cannot open log file|error:|reached the file"
+  LABELS unit)
 # util::validateRealtimePolicy: a SCHED_FIFO priority needs a dedicated
 # cpu (the bounded read busy-polls), and the ranges are its.
 add_test(NAME x7_float_rejects_rt_priority_without_cpu
@@ -686,7 +703,9 @@ set_tests_properties(x7_float_log_smoke PROPERTIES LABELS integration)
 # x7_float --loop reply (near-1 kHz) over the pty emulator: the
 # reply-paced loop end to end, its log in check_float_log.py's reply mode
 # (and refused as 100 Hz evidence), rate_limits.py on it (through uv: the
-# build-local cache keeps the test hermetic), and the marker timeout.
+# build-local cache keeps the test hermetic), the marker timeout, a stale
+# ENTER that never counts, stalled console readers (pipe, full pipe), and
+# a terminal that resumes reading only after the app has exited.
 # RUN_SERIAL: the loop keeps its 1 kHz limits here (a reply later than
 # 3 ms is a failed read; 10 ms without fresh feedback stops the run),
 # which the normally scheduled emulator meets only without the parallel

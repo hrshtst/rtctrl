@@ -36,9 +36,9 @@
 // Release marker (M-GC3 protocol): press ENTER while STILL SUPPORTING
 // the arm; the console acknowledges and the CSV records the
 // `released` column transition — release the arm ON that cue, so the
-// logged marker slightly precedes the physical release (with --loop
-// reply the transition waits for the cue's confirmation, and a cue that
-// cannot be confirmed ends the run instead: see below). The run ends
+// logged marker slightly precedes the physical release (--loop reply has
+// its own protocol, in which nothing printed ever tells the operator to
+// let go: ENTER marks the operator's own release, see below). The run ends
 // automatically after the selected evaluation window (10 s by
 // default); without a marker within 8 s of the switch the run aborts
 // (the commanded duration is only the outer deadline).
@@ -59,10 +59,12 @@
 //   complete post-marker demonstration session.
 //   --feel: feel-check mode for the M-GC3 back-drive confirmation.
 //   The marker contract is UNCHANGED (press ENTER while supporting
-//   within 8 s or the run aborts), but the session then runs to the
+//   within 8 s or the run aborts; with --loop reply, ENTER as you
+//   release within 8 s), but the session then runs to the
 //   commanded outer deadline instead of ending after the evaluation
 //   window — room to back-drive each joint carefully. TORQUE REMAINS
-//   ENABLED until that deadline (the release cue says so). Duration is
+//   ENABLED until that deadline (the console says so at the marker).
+//   Duration is
 //   bounded to 60 s in EVERY mode (normal runs self-terminate at the
 //   selected marker-anchored window), and EVERY mode requires the
 //   APPROVED vendor calibration vector (±1e-6) BEFORE bus contact — the
@@ -124,44 +126,51 @@
 //      printed BEFORE the switch to current mode, and the first cycle
 //      follows the switch with no output, file I/O or setup in between.
 //    * no once-per-second measured-vs-predicted print (it computed a
-//      second gravity vector and wrote to the terminal inside the cycle);
-//      the RELEASED and EVENT MARK lines stay, written so that this thread
-//      never blocks on the console (common/operator_cue.hpp). Standard
-//      output is opened again with its own non-blocking file description
-//      before any bus contact (a terminal, pipe, socket, regular file or
-//      /dev/null; anything else, or a failure, refuses the run), and
+//      second gravity vector and wrote to the terminal inside the cycle).
+//      The few lines written during the run go through the non-blocking
+//      console (common/operator_console.hpp), so this thread never waits
+//      for the terminal: standard output is opened again with its own
+//      non-blocking file description before any bus contact (a terminal,
+//      pipe, socket or /dev/null; a regular file, whose write can wait on
+//      its storage, anything else, or a failure refuses the run), and
 //      everything stdio holds is flushed before the switch, so a direct
-//      write never overtakes buffered text.
-//    * the release counts only once its cue is CONFIRMED (review finding:
-//      a cue blocked behind a stalled console could reach the operator
-//      after the run had stopped and torque was gone). At the first ENTER
-//      the RELEASED line is written in one non-blocking write, unless
-//      earlier output is still untaken (the reader is stalled). On each
-//      later cycle it is confirmed as soon as the console has nothing
-//      pending (a pipe: its reader has read it; a pseudo-terminal, file or
-//      /dev/null: the write took it whole), and only then do the marker,
-//      the log's released column and the evaluation window start (the
-//      confirming cycle's time). A cue that was not written whole, or not
-//      confirmed within 0.05 s (replyLoop), has FAILED: the run ends at
-//      once while the operator still supports the arm, untaken output is
-//      discarded where the OS allows it (a terminal), a "RELEASE CUE VOID:
-//      KEEP SUPPORTING THE ARM" line is written right after any part of
-//      the cue that reached the console, torque is removed by the verified
-//      shutdown, and the attempt is void (nonzero exit; footer
-//      cue_failed=1). A run that ends for any other reason with the cue
-//      still pending gets the same retraction. ENTER while the cue is
-//      pending, or in the cycle that confirmed it, is ignored; an EVENT
-//      MARK line the console refuses is dropped and counted (the row keeps
-//      its operator_event). The 8 s marker deadline applies to the ENTER
-//      press. Nothing else is printed during the run.
+//      write never overtakes buffered text. Each line is written once; a
+//      line the console refuses is dropped and counted (footer
+//      console_lines_dropped), never retried, and never ends or alters the
+//      run (the operator may already have let go).
+//    * the release is the operator's own decision, and NO output in reply
+//      mode tells the operator to let go (review finding: the OS reports a
+//      line as accepted, not as seen; on a pseudo-terminal whose reader
+//      had stopped, a "release the arm NOW" cue was displayed after the
+//      run had ended and torque was gone, so queued output must never
+//      authorize a physical release). The instructions, printed before the
+//      switch, say: keep supporting the arm; this program never tells you
+//      when to let go; after READY the float is active; when the arm is
+//      steady, press ENTER as you release it yourself (ENTER only marks
+//      the time, accepted only while the run is live); the run ends the
+//      evaluation window after ENTER, or 8 s after the start without one,
+//      and the arm then goes limp (feel-check: torque stays enabled until
+//      the outer deadline, later presses are event marks). The first
+//      cycle discards whatever is waiting on standard input (at most 16
+//      non-blocking reads: keys typed before the run was live never count)
+//      and writes one READY line ("the float has started. KEEP SUPPORTING
+//      THE ARM; ENTER marks your own release"). From the second cycle on,
+//      the first ENTER is the release marker, set in THAT cycle as in the
+//      grid loop (released column, evaluation window and the 8 s marker
+//      deadline unchanged), and one "release marker recorded" line says
+//      when the run ends and that the arm then goes limp (feel-check: that
+//      TORQUE REMAINS ENABLED until the outer deadline). Later presses are
+//      EVENT MARKs, as in the grid loop. Each of these lines, read late
+//      (after the run), still tells nobody to let go. Nothing else is
+//      printed during the run.
 //    * the log keeps every column, and its applied record is the PREVIOUS
 //      cycle's write (applied_seq = the previous row's submitted_seq). The
 //      header adds "# loop: reply" and a "# reply_loop:" parameter line;
 //      "# reply_paced: key=value ..." footer lines record the loop's
-//      counters, why the arm stopped and how the run and the release cue
-//      ended. check_float_log.py --reply validates such a log, and every
-//      other mode refuses it: the M-GC3 acceptance was defined at 100 Hz.
-//      tools/rate_limits.py reads it.
+//      counters, why the arm stopped, how the run ended and how many
+//      console lines were dropped. check_float_log.py --reply validates
+//      such a log, and every other mode refuses it: the M-GC3 acceptance
+//      was defined at 100 Hz. tools/rate_limits.py reads it.
 //    * the end of the run prints a loop summary (rate, intervals,
 //      failures, reply-to-write times, why the arm stopped).
 
@@ -193,7 +202,7 @@
 #include "rtctrl/model/zvector.hpp"
 #include "rtctrl/util/async_writer.hpp"
 #include "rtctrl/util/realtime.hpp"
-#include "common/operator_cue.hpp"
+#include "common/operator_console.hpp"
 #include "common/timing_log.hpp"
 #include "common/x7_common.hpp"
 #include "gravity/gravity_support.hpp"
@@ -230,17 +239,36 @@ struct ReportingGravityComp : arm::GravityComp {
   double last_report_ = -1.0;
 };
 
-// Nonblocking check for the release key (ENTER). Only actual bytes
-// count — EOF on a piped stdin must never read as a keypress.
-bool pollReleaseKey() {
+// Standard input made non-blocking for the release key, once.
+void configureReleaseKey() {
   static bool configured = false;
   if (!configured) {
     const int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
     if (flags >= 0) fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
     configured = true;
   }
+}
+
+// Nonblocking check for the release key (ENTER). Only actual bytes
+// count — EOF on a piped stdin must never read as a keypress.
+bool pollReleaseKey() {
+  configureReleaseKey();
   char buf[64];
   return read(STDIN_FILENO, buf, sizeof buf) > 0;
+}
+
+// --loop reply, first cycle: whatever is waiting on standard input was
+// typed before the run was live, and is discarded. At most this many
+// non-blocking reads (a terminal returns one line per read), so the cycle
+// stays short; anything left over counts from the second cycle on.
+constexpr int kStaleKeyReads = 16;
+
+void discardStaleKeys() {
+  configureReleaseKey();
+  char buf[256];
+  for (int i = 0; i < kStaleKeyReads; ++i) {
+    if (read(STDIN_FILENO, buf, sizeof buf) <= 0) return;
+  }
 }
 
 // Marker state shared between the observer (which detects and
@@ -250,13 +278,11 @@ struct ReleaseMarker {
   double t_released = 0.0;
   bool window_complete = false;  // selected window ended after marker
   bool marker_timeout = false;   // no marker within 8 s of the switch
-  // --loop reply: the release cue failed and the observer ended the run.
-  bool cue_failed = false;
 };
 
-// The release cue as the operator reads it (both loops: the same text);
-// the byte count written into buf (always fits: t and the deadline are
-// at most 60 s).
+// The grid loop's release cue as the operator reads it; the byte count
+// written into buf (always fits: t and the deadline are at most 60 s).
+// --loop reply never prints it (see the top of this file).
 std::size_t formatReleaseCue(char* buf, std::size_t size, bool feel, double t,
                              double outer_deadline_s,
                              double evaluation_window_s) {
@@ -283,6 +309,39 @@ std::size_t formatEventMark(char* buf, std::size_t size, double t) {
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
+// --loop reply: the first cycle's line. It says the float has started
+// (true whenever it is read, even after the run) and asks for support;
+// read late, it tells nobody to let go.
+std::size_t formatReady(char* buf, std::size_t size, double t) {
+  const int n = std::snprintf(
+      buf, size,
+      "READY (t=%.2f s): the float has started. KEEP SUPPORTING THE ARM; "
+      "ENTER marks your own release\n",
+      t);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// --loop reply: the acknowledgement of the operator's own release marker,
+// saying when the run ends (feel-check: that torque stays enabled). Never
+// an instruction to let go: the operator has already decided that.
+std::size_t formatReplyMarker(char* buf, std::size_t size, bool feel,
+                              double t, double outer_deadline_s,
+                              double evaluation_window_s) {
+  const int n =
+      feel ? std::snprintf(buf, size,
+                           "release marker recorded (t=%.2f s): FEEL-CHECK "
+                           "continues, TORQUE REMAINS ENABLED until the "
+                           "outer deadline (%.0f s); ENTER at each notch "
+                           "logs an EVENT MARK\n",
+                           t, outer_deadline_s)
+           : std::snprintf(buf, size,
+                           "release marker recorded (t=%.2f s): the run "
+                           "ends %.1f s after it and the arm then goes "
+                           "limp\n",
+                           t, evaluation_window_s);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
 constexpr double kDefaultEvaluationWindowS = 10.0;  // after the marker
 constexpr double kMarkerDeadlineS = 8.0;             // after the mode switch
 constexpr double kDurationMarginS = 2.0;
@@ -305,37 +364,27 @@ constexpr double kMaxDurationS = 60.0;
 // record, keeping the three events distinguishable (review finding:
 // logging inside update() recorded a request before knowing whether
 // it was ever accepted or applied). Also owns the release-marker
-// detection and the marker-anchored termination. With a cue (--loop
-// reply) the release waits for the cue's confirmation and every console
-// line goes through the cue's non-blocking console; without one (the grid
-// loop) the cue is printed and the release counts at once, as before.
+// detection and the marker-anchored termination. With a console (--loop
+// reply) the operator's own release protocol applies and every line goes
+// through the non-blocking console, droppable (see the top of this file);
+// without one (the grid loop) the cue is printed and the release counts at
+// once, as before.
 struct FloatLogObserver : arm::CycleObserver {
   FloatLogObserver(rtctrl::util::AsyncWriter* log, ReleaseMarker* marker,
                    const hw::Config* config, bool feel,
                    double outer_deadline_s, double evaluation_window_s,
-                   x7::ReleaseCue* cue = nullptr,
-                   x7::CueConsole* console = nullptr)
+                   x7::OperatorConsole* console = nullptr)
       : log_(log), marker_(marker), config_(config), feel_(feel),
         outer_deadline_s_(outer_deadline_s),
-        evaluation_window_s_(evaluation_window_s), cue_(cue),
-        console_(console) {}
+        evaluation_window_s_(evaluation_window_s), console_(console) {}
 
   bool observe(double t, const arm::JointState& state,
                const arm::CommandSnapshot& cmds,
                const arm::JointCommand& cmd,
                const arm::CommandReceipt& receipt) override {
-    using CueState = x7::ReleaseCue::State;
     bool event_mark = false;
-    const bool released_before = marker_->released;
-    // A pending cue is confirmed (the release counts from this cycle on)
-    // or fails; never in the cycle of the press itself.
-    if (cue_ != nullptr && cue_->state() == CueState::kPending &&
-        cue_->poll(t) == CueState::kConfirmed) {
-      marker_->released = true;
-      marker_->t_released = t;
-    }
-    if (pollReleaseKey()) {
-      if (cue_ == nullptr) {
+    if (console_ == nullptr) {
+      if (pollReleaseKey()) {
         if (!marker_->released) {
           marker_->released = true;
           marker_->t_released = t;
@@ -354,32 +403,31 @@ struct FloatLogObserver : arm::CycleObserver {
           (void)formatEventMark(line, sizeof line, t);
           std::fputs(line, stdout);
         }
-      } else if (released_before) {
-        // The event mark, as above; its line is never waited for.
+      }
+    } else if (!live_) {
+      // The first cycle: the run is live from here on. Keys typed before
+      // it never count; READY says the float is active (and never when to
+      // let go).
+      live_ = true;
+      discardStaleKeys();
+      char line[128];
+      writeConsole(line, formatReady(line, sizeof line, t));
+    } else if (pollReleaseKey()) {
+      if (!marker_->released) {
+        // The operator's own release marker, in THIS cycle as in the grid
+        // loop; the line only acknowledges it.
+        marker_->released = true;
+        marker_->t_released = t;
+        char line[256];
+        writeConsole(line, formatReplyMarker(line, sizeof line, feel_, t,
+                                             outer_deadline_s_,
+                                             evaluation_window_s_));
+      } else {
+        // The event mark, as in the grid loop.
         event_mark = true;
         char line[64];
-        const std::size_t n = formatEventMark(line, sizeof line, t);
-        if (!console_->writeLine(line, n)) ++console_lines_dropped;
-      } else if (!cue_->pressed()) {
-        // The release marker: the cue is written (or fails) now, and the
-        // release counts only once a later cycle confirms it.
-        char line[256];
-        const std::size_t n = formatReleaseCue(
-            line, sizeof line, feel_, t, outer_deadline_s_,
-            evaluation_window_s_);
-        (void)cue_->press(t, line, n);
+        writeConsole(line, formatEventMark(line, sizeof line, t));
       }
-      // Else ENTER while the cue is pending, or in the cycle that confirmed
-      // it: consumed and ignored (an event mark must follow the release
-      // row).
-    }
-    if (cue_ != nullptr && cue_->state() == CueState::kFailed &&
-        !marker_->cue_failed) {
-      // Fail closed while the operator still supports the arm: the
-      // retraction now; the run ends after this cycle's row (released
-      // still 0), and the verified shutdown follows.
-      voidCue();
-      marker_->cue_failed = true;
     }
     if (log_ != nullptr) {
       const auto& applied = cmds.applied;
@@ -433,29 +481,16 @@ struct FloatLogObserver : arm::CycleObserver {
     // enforced minimum duration guarantees these branches are always
     // reachable before the outer deadline.) Feel-check mode keeps the
     // marker deadline but runs to the OUTER deadline after the marker.
-    // A failed release cue (reply) ends the run as a void attempt.
-    if (marker_->cue_failed) return false;
     if (!feel_ && marker_->released &&
         t >= marker_->t_released + evaluation_window_s_) {
       marker_->window_complete = true;
       return false;
     }
-    // The deadline is the ENTER press's: a cue pending past it (at most
-    // the cue's bound) is confirmed or fails on its own.
-    const bool pressed =
-        marker_->released || (cue_ != nullptr && cue_->pressed());
-    if (!pressed && t > kMarkerDeadlineS) {
+    if (!marker_->released && t > kMarkerDeadlineS) {
       marker_->marker_timeout = true;
       return false;
     }
     return true;
-  }
-
-  // After the run (reply): a cue still pending is voided now, without
-  // blocking, before the shutdown. Nothing for an idle, confirmed or
-  // already voided cue, or without one.
-  void endRun() {
-    if (cue_ != nullptr) voidCue();
   }
 
   rtctrl::util::AsyncWriter* log_;  // rows are queued, never written here
@@ -464,29 +499,20 @@ struct FloatLogObserver : arm::CycleObserver {
   bool feel_;
   double outer_deadline_s_;
   double evaluation_window_s_;
-  x7::ReleaseCue* cue_;      // reply only: the confirmed release cue
-  x7::CueConsole* console_;  // reply only: its non-blocking console
+  x7::OperatorConsole* console_;  // reply only: the non-blocking console
   std::uint64_t rows_logged = 0;  // rows the writer accepted
-  // Reply only: lines the console refused (EVENT MARK acknowledgements and
-  // a cue retraction); the rows keep their events.
+  // Reply only: lines the console refused (READY, the marker
+  // acknowledgement, EVENT MARKs); the run and the rows are unchanged.
   std::uint64_t console_lines_dropped = 0;
 
  private:
-  // The retraction of a failed or still pending cue, once.
-  void voidCue() {
-    if (cue_voided_) return;
-    if (cue_->state() != x7::ReleaseCue::State::kPending &&
-        cue_->state() != x7::ReleaseCue::State::kFailed) {
-      return;
-    }
-    cue_voided_ = true;
-    cue_->retract();
-    if (cue_->retracted() && !cue_->retractionWritten()) {
-      ++console_lines_dropped;
-    }
+  // One non-blocking line; a refused one is dropped and counted, never
+  // retried, and never ends or alters the run.
+  void writeConsole(const char* line, std::size_t n) {
+    if (!console_->writeLine(line, n)) ++console_lines_dropped;
   }
 
-  bool cue_voided_ = false;
+  bool live_ = false;  // reply only: the first cycle has run
 };
 
 // --loop reply (docs/hardware/near-1khz.md): every number of the
@@ -497,8 +523,6 @@ struct ReplyLoop {
   arm::SamplePolicy policy;         // the runner's limits
   // The log writer's queue (util::AsyncWriter::Options::capacity_bytes).
   std::size_t log_capacity_bytes = 0;
-  // [s] The release cue's confirmation bound (x7::ReleaseCue).
-  double release_cue_bound_s = 0.0;
 };
 
 ReplyLoop replyLoop() {
@@ -545,12 +569,6 @@ ReplyLoop replyLoop() {
   // the queue ever fills (a few kB per 20 ms flush while the writer keeps
   // up).
   loop.log_capacity_bytes = std::size_t{48} << 20;
-  // The release cue counts once the console has taken it (a pipe's reader
-  // has read it; a terminal or file has accepted it whole). One not taken
-  // within 50 ms of the ENTER press fails, and the run ends while the
-  // operator still supports the arm. Far below a human reaction time, far
-  // above a healthy terminal's or pipe reader's latency (well under 1 ms).
-  loop.release_cue_bound_s = 0.05;
   return loop;
 }
 
@@ -610,7 +628,7 @@ void appendReplyLoopHeader(rtctrl::util::AsyncWriter& log,
       "control_cycle_s=%.9g feedback=%s aux_interval_s=%.9g "
       "read_instruction=%s read_budget_s=%.9g read_guard_s=%.9g "
       "scheduling_allowance_s=%.9g transport_allowance_s=%.9g "
-      "baudrate=%d log_capacity_bytes=%zu release_cue_bound_s=%.9g",
+      "baudrate=%d log_capacity_bytes=%zu",
       loop.arm.nominal_period_s, loop.arm.min_period_s,
       loop.arm.max_read_failures, loop.arm.max_feedback_gap_s,
       static_cast<unsigned long long>(loop.policy.max_seq_gap),
@@ -623,7 +641,7 @@ void appendReplyLoopHeader(rtctrl::util::AsyncWriter& log,
       seconds(s.bounded_read.budget), seconds(s.bounded_read.guard),
       seconds(s.bounded_read.scheduling_allowance),
       seconds(s.bounded_read.transport_allowance), baudrate,
-      loop.log_capacity_bytes, loop.release_cue_bound_s);
+      loop.log_capacity_bytes);
   if (realtime.priority > 0) {
     log.appendf(" rt_priority=%d", realtime.priority);
   } else {
@@ -638,17 +656,14 @@ void appendReplyLoopHeader(rtctrl::util::AsyncWriter& log,
 
 // The footer of a reply-paced log, appended after the shutdown: the loop's
 // counters (ReplyPacedArm::Stats) and why the arm stopped, then how the
-// run and the release cue ended. Plain "# reply_paced: key=value ..."
-// lines; every key appears once. cue_press_t_s is the ENTER press's run
-// time ("none" without one); cue_retracted says a retraction line was
-// attempted after a cue that had (at least partly) reached the console.
+// run ended and how many console lines were dropped. Plain
+// "# reply_paced: key=value ..." lines; every key appears once.
 bool appendReplyFooter(rtctrl::util::AsyncWriter& log,
                        const arm::ReplyPacedArm::Stats& s,
                        arm::ReplyPacedArm::Stop stop,
                        const arm::RunReport& report,
                        const ReleaseMarker& marker,
-                       const FloatLogObserver& observer,
-                       const x7::ReleaseCue& cue) {
+                       const FloatLogObserver& observer) {
   const auto u = [](std::uint64_t v) {
     return static_cast<unsigned long long>(v);
   };
@@ -671,20 +686,14 @@ bool appendReplyFooter(rtctrl::util::AsyncWriter& log,
       s.meanReplyToWriteS(), s.max_reply_to_write_s, s.max_write_to_read_s,
       stopToken(stop), u(s.late_feedback_refusals),
       s.first_feedback_delay_s);
-  char press[32] = "none";
-  if (cue.pressed()) {
-    std::snprintf(press, sizeof press, "%.6f", cue.pressTime());
-  }
   log.appendf(
       "# reply_paced: end=%s end_cycle=%ld long_intervals=%llu "
       "max_interval_s=%.9f duplicates=%llu rows=%llu released=%d "
-      "window_complete=%d marker_timeout=%d cue_failed=%d "
-      "cue_retracted=%d console_lines_dropped=%llu cue_press_t_s=%s\n",
+      "window_complete=%d marker_timeout=%d console_lines_dropped=%llu\n",
       runEndToken(report.end), report.cycle, u(report.long_intervals),
       report.max_interval, u(report.duplicates), u(observer.rows_logged),
       marker.released ? 1 : 0, marker.window_complete ? 1 : 0,
-      marker.marker_timeout ? 1 : 0, marker.cue_failed ? 1 : 0,
-      cue.retracted() ? 1 : 0, u(observer.console_lines_dropped), press);
+      marker.marker_timeout ? 1 : 0, u(observer.console_lines_dropped));
   return log.commitRow();
 }
 
@@ -723,7 +732,41 @@ void printReplySummary(const arm::ReplyPacedArm::Stats& s,
   }
 }
 
-// The operator's instructions before the run (both loops; the same text).
+// --loop reply: the operator's instructions, printed before the switch.
+// The release is the operator's own decision; nothing printed in reply
+// mode tells them to let go (see the top of this file).
+void printReplyInstructions(bool feel, bool demonstration, double duration_s,
+                            double evaluation_window_s) {
+  if (feel) {
+    std::printf("FEEL-CHECK session on the reply-paced loop (outer "
+                "deadline %.0f s).\n",
+                duration_s);
+  } else {
+    std::printf("floating%s on the reply-paced loop (outer deadline "
+                "%.0f s).\n",
+                demonstration ? " DEMONSTRATION" : "", duration_s);
+  }
+  std::printf("KEEP SUPPORTING THE ARM. This program never tells you when "
+              "to let go.\n"
+              "After READY appears the float is active. When the arm is "
+              "steady, press ENTER as you release it yourself: ENTER only "
+              "marks the time, and it is accepted only while the run is "
+              "live (keys pressed before READY are discarded).\n");
+  if (feel) {
+    std::printf("Without ENTER the run ends %.0f s after the start and the "
+                "arm then goes limp. After ENTER, TORQUE REMAINS ENABLED "
+                "until the outer deadline (%.0f s): back-drive each joint "
+                "and press ENTER at each notch to log an EVENT MARK; the "
+                "arm then goes limp.\n",
+                kMarkerDeadlineS, duration_s);
+  } else {
+    std::printf("The run ends %.1f s after ENTER, or %.0f s after the start "
+                "without one, and the arm then goes limp.\n",
+                evaluation_window_s, kMarkerDeadlineS);
+  }
+}
+
+// The operator's instructions before the run (the grid loop).
 void printOperatorInstructions(bool feel, bool demonstration,
                                double duration_s,
                                double evaluation_window_s) {
@@ -981,16 +1024,16 @@ int main(int argc, char* argv[]) {
     }
   }
   const ReplyLoop loop = replyLoop();
-  // Reply mode: the console the control thread writes the release cue on,
-  // never blocking (common/operator_cue.hpp). Set up before any bus
-  // contact; a standard output it cannot write that way, or whose reader
-  // it cannot observe, refuses the run here.
-  x7::CueConsole console;
+  // Reply mode: the console the control thread writes its few lines on,
+  // never blocking (common/operator_console.hpp). Set up before any bus
+  // contact; a standard output it cannot write that way (a regular file,
+  // whose write can wait on its storage, among them) refuses the run here.
+  x7::OperatorConsole console;
   if (reply) {
     std::string why;
     if (!console.open(STDOUT_FILENO, &why)) {
       std::fprintf(stderr,
-                   "--loop reply writes the release cue without ever "
+                   "--loop reply writes its console lines without ever "
                    "blocking and refuses this standard output: %s\n",
                    why.c_str());
       return 1;
@@ -1164,29 +1207,21 @@ int main(int argc, char* argv[]) {
     ReleaseMarker marker;
     std::optional<arm::ReplyPacedArm> reply_arm;
     std::optional<arm::GravityComp> reply_controller;
-    std::optional<x7::ReleaseCue> reply_cue;
     std::optional<FloatLogObserver> reply_observer;
     if (reply) {
       reply_arm.emplace(*session.arm, loop.arm);
       reply_controller.emplace(chain, map);
-      reply_cue.emplace(console, loop.release_cue_bound_s);
       reply_observer.emplace(log.get(), &marker, &session.config, feel_mode,
-                             duration_s, evaluation_window_s, &*reply_cue,
-                             &console);
-      printOperatorInstructions(feel_mode, demonstration_mode, duration_s,
-                                evaluation_window_s);
-      std::printf("reply loop: the release counts only once the console "
-                  "has taken the RELEASED cue; if it cannot within %.0f ms "
-                  "of ENTER, the run ends and the arm goes limp: keep "
-                  "supporting the arm until the cue appears\n",
-                  1e3 * loop.release_cue_bound_s);
+                             duration_s, evaluation_window_s, &console);
+      printReplyInstructions(feel_mode, demonstration_mode, duration_s,
+                             evaluation_window_s);
     }
     std::printf("switching to current mode in place (calibrated gravity "
                 "preload armed)...\n");
     // Reply mode: everything stdio holds goes out now, before the switch.
-    // The cue is written past stdio, and must never overtake buffered text
-    // (stdout to a pipe or file is fully buffered); nothing is printed
-    // between the switch and the first cycle.
+    // The console lines are written past stdio, and must never overtake
+    // buffered text (stdout to a pipe is fully buffered); nothing is
+    // printed between the switch and the first cycle.
     if (reply) std::fflush(stdout);
     if (!session.arm->switchToCurrentModeWithPreload(preload)) {
       std::fprintf(stderr, "mode switch failed: %s\n",
@@ -1242,9 +1277,6 @@ int main(int argc, char* argv[]) {
       }
       ran = arm::run(*reply_arm, *reply_controller, duration_s,
                      &*reply_observer, &report, loop.policy);
-      // A cue the run left pending is retracted now: one non-blocking
-      // write, before the shutdown (the observer voided a failed one).
-      reply_observer->endRun();
       arm_end = x7::captureArmEnd(*session.arm);
       loop_stats = reply_arm->stats();
       loop_stop = reply_arm->stop();
@@ -1252,7 +1284,7 @@ int main(int argc, char* argv[]) {
       // The outcome, after the release: queued in memory like the rows.
       if (log != nullptr) {
         (void)appendReplyFooter(*log, loop_stats, loop_stop, report, marker,
-                                *reply_observer, *reply_cue);
+                                *reply_observer);
       }
     } else {
       arm::RealArm robot(*session.arm);
@@ -1297,24 +1329,16 @@ int main(int argc, char* argv[]) {
     if (reply) {
       // Ordinary stdio output again, now that the arm has been released.
       printReplySummary(loop_stats, loop_stop, report, loop.policy);
-      if (reply_cue->state() == x7::ReleaseCue::State::kFailed) {
-        const char* retraction = "";
-        if (reply_cue->retracted()) {
-          retraction = reply_cue->retractionWritten()
-                           ? "; a RELEASE CUE VOID line followed the cue"
-                           : "; the RELEASE CUE VOID line was refused too";
-        }
-        std::printf("RELEASE CUE %s (ENTER at t=%.3f s, bound %.0f ms): %s; "
-                    "the release was never counted%s\n",
-                    marker.cue_failed ? "FAILED" : "VOID",
-                    reply_cue->pressTime(), 1e3 * reply_cue->bound(),
-                    reply_cue->describeFailure(), retraction);
-      }
     }
     if (!clean) {
       std::printf("SHUTDOWN FAULT (run %s)\n",
                   success_pending ? "done" : "ABORTED");
       return 1;
+    }
+    if (reply) {
+      // A reader that sees READY late sees this directly after it.
+      std::printf("RUN OVER: the verified shutdown completed; torque is off "
+                  "and the arm is limp\n");
     }
     if (!log_ok) {
       std::printf("LOG INCOMPLETE: writing %s failed — the telemetry of "
@@ -1326,12 +1350,6 @@ int main(int argc, char* argv[]) {
       std::printf("NO release marker within %.0f s — aborted test "
                   "(void attempt, arm deactivated)\n",
                   kMarkerDeadlineS);
-      return 1;
-    }
-    if (marker.cue_failed) {
-      std::printf("release cue NOT confirmed — the run ended before the "
-                  "release counted: aborted test (void attempt, arm "
-                  "deactivated)\n");
       return 1;
     }
     if (feel_mode) {

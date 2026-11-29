@@ -69,15 +69,12 @@ key=value ..." lines) adds:
   - the run outcome, from end= and the marker flags:
       normal    completed, or observer_veto with window_complete=1;
       void      observer_veto with marker_timeout=1 ("marker timeout":
-                no release marker in time) or with cue_failed=1 ("release
-                cue failed": the console did not take the release cue in
-                time, so the run ended before the release counted): a
-                void attempt but not a loop failure; the timing verdict
-                stands, labelled as such;
+                no release marker in time): a void attempt but not a loop
+                failure; the timing verdict stands, labelled as such;
       abnormal  any other end (read_failed, sample_interval,
                 command_rejected, step_failed, backward_clock,
                 sequence_gap, cycle_cap, invalid_duration, or
-                observer_veto with no flag): the verdict is FAIL
+                observer_veto with neither flag): the verdict is FAIL
                 whatever the timing limits give, and names the end (and
                 the arm's stop= reason when it is not "none").
     Footer keys this tool does not know are tolerated and listed in the
@@ -98,11 +95,10 @@ second (no gap to evaluate). For an x7_float log: a log without
 app's, a row with another field count or a feedback_time that is not a
 finite decimal number, or a missing or malformed footer. The footer must
 carry read_failures, write_failures, max_consecutive_read_failures,
-last_feedback_time_s, max_feedback_interval_s, end, window_complete,
-marker_timeout and cue_failed (every reply-paced footer has: a log without
-one cannot be judged); an unknown end, a flag other than 0 or 1,
-contradictory flags (more than one set, or any with an end other than
-observer_veto) or a
+last_feedback_time_s, max_feedback_interval_s, end, window_complete and
+marker_timeout (every reply-paced footer has: a log without one cannot be
+judged); an unknown end, a flag other than 0 or 1, contradictory flags
+(both set, or either with an end other than observer_veto) or a
 last_feedback_time_s before the last row's (but on backward_clock) is
 malformed too. Otherwise the exit status is 0, or with --check 1 when
 any log's verdict is FAIL (a failed limit, or a reply-paced log's
@@ -154,7 +150,7 @@ FOOTER_PREFIX = "# reply_paced:"
 FOOTER_COUNTS = ("read_failures", "write_failures",
                  "max_consecutive_read_failures")
 FOOTER_TIMES = ("last_feedback_time_s", "max_feedback_interval_s")
-FOOTER_FLAGS = ("window_complete", "marker_timeout", "cue_failed")
+FOOTER_FLAGS = ("window_complete", "marker_timeout")
 # Every key x7_float's footer writes (appendReplyFooter): any other key
 # is tolerated and listed in the report, never judged.
 FOOTER_KEYS = frozenset((
@@ -166,8 +162,8 @@ FOOTER_KEYS = frozenset((
     "mean_reply_to_write_s", "max_reply_to_write_s", "max_write_to_read_s",
     "stop", "late_feedback_refusals", "first_feedback_delay_s",
     "end", "end_cycle", "long_intervals", "max_interval_s", "duplicates",
-    "rows", "released", "window_complete", "marker_timeout", "cue_failed",
-    "cue_retracted", "console_lines_dropped", "cue_press_t_s"))
+    "rows", "released", "window_complete", "marker_timeout",
+    "console_lines_dropped"))
 # The footer's end= tokens (x7_float's runEndToken) and what each means
 # (the runner's describe()).
 RUN_ENDS = {
@@ -525,8 +521,8 @@ def samples(log: dict) -> tuple[int, list[int], int, int, int]:
 
 def run_outcome(footer: dict) -> tuple[str, str]:
     """(class, description) of a reply-paced run's end: "normal",
-    "void" (a marker timeout or a failed release cue: a void attempt, not
-    a loop failure) or "abnormal" (the verdict fails)."""
+    "void" (a marker timeout: a void attempt, not a loop failure) or
+    "abnormal" (the verdict fails)."""
     end = footer["end"]
     if end == "completed":
         return "normal", RUN_ENDS[end]
@@ -536,13 +532,8 @@ def run_outcome(footer: dict) -> tuple[str, str]:
         if footer["marker_timeout"]:
             return "void", ("no release marker in time: a void attempt, "
                             "not a loop failure")
-        if footer["cue_failed"]:
-            return "void", ("the release cue failed (the console did not "
-                            "take it in time): a void attempt, not a loop "
-                            "failure")
-        return "abnormal", ("the observer stopped the run with no "
-                            "window_complete, marker_timeout or "
-                            "cue_failed")
+        return "abnormal", ("the observer stopped the run with neither "
+                            "window_complete nor marker_timeout")
     stop = footer.get("stop")
     if stop not in (None, "none"):
         return "abnormal", f"{RUN_ENDS[end]} (arm stop: {stop})"
@@ -559,7 +550,7 @@ def reply_paced(log: dict, times: list[int], begin: int) -> dict:
                "description": description, "end_cycle": footer["end_cycle"],
                "window_complete": footer["window_complete"],
                "marker_timeout": footer["marker_timeout"],
-               "cue_failed": footer["cue_failed"], "stop": footer["stop"],
+               "stop": footer["stop"],
                "released": footer["released"],
                "max_consecutive_read_failures":
                    footer["max_consecutive_read_failures"],
@@ -698,9 +689,7 @@ def qualifiers(result: dict) -> list[str]:
     if outcome["class"] == "abnormal":
         out.append(f"run end: {outcome['end']}")
     elif outcome["class"] == "void":
-        out.append("release cue failed: void attempt"
-                   if outcome["cue_failed"] else
-                   "marker timeout: void attempt")
+        out.append("marker timeout: void attempt")
     if result["rate"]["short_run"]:
         out.append("short run")
     if result["footer_max_interval"]["used_for_gap_max"]:
@@ -751,11 +740,8 @@ def reply_lines(r: dict, skip: str) -> list[str]:
     flags = ""
     if o["end"] == "observer_veto":
         flags = (f" (window_complete={o['window_complete']}, "
-                 f"marker_timeout={o['marker_timeout']}, "
-                 f"cue_failed={o['cue_failed']})")
-    title = {"normal": "normal end",
-             "void": ("RELEASE CUE FAILED" if o["cue_failed"]
-                      else "MARKER TIMEOUT"),
+                 f"marker_timeout={o['marker_timeout']})")
+    title = {"normal": "normal end", "void": "MARKER TIMEOUT",
              "abnormal": "ABNORMAL end, the verdict fails"}[o["class"]]
     cycle = f"; end_cycle {o['end_cycle']}" if o["end_cycle"] is not None \
         else ""
@@ -889,8 +875,7 @@ def outcome_cell(r: dict) -> str:
         if o["class"] == "normal":
             return "window_complete"
         if o["class"] == "void":
-            return ("cue_failed (void)" if o["cue_failed"]
-                    else "marker_timeout (void)")
+            return "marker_timeout (void)"
     return o["end"] + (" (abnormal)" if o["class"] == "abnormal" else "")
 
 
@@ -898,8 +883,7 @@ def table_verdict(r: dict) -> str:
     """The verdict for the table: the outcome column names the end, the
     other qualifiers follow the verdict."""
     marks = [q for q in qualifiers(r)
-             if not q.startswith(("run end:", "marker timeout:",
-                                  "release cue failed:"))]
+             if not q.startswith(("run end:", "marker timeout:"))]
     return r["verdict"] + (f" ({', '.join(marks)})" if marks else "")
 
 
