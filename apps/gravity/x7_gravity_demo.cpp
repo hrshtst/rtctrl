@@ -459,17 +459,26 @@ int main(int argc, char* argv[]) {
       // Two distinct hardware states: a PRE-sequence refusal leaves
       // the arm ACTIVE and HELD in position mode — deactivate and
       // verify; a mid-sequence failure has already best-effort
-      // released it.
+      // released it, but that release may be unconfirmed (its error
+      // says), so the verified shutdown repeats and checks every stop
+      // write before anything is said about the arm (as x7_float does).
       if (session.arm->activated()) {
         if (shutdown.run()) {
           std::fprintf(stderr, "the switch was refused before any "
                                "torque-off; the arm has been "
                                "deactivated\n");
         }
+      } else if (shutdown.run()) {
+        std::fprintf(stderr, "the switch failed mid-sequence; the verified "
+                             "shutdown then confirmed the arm limp (zero "
+                             "current and torque off on every servo) — "
+                             "check it before rerunning\n");
       } else {
-        std::fprintf(stderr, "the switch failed mid-sequence and "
-                             "released the arm — check it before "
-                             "rerunning\n");
+        // The guard has printed the SHUTDOWN FAULT instructions and
+        // silenced the bus.
+        std::fprintf(stderr, "the switch failed mid-sequence and the arm's "
+                             "state is NOT confirmed: treat it as possibly "
+                             "torqued (see the SHUTDOWN FAULT above)\n");
       }
       return 1;
     }
