@@ -31,6 +31,14 @@ evaluation_window_s, and tau_applied == scale * tau_request on every
 applied row. The archived five-second acceptance protocol remains valid
 only through --legacy --vendor.
 
+With --operator-end (added to --vendor or --demo), the run is one the
+operator ended with a second ENTER before its evaluation window completed
+(x7_float, both loops, since 2026-11-29): the last row, and only that row,
+carries operator_event, at least 1 s after the marker (the app ignores an
+earlier press) and before the window's end. Such a log is NEVER acceptance
+evidence: --vendor and --demo without the flag refuse a log whose last row
+carries operator_event, and with the flag the summary says so.
+
 A reply-paced log (x7_float --loop reply: its header carries
 "# loop: reply") is NEVER M-GC3 evidence, whose acceptance was defined at
 100 Hz: every mode above refuses it, and only --reply validates it (on its
@@ -44,11 +52,15 @@ strictly +1 per row and feedback_time strictly increasing; the applied
 record on each row is exactly the previous row's submission, and its
 torque is scale * that row's request on every joint the limiter left alone;
 the marker outcome the footer reports (completed window, marker timeout,
-feel-check deadline); why the arm stopped (stop=, consistent with the end
-and the refusal counters); and the operator's release protocol: released
-is never set on the first row (keys typed before the run was live are
-discarded there), and no more console lines were dropped than the run
-wrote (READY, the marker's acknowledgement, one per event mark)."""
+the operator's end of the run, feel-check deadline); why the arm stopped
+(stop=, consistent with the end and the refusal counters); and the
+operator's release protocol: released is never set on the first row (keys
+typed before the run was live are discarded there); outside a feel-check
+the only operator_event is the operator's end of the run, on the last row
+of a run whose footer says operator_end=1, at least 1 s after the marker;
+and no more console lines were dropped than the run wrote (READY, the
+marker's acknowledgement, one per ignored press, one per feel-check event
+mark)."""
 import csv
 import hashlib
 import math
@@ -96,12 +108,18 @@ feel = "--feel" in args
 legacy = "--legacy" in args  # pre-run_mode archived evidence ONLY
 gate_free = "--gate-free" in args  # instrumented j1 sessions: VOID on gates
 reply = "--reply" in args  # reply-paced (--loop reply) logs, and only those
+# A grid-paced run the operator ended with a second ENTER (never acceptance
+# evidence); a reply-paced log says so in its footer instead.
+operator_end = "--operator-end" in args
 assert sum((vendor, demo, feel)) <= 1, (
     "--vendor, --demo and --feel are mutually exclusive")
 assert not (legacy and demo), "--legacy never validates as a demonstration"
 assert not (reply and (vendor or demo or feel or legacy)), (
     "--reply validates a reply-paced log on its own (never with --vendor, "
     "--demo, --feel or --legacy)")
+assert not operator_end or ((vendor or demo) and not legacy), (
+    "--operator-end goes with --vendor or --demo (never --legacy, --feel "
+    "or --reply)")
 path = next(a for a in args if not a.startswith("--"))
 
 with open(path, "rb") as f:
@@ -302,7 +320,7 @@ REPLY_FOOTER_KEYS = (
     "stop", "late_feedback_refusals", "first_feedback_delay_s",
     "end", "end_cycle", "long_intervals", "max_interval_s", "duplicates",
     "rows", "released", "window_complete", "marker_timeout",
-    "console_lines_dropped")
+    "operator_end", "ignored_presses", "console_lines_dropped")
 # Runner ends whose final successful read gets no row (the run ends before
 # the observer); every other end follows its last read's row, or a failed
 # read.
@@ -320,6 +338,10 @@ STEP_STOPS = {"escalated", "deadman"}
 ARM_ENDS = {"read_failed": READ_STOPS, "command_rejected": WRITE_STOPS,
             "step_failed": STEP_STOPS}
 REPLY_TORQUE_TOL = 2e-4  # two %.4f print roundings, at most scale 1
+# x7_float's kEndGuardS: an ENTER sooner than this after the release marker
+# is ignored, so the operator's end of a run is never earlier (the t column
+# prints 0.1 ms).
+END_GUARD_S = 1.0
 STAMP_TOL = 2e-6         # %.6f stamps: one rounding at each end
 
 reply_summary = ""
@@ -463,7 +485,28 @@ if reply:
                         float(rows[1]["feedback_time"]))
         assert 8.0 < t_end_stamps <= 8.3, (
             f"marker timeout ended at {t_end_stamps:.6f} s")
-    assert not (count["window_complete"] and count["marker_timeout"])
+    # The operator's end of the run: the second ENTER, outside feel-check.
+    # Its row is the last one and carries the press as operator_event; in
+    # any other non-feel run no row carries one (a post-marker press
+    # either ends the run or is ignored).
+    if count["operator_end"]:
+        assert not is_feel and t_marker is not None, (
+            "operator_end without a marker, or in a feel-check")
+        assert end == "observer_veto", f"operator_end, end {end}"
+        assert rows[-1]["operator_event"] == "1" and event_rows == 1, (
+            "operator_end: the press is not the last row's only "
+            "operator_event")
+        assert END_GUARD_S - 1e-4 <= t_end - t_marker \
+            <= evaluation_window_s + 0.3, (
+            f"operator end {t_end - t_marker:.4f} s after the marker")
+    elif not is_feel:
+        assert event_rows == 0, (
+            f"{event_rows} operator_event rows in a run that is neither a "
+            "feel-check nor ended by the operator")
+    assert count["window_complete"] + count["marker_timeout"] \
+        + count["operator_end"] <= 1, "contradictory marker outcomes"
+    assert count["ignored_presses"] == 0 or t_marker is not None, (
+        "ignored presses without a marker")
     # The operator's release protocol (x7_float --loop reply): whatever was
     # waiting on standard input in the first cycle was typed before the run
     # was live and is discarded, so released is never set on row 0; the
@@ -472,9 +515,12 @@ if reply:
         "row 0: released set in the first cycle (keys typed before the run "
         "never count)")
     # The console lines the run writes, each droppable once: READY in the
-    # first cycle, the marker's acknowledgement, one per event mark.
+    # first cycle, the marker's acknowledgement, one per ignored press, and
+    # in a feel-check one per event mark (the operator's end of a run
+    # writes none).
     dropped = count["console_lines_dropped"]
-    written = 1 + (0 if t_marker is None else 1) + event_rows
+    written = (1 + (0 if t_marker is None else 1) + count["ignored_presses"]
+               + (event_rows if is_feel else 0))
     assert dropped <= written, (
         f"{dropped} console lines dropped, {written} written")
     if is_feel and t_marker is not None and end == "completed":
@@ -482,6 +528,8 @@ if reply:
             f"feel session ended at {t_end} s, requested {requested_s} s")
     marker = (f"marker at {t_marker:g} s" if t_marker is not None
               else "no marker")
+    if count["operator_end"]:
+        marker += f", ended by the operator {t_end - t_marker:.2f} s later"
     reply_summary = (
         f", reply-paced loop verified ({count['cycles']} cycles, end {end}, "
         f"arm stop {stop}, {marker}, {dropped} of {written} console lines "
@@ -494,10 +542,28 @@ elif vendor or demo:
     assert t_marker is not None, "no release marker recorded"
     t_end = float(rows[-1]["t"])
     expected_window = 5.0 if legacy else evaluation_window_s
-    assert expected_window - 0.2 <= t_end - t_marker \
-        <= expected_window + 0.3, (
-        f"run did not terminate ~{expected_window:g} s after the marker "
-        f"(marker {t_marker}, end {t_end})")
+    if operator_end:
+        # The operator's second ENTER ended the run: its row is the last
+        # one, the only operator_event, between the app's guard and the
+        # window's end. Never acceptance evidence.
+        assert v2 and rows[-1]["operator_event"] == "1" \
+            and event_rows == 1, (
+            "--operator-end: the last row is not the run's only "
+            "operator_event")
+        assert END_GUARD_S - 1e-4 <= t_end - t_marker \
+            <= expected_window + 0.3, (
+            f"operator end {t_end - t_marker:.4f} s after the marker")
+    else:
+        # A run the operator ended is never window evidence, even when the
+        # press came within the tolerance of the window's end.
+        assert legacy or not v2 or rows[-1]["operator_event"] != "1", (
+            "the operator ended this run (operator_event on the last "
+            "row): never acceptance or demonstration evidence; validate "
+            "it with --operator-end")
+        assert expected_window - 0.2 <= t_end - t_marker \
+            <= expected_window + 0.3, (
+            f"run did not terminate ~{expected_window:g} s after the "
+            f"marker (marker {t_marker}, end {t_end})")
     # the calibration applies EXACTLY once: applied torque (reconverted
     # through the nominal constant) equals scale * requested torque.
     # The applied record lags a cycle; gravity varies slowly at hold,
@@ -545,6 +611,11 @@ mode_summary = (
         else (", feel-check mode" if feel else "")
     )
 )
+if operator_end:
+    mode_summary = (
+        ", operator-ended run verified (ended "
+        f"{float(rows[-1]['t']) - t_marker:.2f} s after the marker; NEVER "
+        "acceptance evidence)")
 print(
     f"float log ok: {len(rows)} rows, {len(expected)} columns, "
     f"{valid_seen} applied-valid{event_summary}{mode_summary}"

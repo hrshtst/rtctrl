@@ -11,10 +11,11 @@ their comment lines, exact feedback_time reading, the footer's failure
 counts, the same verdicts as a probe log of the same feedback times; the
 row-less final sample (a 12 ms interval that ended the run fails), the
 run outcome (an abnormal end fails whatever the timing and names the arm's
-stop, a marker timeout is a labelled void attempt), the labelled short
-run, the footer's largest interval against the rows', the comparison
-table's outcome column and the JSON keys; and their malformed forms (a
-footer key the verdict needs is missing: exit 2).
+stop, a marker timeout is a labelled void attempt, the operator's second
+ENTER is a normal end), the labelled short run, the footer's largest
+interval against the rows', the comparison table's outcome column and the
+JSON keys; and their malformed forms (a footer key the verdict needs is
+missing, a flag other than 0 or 1, contradictory flags: exit 2).
 """
 
 import importlib.util
@@ -132,8 +133,8 @@ def nanoseconds(text):
 
 def float_footer(body, read_failures=0, write_failures=0, longest=0,
                  end="observer_veto", window_complete=1, marker_timeout=0,
-                 released=1, last=None, max_interval=None, stop="none",
-                 drop=(), extra=()):
+                 operator_end=0, released=1, last=None, max_interval=None,
+                 stop="none", drop=(), extra=()):
     """The two footer lines appendReplyFooter writes, every key in its
     order, consistent with the rows unless told otherwise:
     last_feedback_time_s the last row's feedback_time (or last [ns]),
@@ -168,6 +169,7 @@ def float_footer(body, read_failures=0, write_failures=0, longest=0,
               ("rows", len(body)), ("released", released),
               ("window_complete", window_complete),
               ("marker_timeout", marker_timeout),
+              ("operator_end", operator_end), ("ignored_presses", 0),
               ("console_lines_dropped", 0)] + list(extra)
     return ["# reply_paced: " + " ".join(f"{k}={v}" for k, v in line
                                          if k not in drop)
@@ -666,8 +668,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r["outcome"]["max_consecutive_read_failures"] == 3
     # Every other abnormal end fails the same way. Those the runner takes
     # before the observer (command_rejected, sequence_gap) leave a
-    # row-less final sample, here 1 ms on; observer_veto with neither
-    # marker flag is abnormal too.
+    # row-less final sample, here 1 ms on; observer_veto with no marker
+    # flag is abnormal too.
     for end, after_ns in (("step_failed", 0), ("cycle_cap", 0),
                           ("invalid_duration", 0), ("observer_veto", 0),
                           ("command_rejected", MS), ("sequence_gap", MS)):
@@ -679,6 +681,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert r["fail_reasons"] == [f"end={end}"], (end, r["fail_reasons"])
         assert r["final_sample"]["rowless"] == (after_ns > 0), end
         assert r["successful_samples"] == 15000 + (after_ns > 0), end
+        if end == "observer_veto":
+            assert r["outcome"]["description"] == (
+                "the observer stopped the run with none of window_complete, "
+                "marker_timeout and operator_end"), r["outcome"]
     # backward_clock: the offending sample went back in time, so the
     # footer's last stamp precedes the last row's: accepted, no interval,
     # FAIL on the outcome.
@@ -731,7 +737,30 @@ with tempfile.TemporaryDirectory() as tmp:
     run = cli("--check", ftimeout)
     assert run.returncode == 0, run
     assert "run end         observer_veto (window_complete=0, " \
-        "marker_timeout=1): MARKER TIMEOUT" in run.stdout, run.stdout
+        "marker_timeout=1, operator_end=0): MARKER TIMEOUT" in run.stdout, \
+        run.stdout
+    # The operator ended the run with a second ENTER (observer_veto,
+    # operator_end=1): a normal end, like a completed window. The timing
+    # verdict decides, unlabelled by the end.
+    fop = write_float(d, "float_operator_end.csv", tbody,
+                      footer=float_footer(tbody, window_complete=0,
+                                          operator_end=1))
+    r = analyze(fop)
+    assert r["verdict"] == r["timing_verdict"] == "PASS", r
+    assert r["outcome"]["class"] == "normal" and r["fail_reasons"] == []
+    assert r["outcome"]["operator_end"] == 1, r["outcome"]
+    assert r["outcome"]["window_complete"] == 0, r["outcome"]
+    assert r["outcome"]["description"] == \
+        "the operator ended the run (second ENTER)", r["outcome"]
+    assert r["verdict_label"] == "PASS (short run)", r["verdict_label"]
+    assert rl.outcome_cell(r) == "operator_end"
+    run = cli("--check", fop)
+    assert run.returncode == 0, run
+    assert "run end         observer_veto (window_complete=0, " \
+        "marker_timeout=0, operator_end=1): normal end (the operator ended " \
+        "the run (second ENTER)" in run.stdout, run.stdout
+    # A completed window reads as such in the table, not as operator_end.
+    assert rl.outcome_cell(analyze(fshort)) == "window_complete"
     # A run the loop stopped is no void attempt, and its description names
     # the arm's stop.
     r = analyze(write_float(d, "float_stop_abort.csv", tbody,
@@ -796,11 +825,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The comparison table's outcome column ("-" for a probe log) and
     # verdict cells, its max cell from the footer marked.
-    run = cli(perfect, abort, fshort, ftimeout, d / "float_fmax3.csv")
+    run = cli(perfect, abort, fshort, ftimeout, d / "float_fmax3.csv", fop)
     assert run.returncode == 0, run
     table = run.stdout.split("comparison:\n", 1)[1].splitlines()
     assert table[0].split()[-2:] == ["outcome", "verdict"], table
-    cells = [line.split("  ") for line in table[1:6]]
+    cells = [line.split("  ") for line in table[1:7]]
     cells = [[c.strip() for c in row if c.strip()] for row in cells]
     assert cells[0][0] == "perfect.csv" and cells[0][-2:] == ["-", "PASS"]
     assert cells[1][0] == "float_abort.csv", cells[1]
@@ -811,7 +840,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert cells[3][-2:] == ["marker_timeout (void)", "PASS (short run)"]
     assert cells[4][6] == "3.000^", cells[4]
     assert cells[4][-1] == "PASS (gap max from the footer)", cells[4]
-    assert table[6].startswith("* short run") and table[7].startswith("^ ")
+    assert cells[5][0] == "float_operator_end.csv", cells[5]
+    assert cells[5][-2:] == ["operator_end", "PASS (short run)"], cells[5]
+    assert table[7].startswith("* short run") and table[8].startswith("^ ")
 
     # --json: the reply-paced keys; a probe log keeps exactly its own.
     out = d / "reply.json"
@@ -878,11 +909,11 @@ with tempfile.TemporaryDirectory() as tmp:
     malformed(write_float(d, "float_brief.csv",
                           float_rows(float_times(0.9))),
               "0 successful feedback samples after")
-    # The footer keys the verdict needs. Every reply-paced footer has
-    # carried them, so a log without one cannot be judged: exit 2.
+    # The footer keys the verdict needs. x7_float writes every one of
+    # them, so a log without one cannot be judged: exit 2.
     mbody = float_rows(float_times(3))
     for key in ("last_feedback_time_s", "max_feedback_interval_s", "end",
-                "window_complete", "marker_timeout"):
+                "window_complete", "marker_timeout", "operator_end"):
         malformed(write_float(d, f"float_no_{key}.csv", mbody,
                               footer=float_footer(mbody, drop={key})),
                   f"footer: no {key} (a reply-paced log cannot be judged")
@@ -900,11 +931,33 @@ with tempfile.TemporaryDirectory() as tmp:
     malformed(write_float(d, "float_flag2.csv", mbody,
                           footer=float_footer(mbody, window_complete=2)),
               "window_complete is '2', not 0 or 1")
+    malformed(write_float(d, "float_op_flag2.csv", mbody,
+                          footer=float_footer(mbody, window_complete=0,
+                                              operator_end=2)),
+              "operator_end is '2', not 0 or 1")
     malformed(write_float(d, "float_flags.csv", mbody,
                           footer=float_footer(mbody, marker_timeout=1)),
               "both window_complete=1 and marker_timeout=1")
+    malformed(write_float(d, "float_op_flags.csv", mbody,
+                          footer=float_footer(mbody, operator_end=1)),
+              "both window_complete=1 and operator_end=1")
+    malformed(write_float(d, "float_op_timeout.csv", mbody,
+                          footer=float_footer(mbody, window_complete=0,
+                                              marker_timeout=1,
+                                              operator_end=1)),
+              "both marker_timeout=1 and operator_end=1")
+    malformed(write_float(d, "float_all_flags.csv", mbody,
+                          footer=float_footer(mbody, marker_timeout=1,
+                                              operator_end=1)),
+              "all of window_complete=1 and marker_timeout=1 and "
+              "operator_end=1")
     malformed(write_float(d, "float_flag_end.csv", mbody,
                           footer=float_footer(mbody, end="completed")),
+              "contradictory end: end=completed with a marker flag set")
+    malformed(write_float(d, "float_op_end.csv", mbody,
+                          footer=float_footer(mbody, end="completed",
+                                              window_complete=0,
+                                              operator_end=1)),
               "contradictory end: end=completed with a marker flag set")
     malformed(write_float(d, "float_last_early.csv", mbody,
                           footer=float_footer(

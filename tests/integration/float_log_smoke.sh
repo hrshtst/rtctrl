@@ -13,6 +13,11 @@
 #     recorded and run to completion, and every applied torque must equal
 #     scale * tau_request — the end-to-end proof the calibration is
 #     applied exactly once through the RealArm path.
+# The later phases cover the feel-check, the checker's negatives, a failed
+# log, and the release protocol (owner decision 2026-11-29: nothing printed
+# tells the operator to let go; the first ENTER marks the operator's own
+# release, a second one ends the run, the evaluation window is the
+# backstop), on a terminal whose reader resumes only after the app exited.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
 EMU="$1"
@@ -24,7 +29,8 @@ LINK="$OUT/ttyDXL"
 # from a previous run must be cleared or reruns would be refused.
 rm -f "$LINK" "$OUT/float.csv" "$OUT/float_demo.csv" \
   "$OUT/float_feel.csv" "$OUT/float_feel_bad.csv" \
-  "$OUT/float_feel_gated.csv" "$OUT/float_capped.csv"
+  "$OUT/float_feel_gated.csv" "$OUT/float_capped.csv" \
+  "$OUT/float_opend.csv" "$OUT/float_opend_moved.csv"
 "$EMU" --link "$LINK" &
 EMU_PID=$!
 trap 'kill "$EMU_PID" 2>/dev/null || true' EXIT
@@ -56,11 +62,27 @@ python3 "$(dirname "$0")/check_float_log.py" "$OUT/float.csv"
 # it into a timeout) — the late-marker regression: the evaluation
 # window must still complete in full before the outer deadline (the
 # derived 16 s minimum guarantees the margin; review finding).
-(sleep 6; echo) | "$FLOAT" --config config/crane_x7_vendor_scale.toml \
+DEMO=$( (sleep 6; echo) | "$FLOAT" \
+  --config config/crane_x7_vendor_scale.toml \
   --port "$LINK" --log "$OUT/float_demo.csv" \
-  --evaluation-time 6 16
+  --evaluation-time 6 16 2>&1)
+echo "$DEMO"
+echo "$DEMO" | grep -q "^demonstration window complete" || {
+  echo "missing the completion message"; exit 1;
+}
+# Nothing printed once the run is live tells the operator to let go (the
+# cue the app printed until 2026-11-29 matched every one of these).
+if echo "$DEMO" | sed -n '/^switching to current mode/,$p' | tail -n +2 |
+    grep -Eqi 'release the arm|let go|RELEASED|\bNOW\b'; then
+  echo "a line once the run was live tells the operator to let go"; exit 1
+fi
 python3 "$(dirname "$0")/check_float_log.py" --demo \
   "$OUT/float_demo.csv"
+if python3 "$(dirname "$0")/check_float_log.py" --demo --operator-end \
+    "$OUT/float_demo.csv" >/dev/null 2>&1; then
+  echo "a completed window validated as an operator-ended run"
+  exit 1
+fi
 if python3 "$(dirname "$0")/check_float_log.py" --vendor \
     "$OUT/float_demo.csv" >/dev/null 2>&1; then
   echo "demonstration log validated as acceptance evidence"
@@ -73,8 +95,9 @@ fi
 # the marker are OPERATOR EVENT MARKS (reviewer-directed notch
 # instrumentation) — they must land as operator_event rows strictly
 # after the release marker (the checker enforces ordering; the count
-# is asserted below).
-(sleep 1; echo; sleep 3; echo; sleep 2; echo) | \
+# is asserted below). The marker comes 2 s after the launch: a press before
+# the first cycle would be discarded as stale.
+(sleep 2; echo; sleep 3; echo; sleep 2; echo) | \
   "$FLOAT" --config config/crane_x7_vendor_scale.toml \
   --port "$LINK" --log "$OUT/float_feel.csv" --feel 15
 python3 "$(dirname "$0")/check_float_log.py" --feel \
@@ -150,7 +173,7 @@ echo "gated row correctly voids a --gate-free session"
 # released arm): the window still completes, then the attempt is voided
 # as LOG INCOMPLETE with exit 1 and no success verdict.
 set +e
-CAPPED=$( (sleep 1; echo) | (
+CAPPED=$( (sleep 2; echo) | (
   ulimit -f 8
   trap '' XFSZ
   exec "$FLOAT" --config config/crane_x7_vendor_scale.toml \
@@ -164,7 +187,7 @@ fi
 echo "$CAPPED" | grep -q "^LOG INCOMPLETE: writing .*float_capped.csv failed" || {
   echo "capped log: missing the LOG INCOMPLETE verdict:"; echo "$CAPPED"; exit 1;
 }
-echo "$CAPPED" | grep -q "^RELEASED (t=" || {
+echo "$CAPPED" | grep -q "^release marker recorded (t=" || {
   echo "capped log: the release marker never registered:"; echo "$CAPPED"
   exit 1
 }
@@ -174,3 +197,52 @@ if echo "$CAPPED" | grep -q "ABORTED\|window complete\|DEADMAN"; then
 fi
 [ "$(stat -c %s "$OUT/float_capped.csv")" -le 8192 ]
 echo "capped log voids the attempt without aborting the run"
+
+# The release protocol on a terminal whose reader stops before the first
+# ENTER and resumes only after the app has exited (the reviewer's
+# regression, float_terminal_resume.py): the marker 2 s into the run, a
+# press 0.3 s later (ignored), and the operator's end 2.5 s after that,
+# before the 6 s window's. Nothing the terminal delivers afterwards tells
+# the operator to let go. The log validates only as an operator-ended run:
+# never as a demonstration or as acceptance evidence.
+python3 "$(dirname "$0")/float_terminal_resume.py" --grid --operator-end \
+  "$OUT/float_opend.txt" "$OUT/float_opend.csv" \
+  -- "$FLOAT" --config config/crane_x7_vendor_scale.toml \
+  --port "$LINK" --log "$OUT/float_opend.csv" --evaluation-time 6 16
+grep -q "^ENTER ignored (t=" "$OUT/float_opend.txt" || {
+  echo "operator end: the early press was not ignored"; exit 1;
+}
+python3 "$(dirname "$0")/check_float_log.py" --demo --operator-end \
+  "$OUT/float_opend.csv"
+for mode in --demo --vendor "--vendor --operator-end"; do
+  # shellcheck disable=SC2086  # two flags in one word
+  if python3 "$(dirname "$0")/check_float_log.py" $mode \
+      "$OUT/float_opend.csv" >/dev/null 2>&1; then
+    echo "an operator-ended demonstration log validated with $mode"
+    exit 1
+  fi
+done
+# Negative: the operator's end must be the LAST row. Moving the event to
+# an earlier row must be rejected.
+python3 - "$OUT/float_opend.csv" "$OUT/float_opend_moved.csv" <<'EOF'
+import csv
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+head = [ln for ln in lines if ln.startswith("#")]
+rows = list(csv.DictReader(
+    ln for ln in lines if not ln.startswith("#")))
+assert rows[-1]["operator_event"] == "1"
+rows[-1]["operator_event"] = "0"
+rows[-20]["operator_event"] = "1"
+with open(sys.argv[2], "w", newline="") as f:
+    f.write("\n".join(head) + "\n")
+    w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+    w.writeheader()
+    w.writerows(rows)
+EOF
+if python3 "$(dirname "$0")/check_float_log.py" --demo --operator-end \
+    "$OUT/float_opend_moved.csv" 2>/dev/null; then
+  echo "checker admitted an operator end that is not the last row"
+  exit 1
+fi
+echo "operator-ended run validated; never demonstration or acceptance"

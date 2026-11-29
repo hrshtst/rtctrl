@@ -67,18 +67,21 @@ key=value ..." lines) adds:
   - the failure counts: read_failures, write_failures and
     max_consecutive_read_failures (the longest run);
   - the run outcome, from end= and the marker flags:
-      normal    completed, or observer_veto with window_complete=1;
+      normal    completed, or observer_veto with window_complete=1 or
+                with operator_end=1 (the operator ended the run with a
+                second ENTER press);
       void      observer_veto with marker_timeout=1 ("marker timeout":
                 no release marker in time): a void attempt but not a loop
                 failure; the timing verdict stands, labelled as such;
       abnormal  any other end (read_failed, sample_interval,
                 command_rejected, step_failed, backward_clock,
                 sequence_gap, cycle_cap, invalid_duration, or
-                observer_veto with neither flag): the verdict is FAIL
-                whatever the timing limits give, and names the end (and
-                the arm's stop= reason when it is not "none").
-    Footer keys this tool does not know are tolerated and listed in the
-    report, never judged.
+                observer_veto with none of the three flags): the verdict
+                is FAIL whatever the timing limits give, and names the end
+                (and the arm's stop= reason when it is not "none").
+    ignored_presses (ENTER presses within 1 s of the release marker,
+    ignored) is a known key, not judged. Footer keys this tool does not
+    know are tolerated and listed in the report, never judged.
 For a reply-paced log the verdict line, the comparison table and --json
 also label a short run (no full rate window after the first second): its
 rate is a short-run measurement, judged against the same limit, so a
@@ -95,16 +98,17 @@ second (no gap to evaluate). For an x7_float log: a log without
 app's, a row with another field count or a feedback_time that is not a
 finite decimal number, or a missing or malformed footer. The footer must
 carry read_failures, write_failures, max_consecutive_read_failures,
-last_feedback_time_s, max_feedback_interval_s, end, window_complete and
-marker_timeout (every reply-paced footer has: a log without one cannot be
-judged); an unknown end, a flag other than 0 or 1, contradictory flags
-(both set, or either with an end other than observer_veto) or a
-last_feedback_time_s before the last row's (but on backward_clock) is
-malformed too. Otherwise the exit status is 0, or with --check 1 when
-any log's verdict is FAIL (a failed limit, or a reply-paced log's
-abnormal end). --json writes every number and verdict to a new file
-(never over an existing one), naming each log by its file name only.
-With several logs the report ends with one comparison row per log.
+last_feedback_time_s, max_feedback_interval_s, end, window_complete,
+marker_timeout and operator_end (x7_float writes every one: a log
+without one cannot be judged); an unknown end, a flag other than 0 or 1,
+contradictory flags (more than one of the three set, or any with an end
+other than observer_veto) or a last_feedback_time_s before the last
+row's (but on backward_clock) is malformed too. Otherwise the exit
+status is 0, or with --check 1 when any log's verdict is FAIL (a failed
+limit, or a reply-paced log's abnormal end). --json writes every number
+and verdict to a new file (never over an existing one), naming each log
+by its file name only. With several logs the report ends with one
+comparison row per log.
 
   uv run --project tools python tools/rate_limits.py [--check] \\
       [--json OUT.json] run1.csv [run2.csv ...]
@@ -150,7 +154,7 @@ FOOTER_PREFIX = "# reply_paced:"
 FOOTER_COUNTS = ("read_failures", "write_failures",
                  "max_consecutive_read_failures")
 FOOTER_TIMES = ("last_feedback_time_s", "max_feedback_interval_s")
-FOOTER_FLAGS = ("window_complete", "marker_timeout")
+FOOTER_FLAGS = ("window_complete", "marker_timeout", "operator_end")
 # Every key x7_float's footer writes (appendReplyFooter): any other key
 # is tolerated and listed in the report, never judged.
 FOOTER_KEYS = frozenset((
@@ -162,8 +166,8 @@ FOOTER_KEYS = frozenset((
     "mean_reply_to_write_s", "max_reply_to_write_s", "max_write_to_read_s",
     "stop", "late_feedback_refusals", "first_feedback_delay_s",
     "end", "end_cycle", "long_intervals", "max_interval_s", "duplicates",
-    "rows", "released", "window_complete", "marker_timeout",
-    "console_lines_dropped"))
+    "rows", "released", "window_complete", "marker_timeout", "operator_end",
+    "ignored_presses", "console_lines_dropped"))
 # The footer's end= tokens (x7_float's runEndToken) and what each means
 # (the runner's describe()).
 RUN_ENDS = {
@@ -338,7 +342,8 @@ def parse_footer(lines: list[str]) -> dict:
         raise LogError(f"footer: unknown end={end!r}")
     flags = [key for key in FOOTER_FLAGS if footer[key]]
     if len(flags) > 1:
-        raise LogError("footer: contradictory end: both "
+        which = "both" if len(flags) == 2 else "all of"
+        raise LogError(f"footer: contradictory end: {which} "
                        + " and ".join(f"{key}=1" for key in flags))
     if flags and end != "observer_veto":
         raise LogError(f"footer: contradictory end: end={end} with a "
@@ -529,11 +534,14 @@ def run_outcome(footer: dict) -> tuple[str, str]:
     if end == "observer_veto":
         if footer["window_complete"]:
             return "normal", "the evaluation window completed"
+        if footer["operator_end"]:
+            return "normal", "the operator ended the run (second ENTER)"
         if footer["marker_timeout"]:
             return "void", ("no release marker in time: a void attempt, "
                             "not a loop failure")
-        return "abnormal", ("the observer stopped the run with neither "
-                            "window_complete nor marker_timeout")
+        return "abnormal", ("the observer stopped the run with none of "
+                            "window_complete, marker_timeout and "
+                            "operator_end")
     stop = footer.get("stop")
     if stop not in (None, "none"):
         return "abnormal", f"{RUN_ENDS[end]} (arm stop: {stop})"
@@ -550,6 +558,7 @@ def reply_paced(log: dict, times: list[int], begin: int) -> dict:
                "description": description, "end_cycle": footer["end_cycle"],
                "window_complete": footer["window_complete"],
                "marker_timeout": footer["marker_timeout"],
+               "operator_end": footer["operator_end"],
                "stop": footer["stop"],
                "released": footer["released"],
                "max_consecutive_read_failures":
@@ -740,7 +749,8 @@ def reply_lines(r: dict, skip: str) -> list[str]:
     flags = ""
     if o["end"] == "observer_veto":
         flags = (f" (window_complete={o['window_complete']}, "
-                 f"marker_timeout={o['marker_timeout']})")
+                 f"marker_timeout={o['marker_timeout']}, "
+                 f"operator_end={o['operator_end']})")
     title = {"normal": "normal end", "void": "MARKER TIMEOUT",
              "abnormal": "ABNORMAL end, the verdict fails"}[o["class"]]
     cycle = f"; end_cycle {o['end_cycle']}" if o["end_cycle"] is not None \
@@ -873,7 +883,8 @@ def outcome_cell(r: dict) -> str:
     o = r["outcome"]
     if o["end"] == "observer_veto":
         if o["class"] == "normal":
-            return "window_complete"
+            return ("window_complete" if o["window_complete"]
+                    else "operator_end")
         if o["class"] == "void":
             return "marker_timeout (void)"
     return o["end"] + (" (abnormal)" if o["class"] == "abnormal" else "")

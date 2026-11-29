@@ -33,15 +33,28 @@
 // the first torque-on instant. The per-joint command_torque_scale is
 // printed and recorded in the log header.
 //
-// Release marker (M-GC3 protocol): press ENTER while STILL SUPPORTING
-// the arm; the console acknowledges and the CSV records the
-// `released` column transition — release the arm ON that cue, so the
-// logged marker slightly precedes the physical release (--loop reply has
-// its own protocol, in which nothing printed ever tells the operator to
-// let go: ENTER marks the operator's own release, see below). The run ends
-// automatically after the selected evaluation window (10 s by
-// default); without a marker within 8 s of the switch the run aborts
-// (the commanded duration is only the outer deadline).
+// Release protocol (both loops; owner decision 2026-11-29, replacing the
+// M-GC3 "release on the cue" wording): NOTHING this program prints ever
+// tells the operator to let go, and both transitions happen at the
+// operator's command. The instructions are printed before the switch to
+// current mode. The first cycle discards whatever is waiting on standard
+// input (keys typed before the run was live never count) and prints READY
+// ("the float has started. KEEP SUPPORTING THE ARM"). The first ENTER
+// after that is the operator's own RELEASE MARKER, pressed as they release
+// the arm: the CSV records the `released` column transition and one
+// "release marker recorded" line acknowledges it. Outside feel-check, a
+// SECOND ENTER ENDS THE RUN: the operator takes hold of the arm again and
+// then presses, so the arm goes limp in their hands (an ENTER within 1 s
+// of the marker is ignored, so a double press cannot end the run at the
+// moment of release). The timers are backstops: without a second ENTER
+// the run ends after the selected evaluation window (10 s by default),
+// and without a marker within 8 s of the switch the run aborts (the
+// commanded duration is only the outer deadline). A run the operator ended
+// before its evaluation window completed is never acceptance evidence.
+// Why no cue: the OS reports a line as accepted, not as seen; on a
+// pseudo-terminal whose reader had stopped, a "release the arm NOW" cue
+// was displayed after the run had ended and torque was gone (review
+// finding), so queued output must never authorize a physical release.
 //
 // Usage: x7_float [--config path] [--port dev] [--log out.csv]
 //                 [--evaluation-time seconds] [--feel]
@@ -51,18 +64,20 @@
 //   (config/crane_x7_vendor_scale.toml) — refused before bus contact
 //   otherwise; the repo default config is deliberately NOT accepted.
 //   --evaluation-time sets the normal-mode, marker-anchored evaluation
-//   window (default 10 s, range 5..50 s). The outer duration must cover
+//   window (default 10 s, range 5..50 s): how long after the release
+//   marker the run ends when no second ENTER ends it first. The outer
+//   duration must cover
 //   the 8 s marker deadline, the selected window, and a 2 s margin.
 //   A non-default window is demonstration-only: its log self-labels
 //   "demonstration" and is never acceptance evidence.
 //   It is rejected with --feel, whose duration already controls the
 //   complete post-marker demonstration session.
 //   --feel: feel-check mode for the M-GC3 back-drive confirmation.
-//   The marker contract is UNCHANGED (press ENTER while supporting
-//   within 8 s or the run aborts; with --loop reply, ENTER as you
-//   release within 8 s), but the session then runs to the
+//   The marker contract is UNCHANGED (ENTER as you release within 8 s
+//   or the run aborts), but the session then runs to the
 //   commanded outer deadline instead of ending after the evaluation
-//   window — room to back-drive each joint carefully. TORQUE REMAINS
+//   window or at a second ENTER — room to back-drive each joint
+//   carefully. TORQUE REMAINS
 //   ENABLED until that deadline (the console says so at the marker).
 //   Duration is
 //   bounded to 60 s in EVERY mode (normal runs self-terminate at the
@@ -91,11 +106,13 @@
 //   column to order the events before comparing torques. With a
 //   command scale s < 1 the agreement print and tau_applied read
 //   ~s × tau_request BY DESIGN — the scale is finally visible.
-//   Reviewer-directed instrumentation (back-drive exceptions): after
-//   the release marker, every further ENTER press is an OPERATOR
-//   EVENT MARK — operator_event=1 on that row, its t the event
+//   Reviewer-directed instrumentation (back-drive exceptions): in
+//   feel-check mode, every ENTER press after the release marker is an
+//   OPERATOR EVENT MARK — operator_event=1 on that row, its t the event
 //   timestamp — so a felt notch can be correlated with current
-//   behavior; goal_cnt/present_cnt carry the RAW servo current counts
+//   behavior (outside feel-check the one such press is the operator's
+//   end of the run, on the last row); goal_cnt/present_cnt carry the RAW
+//   servo current counts
 //   (goal from the latest applied record, present from feedback),
 //   reconstructed exactly through the wire's own dxl conversion (a
 //   deliberate raw-unit exception confined to this log). Raw
@@ -138,36 +155,17 @@
 //      line the console refuses is dropped and counted (footer
 //      console_lines_dropped), never retried, and never ends or alters the
 //      run (the operator may already have let go).
-//    * the release is the operator's own decision, and NO output in reply
-//      mode tells the operator to let go (review finding: the OS reports a
-//      line as accepted, not as seen; on a pseudo-terminal whose reader
-//      had stopped, a "release the arm NOW" cue was displayed after the
-//      run had ended and torque was gone, so queued output must never
-//      authorize a physical release). The instructions, printed before the
-//      switch, say: keep supporting the arm; this program never tells you
-//      when to let go; after READY the float is active; when the arm is
-//      steady, press ENTER as you release it yourself (ENTER only marks
-//      the time, accepted only while the run is live); the run ends the
-//      evaluation window after ENTER, or 8 s after the start without one,
-//      and the arm then goes limp (feel-check: torque stays enabled until
-//      the outer deadline, later presses are event marks). The first
-//      cycle discards whatever is waiting on standard input (at most 16
-//      non-blocking reads: keys typed before the run was live never count)
-//      and writes one READY line ("the float has started. KEEP SUPPORTING
-//      THE ARM; ENTER marks your own release"). From the second cycle on,
-//      the first ENTER is the release marker, set in THAT cycle as in the
-//      grid loop (released column, evaluation window and the 8 s marker
-//      deadline unchanged), and one "release marker recorded" line says
-//      when the run ends and that the arm then goes limp (feel-check: that
-//      TORQUE REMAINS ENABLED until the outer deadline). Later presses are
-//      EVENT MARKs, as in the grid loop. Each of these lines, read late
-//      (after the run), still tells nobody to let go. Nothing else is
-//      printed during the run.
+//    * the release protocol is the one above; its lines (READY, the
+//      marker's acknowledgement, an ignored press, EVENT MARKs) go through
+//      the non-blocking console. Each of them, read late (after the run),
+//      still tells nobody to let go. Nothing else is printed during the
+//      run.
 //    * the log keeps every column, and its applied record is the PREVIOUS
 //      cycle's write (applied_seq = the previous row's submitted_seq). The
 //      header adds "# loop: reply" and a "# reply_loop:" parameter line;
 //      "# reply_paced: key=value ..." footer lines record the loop's
-//      counters, why the arm stopped, how the run ended and how many
+//      counters, why the arm stopped, how the run ended (operator_end=1:
+//      the second ENTER), how many presses were ignored and how many
 //      console lines were dropped. check_float_log.py --reply validates
 //      such a log, and every other mode refuses it: the M-GC3 acceptance
 //      was defined at 100 Hz. tools/rate_limits.py reads it.
@@ -257,8 +255,8 @@ bool pollReleaseKey() {
   return read(STDIN_FILENO, buf, sizeof buf) > 0;
 }
 
-// --loop reply, first cycle: whatever is waiting on standard input was
-// typed before the run was live, and is discarded. At most this many
+// First cycle: whatever is waiting on standard input was typed before the
+// run was live, and is discarded. At most this many
 // non-blocking reads (a terminal returns one line per read), so the cycle
 // stays short; anything left over counts from the second cycle on.
 constexpr int kStaleKeyReads = 16;
@@ -278,40 +276,21 @@ struct ReleaseMarker {
   double t_released = 0.0;
   bool window_complete = false;  // selected window ended after marker
   bool marker_timeout = false;   // no marker within 8 s of the switch
+  bool operator_end = false;     // the second ENTER ended the run
+  double t_end = 0.0;            // its time, when operator_end
+  // ENTER presses sooner than kEndGuardS after the marker: ignored.
+  std::uint64_t ignored_presses = 0;
 };
 
-// The grid loop's release cue as the operator reads it; the byte count
-// written into buf (always fits: t and the deadline are at most 60 s).
-// --loop reply never prints it (see the top of this file).
-std::size_t formatReleaseCue(char* buf, std::size_t size, bool feel, double t,
-                             double outer_deadline_s,
-                             double evaluation_window_s) {
-  // The normal-mode cue would mislead in feel-check mode: after its
-  // evaluation window NOTHING ends — an operator expecting a limp arm
-  // could be surprised by a still-torqued one (review finding).
-  const int n =
-      feel ? std::snprintf(buf, size,
-                           "RELEASED (t=%.2f s) — release the arm NOW; "
-                           "FEEL-CHECK continues, TORQUE REMAINS ENABLED "
-                           "until the outer deadline (%.0f s); press ENTER "
-                           "again at each notch to log an EVENT MARK\n",
-                           t, outer_deadline_s)
-           : std::snprintf(buf, size,
-                           "RELEASED (t=%.2f s) — release the arm NOW; "
-                           "%.1f s evaluation window started\n",
-                           t, evaluation_window_s);
-  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
-}
-
-// The post-release EVENT MARK acknowledgement (both loops).
+// The feel-check EVENT MARK acknowledgement.
 std::size_t formatEventMark(char* buf, std::size_t size, double t) {
   const int n = std::snprintf(buf, size, "EVENT MARK recorded (t=%.2f s)\n", t);
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
-// --loop reply: the first cycle's line. It says the float has started
-// (true whenever it is read, even after the run) and asks for support;
-// read late, it tells nobody to let go.
+// The first cycle's line. It says the float has started (true whenever it
+// is read, even after the run) and asks for support; read late, it tells
+// nobody to let go.
 std::size_t formatReady(char* buf, std::size_t size, double t) {
   const int n = std::snprintf(
       buf, size,
@@ -321,12 +300,12 @@ std::size_t formatReady(char* buf, std::size_t size, double t) {
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
-// --loop reply: the acknowledgement of the operator's own release marker,
-// saying when the run ends (feel-check: that torque stays enabled). Never
-// an instruction to let go: the operator has already decided that.
-std::size_t formatReplyMarker(char* buf, std::size_t size, bool feel,
-                              double t, double outer_deadline_s,
-                              double evaluation_window_s) {
+// The acknowledgement of the operator's own release marker, saying how the
+// run ends (feel-check: that torque stays enabled). Never an instruction
+// to let go: the operator has already decided that.
+std::size_t formatMarker(char* buf, std::size_t size, bool feel, double t,
+                         double outer_deadline_s,
+                         double evaluation_window_s) {
   const int n =
       feel ? std::snprintf(buf, size,
                            "release marker recorded (t=%.2f s): FEEL-CHECK "
@@ -335,15 +314,33 @@ std::size_t formatReplyMarker(char* buf, std::size_t size, bool feel,
                            "logs an EVENT MARK\n",
                            t, outer_deadline_s)
            : std::snprintf(buf, size,
-                           "release marker recorded (t=%.2f s): the run "
-                           "ends %.1f s after it and the arm then goes "
-                           "limp\n",
-                           t, evaluation_window_s);
+                           "release marker recorded (t=%.2f s): to end the "
+                           "run, hold the arm and press ENTER again; "
+                           "without it the run ends at t=%.2f s and the "
+                           "arm goes limp\n",
+                           t, t + evaluation_window_s);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// An ENTER too soon after the release marker to end the run (a double
+// press at the moment of release must not make the arm go limp).
+std::size_t formatIgnored(char* buf, std::size_t size, double t,
+                          double guard_s) {
+  const int n = std::snprintf(
+      buf, size,
+      "ENTER ignored (t=%.2f s): within %.0f s of the release marker; to "
+      "end the run, hold the arm and press ENTER again\n",
+      t, guard_s);
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
 constexpr double kDefaultEvaluationWindowS = 10.0;  // after the marker
 constexpr double kMarkerDeadlineS = 8.0;             // after the mode switch
+// Outside feel-check the second ENTER ends the run, but not sooner than
+// this after the release marker: a double press (or a key held into
+// autorepeat) at the moment of release would otherwise make the arm go
+// limp just as the operator lets go.
+constexpr double kEndGuardS = 1.0;
 constexpr double kDurationMarginS = 2.0;
 constexpr double kMinEvaluationWindowS = 5.0;
 constexpr double kMaxEvaluationWindowS = 50.0;
@@ -363,12 +360,11 @@ constexpr double kMaxDurationS = 60.0;
 // request accepted?) and the pre-write snapshot's latest-applied
 // record, keeping the three events distinguishable (review finding:
 // logging inside update() recorded a request before knowing whether
-// it was ever accepted or applied). Also owns the release-marker
-// detection and the marker-anchored termination. With a console (--loop
-// reply) the operator's own release protocol applies and every line goes
-// through the non-blocking console, droppable (see the top of this file);
-// without one (the grid loop) the cue is printed and the release counts at
-// once, as before.
+// it was ever accepted or applied). Also owns the release protocol (see
+// the top of this file): the marker, the operator's end of the run and the
+// timer backstops. With a console (--loop reply) every line goes through
+// the non-blocking console, droppable; without one (the grid loop, whose
+// bus IO is on another thread) the lines are printed with stdio.
 struct FloatLogObserver : arm::CycleObserver {
   FloatLogObserver(rtctrl::util::AsyncWriter* log, ReleaseMarker* marker,
                    const hw::Config* config, bool feel,
@@ -383,50 +379,43 @@ struct FloatLogObserver : arm::CycleObserver {
                const arm::JointCommand& cmd,
                const arm::CommandReceipt& receipt) override {
     bool event_mark = false;
-    if (console_ == nullptr) {
-      if (pollReleaseKey()) {
-        if (!marker_->released) {
-          marker_->released = true;
-          marker_->t_released = t;
-          char line[256];
-          (void)formatReleaseCue(line, sizeof line, feel_, t,
-                                 outer_deadline_s_, evaluation_window_s_);
-          std::fputs(line, stdout);
-        } else {
-          // Post-release ENTER = operator event mark
-          // (reviewer-directed instrumentation, back-drive exceptions):
-          // the row's t timestamps the sensation so a felt notch can be
-          // correlated offline with count-level current behavior.
-          // Presses landing within one cycle merge into one mark.
-          event_mark = true;
-          char line[64];
-          (void)formatEventMark(line, sizeof line, t);
-          std::fputs(line, stdout);
-        }
-      }
-    } else if (!live_) {
+    bool end_press = false;
+    if (!live_) {
       // The first cycle: the run is live from here on. Keys typed before
       // it never count; READY says the float is active (and never when to
       // let go).
       live_ = true;
       discardStaleKeys();
       char line[128];
-      writeConsole(line, formatReady(line, sizeof line, t));
+      say(line, formatReady(line, sizeof line, t));
     } else if (pollReleaseKey()) {
       if (!marker_->released) {
-        // The operator's own release marker, in THIS cycle as in the grid
-        // loop; the line only acknowledges it.
+        // The operator's own release marker, in THIS cycle; the line only
+        // acknowledges it.
         marker_->released = true;
         marker_->t_released = t;
         char line[256];
-        writeConsole(line, formatReplyMarker(line, sizeof line, feel_, t,
-                                             outer_deadline_s_,
-                                             evaluation_window_s_));
-      } else {
-        // The event mark, as in the grid loop.
+        say(line, formatMarker(line, sizeof line, feel_, t,
+                               outer_deadline_s_, evaluation_window_s_));
+      } else if (feel_) {
+        // Feel-check: a post-release ENTER is an operator event mark
+        // (reviewer-directed instrumentation, back-drive exceptions):
+        // the row's t timestamps the sensation so a felt notch can be
+        // correlated offline with count-level current behavior.
+        // Presses landing within one cycle merge into one mark.
         event_mark = true;
         char line[64];
-        writeConsole(line, formatEventMark(line, sizeof line, t));
+        say(line, formatEventMark(line, sizeof line, t));
+      } else if (t < marker_->t_released + kEndGuardS) {
+        // Too soon after the marker to be the operator's end of the run.
+        ++marker_->ignored_presses;
+        char line[160];
+        say(line, formatIgnored(line, sizeof line, t, kEndGuardS));
+      } else {
+        // The operator's end of the run: this row, the last one, carries
+        // the press as its operator_event.
+        event_mark = true;
+        end_press = true;
       }
     }
     if (log_ != nullptr) {
@@ -475,12 +464,20 @@ struct FloatLogObserver : arm::CycleObserver {
       // on, since aborting here would de-torque a released arm.
       if (log_->commitRow()) ++rows_logged;
     }
-    // Marker-anchored termination (docs/records/history.md gravity calibration M-GC1):
-    // the full evaluation window is always logged; a run past the
-    // marker deadline without a marker is an aborted test. (The
-    // enforced minimum duration guarantees these branches are always
-    // reachable before the outer deadline.) Feel-check mode keeps the
-    // marker deadline but runs to the OUTER deadline after the marker.
+    // The operator's second ENTER ends the run in this cycle (the
+    // verified shutdown follows; the operator is holding the arm).
+    if (end_press) {
+      marker_->operator_end = true;
+      marker_->t_end = t;
+      return false;
+    }
+    // Marker-anchored termination (docs/records/history.md gravity calibration M-GC1),
+    // the backstop when no second ENTER came: the full evaluation window
+    // is logged; a run past the marker deadline without a marker is an
+    // aborted test. (The enforced minimum duration guarantees these
+    // branches are always reachable before the outer deadline.)
+    // Feel-check mode keeps the marker deadline but runs to the OUTER
+    // deadline after the marker.
     if (!feel_ && marker_->released &&
         t >= marker_->t_released + evaluation_window_s_) {
       marker_->window_complete = true;
@@ -502,17 +499,25 @@ struct FloatLogObserver : arm::CycleObserver {
   x7::OperatorConsole* console_;  // reply only: the non-blocking console
   std::uint64_t rows_logged = 0;  // rows the writer accepted
   // Reply only: lines the console refused (READY, the marker
-  // acknowledgement, EVENT MARKs); the run and the rows are unchanged.
+  // acknowledgement, an ignored press, EVENT MARKs); the run and the rows
+  // are unchanged.
   std::uint64_t console_lines_dropped = 0;
 
  private:
-  // One non-blocking line; a refused one is dropped and counted, never
-  // retried, and never ends or alters the run.
-  void writeConsole(const char* line, std::size_t n) {
-    if (!console_->writeLine(line, n)) ++console_lines_dropped;
+  // One protocol line. Reply: one non-blocking write; a refused line is
+  // dropped and counted, never retried, and never ends or alters the run.
+  // Grid: stdio, flushed so that a piped console shows it at once (this
+  // thread does no bus IO there).
+  void say(const char* line, std::size_t n) {
+    if (console_ != nullptr) {
+      if (!console_->writeLine(line, n)) ++console_lines_dropped;
+    } else {
+      std::fputs(line, stdout);
+      std::fflush(stdout);
+    }
   }
 
-  bool live_ = false;  // reply only: the first cycle has run
+  bool live_ = false;  // the first cycle has run
 };
 
 // --loop reply (docs/hardware/near-1khz.md): every number of the
@@ -689,11 +694,13 @@ bool appendReplyFooter(rtctrl::util::AsyncWriter& log,
   log.appendf(
       "# reply_paced: end=%s end_cycle=%ld long_intervals=%llu "
       "max_interval_s=%.9f duplicates=%llu rows=%llu released=%d "
-      "window_complete=%d marker_timeout=%d console_lines_dropped=%llu\n",
+      "window_complete=%d marker_timeout=%d operator_end=%d "
+      "ignored_presses=%llu console_lines_dropped=%llu\n",
       runEndToken(report.end), report.cycle, u(report.long_intervals),
       report.max_interval, u(report.duplicates), u(observer.rows_logged),
       marker.released ? 1 : 0, marker.window_complete ? 1 : 0,
-      marker.marker_timeout ? 1 : 0, u(observer.console_lines_dropped));
+      marker.marker_timeout ? 1 : 0, marker.operator_end ? 1 : 0,
+      u(marker.ignored_presses), u(observer.console_lines_dropped));
   return log.commitRow();
 }
 
@@ -732,19 +739,19 @@ void printReplySummary(const arm::ReplyPacedArm::Stats& s,
   }
 }
 
-// --loop reply: the operator's instructions, printed before the switch.
-// The release is the operator's own decision; nothing printed in reply
-// mode tells them to let go (see the top of this file).
-void printReplyInstructions(bool feel, bool demonstration, double duration_s,
-                            double evaluation_window_s) {
+// The operator's instructions, printed before the switch to current mode
+// (both loops). The release is the operator's own decision, and so is the
+// end of a normal run; nothing printed tells them to let go (see the top
+// of this file).
+void printInstructions(bool reply, bool feel, bool demonstration,
+                       double duration_s, double evaluation_window_s) {
+  const char* loop = reply ? " on the reply-paced loop" : "";
   if (feel) {
-    std::printf("FEEL-CHECK session on the reply-paced loop (outer "
-                "deadline %.0f s).\n",
+    std::printf("FEEL-CHECK session%s (outer deadline %.0f s).\n", loop,
                 duration_s);
   } else {
-    std::printf("floating%s on the reply-paced loop (outer deadline "
-                "%.0f s).\n",
-                demonstration ? " DEMONSTRATION" : "", duration_s);
+    std::printf("floating%s%s (outer deadline %.0f s).\n",
+                demonstration ? " DEMONSTRATION" : "", loop, duration_s);
   }
   std::printf("KEEP SUPPORTING THE ARM. This program never tells you when "
               "to let go.\n"
@@ -760,31 +767,14 @@ void printReplyInstructions(bool feel, bool demonstration, double duration_s,
                 "arm then goes limp.\n",
                 kMarkerDeadlineS, duration_s);
   } else {
-    std::printf("The run ends %.1f s after ENTER, or %.0f s after the start "
-                "without one, and the arm then goes limp.\n",
-                evaluation_window_s, kMarkerDeadlineS);
-  }
-}
-
-// The operator's instructions before the run (the grid loop).
-void printOperatorInstructions(bool feel, bool demonstration,
-                               double duration_s,
-                               double evaluation_window_s) {
-  if (feel) {
-    std::printf("FEEL-CHECK session (outer deadline %.0f s) — press "
-                "ENTER while still supporting (deadline %.0f s), "
-                "release on the cue, then back-drive each joint; the "
-                "run lasts until the deadline. After release, press "
-                "ENTER again at each notch — every press is logged "
-                "as a timestamped EVENT MARK\n",
-                duration_s, kMarkerDeadlineS);
-  } else {
-    std::printf("floating%s (outer deadline %.0f s) — press ENTER "
-                "while still supporting to mark release (deadline "
-                "%.0f s), then release on the cue; the run ends "
-                "%.1f s after the marker\n",
-                demonstration ? " DEMONSTRATION" : "", duration_s,
-                kMarkerDeadlineS, evaluation_window_s);
+    std::printf("To end the run, take hold of the arm again and then press "
+                "ENTER a second time: the arm goes limp in your hands (an "
+                "ENTER within %.0f s of the first is ignored).\n"
+                "Without a second ENTER the run ends %.1f s after the "
+                "first; without any ENTER it ends %.0f s after the start. "
+                "Either way the arm then goes limp: stay ready to catch "
+                "it.\n",
+                kEndGuardS, evaluation_window_s, kMarkerDeadlineS);
   }
 }
 
@@ -832,10 +822,12 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
       "is SIGNED: the producer reads before it writes, so the "
       "latest apply may post-date this row's feedback; applied "
       "fields are meaningful only when applied_valid=1. "
-      "released flips to 1 at the operator's marker, which "
-      "PRECEDES the physical release. operator_event marks a "
-      "post-release ENTER press on its row (the row's t is "
-      "the operator's event timestamp). goal_cnt/present_cnt "
+      "released flips to 1 at the operator's release marker "
+      "(ENTER, pressed as the operator releases the arm). "
+      "operator_event marks a later ENTER press on its row "
+      "(the row's t is the operator's event timestamp): an "
+      "event mark in a feel-check, otherwise the operator's "
+      "end of the run, on the last row. goal_cnt/present_cnt "
       "are RAW servo current counts (goal from the LATEST "
       "APPLIED record, 0 while applied_valid=0; present from "
       "this row's feedback), reconstructed through the "
@@ -1202,8 +1194,9 @@ int main(int argc, char* argv[]) {
     // built and the operator is told BEFORE the switch. Between the
     // switch's return and the first read there is only the arm's
     // activation (no bus traffic) and the runner's setup: no output, no
-    // file I/O. The grid loop keeps its order: its thread starts
-    // retransmitting the preload at once.
+    // file I/O. The grid loop builds its arm after the switch, as before
+    // (its thread starts retransmitting the preload at once); only its
+    // instructions moved before the switch, with the release protocol.
     ReleaseMarker marker;
     std::optional<arm::ReplyPacedArm> reply_arm;
     std::optional<arm::GravityComp> reply_controller;
@@ -1213,16 +1206,18 @@ int main(int argc, char* argv[]) {
       reply_controller.emplace(chain, map);
       reply_observer.emplace(log.get(), &marker, &session.config, feel_mode,
                              duration_s, evaluation_window_s, &console);
-      printReplyInstructions(feel_mode, demonstration_mode, duration_s,
-                             evaluation_window_s);
     }
+    // Both loops: the operator reads the whole protocol before any torque
+    // in current mode.
+    printInstructions(reply, feel_mode, demonstration_mode, duration_s,
+                      evaluation_window_s);
     std::printf("switching to current mode in place (calibrated gravity "
                 "preload armed)...\n");
-    // Reply mode: everything stdio holds goes out now, before the switch.
-    // The console lines are written past stdio, and must never overtake
-    // buffered text (stdout to a pipe is fully buffered); nothing is
-    // printed between the switch and the first cycle.
-    if (reply) std::fflush(stdout);
+    // Everything stdio holds goes out now, before the switch. In reply
+    // mode the console lines are written past stdio, and must never
+    // overtake buffered text (stdout to a pipe is fully buffered); nothing
+    // is printed between the switch and the first cycle.
+    std::fflush(stdout);
     if (!session.arm->switchToCurrentModeWithPreload(preload)) {
       std::fprintf(stderr, "mode switch failed: %s\n",
                    session.arm->lastError().c_str());
@@ -1298,23 +1293,22 @@ int main(int argc, char* argv[]) {
       ReportingGravityComp controller(chain, map);
       FloatLogObserver observer(log.get(), &marker, &session.config,
                                 feel_mode, duration_s, evaluation_window_s);
-      printOperatorInstructions(feel_mode, demonstration_mode, duration_s,
-                                evaluation_window_s);
       ran = arm::run(robot, controller, duration_s, &observer, &report);
       arm_end = x7::captureArmEnd(*session.arm);
       clean = shutdown.run();
     }
     // Drains the queued rows: file I/O only after the arm is released.
     const bool log_ok = log == nullptr || log->close();
-    // Verdict. Acceptance: ONLY a completed evaluation window is
-    // success (review finding: a ran-based form could print "done"
-    // after a marker whose window the outer deadline truncated).
-    // Feel-check: success is the marker followed by the session
-    // reaching its outer deadline. Marker timeout and runner failure
-    // abort in both modes.
+    // Verdict. Normal mode: a completed evaluation window or the
+    // operator's own end of the run (the second ENTER) is success, and
+    // ONLY a completed window can be acceptance evidence (review finding:
+    // a ran-based form could print "done" after a marker whose window the
+    // outer deadline truncated). Feel-check: success is the marker
+    // followed by the session reaching its outer deadline. Marker timeout
+    // and runner failure abort in both modes.
     const bool success_pending =
         feel_mode ? (ran && marker.released && !marker.marker_timeout)
-                  : marker.window_complete;
+                  : (marker.window_complete || marker.operator_end);
     // Any attempt that did not succeed says why the run ended. A
     // completed window also ends the run through the observer, so the
     // runner's result alone cannot decide this. The reply loop has no
@@ -1335,11 +1329,9 @@ int main(int argc, char* argv[]) {
                   success_pending ? "done" : "ABORTED");
       return 1;
     }
-    if (reply) {
-      // A reader that sees READY late sees this directly after it.
-      std::printf("RUN OVER: the verified shutdown completed; torque is off "
-                  "and the arm is limp\n");
-    }
+    // A reader that sees READY late sees this after it.
+    std::printf("RUN OVER: the verified shutdown completed; torque is off "
+                "and the arm is limp\n");
     if (!log_ok) {
       std::printf("LOG INCOMPLETE: writing %s failed — the telemetry of "
                   "this attempt is not complete (void attempt)\n",
@@ -1361,6 +1353,16 @@ int main(int argc, char* argv[]) {
       }
       std::printf("ABORTED\n");
       return 1;
+    }
+    if (marker.operator_end) {
+      // The operator's command, not a completed window: never acceptance
+      // evidence, whatever the run mode.
+      std::printf("run ended by the operator at t=%.2f s, %.2f s after the "
+                  "release marker (marker at %.2f s; NOT acceptance "
+                  "evidence) — done\n",
+                  marker.t_end, marker.t_end - marker.t_released,
+                  marker.t_released);
+      return 0;
     }
     if (marker.window_complete) {
       if (demonstration_mode) {

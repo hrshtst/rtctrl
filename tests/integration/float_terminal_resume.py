@@ -1,22 +1,27 @@
-"""x7_float --loop reply on a terminal whose reader resumes only after the
-app has exited: the reviewer's regression for the release protocol (review
-finding: on a pseudo-terminal a line the reader has not taken is reported
-as written, so an instruction to let go could be displayed after the run
-had ended and torque was gone).
+"""x7_float on a terminal whose reader resumes only after the app has
+exited: the reviewer's regression for the release protocol (review finding:
+on a pseudo-terminal a line the reader has not taken is reported as
+written, so an instruction to let go could be displayed after the run had
+ended and torque was gone).
 
-    float_terminal_resume.py TRANSCRIPT LOG -- COMMAND...
+    float_terminal_resume.py [--grid] [--operator-end] TRANSCRIPT LOG \\
+        -- COMMAND...
 
-Runs COMMAND (x7_float --loop reply ... --log LOG) with its standard output
-and error on a pseudo-terminal, the operator's console, and its standard
-input from this script (ENTER is a newline). The reader reads the startup
-instructions as they come, up to the last line before the run ("switching
-to current mode"), then stops reading. 2 s later, with the run live, it
-presses ENTER, and it resumes reading only after the app has exited; it then
-takes everything the terminal still holds, writes the whole transcript to
-TRANSCRIPT and checks:
-  the run (exit status and LOG's footer): exit status 0, released=1,
-    window_complete=1, no read failure, the arm's stop "none", no feedback
-    or runner interval above 5 ms;
+Runs COMMAND (x7_float ... --log LOG) with its standard output and error on
+a pseudo-terminal, the operator's console, and its standard input from this
+script (ENTER is a newline). The reader reads the startup instructions as
+they come, up to the last line before the run ("switching to current
+mode"), then stops reading. 2 s later, with the run live, it presses ENTER
+(the release marker). With --operator-end it presses again 0.3 s later (too
+soon: ignored) and once more 2.5 s after that (the operator's end of the
+run); without it the run ends when its evaluation window completes. The
+reader resumes only after the app has exited; it then takes everything the
+terminal still holds, writes the whole transcript to TRANSCRIPT and checks:
+  the run: exit status 0 and, for a reply-paced run (no --grid), LOG's
+    footer: released=1, window_complete=1 (with --operator-end:
+    operator_end=1 and ignored_presses=1), no read failure, the arm's stop
+    "none", no feedback or runner interval above 5 ms. A grid-paced log
+    has no footer: its caller validates it with check_float_log.py;
   what the operator reads after resuming: the end of the run, and NO line
     matching (?i)release the arm|let go|RELEASED|\\bNOW\\b.
 Prints "terminal resume OK" when every check holds."""
@@ -27,11 +32,14 @@ import subprocess
 import sys
 import time
 
-transcript, log = sys.argv[1], sys.argv[2]
+own = sys.argv[1:sys.argv.index("--")]
+grid = "--grid" in own
+operator_end = "--operator-end" in own
+transcript, log = [a for a in own if not a.startswith("--")]
 command = sys.argv[sys.argv.index("--") + 1:]
 LAST_LINE = b"switching to current mode"
 LET_GO = re.compile(r"(?i)release the arm|let go|RELEASED|\bNOW\b")
-DONE = "window complete"
+DONE = "run ended by the operator" if operator_end else "window complete"
 DEADLINE_S = 60.0
 
 
@@ -63,6 +71,14 @@ before = len(seen)
 time.sleep(2.0)
 proc.stdin.write(b"\n")
 proc.stdin.flush()
+if operator_end:
+    # Too soon after the marker (ignored), then the operator's end.
+    time.sleep(0.3)
+    proc.stdin.write(b"\n")
+    proc.stdin.flush()
+    time.sleep(2.5)
+    proc.stdin.write(b"\n")
+    proc.stdin.flush()
 try:
     status = proc.wait(timeout=DEADLINE_S)
 except subprocess.TimeoutExpired:
@@ -101,10 +117,13 @@ for line in lines:
             footer[key] = value
 if status != 0:
     fail(f"exit status {status}")
-for key, value in (("released", "1"), ("window_complete", "1"),
-                   ("read_failures", "0"), ("stop", "none"),
-                   ("intervals_over_5_periods", "0"),
-                   ("long_intervals", "0")):
+ending = ((("operator_end", "1"), ("ignored_presses", "1"),
+           ("window_complete", "0")) if operator_end
+          else (("window_complete", "1"), ("operator_end", "0")))
+for key, value in () if grid else (
+        ("released", "1"), *ending, ("read_failures", "0"),
+        ("stop", "none"), ("intervals_over_5_periods", "0"),
+        ("long_intervals", "0")):
     if footer.get(key) != value:
         fail(f"footer {key}={footer.get(key)}, expected {value}")
 
