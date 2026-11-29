@@ -147,12 +147,12 @@ cycle. The logs are in the data archive under `near1k-20261128/`
   start, the preloaded switch to current mode, the release marker and the
   marker timeout. A scripted lost reply costs one read failure and the run
   continues; two in a row stop the reads at about 8.5 ms with no third read.
-  With the console's reader stalled at the marker, the loop keeps its timing,
-  the run ends 50 ms after ENTER with the release never counted, and the
-  reader later sees the cue directly followed by its retraction. These
-  tests presume a quiet host. The emulator answers on its own polling tick of about 1.05 ms,
-  so it shows about 950 Hz and cannot meet the rate limit; that is a
-  property of the emulator.
+  With the console's reader stalled (a pipe, and a terminal that resumes
+  reading only after the app has exited), the loop keeps its timing, the run
+  ends normally, and nothing the reader sees afterwards tells it to let go.
+  These tests presume a quiet host. The emulator answers on its own polling
+  tick of about 1.05 ms, so it shows about 950 Hz and cannot meet the rate
+  limit; that is a property of the emulator.
 - **Host work per cycle** on the emulator: about 2 us from the reply to the
   write (gravity torque and limiter) and at most about 0.1 ms from the write
   to the next read request (the log row), inside the 200 us budget.
@@ -178,15 +178,21 @@ check, the gravity preload, the release marker and the verified shutdown
 - the once-per-second console report is dropped, and a loop summary (rate,
   intervals, failures, reply-to-write times, and why the arm stopped the
   loop, if it did) is printed after the run;
-- the control thread never waits for the console. The RELEASED cue is
-  written without blocking, and the release counts only once the console has
-  taken the cue line, within 50 ms of ENTER. If it has not (a stalled pipe, a
-  flow-stopped terminal, earlier output still unread), the run ends as a
-  void attempt while the operator is still supporting the arm, and a
-  `RELEASE CUE VOID` line follows any cue that was written. On a terminal
-  the operating system only shows that the line was accepted, not that it
-  was drawn: a frozen terminal window with buffer space left is not
-  detected, so the operator lets go only on a cue they have actually read;
+- the program never tells the operator when to let go. Text on a terminal
+  can be shown late (the system only reports that a line was accepted, not
+  that it was drawn), so a "release now" line could appear after the run had
+  ended and the arm was limp. In reply mode the operator therefore releases
+  on their own decision: a `READY` line says the float has started and to keep
+  supporting; the operator presses ENTER as they let go, and ENTER only
+  marks the time. It is accepted only while the run is live: keys typed
+  before the first cycle are discarded. The run ends the evaluation time
+  after ENTER, or 8 s after the start without one, and the arm then goes
+  limp;
+- the control thread never waits for the console. Its few lines (`READY`,
+  the marker acknowledgement, event marks) are written without blocking; a
+  line the console refuses is dropped and counted, and the run carries on.
+  A regular file as standard output is refused, because a write to it can
+  wait on its storage; pipe the output instead;
 - the log carries `# loop: reply`, the loop's parameters, and a footer with
   its counters. `check_float_log.py --reply` validates it; every other mode
   of the checker refuses it, since the float acceptance was defined at
