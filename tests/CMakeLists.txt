@@ -320,6 +320,17 @@ set_tests_properties(rate_limits_regressions PROPERTIES
   PASS_REGULAR_EXPRESSION "rate limits regressions OK"
   LABELS unit)
 
+# Per-phase joint excursions of an x7_pd log (peak against final
+# displacement, the three limiter counts) on a synthetic log.
+add_test(NAME pd_phases_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_phases.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_phases_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd phases regressions OK"
+  LABELS unit)
+
 # SI profile flags: strict nonnegative doubles; raw and SI forms of
 # one register are mutually exclusive. Both reject before any bus
 # contact.
@@ -730,9 +741,11 @@ set_tests_properties(x7_float_reply_smoke PROPERTIES
 
 # x7_pd (the wrist PD on x7_float's skeleton) over the pty emulator, one
 # script for both loops: a hold ended by the operator, a move whose window
-# completes, the marker timeout, tampered logs that check_float_log.py --pd
-# refuses, every float mode refusing a wrist-PD log; on the grid loop the
-# option refusals before any bus contact, on the reply loop rate_limits.py
+# completes, the marker timeout, a motion refused for lack of room at the
+# anchor, a wrist carried 30 degrees before the release (a second emulator,
+# dxl_emu --ramp), tampered logs that check_float_log.py --pd refuses,
+# every float mode refusing a wrist-PD log; on the grid loop the option
+# refusals before any bus contact, on the reply loop rate_limits.py
 # reading the PD logs (through uv, as the float's reply smoke). The reply
 # loop's test is RUN_SERIAL for the reason x7_float_reply_smoke's is.
 add_test(NAME x7_pd_log_smoke

@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Per-phase joint excursions of an x7_pd log.
+
+For every joint and every phase of the run, the peak displacement from
+the phase's first row and the displacement at its last row, in degrees. A
+joint that swings out and returns shows in the peak and not in the final
+figure (gate-2 review: the final drift alone misses it).
+
+Phases, from the log's own records:
+
+  supported  first row .. the release marker (the operator holds the arm)
+  released   the marker .. the reference motion's start, or the end
+  move       the reference motion (out and back)
+  recovery   the motion's end .. the last row
+
+The log does not record contact: the operator takes hold of the arm again
+before ending a run, and may touch it in any phase. This tool says when a
+joint moved, never why.
+
+usage: pd_phases.py LOG.csv [--json]
+"""
+
+import csv
+import json
+import math
+import sys
+
+USAGE = "usage: pd_phases.py LOG.csv [--json]"
+DOF = 8
+MIN_LEG_S = 0.2  # JointPd::kMinMoveLegS
+
+
+def key_values(line):
+    out = {}
+    for token in line.split(":", 1)[1].split():
+        if "=" in token:
+            key, value = token.split("=", 1)
+            out[key] = value
+    return out
+
+
+def read_log(path):
+    comments, rows, header = [], [], None
+    with open(path, newline="") as f:
+        for line in f:
+            if line.startswith("#"):
+                comments.append(line.rstrip("\n"))
+            elif header is None:
+                header = next(csv.reader([line]))
+            else:
+                rows.append(next(csv.reader([line])))
+    if header is None or not rows:
+        raise SystemExit(f"{path}: no rows")
+    pd = [c for c in comments if c.startswith("# pd:")]
+    summary = [c for c in comments if c.startswith("# pd_summary:")]
+    if len(pd) != 1 or len(summary) != 1:
+        raise SystemExit(f"{path}: not an x7_pd log (pd/pd_summary lines)")
+    return header, rows, key_values(pd[0]), key_values(summary[0])
+
+
+def phases_of(t, released, pd, summary):
+    """[(name, first row, last row)], rows inclusive."""
+    last = len(t) - 1
+    marker = next((i for i, r in enumerate(released) if r == 1), None)
+    if marker is None:
+        return [("supported", 0, last)]
+    out = [("supported", 0, marker)]
+    if summary.get("move_started") != "1":
+        out.append(("released", marker, last))
+        return out
+    t0 = float(summary["move_t0"])
+    amplitude = abs(float(summary.get("move_amplitude", pd["amplitude_rad"])))
+    leg = max(MIN_LEG_S, 15.0 / 8.0 * amplitude / float(pd["peak_speed_rad_s"]))
+    t1 = t0 + 2.0 * leg
+    start = next((i for i, x in enumerate(t) if x >= t0), last)
+    end = next((i for i, x in enumerate(t) if x >= t1), last)
+    out.append(("released", marker, start))
+    out.append(("move", start, end))
+    if end < last:
+        out.append(("recovery", end, last))
+    return out
+
+
+def analyse(path):
+    header, rows, pd, summary = read_log(path)
+    col = {name: i for i, name in enumerate(header)}
+    t = [float(r[col["t"]]) for r in rows]
+    released = [int(r[col["released"]]) for r in rows]
+    q = [[float(r[col[f"q{j}"]]) for r in rows] for j in range(DOF)]
+    pd_joint = int(pd["joint"])
+    q_ref = [float(r[col["pd_q_ref"]]) for r in rows]
+    result = {"log": path, "pd_joint": pd_joint, "phases": []}
+    for name, a, b in phases_of(t, released, pd, summary):
+        joints = []
+        for j in range(DOF):
+            seg = q[j][a:b + 1]
+            peak = max(seg, key=lambda x: abs(x - seg[0])) - seg[0]
+            joints.append({"joint": j,
+                           "peak_deg": math.degrees(peak),
+                           "final_deg": math.degrees(seg[-1] - seg[0])})
+        error = max(abs(q[pd_joint][i] - q_ref[i]) for i in range(a, b + 1))
+        result["phases"].append({
+            "phase": name, "t_start": t[a], "t_end": t[b],
+            "joints": joints,
+            "pd_max_error_deg": math.degrees(error),
+            "pd_cap_rows": sum(int(rows[i][col["pd_clamped"]])
+                               for i in range(a, b + 1)),
+            "limiter_clamped_rows": sum(
+                int(rows[i][col[f"clamped{pd_joint}"]])
+                for i in range(a, b + 1)),
+            "limiter_gated_rows": sum(
+                int(rows[i][col[f"gated{pd_joint}"]])
+                for i in range(a, b + 1)),
+        })
+    return result
+
+
+def render(result):
+    lines = [f"{result['log']}: PD on joint {result['pd_joint']}; peak / "
+             "final displacement per phase [deg]"]
+    lines.append("  phase      t [s]            " + "  ".join(
+        f"      j{j}      " for j in range(DOF)))
+    for ph in result["phases"]:
+        cells = "  ".join(f"{x['peak_deg']:+7.2f}/{x['final_deg']:+7.2f}"
+                          for x in ph["joints"])
+        lines.append(f"  {ph['phase']:<9}  {ph['t_start']:6.2f}..{ph['t_end']:6.2f}"
+                     f"  {cells}")
+    for ph in result["phases"]:
+        lines.append(
+            f"  {ph['phase']:<9}  PD joint: largest |q - q_ref| "
+            f"{ph['pd_max_error_deg']:.2f} deg; rows with the PD cap "
+            f"{ph['pd_cap_rows']}, current clamp "
+            f"{ph['limiter_clamped_rows']}, position gate "
+            f"{ph['limiter_gated_rows']}")
+    lines.append("  contact is not recorded: this says when a joint moved, "
+                 "not why")
+    return "\n".join(lines)
+
+
+def main(argv):
+    args = [a for a in argv[1:] if a != "--json"]
+    if len(args) != 1:
+        print(USAGE, file=sys.stderr)
+        return 2
+    result = analyse(args[0])
+    print(json.dumps(result, indent=1) if "--json" in argv else render(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
