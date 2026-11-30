@@ -1130,11 +1130,19 @@ authorizes a physical release:
    evaluation time after the first ENTER when no second one comes, or 8 s
    after the start without any, and the arm then goes limp. In a
    feel-check, torque stays enabled until the outer deadline after ENTER.
-2. In the first cycle, whatever is waiting on standard input was typed
-   before the run was live and is discarded (at most 16 reads). A `READY`
-   line says that the float has started and to keep supporting the arm.
+2. Whatever is waiting on standard input when the run starts was typed
+   before it was live and is discarded. No key is accepted until a read
+   has found standard input empty: the app reads and discards at most 16
+   times per cycle, normally all in the first cycle, and goes on in the
+   next cycles while input is still waiting (a terminal hands over one
+   line per read, so a longer queue of lines would otherwise outlast one
+   cycle's reads). Only then a `READY` line says that the float has
+   started and to keep supporting the arm. Input that never goes quiet
+   gets no `READY`: the run ends 8 s after the start as a void attempt
+   and says so.
 3. When the arm is steady, the operator presses ENTER while releasing it.
-   ENTER only marks the time: the first press after the first cycle sets
+   ENTER is a newline; other bytes are never a press. ENTER only marks
+   the time: the first press after `READY` sets
    the marker and the log's `released` column in that cycle, and a
    `release marker recorded` line says how the run ends. Without ENTER
    within 8 s the run ends as a void attempt.

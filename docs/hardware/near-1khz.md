@@ -179,7 +179,8 @@ after the run had ended and the arm was limp. Both transitions therefore
 happen at the operator's command:
 
 1. A `READY` line says the float has started and to keep supporting the
-   arm. Keys typed before the first cycle are discarded.
+   arm. Keys typed before it are discarded: `READY` is printed, and a key
+   accepted, only once standard input has been found empty.
 2. The operator presses ENTER as they let go. ENTER only marks the time.
 3. The arm floats for as long as the operator wants. To end, they take hold
    of the arm again and then press ENTER a second time: the run ends and
