@@ -77,16 +77,37 @@ torque is scale * that request on every joint the limiter left alone, and
 the PD's own contract holds: the "# pd:" line matches the wrist_pd tuning
 table (crane_x7_tuning.hpp) for its level; the five columns pd_q_ref,
 pd_dq_ref, pd_v, pd_tau, pd_clamped follow the per-joint columns, finite,
-pd_clamped 0 or 1; the first row's feedback torque is 0 and its reference
-is that row's q6 (the anchor); pd_tau is the declared law (gains, ramp,
-cap) applied to the row's own q6, reference and velocity estimate, within
-print precision, never above the cap, and pd_clamped says when the cap
-acted; a hold keeps the reference at the anchor; a move keeps it there
-until 2 s after the marker, then follows the declared minimum-jerk motion
-out and back (within anchor..anchor + amplitude, the speed within the
-peak) and is back at the anchor once the motion is over; the final
-"# pd_summary:" line agrees with the rows (clamped count, whether and when
-the motion started). The summary ends with "NEVER acceptance evidence"."""
+pd_clamped 0 or 1; pd_tau is the declared law (gains, ramp, cap) applied to
+the row's own q6, reference and velocity estimate, within print precision,
+never above the cap, and pd_clamped says when the cap acted; a hold keeps
+the reference at the anchor; a move keeps it there until 2 s after the
+marker, then follows the declared minimum-jerk motion out and back (within
+anchor..anchor + amplitude, the speed within the peak) and is back at the
+anchor once the motion is over; the final "# pd_summary:" line agrees with
+the rows (clamped count, whether and when the motion started). Where the
+anchor is depends on the header's generation:
+  * anchor at start (no "anchor" key on the "# pd:" line: the logs of the
+    wrist sittings of 2026-11-30, without the velocity-estimate keys in the
+    first, with them in the second): the first row's feedback torque is 0
+    and its reference is that row's q6 (the anchor), the gains ramp in from
+    t = 0, and amplitude_rad is the signed amplitude of the motion;
+  * anchor at release ("anchor=release", always with the velocity-estimate
+    keys): the PD engages at the sample after the release marker. Every
+    row up to and including that engaging row (the first after the marker
+    row) has no feedback (pd_tau, pd_clamped and pd_dq_ref 0) and its own
+    q6 as the reference; the engaging row's q6 is the anchor, the summary's
+    engage_t is its t, and the gains ramp in from engage_t. Without a
+    marker the PD never engages (engaged=0, no feedback on any row, no
+    motion). amplitude_rad is the motion's magnitude: the direction is
+    chosen at the engaging row from the anchor and the soft limits, the
+    signed amplitude started is the summary's move_amplitude, and a motion
+    with too little room either way is refused (move_refused=1, the
+    reference stays at the anchor); a move run whose PD engaged on a logged
+    row either started or refused its motion, never both. The summary's
+    limiter_clamped_rows and limiter_gated_rows count the rows on which
+    clamped6 and gated6 are set.
+The summary line says "anchor at release" or "anchor at start", and ends
+with "NEVER acceptance evidence"."""
 import csv
 import hashlib
 import math
@@ -429,6 +450,12 @@ PD_KEYS = ("joint", "level", "kp", "kd", "cap_nm", "vel_tau_s", "ramp_s",
            "motion", "amplitude_rad", "peak_speed_rad_s", "move_delay_s")
 PD_ESTIMATOR_KEYS = ("vel_hyst_rad", "vel_res_tau_s")
 PD_SUMMARY_KEYS = ("clamped_updates", "move_started", "move_t0")
+# anchor=release logs (the PD engages at the sample after the release
+# marker): the "# pd:" line adds the anchor key (and always carries the
+# estimator keys), the summary these.
+PD_RELEASE_SUMMARY_KEYS = PD_SUMMARY_KEYS + (
+    "engaged", "engage_t", "move_amplitude", "move_refused",
+    "limiter_clamped_rows", "limiter_gated_rows")
 PD_Q_TOL = 2e-6     # two %.6f roundings
 PD_TAU_TOL = 5e-5   # one %.4f rounding
 # The law recomputed from printed values: the row's t (%.4f) in the ramp,
@@ -442,13 +469,24 @@ PD_TIME_TOL = 1e-4  # the t column's 0.1 ms print step
 
 pd_params = {}
 pd_fields = {}
+pd_anchor_release = False
 if pd:
     pd_lines = [c for c in comments if c.startswith("# pd:")]
     assert len(pd_lines) == 1, "--pd: one '# pd:' line expected"
     pd_params = key_values(pd_lines[0])
-    pd_has_estimator = any(k in pd_params for k in PD_ESTIMATOR_KEYS)
-    pd_expected_keys = PD_KEYS + (PD_ESTIMATOR_KEYS if pd_has_estimator
-                                  else ())
+    # The generation: anchor=release (the PD engages after the marker, the
+    # estimator keys always present), or anchor at start (no anchor key;
+    # the estimator keys present or not, as in the two wrist sittings).
+    pd_anchor_release = "anchor" in pd_params
+    if pd_anchor_release:
+        assert pd_params["anchor"] == "release", (
+            f"--pd: unknown anchor={pd_params['anchor']} (release is the "
+            "only value; logs anchored at the first cycle carry no key)")
+    pd_has_estimator = pd_anchor_release or any(
+        k in pd_params for k in PD_ESTIMATOR_KEYS)
+    pd_expected_keys = (PD_KEYS
+                        + (PD_ESTIMATOR_KEYS if pd_has_estimator else ())
+                        + (("anchor",) if pd_anchor_release else ()))
     assert tuple(sorted(pd_params)) == tuple(sorted(pd_expected_keys)), (
         f"--pd: '# pd:' keys {sorted(pd_params)}, expected "
         f"{sorted(pd_expected_keys)}")
@@ -460,7 +498,7 @@ if pd:
     pd_level = int(pd_params["level"])
     level_kp, level_kd = WRIST_PD_LEVELS[pd_level - 1]
     declared = {k: float(pd_params[k]) for k in pd_expected_keys
-                if k not in ("joint", "level", "motion")}
+                if k not in ("joint", "level", "motion", "anchor")}
     for key, value in declared.items():
         assert math.isfinite(value), f"--pd: {key} is not finite"
     pd_hysteresis = False
@@ -492,21 +530,39 @@ if pd:
     pd_amplitude = declared["amplitude_rad"]
     if pd_motion == "hold":
         assert pd_amplitude == 0.0, "--pd: a hold with a nonzero amplitude"
+    elif pd_anchor_release:
+        # The magnitude: the direction is chosen at the release.
+        assert abs(pd_amplitude - WRIST_PD_AMPLITUDE_RAD) <= 1e-12, (
+            f"--pd: a move of amplitude_rad={pd_amplitude} in an "
+            "anchor=release log, the tuning table's magnitude is "
+            f"{WRIST_PD_AMPLITUDE_RAD:g} (unsigned)")
     else:
         assert abs(abs(pd_amplitude) - WRIST_PD_AMPLITUDE_RAD) <= 1e-12, (
             f"--pd: a move of {pd_amplitude} rad, the tuning table says "
             f"+-{WRIST_PD_AMPLITUDE_RAD:g}")
-    pd_fields = key_values(pd_summary_line)
-    assert tuple(sorted(pd_fields)) == tuple(sorted(PD_SUMMARY_KEYS)), (
-        f"--pd: '# pd_summary:' keys {sorted(pd_fields)}")
-    assert pd_fields["clamped_updates"].isdigit(), (
-        "--pd: clamped_updates is not a count")
-    assert pd_fields["move_started"] in ("0", "1"), (
-        "--pd: move_started is not 0 or 1")
-    pd_fields = {"clamped_updates": int(pd_fields["clamped_updates"]),
-                 "move_started": int(pd_fields["move_started"]),
-                 "move_t0": float(pd_fields["move_t0"])}
-    assert math.isfinite(pd_fields["move_t0"]), "--pd: move_t0 not finite"
+    raw_fields = key_values(pd_summary_line)
+    summary_keys = (PD_RELEASE_SUMMARY_KEYS if pd_anchor_release
+                    else PD_SUMMARY_KEYS)
+    assert tuple(sorted(raw_fields)) == tuple(sorted(summary_keys)), (
+        f"--pd: '# pd_summary:' keys {sorted(raw_fields)}, expected "
+        f"{sorted(summary_keys)}")
+    counts = ("clamped_updates",) + (
+        ("limiter_clamped_rows", "limiter_gated_rows")
+        if pd_anchor_release else ())
+    flags = ("move_started",) + (
+        ("engaged", "move_refused") if pd_anchor_release else ())
+    times_keys = ("move_t0",) + (
+        ("engage_t", "move_amplitude") if pd_anchor_release else ())
+    pd_fields = {}
+    for key in counts:
+        assert raw_fields[key].isdigit(), f"--pd: {key} is not a count"
+        pd_fields[key] = int(raw_fields[key])
+    for key in flags:
+        assert raw_fields[key] in ("0", "1"), f"--pd: {key} is not 0 or 1"
+        pd_fields[key] = int(raw_fields[key])
+    for key in times_keys:
+        pd_fields[key] = float(raw_fields[key])
+        assert math.isfinite(pd_fields[key]), f"--pd: {key} not finite"
 
 reply_summary = ""
 if reply:
@@ -683,10 +739,13 @@ if reply:
     # in a feel-check one per event mark (the operator's end of a run
     # writes none).
     dropped = count["console_lines_dropped"]
-    # x7_pd --move adds one: the wrist motion's start, at the marker.
+    # x7_pd --move adds one: the wrist motion's start (at the marker, or
+    # with anchor=release at the engaging row), or its refusal.
     written = (1 + (0 if t_marker is None else 1) + count["ignored_presses"]
                + (event_rows if is_feel else 0)
-               + (pd_fields["move_started"] if pd else 0))
+               + (pd_fields["move_started"] if pd else 0)
+               + (pd_fields["move_refused"] if pd and pd_anchor_release
+                  else 0))
     assert dropped <= written, (
         f"{dropped} console lines dropped, {written} written")
     if is_feel and t_marker is not None and end == "completed":
@@ -858,35 +917,137 @@ pd_summary = ""
 if pd:
     cap = WRIST_PD_CAP_NM
     q_col = f"q{WRIST_PD_JOINT}"
-    # The first update anchors the reference at that sample and adds no
-    # torque (JointPd).
-    first = rows[0]
-    assert float(first["pd_tau"]) == 0.0 and first["pd_clamped"] == "0", (
-        "row 0: the PD's first torque is not 0")
-    anchor = float(first["pd_q_ref"])
-    assert abs(anchor - float(first[q_col])) <= 1e-9, (
-        f"row 0: the reference {anchor} is not that row's {q_col} "
-        f"{first[q_col]} (the anchor)")
-    assert float(first["pd_dq_ref"]) == 0.0 and float(first["pd_v"]) == 0.0, (
-        "row 0: a reference speed or a velocity estimate at the anchor")
-    # The motion: started at the marker of a move run, kMoveDelayS later,
-    # and never otherwise.
     move_started = pd_fields["move_started"] == 1
     move_t0 = pd_fields["move_t0"]
-    if pd_motion == "move" and t_marker is not None:
-        assert move_started, "a move run with a marker whose motion never " \
-            "started"
-        assert abs(move_t0 - (t_marker + WRIST_PD_MOVE_DELAY_S)) \
-            <= PD_TIME_TOL, (
-            f"the motion starts at {move_t0} s, not {WRIST_PD_MOVE_DELAY_S:g} "
-            f"s after the marker at {t_marker} s")
+    if not pd_anchor_release:
+        # Anchor at start: the first update anchors the reference at that
+        # sample and adds no torque (JointPd).
+        first = rows[0]
+        assert float(first["pd_tau"]) == 0.0 \
+            and first["pd_clamped"] == "0", (
+                "row 0: the PD's first torque is not 0")
+        anchor = float(first["pd_q_ref"])
+        assert abs(anchor - float(first[q_col])) <= 1e-9, (
+            f"row 0: the reference {anchor} is not that row's {q_col} "
+            f"{first[q_col]} (the anchor)")
+        assert float(first["pd_dq_ref"]) == 0.0 \
+            and float(first["pd_v"]) == 0.0, (
+                "row 0: a reference speed or a velocity estimate at the "
+                "anchor")
+        # The motion: started at the marker of a move run, kMoveDelayS
+        # later, and never otherwise.
+        if pd_motion == "move" and t_marker is not None:
+            assert move_started, "a move run with a marker whose motion " \
+                "never started"
+            assert abs(move_t0 - (t_marker + WRIST_PD_MOVE_DELAY_S)) \
+                <= PD_TIME_TOL, (
+                f"the motion starts at {move_t0} s, not "
+                f"{WRIST_PD_MOVE_DELAY_S:g} s after the marker at "
+                f"{t_marker} s")
+        else:
+            assert not move_started and move_t0 == -1.0, (
+                f"pd_summary reports a motion (move_started="
+                f"{pd_fields['move_started']}, move_t0={move_t0}) in a "
+                f"{pd_motion} run "
+                f"{'without a marker' if t_marker is None else ''}")
+        amplitude = pd_amplitude  # signed, from the header
+        law_from = 0  # the law holds from the first row
+        engagement = "anchor at start"
     else:
-        assert not move_started and move_t0 == -1.0, (
-            f"pd_summary reports a motion (move_started="
-            f"{pd_fields['move_started']}, move_t0={move_t0}) in a "
-            f"{pd_motion} run {'without a marker' if t_marker is None else ''}")
+        # Anchor at release: the marker row's observer asks the PD to
+        # engage, and the next sample (the engaging row) anchors it.
+        engaged = pd_fields["engaged"] == 1
+        engage_t = pd_fields["engage_t"]
+        move_refused = pd_fields["move_refused"] == 1
+        amplitude = pd_fields["move_amplitude"]  # signed, as started
+        assert float(rows[0]["pd_v"]) == 0.0, (
+            "row 0: a velocity estimate in the first update")
+        k_marker = next((k for k, r in enumerate(rows)
+                         if r["released"] == "1"), None)
+        k_engage = None
+        if k_marker is None:
+            assert not engaged and engage_t == -1.0, (
+                f"pd_summary: the PD engaged (engaged="
+                f"{pd_fields['engaged']}, engage_t={engage_t}) without a "
+                "release marker")
+            engagement = "anchor at release, never engaged (no marker)"
+        elif k_marker + 1 < len(rows):
+            k_engage = k_marker + 1
+            t_engage_row = float(rows[k_engage]["t"])
+            assert engaged, (
+                "pd_summary: engaged=0, but the release marker has a next "
+                f"row (t={t_engage_row}), whose sample engages the PD")
+            assert abs(engage_t - t_engage_row) <= PD_TIME_TOL, (
+                f"pd_summary engage_t={engage_t} is not the engaging row's "
+                f"t={t_engage_row} (the row after the marker)")
+            engagement = f"anchor at release, engaged at t={engage_t:g} s"
+        elif engaged:
+            # The marker on the last row: its successor engaged the PD
+            # without a row only when the arm refused that cycle's command
+            # (the run ends there, before the observer).
+            assert reply and fields["end"] == "command_rejected", (
+                "pd_summary: the PD engaged after a marker on the last row, "
+                "and the run did not end on a refused command")
+            assert engage_t > t_marker, (
+                f"pd_summary engage_t={engage_t} is not after the marker "
+                f"at {t_marker}")
+            engagement = (f"anchor at release, engaged at t={engage_t:g} s "
+                          "with no row (command rejected)")
+        else:
+            assert engage_t == -1.0, (
+                f"pd_summary: engaged=0 with engage_t={engage_t}")
+            engagement = "anchor at release, never engaged (marker on the " \
+                "last row)"
+        # The motion: decided once, by the engaging row's observer, from
+        # the anchor: started kMoveDelayS after the marker, or refused.
+        assert not (move_started and move_refused), (
+            "pd_summary: the motion both started (move_started=1) and was "
+            "refused (move_refused=1)")
+        if pd_motion == "hold":
+            assert not move_started and not move_refused, (
+                "pd_summary: a hold run reports a motion (move_started="
+                f"{pd_fields['move_started']}, move_refused="
+                f"{pd_fields['move_refused']})")
+        elif k_engage is not None:
+            assert move_started or move_refused, (
+                "a move run whose PD engaged on a logged row neither "
+                "started nor refused its motion")
+        else:
+            assert not move_started and not move_refused, (
+                "pd_summary: a motion decided (move_started="
+                f"{pd_fields['move_started']}, move_refused="
+                f"{pd_fields['move_refused']}) without an engaging row")
+        if move_started:
+            assert abs(abs(amplitude) - pd_amplitude) <= 1e-12, (
+                f"pd_summary move_amplitude={amplitude}, the header's "
+                f"amplitude_rad is {pd_amplitude:g}")
+            assert abs(move_t0 - (t_marker + WRIST_PD_MOVE_DELAY_S)) \
+                <= PD_TIME_TOL, (
+                f"the motion starts at {move_t0} s, not "
+                f"{WRIST_PD_MOVE_DELAY_S:g} s after the marker at "
+                f"{t_marker} s")
+        else:
+            assert move_t0 == -1.0 and amplitude == 0.0, (
+                f"pd_summary: no motion started, but move_t0={move_t0} and "
+                f"move_amplitude={amplitude}")
+        # Every row up to and including the engaging one (every row, when
+        # the PD never engaged on a logged row): no feedback, and the
+        # reference is the row's own position.
+        law_from = len(rows) if k_engage is None else k_engage
+        for k in range(min(len(rows), law_from + 1)):
+            r = rows[k]
+            assert float(r["pd_tau"]) == 0.0 and r["pd_clamped"] == "0" \
+                and float(r["pd_dq_ref"]) == 0.0, (
+                    f"row {k} (t={r['t']}): PD feedback before it engaged "
+                    f"(pd_tau {r['pd_tau']}, pd_clamped {r['pd_clamped']}, "
+                    f"pd_dq_ref {r['pd_dq_ref']})")
+            assert abs(float(r["pd_q_ref"]) - float(r[q_col])) <= 1e-9, (
+                f"row {k} (t={r['t']}): the reference {r['pd_q_ref']} is "
+                f"not that row's {q_col} {r[q_col]} before the PD engaged")
+        anchor = (float(rows[k_engage][q_col]) if k_engage is not None
+                  else None)
     leg = max(WRIST_PD_MIN_LEG_S,
-              (15.0 / 8.0) * abs(pd_amplitude) / WRIST_PD_PEAK_SPEED)
+              (15.0 / 8.0) * abs(amplitude) / WRIST_PD_PEAK_SPEED)
     move_end = move_t0 + 2.0 * leg
 
     def reference(t):
@@ -899,10 +1060,11 @@ if pd:
         blend = u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
         rate = 30.0 * u * u * (1.0 - u) * (1.0 - u) / leg
         if s < leg:
-            return anchor + pd_amplitude * blend, pd_amplitude * rate
-        return anchor + pd_amplitude * (1.0 - blend), -pd_amplitude * rate
+            return anchor + amplitude * blend, amplitude * rate
+        return anchor + amplitude * (1.0 - blend), -amplitude * rate
 
-    span_lo, span_hi = sorted((anchor, anchor + pd_amplitude))
+    if anchor is not None:
+        span_lo, span_hi = sorted((anchor, anchor + amplitude))
     clamped_rows = 0
     max_tau = 0.0
     excursion = 0.0
@@ -916,7 +1078,6 @@ if pd:
         clamped = r["pd_clamped"] == "1"
         clamped_rows += clamped
         max_tau = max(max_tau, abs(tau))
-        excursion = max(excursion, abs(q_ref - anchor))
         # The cap bounds the feedback torque, and a clamped update sits at
         # it.
         assert abs(tau) <= cap + PD_TAU_TOL, (
@@ -924,6 +1085,9 @@ if pd:
         if clamped:
             assert abs(abs(tau) - cap) <= PD_TAU_TOL, (
                 f"row {k}: pd_clamped with pd_tau {tau}, not at the cap")
+        if k < law_from:
+            continue  # anchor at release: not engaged yet (checked above)
+        excursion = max(excursion, abs(q_ref - anchor))
         # The reference: the anchor outside the motion, the declared
         # motion within it.
         if not move_started or t < move_t0 - PD_TIME_TOL \
@@ -943,9 +1107,13 @@ if pd:
                 f"row {k} (t={t}): the reference {q_ref} (speed {dq_ref}) "
                 f"is not the declared motion's {ref:.6f} ({dref:.6f})")
         # The law, from the row's own values: the gains ramp in over
-        # ramp_s from the first update (t = 0), and the cap bounds the
-        # result; pd_clamped says when it acted.
-        ramp = min(1.0, t / WRIST_PD_RAMP_S)
+        # ramp_s from the first update (t = 0; anchor at release: from the
+        # engaging sample, engage_t), and the cap bounds the result;
+        # pd_clamped says when it acted.
+        if pd_anchor_release:
+            ramp = min(1.0, max(0.0, (t - engage_t) / WRIST_PD_RAMP_S))
+        else:
+            ramp = min(1.0, t / WRIST_PD_RAMP_S)
         raw = ramp * (level_kp * (q_ref - q) + level_kd * (dq_ref - v))
         expected_tau = min(cap, max(-cap, raw))
         assert abs(tau - expected_tau) <= PD_LAW_TOL, (
@@ -958,9 +1126,9 @@ if pd:
                 f"row {k}: pd_clamped, but the law is within the cap")
     if move_started and float(rows[-1]["t"]) >= move_t0 + leg + PD_TIME_TOL:
         # The run passed the motion's far end: the reference got there.
-        assert excursion >= abs(pd_amplitude) - 1e-3, (
+        assert excursion >= abs(amplitude) - 1e-3, (
             f"the reference moved {excursion} rad, the motion is "
-            f"{abs(pd_amplitude):g} rad")
+            f"{abs(amplitude):g} rad")
     # The summary against the rows: every update has its row, but one whose
     # command the arm refused (the run ends there, before the observer).
     updates = pd_fields["clamped_updates"]
@@ -972,17 +1140,35 @@ if pd:
         assert updates == clamped_rows, (
             f"pd_summary clamped_updates={updates}, {clamped_rows} clamped "
             "rows")
-    if not move_started:
-        motion = "hold" if pd_motion == "hold" else "move never started"
-    else:
-        motion = (f"move of {pd_amplitude:+g} rad from t={move_t0:g} s, "
+    limiter = ""
+    if pd_anchor_release:
+        # The limiter on the wrist (not the PD cap): its clamp and gate
+        # flags, counted over the logged rows.
+        for key, column in (("limiter_clamped_rows", "clamped"),
+                            ("limiter_gated_rows", "gated")):
+            flagged = sum(r[f"{column}{WRIST_PD_JOINT}"] == "1" for r in rows)
+            assert pd_fields[key] == flagged, (
+                f"pd_summary {key}={pd_fields[key]}, {flagged} rows with "
+                f"{column}{WRIST_PD_JOINT}=1")
+        limiter = (f"; limiter on joint {WRIST_PD_JOINT}: "
+                   f"{pd_fields['limiter_clamped_rows']} clamped rows, "
+                   f"{pd_fields['limiter_gated_rows']} gated rows")
+    if move_started:
+        motion = (f"move of {amplitude:+g} rad from t={move_t0:g} s, "
                   f"reference reached {excursion:.4f} rad")
+    elif pd_motion == "hold":
+        motion = "hold"
+    elif pd_anchor_release and move_refused:
+        motion = "move refused (no room either way at the anchor)"
+    else:
+        motion = "move never started"
     pd_summary = (
-        f", wrist PD level {pd_level} verified ({motion}; velocity "
-        f"estimate {'with hysteresis' if pd_hysteresis else 'default'}; "
+        f", wrist PD level {pd_level} verified ({engagement}; {motion}; "
+        f"velocity estimate "
+        f"{'with hysteresis' if pd_hysteresis else 'default'}; "
         f"max |pd_tau| "
-        f"{max_tau:.4f} Nm, cap {cap:g} Nm acted on {clamped_rows} rows); "
-        "NEVER acceptance evidence")
+        f"{max_tau:.4f} Nm, cap {cap:g} Nm acted on {clamped_rows} rows"
+        f"{limiter}); NEVER acceptance evidence")
 
 event_summary = f", {event_rows} operator events" if v2 else ""
 mode_summary = (

@@ -928,6 +928,19 @@ with tempfile.TemporaryDirectory() as tmp:
     for key in ("rows", "t0_ns", "gaps", "rate", "outcome", "verdict_label"):
         assert rpd[key] == rf[key], (key, rpd[key], rf[key])
     assert cli("--check", fpd).returncode == 0
+    # The summary of a PD anchored at the release (more keys) reads the
+    # same: its content is check_float_log.py's to judge.
+    pd_release_summary = [
+        pd_summary[0] + " engaged=1 engage_t=3.456789 move_amplitude=-0.3 "
+        "move_refused=0 limiter_clamped_rows=0 limiter_gated_rows=0"]
+    fpd_release = write_float(d, "pd_release.csv", pd_body, header=PD_HEADER,
+                              footer=float_footer(pd_body)
+                              + pd_release_summary)
+    rpd_release = analyze(fpd_release)
+    for key in ("source", "verdict", "rows", "t0_ns", "gaps", "rate",
+                "outcome", "verdict_label"):
+        assert rpd_release[key] == rpd[key], (key, rpd_release[key], rpd[key])
+    assert cli("--check", fpd_release).returncode == 0
     malformed(write_float(d, "pd_nosummary.csv", pd_body, header=PD_HEADER),
               "an x7_pd log whose last line is not its '# pd_summary:' line")
     malformed(write_float(d, "pd_early_summary.csv", pd_body,

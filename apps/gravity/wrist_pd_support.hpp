@@ -11,11 +11,12 @@ namespace x7::gravity {
 inline constexpr double kWristMoveClearanceRad = 0.1;
 
 // The direction of x7_pd's out-and-back wrist motion of `amplitude` [rad]
-// from the held position q, given the joint's soft limits [lo, hi]: +1 when
+// from the held position q (the PD's anchor, taken after the release
+// marker), given the joint's soft limits [lo, hi]: +1 when
 // q + amplitude + clearance <= hi, else -1 when
 // q - amplitude - clearance >= lo, else 0: there is no room either way and
-// the run is refused. Any non-finite input, a negative amplitude or a
-// negative clearance is 0 too.
+// the motion is refused (the wrist holds). Any non-finite input, a negative
+// amplitude or a negative clearance is 0 too.
 inline int wristMoveDirection(double q, double lo, double hi,
                               double amplitude,
                               double clearance = kWristMoveClearanceRad) {
