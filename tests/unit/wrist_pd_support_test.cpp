@@ -7,6 +7,7 @@
 
 namespace gravity = x7::gravity;
 namespace wrist = rtctrl::arm::tuning::wrist_pd;
+namespace elbow = rtctrl::arm::tuning::elbow_pd;
 
 // The edge cases use binary-exact amplitudes and clearances (0.25, 0.125),
 // so that "exactly at the edge" is exact in floating point.
@@ -60,4 +61,22 @@ TEST_CASE("x7_pd's wrist motion direction refuses invalid input",
   CHECK(gravity::wristMoveDirection(0.0, -2.9, 2.9, -a) == 0);
   CHECK(gravity::wristMoveDirection(0.0, -2.9, 2.9, a, -0.1) == 0);
   CHECK(gravity::wristMoveDirection(0.0, -2.9, 2.9, a, nan) == 0);
+}
+
+TEST_CASE("x7_pd's motion direction is the same rule on the elbow",
+          "[gravity][wrist_pd]") {
+  // moveDirection is the rule under its joint-neutral name: the old name
+  // gives the same answers, and the elbow's smaller amplitude needs less
+  // room (0.2 + 0.1 rad against the wrist's 0.3 + 0.1).
+  const double a = elbow::kMoveAmplitude;
+  CHECK(gravity::kMoveClearanceRad == gravity::kWristMoveClearanceRad);
+  CHECK(gravity::moveDirection(0.0, -2.9, 2.9, a) == 1);
+  CHECK(gravity::moveDirection(0.0, -2.9, 0.25, a) == -1);
+  CHECK(gravity::moveDirection(0.0, -0.25, 0.25, a) == 0);
+  CHECK(gravity::moveDirection(0.0, -2.9, 0.35, a) == 1);
+  CHECK(gravity::moveDirection(0.0, -2.9, 0.35, wrist::kMoveAmplitude) == -1);
+  for (const double q : {-1.0, 0.0, 0.2, 2.6}) {
+    CHECK(gravity::moveDirection(q, -2.9, 2.9, a) ==
+          gravity::wristMoveDirection(q, -2.9, 2.9, a));
+  }
 }

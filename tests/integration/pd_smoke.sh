@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# x7_pd (the wrist PD on x7_float's skeleton) end to end over the dxl_emu
-# pty, on one loop per invocation: grid (the 100 Hz loop) or reply (the
-# near-1 kHz reply-paced loop), with the vendor-scale config the app
-# requires. As in x7_float, no output ever tells the operator to let go.
-# The PD engages at the release marker (the sample after it anchors the
-# reference); the logs say anchor=release.
+# x7_pd (a joint PD on x7_float's skeleton: the wrist, or with --joint elbow
+# the elbow) end to end over the dxl_emu pty, on one loop per invocation:
+# grid (the 100 Hz loop) or reply (the near-1 kHz reply-paced loop), with
+# the vendor-scale config the app requires. As in x7_float, no output ever
+# tells the operator to let go. The PD engages at the release marker (the
+# sample after it anchors the reference); the logs say anchor=release, and
+# carry the motion stop's lines (a "# motion_stop:" header line, a
+# "# motion_stop_summary:" last line): every clean phase below says
+# stopped=0, armed=1 (armed=0 without a marker).
 #  1. a hold at level 1: the release marker (ENTER ~4 s after the launch),
 #     then the operator's end 3 s later (exit 0). The console shows READY,
 #     the marker's acknowledgement and the PD instructions, and no
@@ -40,18 +43,40 @@
 #     and the reference after the engagement is the engaging row's q6;
 #     with the upper limit at 0.75 rad, the motion goes NEGATIVE from that
 #     anchor (from the first posture it would have gone positive);
+#  E. (reply only) the elbow (--joint elbow): a hold at level 1 ended by the
+#     operator, and a move at level 3 with the elbow's own upper limit
+#     narrowed to 0.25 rad (too little for its 0.2 rad motion plus the
+#     0.1 rad clearance), so the direction chosen from the anchor and the
+#     elbow's limits is NEGATIVE (the wrist's limits would give positive).
+#     The console names the elbow (joint 3, servo ID 5) and the forearm's
+#     swing; the logs say elbow-pd and joint=3 and validate with --pd;
+#  S. the motion stop, with good communications, each on its own emulator
+#     (dxl_emu --ramp: a hand carrying a FLOATING joint after the release
+#     marker; the ramp starts 5.5 s of emulator time after torque-on, which
+#     runs no faster than the wall clock, the ENTER 4 s after the launch):
+#     joint 4 carried 40 degrees over 2 s (0.35 rad/s, far below the speed
+#     limit) stops the run on displacement at 30 degrees; joint 2 moved
+#     0.4 rad in 0.1 s (inside 30 degrees) stops it on speed. Each run
+#     prints one MOTION STOP line naming the joint and the closing block,
+#     exits 1, and its log validates with --pd (the timing section too)
+#     and says stopped=1 with that kind and joint. On the reply loop the
+#     displacement case runs the elbow PD, the speed case the wrist's;
 #  4. tampered copies of the valid logs, each refused by --pd (including
-#     copies breaking the anchor=release rules and copies of a legacy
-#     header), and legacy copies (the two earlier header generations)
-#     still validating as "anchor at start";
+#     copies breaking the anchor=release rules, the motion stop's lines and
+#     its recomputation from the rows, the elbow's table, and copies of a
+#     legacy header), and legacy copies (the three earlier header
+#     generations) still validating: "anchor at start" for the first two,
+#     "anchor at release" without the motion stop for the third;
 #  5. (grid only) the refusals before any bus contact: x7_pd without
 #     --level, with --level 0 or 4, with --feel, with the 10 s acceptance
 #     window, without --loop, and on --loop grid with --level 2 or 3 or
-#     --velocity-hysteresis; x7_float with --level or --move (unknown
-#     options). None opens the log (and so never the port, which is opened
-#     after it);
-#  6. (reply only) tools/rate_limits.py reads the reply-paced PD logs and
-#     calls their ends normal.
+#     --velocity-hysteresis; --joint with another value, without one or
+#     twice; --joint elbow on the grid loop or without a loop, with
+#     --velocity-hysteresis, with --level 4 or with --feel; x7_float with
+#     --level, --move or --joint (unknown options). None opens the log (and
+#     so never the port, which is opened after it);
+#  6. (reply only) tools/rate_limits.py reads the reply-paced PD logs (the
+#     elbow's too) and calls their ends normal.
 # The reply-paced phases run alone (RUN_SERIAL in ctest), as the float's do.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
@@ -73,6 +98,9 @@ case "$MODE" in
     MOVE_HEADER='^# pd: joint=6 level=1 kp=1.2 kd=0.1 .* vel_hyst_rad=0 vel_res_tau_s=0 .* motion=move amplitude_rad=0.3 .* anchor=release$'
     MOVE_ESTIMATE='velocity estimate default;'
     TIMEOUT_LEVEL=1
+    # The motion stop's runs: the wrist, the only joint the grid loop runs.
+    STOP_DISP_PD=(--level 1)
+    STOP_SPEED_PD=(--level 1)
     ;;
   reply)
     LOOP=(--loop reply)
@@ -81,6 +109,10 @@ case "$MODE" in
     MOVE_HEADER='^# pd: joint=6 level=3 kp=5 kd=0.25 .* vel_hyst_rad=0.00154932[0-9]* vel_res_tau_s=0.03 .* motion=move amplitude_rad=0.3 .* anchor=release$'
     MOVE_ESTIMATE='velocity estimate with hysteresis;'
     TIMEOUT_LEVEL=2
+    # The motion stop's runs: the elbow PD (displacement), the wrist's
+    # (speed).
+    STOP_DISP_PD=(--joint elbow --level 2)
+    STOP_SPEED_PD=(--level 3)
     ;;
   *) echo "usage: pd_smoke.sh grid|reply EMU X7_PD X7_FLOAT DXL_INSPECT OUT"
      exit 2 ;;
@@ -88,8 +120,10 @@ esac
 mkdir -p "$OUT"
 LINK="$OUT/tty"
 LINK2="$OUT/tty2"
+LINK3="$OUT/tty3"
+LINK4="$OUT/tty4"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
-rm -f "$LINK" "$LINK2" "$OUT"/*.csv "$OUT"/*.txt
+rm -f "$LINK" "$LINK2" "$LINK3" "$LINK4" "$OUT"/*.csv "$OUT"/*.txt
 EMU_PIDS=""
 trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
 
@@ -122,16 +156,21 @@ after_switch() {
   sed -n '/^switching to current mode/,$p' | tail -n +2
 }
 
-# Every float mode refuses a wrist-PD log, and says to use --pd.
+# Every float mode refuses a PD log (the wrist's, or with a second argument
+# naming it the elbow's), and says to use --pd.
 refused_by_float_modes() {
   local log="$1" mode why
+  local expect="a wrist-PD log (x7_pd, run_mode: wrist-pd) is never float evidence"
+  if [ "${2:-}" = elbow ]; then
+    expect="an elbow-PD log (x7_pd --joint elbow, run_mode: elbow-pd) is never float evidence"
+  fi
   for mode in "" --demo --vendor --feel --reply "--demo --operator-end" \
       "--vendor --operator-end" "--legacy --vendor"; do
     # shellcheck disable=SC2086  # flags in one word; empty is no argument
     if why=$(python3 "$CHECK" $mode "$log" 2>&1); then
       echo "$log validated as '${mode:-phase 1}' float evidence"; exit 1
     fi
-    echo "$why" | grep -q "a wrist-PD log (x7_pd, run_mode: wrist-pd) is never float evidence" || {
+    echo "$why" | grep -q "$expect" || {
       echo "'${mode:-phase 1}' refused $log for another reason:"
       echo "$why"; exit 1;
     }
@@ -145,6 +184,15 @@ no_let_go() {
 }
 
 SUMMARY_TAIL='limiter_clamped_rows=[0-9]* limiter_gated_rows=[0-9]*$'
+# The motion stop's lines: the header line (the owner's limits), the
+# summary of a run it did not end, and the largest values' lists.
+STOP_HEADER='^# motion_stop: displacement_rad=0.523599 speed_rad_s=2 speed_window_s=0.05 joints=0-6 from=release$'
+STOP_NONE='stopped=0 kind=none joint=-1 value=0.000000 limit=0.000000 t=-1'
+STOP_MAX='max_displacement_rad=[0-9.]*\(,[0-9.]*\)\{6\} max_speed_rad_s=[0-9.]*\(,[0-9.]*\)\{6\}$'
+STOP_SENTENCE='^The run ends by itself, arm limp, if any arm joint moves more than 30 degrees from where it is at your first ENTER or faster than 2 rad/s.$'
+# The PD's summary line (the last but one) and the motion stop's (the last).
+pd_summary_of() { tail -n 2 "$1" | head -n 1; }
+stop_summary_of() { tail -n 1 "$1"; }
 
 # Phase 1: hold, level 1, ended by the operator.
 set +e
@@ -181,15 +229,25 @@ echo "$RUN" | grep -q "^  PD engaged at t=[0-9.]* s (the sample after the releas
 echo "$RUN" | grep -q "^  limiter on joint 6 (not the PD cap): command clamped on [0-9]* rows, soft-limit gate on [0-9]* rows" || {
   echo "missing the limiter counts in the PD summary"; exit 1;
 }
+echo "$RUN" | grep -q "$STOP_SENTENCE" || {
+  echo "missing the motion stop's sentence in the instructions"; exit 1;
+}
+if echo "$RUN" | grep -q "MOTION STOP"; then
+  echo "a clean hold run reported a motion stop"; exit 1
+fi
 no_let_go "$RUN"
 python3 "$CHECK" --pd "$OUT/pd_hold.csv" >"$OUT/pd_hold.check"
 cat "$OUT/pd_hold.check"
 grep -q '(anchor at release, engaged at t=[0-9.]* s; hold; velocity estimate default;' \
   "$OUT/pd_hold.check"
+grep -q '; motion stop armed, not tripped (largest displacement ' \
+  "$OUT/pd_hold.check"
 grep -q '^# run_mode: wrist-pd$' "$OUT/pd_hold.csv"
 grep -q '^# pd: joint=6 level=1 kp=1.2 kd=0.1 cap_nm=0.5 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.5 move_delay_s=2 anchor=release$' \
   "$OUT/pd_hold.csv"
-tail -n 1 "$OUT/pd_hold.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 $SUMMARY_TAIL"
+grep -A 1 '^# pd: ' "$OUT/pd_hold.csv" | tail -n 1 | grep -q "$STOP_HEADER"
+pd_summary_of "$OUT/pd_hold.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 $SUMMARY_TAIL"
+stop_summary_of "$OUT/pd_hold.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
 refused_by_float_modes "$OUT/pd_hold.csv"
 echo "the wrist-PD hold log validates with --pd and is refused as float evidence"
 
@@ -220,7 +278,8 @@ cat "$OUT/pd_move.check"
 grep -q "(anchor at release, engaged at t=[0-9.]* s; move of +0.3 rad from t=.*; $MOVE_ESTIMATE" \
   "$OUT/pd_move.check"
 grep -q "$MOVE_HEADER" "$OUT/pd_move.csv"
-tail -n 1 "$OUT/pd_move.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=1 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=0.3 move_refused=0 $SUMMARY_TAIL"
+pd_summary_of "$OUT/pd_move.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=1 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=0.3 move_refused=0 $SUMMARY_TAIL"
+stop_summary_of "$OUT/pd_move.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
 refused_by_float_modes "$OUT/pd_move.csv"
 # For the record: what the emulated wrist and the PD did.
 python3 - "$OUT/pd_move.csv" <<'EOF'
@@ -262,7 +321,10 @@ python3 "$CHECK" --pd "$OUT/pd_timeout.csv" >"$OUT/pd_timeout.check"
 cat "$OUT/pd_timeout.check"
 grep -q '(anchor at release, never engaged (no marker); move never started;' \
   "$OUT/pd_timeout.check"
-tail -n 1 "$OUT/pd_timeout.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=0 engage_t=-1 move_amplitude=0 move_refused=0 $SUMMARY_TAIL"
+grep -q '; motion stop never armed (no engaging row)' "$OUT/pd_timeout.check"
+pd_summary_of "$OUT/pd_timeout.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=0 engage_t=-1 move_amplitude=0 move_refused=0 $SUMMARY_TAIL"
+# Never armed: the largest values are all zero.
+stop_summary_of "$OUT/pd_timeout.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=0 max_displacement_rad=0.000000\(,0.000000\)\{6\} max_speed_rad_s=0.0000\(,0.0000\)\{6\}$"
 
 # Phase R: no room either way at the anchor: the motion is refused. The
 # wrist (id 8) sits at 0 rad (2048); its limits become 2048 -+ 228 pulses
@@ -298,7 +360,8 @@ python3 "$CHECK" --pd "$OUT/pd_refused.csv" >"$OUT/pd_refused.check"
 cat "$OUT/pd_refused.check"
 grep -q '(anchor at release, engaged at t=[0-9.]* s; move refused (no room either way at the anchor);' \
   "$OUT/pd_refused.check"
-tail -n 1 "$OUT/pd_refused.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=1 $SUMMARY_TAIL"
+pd_summary_of "$OUT/pd_refused.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=1 $SUMMARY_TAIL"
+stop_summary_of "$OUT/pd_refused.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
 echo "the motion is refused when the anchor leaves no room either way"
 
 # Phase A: the wrist carried 30 degrees while the arm is supported, on a
@@ -325,7 +388,10 @@ python3 "$CHECK" --pd "$OUT/pd_carried.csv" >"$OUT/pd_carried.check"
 cat "$OUT/pd_carried.check"
 grep -q '(anchor at release, engaged at t=[0-9.]* s; move of -0.3 rad from t=' \
   "$OUT/pd_carried.check"
-tail -n 1 "$OUT/pd_carried.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=1 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=-0.3 move_refused=0 $SUMMARY_TAIL"
+pd_summary_of "$OUT/pd_carried.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=1 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=-0.3 move_refused=0 $SUMMARY_TAIL"
+# The wrist was carried 30 degrees before the release: the motion stop
+# measures from the release posture, so it never trips.
+stop_summary_of "$OUT/pd_carried.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
 # From the log: no correction at capture although the wrist moved about
 # 30 degrees since row 0, and the reference after the engagement is the
 # engaging row's q6 until the motion starts.
@@ -335,7 +401,8 @@ import math
 import sys
 lines = open(sys.argv[1]).read().splitlines()
 rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
-summary = dict(tok.split("=") for tok in lines[-1].split(":", 1)[1].split())
+# The PD's summary, the last line but the motion stop's.
+summary = dict(tok.split("=") for tok in lines[-2].split(":", 1)[1].split())
 k_marker = next(k for k, r in enumerate(rows) if r["released"] == "1")
 e = k_marker + 1
 t_marker = float(rows[k_marker]["t"])
@@ -357,6 +424,168 @@ print(f"carried run: q6 moved {carried:.6f} rad "
       f"{float(summary['move_amplitude']):+g} rad")
 EOF
 
+GOOD="pd_hold pd_move pd_timeout pd_refused pd_carried"
+if [ "$MODE" = reply ]; then
+  # Phase E1: the elbow, a hold at level 1 ended by the operator.
+  set +e
+  RUN=$( (sleep 4; echo; sleep 3; echo) | "$PD" --config "$CONFIG" \
+    --port "$LINK" "${LOOP[@]}" --joint elbow --level 1 \
+    --log "$OUT/elbow_hold.csv" 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  [ "$RC" -eq 0 ] || { echo "elbow hold run failed (exit $RC)"; exit 1; }
+  echo "$RUN" | grep -q "^elbow PD DEMONSTRATION on the reply-paced loop, level 1 (outer deadline 45 s)" || {
+    echo "missing the elbow PD headline"; exit 1;
+  }
+  echo "$RUN" | grep -q "^From your first ENTER on, the elbow (joint 3, servo ID 5) is held where it is at that moment by a PD controller (level 1: Kp 0.60 Nm/rad, Kd 0.15 Nm s/rad, its torque capped at 0.50 Nm); until then, and on every other joint throughout, the arm floats" || {
+    echo "missing the elbow PD instructions"; exit 1;
+  }
+  echo "$RUN" | grep -q "$STOP_SENTENCE" || {
+    echo "missing the motion stop's sentence in the elbow instructions"; exit 1;
+  }
+  if echo "$RUN" | grep -q "wrist\|the hand\|^elbow motion"; then
+    echo "an elbow hold run named the wrist or announced a motion"; exit 1
+  fi
+  echo "$RUN" | grep -q "^run ended by the operator at t=.*NOT acceptance evidence" || {
+    echo "missing the operator-end message"; exit 1;
+  }
+  echo "$RUN" | grep -q "^elbow PD level 1: the 0.50 Nm cap acted in [0-9]* updates; hold" || {
+    echo "missing the elbow PD summary"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  limiter on joint 3 (not the PD cap): command clamped on [0-9]* rows, soft-limit gate on [0-9]* rows" || {
+    echo "missing the elbow's limiter counts in the PD summary"; exit 1;
+  }
+  no_let_go "$RUN"
+  python3 "$CHECK" --pd "$OUT/elbow_hold.csv" >"$OUT/elbow_hold.check"
+  cat "$OUT/elbow_hold.check"
+  grep -q '^elbow-PD log ok: .*, elbow PD level 1 verified (anchor at release, engaged at t=[0-9.]* s; hold; velocity estimate default;.*; limiter on joint 3: .*; motion stop armed, not tripped' \
+    "$OUT/elbow_hold.check"
+  grep -q '^# run_mode: elbow-pd$' "$OUT/elbow_hold.csv"
+  grep -q '^# pd: joint=3 level=1 kp=0.6 kd=0.15 cap_nm=0.5 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.3 move_delay_s=2 anchor=release$' \
+    "$OUT/elbow_hold.csv"
+  grep -A 1 '^# pd: ' "$OUT/elbow_hold.csv" | tail -n 1 | grep -q "$STOP_HEADER"
+  pd_summary_of "$OUT/elbow_hold.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 $SUMMARY_TAIL"
+  stop_summary_of "$OUT/elbow_hold.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
+  refused_by_float_modes "$OUT/elbow_hold.csv" elbow
+  echo "the elbow-PD hold log validates with --pd and is refused as float evidence"
+
+  # Phase E2: the elbow, a move at level 3. The elbow (id 5) sits at 0 rad;
+  # its upper limit becomes 2048 + 163 pulses (0.250 rad): 0 + 0.2 + 0.1
+  # does not fit, 0 - 0.3 does, so the motion goes NEGATIVE. With the
+  # wrist's limits (left wide) it would have gone positive. EEPROM: torque
+  # is off between runs.
+  "$INSPECT" --port "$LINK" write 5 max_position_limit 2211 >/dev/null
+  set +e
+  RUN=$( (sleep 4; echo) | "$PD" --config "$CONFIG" --port "$LINK" \
+    "${LOOP[@]}" --joint elbow --level 3 --move \
+    --log "$OUT/elbow_move.csv" --evaluation-time 5 15 2>&1)
+  RC=$?
+  set -e
+  "$INSPECT" --port "$LINK" write 5 max_position_limit 4095 >/dev/null
+  echo "$RUN"
+  [ "$RC" -eq 0 ] || { echo "elbow move run failed (exit $RC)"; exit 1; }
+  echo "$RUN" | grep -q "^2 s after your first ENTER the forearm swings about 11 degrees (0.2 rad) out and back, slowly (at most 0.3 rad/s), once. The direction is chosen at that ENTER from the room to the joint's limits, and announced then; with too little room either way the motion is refused and the elbow just holds" || {
+    echo "missing the elbow motion instructions"; exit 1;
+  }
+  echo "$RUN" | grep -q "^elbow motion starts at t=[0-9.]* s: the forearm swings about 11 degrees in the negative direction of joint 3 and back, slowly, once" || {
+    echo "missing the elbow motion's (negative) start line"; exit 1;
+  }
+  echo "$RUN" | grep -q "^demonstration window complete (marker at .*NOT acceptance evidence) — done" || {
+    echo "missing the completion message"; exit 1;
+  }
+  echo "$RUN" | grep -q "^elbow PD level 3: .*; reference motion started at t=[0-9.]* s, in the negative direction" || {
+    echo "missing the elbow PD summary"; exit 1;
+  }
+  no_let_go "$RUN"
+  python3 "$CHECK" --pd "$OUT/elbow_move.csv" >"$OUT/elbow_move.check"
+  cat "$OUT/elbow_move.check"
+  grep -q '(anchor at release, engaged at t=[0-9.]* s; move of -0.2 rad from t=.*; velocity estimate default;' \
+    "$OUT/elbow_move.check"
+  grep -q '^# pd: joint=3 level=3 kp=1.5 kd=0.25 cap_nm=0.5 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=move amplitude_rad=0.2 peak_speed_rad_s=0.3 move_delay_s=2 anchor=release$' \
+    "$OUT/elbow_move.csv"
+  pd_summary_of "$OUT/elbow_move.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=1 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=-0.2 move_refused=0 $SUMMARY_TAIL"
+  stop_summary_of "$OUT/elbow_move.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
+  refused_by_float_modes "$OUT/elbow_move.csv" elbow
+  echo "the elbow's motion direction comes from its own anchor and limits"
+  GOOD="$GOOD elbow_hold elbow_move"
+fi
+
+# Phase S: the motion stop, with good communications. A hand carries a
+# FLOATING joint after the release marker (dxl_emu --ramp, each on a fresh
+# emulator: the ramp runs once). The ramp starts 5.5 s of emulator time
+# after torque-on in current mode; emulator time runs no faster than the
+# wall clock, and the ENTER comes 4 s after the launch (the marker about
+# 3.5 s into the run), so the joint moves only after the release posture
+# was taken. Long windows: the stop, not the window, must end each run.
+# stop_run NAME LINK [x7_pd options]: one run; RUN and RC are its result.
+stop_run() {
+  local name="$1" link="$2"
+  shift 2
+  set +e
+  RUN=$( (sleep 4; echo) | "$PD" --config "$CONFIG" --port "$link" \
+    "${LOOP[@]}" "$@" --log "$OUT/$name.csv" --evaluation-time 25 35 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  [ "$RC" -eq 1 ] || { echo "$name: expected exit 1 (the motion stop), got $RC"; exit 1; }
+  echo "$RUN" | grep -q "^  The PD and the gravity support are off: torque is off on every servo and the arm is limp.$" || {
+    echo "$name: missing the closing block's shutdown line"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  The log $OUT/$name.csv is kept; its last row is the sample that tripped the stop, and its last line the motion_stop_summary.$" || {
+    echo "$name: missing the closing block's log line"; exit 1;
+  }
+  echo "$RUN" | grep -q "^An unsuccessful run (NOT a completed demonstration).$" || {
+    echo "$name: missing the closing block's verdict"; exit 1;
+  }
+  echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+    echo "$name: missing the verified shutdown"; exit 1;
+  }
+  if echo "$RUN" | grep -q "window complete\|^run ended by the operator\|INCOMPLETE"; then
+    echo "$name: the run ended otherwise than by the motion stop"; exit 1
+  fi
+  [ "$(echo "$RUN" | grep -c "^MOTION STOP (t=")" -eq 1 ] || {
+    echo "$name: not exactly one MOTION STOP line"; exit 1;
+  }
+  no_let_go "$RUN"
+  python3 "$CHECK" --pd "$OUT/$name.csv" >"$OUT/$name.check"
+  cat "$OUT/$name.check"
+  grep -q ", ended by the motion stop [0-9.]* s later" "$OUT/$name.check"
+  if [ "$MODE" = reply ]; then
+    # The loop's timing section passed with the stop as the run's end.
+    grep -q ", reply-paced loop verified ([0-9]* cycles, end observer_veto, arm stop none, " \
+      "$OUT/$name.check"
+  fi
+}
+# S1: joint 4 (id 6) carried 40 degrees over 2 s: the displacement trips at
+# 30 degrees, at 0.35 rad/s (far below the speed limit).
+start_emu "$LINK3" "$OUT/emu3.log" --ramp 6:5.5:0.6981317008:2.0
+grep -q "^ramp on id 6: +0.6981 rad over 2.000 s, 5.500 s after torque-on in current mode" \
+  "$OUT/emu3.log"
+stop_run pd_stop_disp "$LINK3" "${STOP_DISP_PD[@]}"
+echo "$RUN" | grep -q "^MOTION STOP (t=[0-9.]* s): joint 4 moved 30\.[0-9] degrees from where it was at the release marker (limit 30); the run ends and the arm goes limp.$" || {
+  echo "missing the displacement stop's line"; exit 1;
+}
+echo "$RUN" | grep -q "^MOTION STOP ended this run at t=[0-9.]* s, [0-9.]* s after the release marker: joint 4 moved 30\.[0-9] degrees from where it was at the release posture (limit 30 degrees).$" || {
+  echo "missing the displacement stop's closing line"; exit 1;
+}
+grep -q "; MOTION STOP ended the run (a valid log of an unsuccessful run): joint 4 displacement 0.52[0-9]* rad over the limit 0.523599 at t=" \
+  "$OUT/pd_stop_disp.check"
+stop_summary_of "$OUT/pd_stop_disp.csv" | grep -q "^# motion_stop_summary: stopped=1 kind=displacement joint=4 value=0.52[0-9]* limit=0.523599 t=[0-9.]* armed=1 $STOP_MAX"
+# S2: joint 2 (id 4) moved 0.4 rad in 0.1 s: 4 rad/s, inside 30 degrees.
+start_emu "$LINK4" "$OUT/emu4.log" --ramp 4:5.5:0.4:0.1
+grep -q "^ramp on id 4: +0.4000 rad over 0.100 s, 5.500 s after torque-on in current mode" \
+  "$OUT/emu4.log"
+stop_run pd_stop_speed "$LINK4" "${STOP_SPEED_PD[@]}"
+echo "$RUN" | grep -q "^MOTION STOP (t=[0-9.]* s): joint 2 moved at [0-9.]* rad/s over 50 ms (limit 2.0 rad/s); the run ends and the arm goes limp.$" || {
+  echo "missing the speed stop's line"; exit 1;
+}
+grep -q "; MOTION STOP ended the run (a valid log of an unsuccessful run): joint 2 speed [0-9.]* rad/s over the limit 2 at t=" \
+  "$OUT/pd_stop_speed.check"
+stop_summary_of "$OUT/pd_stop_speed.csv" | grep -q "^# motion_stop_summary: stopped=1 kind=speed joint=2 value=[0-9.]* limit=2.000000 t=[0-9.]* armed=1 $STOP_MAX"
+echo "the motion stop ends the run on a floating joint's displacement and speed"
+GOOD="$GOOD pd_stop_disp pd_stop_speed"
+
 # Phase 4: tampered copies, each refused by --pd. Rows are edited in place
 # (header and footer kept where they are).
 tamper() {
@@ -374,6 +603,9 @@ columns = lines[head].split(",")
 rows = [ln.split(",") for ln in lines[head + 1:tail]]
 footer = lines[tail:]
 col = {c: i for i, c in enumerate(columns)}
+# The PD's summary line (the last but the motion stop's, when there is one).
+k_summary = next(k for k, ln in enumerate(footer)
+                 if ln.startswith("# pd_summary:"))
 marker = next((k for k, r in enumerate(rows) if r[col["released"]] == "1"),
               None)
 # The middle of the rows the law governs: after the engaging row (the row
@@ -398,7 +630,7 @@ elif what == "first_tau":
 elif what == "law_off":
     # A feedback torque within the cap that is not the law's, early in the
     # motion (below the cap at every level).
-    t0 = float(next(t.split("=")[1] for t in footer[-1].split()
+    t0 = float(next(t.split("=")[1] for t in footer[k_summary].split()
                     if t.startswith("move_t0=")))
     k = next(k for k, r in enumerate(rows) if float(r[col["t"]]) > t0
              and 0.01 < abs(float(r[col["pd_tau"]])) < 0.4)
@@ -428,17 +660,30 @@ elif what == "stale_anchor":
         if float(r[col["pd_dq_ref"]]) == 0.0:
             r[col["pd_q_ref"]] = rows[0][col["q6"]]
 elif what == "engage_t_late":
-    keys = footer[-1].split()
-    footer[-1] = " ".join(
+    keys = footer[k_summary].split()
+    footer[k_summary] = " ".join(
         f"engage_t={float(t.split('=')[1]) + 0.01:.6f}"
         if t.startswith("engage_t=") else t for t in keys)
+elif what == "q4_jump":
+    # A floating joint 0.6 rad (34 degrees) from the release posture from
+    # the middle on, in one step (the displacement is checked first), while
+    # the run went on and its summary says stopped=0.
+    for r in rows[middle:]:
+        r[col["q4"]] = f"{float(r[col['q4']]) + 0.6:.6f}"
+elif what == "q2_step":
+    # A floating joint 0.2 rad (inside 30 degrees) in one step from the
+    # middle on: over the 50 ms window, 4 rad/s and more.
+    for r in rows[middle:]:
+        r[col["q2"]] = f"{float(r[col['q2']]) + 0.2:.6f}"
+elif what == "drop_last_row":
+    # The stop's row removed: the summary's stop is no longer the last row.
+    rows = rows[:-1]
 else:
     raise SystemExit(f"unknown tampering {what}")
 out = lines[:head + 1] + [",".join(r) for r in rows] + footer
 open(dst, "w").write("\n".join(out) + "\n")
 EOF
 }
-GOOD="pd_hold pd_move pd_timeout pd_refused pd_carried"
 BAD=""
 # bad NAME SOURCE TAMPERING: a tampered copy of SOURCE.csv.
 bad() {
@@ -513,30 +758,101 @@ bad_sed bad_anchor_value pd_hold 's/^\(# pd: .*\) anchor=release$/\1 anchor=star
 bad_sed bad_anchor_no_estimator pd_hold \
   's/^\(# pd: .*\) vel_hyst_rad=0 vel_res_tau_s=0 /\1 /'
 bad_sed bad_mixed_generation pd_hold 's/^\(# pd: .*\) anchor=release$/\1/'
+# the motion stop (the newest generation): its two lines, its limits, its
+# summary's own consistency, and its account of the rows (recomputed)
+bad_sed bad_no_stop_summary pd_hold '/^# motion_stop_summary: /d'
+bad_sed bad_no_stop_header pd_hold '/^# motion_stop: /d'
+bad_sed bad_stop_displacement_limit pd_hold \
+  's/^# motion_stop: displacement_rad=0.523599 /# motion_stop: displacement_rad=0.600000 /'
+bad_sed bad_stop_speed_limit pd_hold \
+  's/^\(# motion_stop: .*\) speed_rad_s=2 /\1 speed_rad_s=3 /'
+bad_sed bad_stop_window pd_hold \
+  's/^\(# motion_stop: .*\) speed_window_s=0.05 /\1 speed_window_s=0.1 /'
+bad_sed bad_stop_set pd_hold \
+  's/^# motion_stop_summary: stopped=0 /# motion_stop_summary: stopped=1 /'
+bad_sed bad_armed_cleared pd_hold \
+  's/^\(# motion_stop_summary: .*\) armed=1 /\1 armed=0 /'
+bad_sed bad_armed_set pd_timeout \
+  's/^\(# motion_stop_summary: .*\) armed=0 /\1 armed=1 /'
+bad_sed bad_stop_max pd_hold \
+  's/^\(# motion_stop_summary: .*\) max_displacement_rad=[0-9.]*,/\1 max_displacement_rad=0.100000,/'
+# rows that trip while the summary says stopped=0: a floating joint 34
+# degrees out, or stepped 0.2 rad (too fast), on the clean hold's rows
+bad bad_q4_jump pd_hold q4_jump
+bad bad_q2_step pd_hold q2_step
+# stopped=0 on the displacement stop's log, whose last row trips
+bad_sed bad_stop_cleared pd_stop_disp \
+  's/^# motion_stop_summary: stopped=1 kind=displacement joint=4 value=[0-9.]* limit=[0-9.]* t=[0-9.]* /# motion_stop_summary: stopped=0 kind=none joint=-1 value=0.000000 limit=0.000000 t=-1 /'
+# the wrong joint, kind or value, and the stop's row missing
+bad_sed bad_stop_joint pd_stop_disp \
+  's/^\(# motion_stop_summary: .*\) joint=4 /\1 joint=5 /'
+bad_sed bad_stop_speed_joint pd_stop_speed \
+  's/^\(# motion_stop_summary: .*\) joint=2 /\1 joint=1 /'
+bad_sed bad_stop_kind pd_stop_speed \
+  's/^\(# motion_stop_summary: .*\) kind=speed joint=2 value=\([0-9.]*\) limit=2.000000 /\1 kind=displacement joint=2 value=\2 limit=0.523599 /'
+bad_sed bad_stop_value pd_stop_disp \
+  's/^\(# motion_stop_summary: .*\) value=0\.5\([0-9]*\) /\1 value=0.6\2 /'
+bad bad_stop_row_dropped pd_stop_disp drop_last_row
+# the joint's table: a wrist log on joint 3
+bad_sed bad_wrist_joint3 pd_hold 's/^# pd: joint=6 /# pd: joint=3 /'
+if [ "$MODE" = reply ]; then
+  # the elbow's: on joint 6, read as the wrist, with the wrist's gains,
+  # amplitude, peak speed or hysteresis, or without the motion stop's
+  # lines (elbow logs exist only in the newest generation)
+  bad_sed bad_elbow_joint6 elbow_hold 's/^# pd: joint=3 /# pd: joint=6 /'
+  bad_sed bad_elbow_as_wrist elbow_hold \
+    's/^# run_mode: elbow-pd$/# run_mode: wrist-pd/'
+  bad_sed bad_elbow_wrist_gains elbow_hold \
+    's/^\(# pd: .*\) kp=0.6 kd=0.15 /\1 kp=1.2 kd=0.1 /'
+  bad_sed bad_elbow_amplitude elbow_move \
+    's/^\(# pd: .*\) amplitude_rad=0.2 /\1 amplitude_rad=0.3 /'
+  bad_sed bad_elbow_peak_speed elbow_move \
+    's/^\(# pd: .*\) peak_speed_rad_s=0.3 /\1 peak_speed_rad_s=0.5 /'
+  bad_sed bad_elbow_hyst elbow_hold \
+    's/^\(# pd: .*\) vel_hyst_rad=0 vel_res_tau_s=0 /\1 vel_hyst_rad=0.00154932064 vel_res_tau_s=0.03 /'
+  bad_sed bad_elbow_old_generation elbow_hold \
+    -e '/^# motion_stop: /d' -e '/^# motion_stop_summary: /d'
+fi
 
-# The two earlier header generations (anchor at start: the wrist sittings
-# of 2026-11-30, the first without the estimator keys, the second with
-# them), made from the hold log: no anchor key, the summary's first three
-# keys. On the emulator the wrist never moves, so the hold's rows satisfy
-# the anchor-at-start rules too (no feedback anywhere).
-LEGACY2=(-e 's/^\(# pd: .*\) anchor=release$/\1/'
+# The three earlier header generations, made from the hold log: without the
+# motion stop's two lines (the third: anchor=release), and further without
+# the anchor key and the summary's later keys (the first two, anchor at
+# start: the wrist sittings of 2026-11-30, the first without the estimator
+# keys, the second with them). On the emulator the wrist never moves, so
+# the hold's rows satisfy the anchor-at-start rules too (no feedback
+# anywhere).
+NO_STOP=(-e '/^# motion_stop: /d' -e '/^# motion_stop_summary: /d')
+sed "${NO_STOP[@]}" "$OUT/pd_hold.csv" >"$OUT/legacy3_hold.csv"
+LEGACY2=("${NO_STOP[@]}"
+         -e 's/^\(# pd: .*\) anchor=release$/\1/'
          -e 's/^\(# pd_summary: .* move_t0=-1\) engaged=.*$/\1/')
 sed "${LEGACY2[@]}" "$OUT/pd_hold.csv" >"$OUT/legacy2_hold.csv"
 sed "${LEGACY2[@]}" -e 's/^\(# pd: .*\) vel_hyst_rad=0 vel_res_tau_s=0 /\1 /' \
   "$OUT/pd_hold.csv" >"$OUT/legacy_hold.csv"
-for legacy in legacy_hold legacy2_hold; do
+for legacy in legacy_hold legacy2_hold legacy3_hold; do
   if cmp -s "$OUT/pd_hold.csv" "$OUT/$legacy.csv"; then
     echo "the legacy header was not produced ($legacy)"; exit 1
   fi
+  if grep -q '^# motion_stop' "$OUT/$legacy.csv"; then
+    echo "the legacy copy $legacy kept a motion stop line"; exit 1
+  fi
   python3 "$CHECK" --pd "$OUT/$legacy.csv" >"$OUT/$legacy.check"
   cat "$OUT/$legacy.check"
+  if grep -q 'motion stop' "$OUT/$legacy.check"; then
+    echo "the checker reported a motion stop on $legacy"; exit 1
+  fi
+done
+for legacy in legacy_hold legacy2_hold; do
   grep -q '(anchor at start; hold; velocity estimate default;' \
     "$OUT/$legacy.check"
 done
+grep -q '(anchor at release, engaged at t=[0-9.]* s; hold; velocity estimate default;' \
+  "$OUT/legacy3_hold.check"
 grep -q '^# pd: joint=6 level=1 kp=1.2 kd=0.1 cap_nm=0.5 vel_tau_s=0.003 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.5 move_delay_s=2$' \
   "$OUT/legacy_hold.csv"
 tail -n 1 "$OUT/legacy_hold.csv" | grep -q '^# pd_summary: clamped_updates=[0-9]* move_started=0 move_t0=-1$'
-echo "wrist-PD logs of both earlier header generations validate (anchor at start)"
+tail -n 1 "$OUT/legacy3_hold.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 $SUMMARY_TAIL"
+echo "wrist-PD logs of the three earlier header generations validate (anchor at start, anchor at release without the motion stop)"
 # ... and the anchor-at-start rules still refuse what they refused.
 bad bad_legacy_first_tau legacy_hold first_tau
 bad bad_legacy_q_ref_drift legacy2_hold q_ref_drift
@@ -544,7 +860,7 @@ bad_sed bad_legacy_new_summary legacy_hold \
   's/^\(# pd_summary: .*\)$/\1 engaged=1/'
 
 for b in $BAD; do
-  for good in $GOOD legacy_hold legacy2_hold; do
+  for good in $GOOD legacy_hold legacy2_hold legacy3_hold; do
     if cmp -s "$OUT/$good.csv" "$OUT/$b.csv"; then
       echo "$b.csv: the tampering changed nothing"; exit 1
     fi
@@ -554,7 +870,7 @@ for b in $BAD; do
   fi
   echo "$b.csv refused: $(echo "$WHY" | tail -n 1)"
 done
-echo "tampered wrist-PD logs correctly refused"
+echo "tampered PD logs correctly refused"
 
 if [ "$MODE" = grid ]; then
   # Phase 5: refusals before any bus contact. Each exits before opening its
@@ -597,15 +913,37 @@ if [ "$MODE" = grid ]; then
     --loop grid --level 3 --move
   refuse "x7_pd --loop grid refuses --velocity-hysteresis" "$PD" \
     --loop grid --level 1 --velocity-hysteresis
+  # --joint: wrist or elbow, once; the elbow on the reply loop only, without
+  # the hysteresis, against its own ladder (the loop named reply, so that
+  # each is refused for its own reason).
+  refuse "--joint must be wrist or elbow, not shoulder" "$PD" \
+    --joint shoulder --loop reply --level 1
+  refuse "--joint given more than once" "$PD" --joint wrist --joint elbow \
+    --loop reply --level 1
+  refuse "--joint requires a value (wrist or elbow)" "$PD" --joint \
+    --loop reply --level 1
+  refuse "x7_pd --joint elbow requires --loop reply" "$PD" --joint elbow \
+    --loop grid --level 1
+  refuse "x7_pd --joint elbow requires --loop reply" "$PD" --joint elbow \
+    --level 1
+  refuse "x7_pd --joint elbow refuses --velocity-hysteresis" "$PD" \
+    --joint elbow --loop reply --level 1 --velocity-hysteresis
+  refuse "--level must be one of the elbow PD's gain levels 1..3, not 4" \
+    "$PD" --joint elbow --loop reply --level 4
+  refuse "x7_pd requires --level N, one of the elbow PD's gain levels" \
+    "$PD" --joint elbow --loop reply
+  refuse "x7_pd has no feel-check mode (--feel is x7_float's): an elbow PD run is a demonstration" \
+    "$PD" --joint elbow --loop reply --level 1 --feel
   refuse "unknown argument: --level" "$FLOAT" --level 1
   refuse "unknown argument: --move" "$FLOAT" --move
   refuse "unknown argument: --velocity-hysteresis" "$FLOAT" \
     --velocity-hysteresis
+  refuse "unknown argument: --joint" "$FLOAT" --joint elbow
   echo "x7_pd and x7_float option refusals before any bus contact OK"
 else
   # Phase 6: rate_limits.py reads the reply-paced PD logs (five more
-  # columns, the summary line after the footer).
-  for log in pd_hold pd_move pd_refused pd_carried; do
+  # columns, the summary lines after the footer), the elbow's too.
+  for log in pd_hold pd_move pd_refused pd_carried elbow_hold elbow_move; do
     uv run --project tools python tools/rate_limits.py "$OUT/$log.csv" \
       >"$OUT/rate_$log.txt" 2>&1 || {
       cat "$OUT/rate_$log.txt"; echo "rate_limits.py refused $log.csv"

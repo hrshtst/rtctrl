@@ -741,14 +741,16 @@ set_tests_properties(x7_float_reply_smoke PROPERTIES
   RUN_SERIAL TRUE
   LABELS integration)
 
-# x7_pd (the wrist PD on x7_float's skeleton) over the pty emulator, one
+# x7_pd (a joint PD on x7_float's skeleton) over the pty emulator, one
 # script for both loops: a hold ended by the operator, a move whose window
 # completes, the marker timeout, a motion refused for lack of room at the
 # anchor, a wrist carried 30 degrees before the release (a second emulator,
-# dxl_emu --ramp), tampered logs that check_float_log.py --pd refuses,
-# every float mode refusing a wrist-PD log; on the grid loop the option
-# refusals before any bus contact, on the reply loop rate_limits.py
-# reading the PD logs (through uv, as the float's reply smoke). The reply
+# dxl_emu --ramp), the motion stop by displacement and by speed (a floating
+# joint carried after the release, a fresh emulator each), tampered logs
+# that check_float_log.py --pd refuses, every float mode refusing a PD log;
+# on the grid loop the option refusals before any bus contact, on the reply
+# loop the elbow (hold and move) and rate_limits.py reading the PD logs
+# (through uv, as the float's reply smoke). The reply
 # loop's test is RUN_SERIAL for the reason x7_float_reply_smoke's is.
 add_test(NAME x7_pd_log_smoke
   COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh grid

@@ -105,7 +105,30 @@ anchor is depends on the header's generation:
     reference stays at the anchor); a move run whose PD engaged on a logged
     row either started or refused its motion, never both. The summary's
     limiter_clamped_rows and limiter_gated_rows count the rows on which
-    clamped6 and gated6 are set.
+    clamped6 and gated6 are set;
+  * motion stop (anchor=release and a "# motion_stop:" line right after
+    the "# pd:" line; the newest generation, both joints): the header line
+    declares the stop's limits, which must be the constants of
+    apps/gravity/motion_envelope.hpp (displacement_rad=0.523599,
+    speed_rad_s=2, speed_window_s=0.05, joints=0-6, from=release), and a
+    "# motion_stop_summary:" line follows the "# pd_summary:" line as the
+    log's last. The envelope is recomputed from the rows as
+    motion_envelope.hpp computes it: anchored at the engaging row, each
+    later row's displacement of joints 0..6 from it, and its speed over the
+    newest earlier row at least one window back (times from the
+    feedback_time stamps), within print rounding. stopped=0: no row trips;
+    stopped=1: no row trips before the last, and the last row trips with
+    the summary's kind, joint and value (its t is that row's); armed is
+    whether the PD engaged on a logged row; the largest displacement and
+    speed per joint agree with the rows. A run the motion stop ended is a
+    valid log of an unsuccessful run, as a marker timeout is: it validates,
+    and the summary line says the motion stop ended it.
+An elbow-PD log (x7_pd --joint elbow: "# run_mode: elbow-pd") is read the
+same way against the elbow's table (rtctrl::arm::tuning::elbow_pd: joint 3,
+its own ladder, amplitude and peak speed, no velocity hysteresis); it
+exists only on the reply-paced loop and in the newest generation, and every
+mode but --pd refuses it as the wrist's is refused. Every PD check above
+reads the selected joint's columns (q3, clamped3 and gated3 on the elbow).
 The summary line says "anchor at release" or "anchor at start", and ends
 with "NEVER acceptance evidence"."""
 import csv
@@ -186,14 +209,25 @@ footer = []  # a reply-paced log's trailing "# reply_paced:" lines
 while lines and lines[-1].startswith("#"):
     footer.insert(0, lines.pop())
 reply_loop = "# loop: reply" in comments
-# A wrist-PD log (x7_pd) is evidence of no float protocol, and only --pd
-# reads it: refused here, before any other check, in every other mode.
+# A PD log (x7_pd: the wrist's or the elbow's) is evidence of no float
+# protocol, and only --pd reads it: refused here, before any other check,
+# in every other mode.
 declared_modes = [c.split(":", 1)[1].strip() for c in comments
                   if c.startswith("# run_mode:")]
+PD_RUN_MODES = ("wrist-pd", "elbow-pd")
+# The newest PD header generation (the motion stop) carries this line.
+pd_motion_stop_gen = any(c.startswith("# motion_stop:") for c in comments)
 if pd:
-    assert declared_modes == ["wrist-pd"], (
-        f"--pd: not an x7_pd wrist-PD log (run_mode {declared_modes})")
-    # Its last line, after the reply loop's footer when there is one.
+    assert len(declared_modes) == 1 and declared_modes[0] in PD_RUN_MODES, (
+        f"--pd: not an x7_pd log (run_mode {declared_modes})")
+    pd_run_mode = declared_modes[0]
+    if pd_motion_stop_gen:
+        # The motion stop's summary is the last line, after the PD's.
+        assert footer and footer[-1].startswith("# motion_stop_summary:"), (
+            "--pd: the '# motion_stop_summary:' line does not end the log")
+        motion_stop_summary_line = footer.pop()
+    # Its last line (but the motion stop's), after the reply loop's footer
+    # when there is one.
     assert footer and footer[-1].startswith("# pd_summary:"), (
         "--pd: the '# pd_summary:' line does not end the log")
     pd_summary_line = footer.pop()
@@ -205,6 +239,10 @@ else:
         "a wrist-PD log (x7_pd, run_mode: wrist-pd) is never float "
         "evidence (acceptance, demonstration, feel-check or reply-paced): "
         "validate it with --pd")
+    assert "elbow-pd" not in declared_modes, (
+        "an elbow-PD log (x7_pd --joint elbow, run_mode: elbow-pd) is never "
+        "float evidence (acceptance, demonstration, feel-check or "
+        "reply-paced): validate it with --pd")
 if reply:
     assert reply_loop, "--reply: not a reply-paced log (no '# loop: reply')"
 else:
@@ -446,6 +484,55 @@ WRIST_PD_AMPLITUDE_RAD = 0.3
 WRIST_PD_PEAK_SPEED = 0.5
 WRIST_PD_MOVE_DELAY_S = 2.0
 WRIST_PD_MIN_LEG_S = 0.2  # JointPd::kMinMoveLegS
+# x7_pd --joint elbow (--pd, run_mode elbow-pd): mirroring
+# rtctrl::arm::tuning::elbow_pd. The move delay and the shortest leg are the
+# app's and JointPd's, shared with the wrist; the velocity hysteresis is not
+# offered.
+ELBOW_PD_JOINT = 3
+ELBOW_PD_LEVELS = ((0.6, 0.15), (1.0, 0.20), (1.5, 0.25))
+ELBOW_PD_CAP_NM = 0.5
+ELBOW_PD_VEL_TAU_S = 0.003
+ELBOW_PD_RAMP_S = 0.5
+ELBOW_PD_AMPLITUDE_RAD = 0.2
+ELBOW_PD_PEAK_SPEED = 0.3
+# Each run mode's table.
+PD_TABLES = {
+    "wrist-pd": {
+        "name": "wrist", "title": "the wrist rotation joint",
+        "joint": WRIST_PD_JOINT, "levels": WRIST_PD_LEVELS,
+        "cap": WRIST_PD_CAP_NM, "vel_tau": WRIST_PD_VEL_TAU_S,
+        "hysteresis": True, "ramp": WRIST_PD_RAMP_S,
+        "amplitude": WRIST_PD_AMPLITUDE_RAD,
+        "peak_speed": WRIST_PD_PEAK_SPEED},
+    "elbow-pd": {
+        "name": "elbow", "title": "the elbow joint",
+        "joint": ELBOW_PD_JOINT, "levels": ELBOW_PD_LEVELS,
+        "cap": ELBOW_PD_CAP_NM, "vel_tau": ELBOW_PD_VEL_TAU_S,
+        "hysteresis": False, "ramp": ELBOW_PD_RAMP_S,
+        "amplitude": ELBOW_PD_AMPLITUDE_RAD,
+        "peak_speed": ELBOW_PD_PEAK_SPEED},
+}
+# x7_pd's motion stop (the newest header generation), mirroring
+# apps/gravity/motion_envelope.hpp: 30 degrees from the release posture, or
+# a mean speed above 2 rad/s over at least 50 ms, on joints 0..6.
+STOP_DISPLACEMENT_RAD = math.radians(30.0)
+STOP_SPEED_RAD_S = 2.0
+STOP_SPEED_WINDOW_S = 0.05
+STOP_JOINTS = 7
+MOTION_STOP_KEYS = ("displacement_rad", "speed_rad_s", "speed_window_s",
+                    "joints", "from")
+MOTION_STOP_SUMMARY_KEYS = ("stopped", "kind", "joint", "value", "limit",
+                            "t", "armed", "max_displacement_rad",
+                            "max_speed_rad_s")
+STOP_D_TOL = 2e-6      # two %.6f roundings: the row's q and the anchor's
+# Two %.6f feedback stamps: their difference is within 1 us of the loop's
+# own (the run time is that stamp less the origin's, which cancels).
+STOP_STAMP_TOL = 1e-6
+# A speed from %.6f positions and stamps over at least 50 ms: 4e-5 rad/s
+# from the positions, 2e-5 relative from the stamps (at up to 10 rad/s).
+STOP_V_TOL = 5e-4
+STOP_SUMMARY_D_TOL = 5e-7  # the summary's %.6f
+STOP_SUMMARY_V_TOL = 5e-5  # the summary's %.4f speeds
 PD_KEYS = ("joint", "level", "kp", "kd", "cap_nm", "vel_tau_s", "ramp_s",
            "motion", "amplitude_rad", "peak_speed_rad_s", "move_delay_s")
 PD_ESTIMATOR_KEYS = ("vel_hyst_rad", "vel_res_tau_s")
@@ -470,7 +557,11 @@ PD_TIME_TOL = 1e-4  # the t column's 0.1 ms print step
 pd_params = {}
 pd_fields = {}
 pd_anchor_release = False
+pd_stop = None  # the motion stop's summary (the newest generation only)
+pd_motion_stopped = False  # ... and it says the motion stop ended the run
 if pd:
+    pd_table = PD_TABLES[pd_run_mode]
+    pd_joint = pd_table["joint"]
     pd_lines = [c for c in comments if c.startswith("# pd:")]
     assert len(pd_lines) == 1, "--pd: one '# pd:' line expected"
     pd_params = key_values(pd_lines[0])
@@ -490,13 +581,26 @@ if pd:
     assert tuple(sorted(pd_params)) == tuple(sorted(pd_expected_keys)), (
         f"--pd: '# pd:' keys {sorted(pd_params)}, expected "
         f"{sorted(pd_expected_keys)}")
-    assert pd_params["joint"] == str(WRIST_PD_JOINT), (
-        f"--pd: the PD is on joint {pd_params['joint']}, not the wrist "
-        f"rotation joint {WRIST_PD_JOINT}")
+    # The motion stop came with anchor=release (its posture is the engaging
+    # sample's); the elbow came with the motion stop, on the reply-paced
+    # loop only.
+    if pd_motion_stop_gen:
+        assert pd_anchor_release, (
+            "--pd: a '# motion_stop:' line without anchor=release")
+    if pd_run_mode == "elbow-pd":
+        assert pd_motion_stop_gen, (
+            "--pd: an elbow-PD log without the '# motion_stop:' line (elbow "
+            "logs exist only in the newest header generation)")
+        assert reply_loop, (
+            "--pd: an elbow-PD log of the grid loop (the elbow runs on the "
+            "reply-paced loop only)")
+    assert pd_params["joint"] == str(pd_joint), (
+        f"--pd: the PD is on joint {pd_params['joint']}, not "
+        f"{pd_table['title']} {pd_joint} (run_mode {pd_run_mode})")
     assert pd_params["level"] in ("1", "2", "3"), (
         f"--pd: unknown gain level {pd_params['level']}")
     pd_level = int(pd_params["level"])
-    level_kp, level_kd = WRIST_PD_LEVELS[pd_level - 1]
+    level_kp, level_kd = pd_table["levels"][pd_level - 1]
     declared = {k: float(pd_params[k]) for k in pd_expected_keys
                 if k not in ("joint", "level", "motion", "anchor")}
     for key, value in declared.items():
@@ -508,6 +612,11 @@ if pd:
         if hyst == 0.0 and res_tau == 0.0:
             pd_hysteresis = False
         else:
+            assert pd_table["hysteresis"], (
+                f"--pd: velocity estimate vel_hyst_rad="
+                f"{pd_params['vel_hyst_rad']} vel_res_tau_s="
+                f"{pd_params['vel_res_tau_s']} on the {pd_table['name']}, "
+                "which has no velocity hysteresis (both must be 0)")
             assert (abs(hyst - WRIST_PD_VEL_HYST_RAD) <= 1e-11
                     and abs(res_tau - WRIST_PD_VEL_RES_TAU_S) <= 1e-12), (
                 f"--pd: velocity estimate vel_hyst_rad="
@@ -517,10 +626,10 @@ if pd:
                 f"({WRIST_PD_VEL_HYST_RAD:.9g}, {WRIST_PD_VEL_RES_TAU_S:g})")
             pd_hysteresis = True
     for key, value in (("kp", level_kp), ("kd", level_kd),
-                       ("cap_nm", WRIST_PD_CAP_NM),
-                       ("vel_tau_s", WRIST_PD_VEL_TAU_S),
-                       ("ramp_s", WRIST_PD_RAMP_S),
-                       ("peak_speed_rad_s", WRIST_PD_PEAK_SPEED),
+                       ("cap_nm", pd_table["cap"]),
+                       ("vel_tau_s", pd_table["vel_tau"]),
+                       ("ramp_s", pd_table["ramp"]),
+                       ("peak_speed_rad_s", pd_table["peak_speed"]),
                        ("move_delay_s", WRIST_PD_MOVE_DELAY_S)):
         assert abs(declared[key] - value) <= 1e-12, (
             f"--pd: level {pd_level} declares {key}={pd_params[key]}, the "
@@ -528,18 +637,19 @@ if pd:
     pd_motion = pd_params["motion"]
     assert pd_motion in ("hold", "move"), f"--pd: unknown motion {pd_motion}"
     pd_amplitude = declared["amplitude_rad"]
+    table_amplitude = pd_table["amplitude"]
     if pd_motion == "hold":
         assert pd_amplitude == 0.0, "--pd: a hold with a nonzero amplitude"
     elif pd_anchor_release:
         # The magnitude: the direction is chosen at the release.
-        assert abs(pd_amplitude - WRIST_PD_AMPLITUDE_RAD) <= 1e-12, (
+        assert abs(pd_amplitude - table_amplitude) <= 1e-12, (
             f"--pd: a move of amplitude_rad={pd_amplitude} in an "
             "anchor=release log, the tuning table's magnitude is "
-            f"{WRIST_PD_AMPLITUDE_RAD:g} (unsigned)")
+            f"{table_amplitude:g} (unsigned)")
     else:
-        assert abs(abs(pd_amplitude) - WRIST_PD_AMPLITUDE_RAD) <= 1e-12, (
+        assert abs(abs(pd_amplitude) - table_amplitude) <= 1e-12, (
             f"--pd: a move of {pd_amplitude} rad, the tuning table says "
-            f"+-{WRIST_PD_AMPLITUDE_RAD:g}")
+            f"+-{table_amplitude:g}")
     raw_fields = key_values(pd_summary_line)
     summary_keys = (PD_RELEASE_SUMMARY_KEYS if pd_anchor_release
                     else PD_SUMMARY_KEYS)
@@ -563,6 +673,239 @@ if pd:
     for key in times_keys:
         pd_fields[key] = float(raw_fields[key])
         assert math.isfinite(pd_fields[key]), f"--pd: {key} not finite"
+    if pd_motion_stop_gen:
+        # The motion stop's header line, right after the "# pd:" line: the
+        # limits are motion_envelope.hpp's constants.
+        ms_lines = [c for c in comments if c.startswith("# motion_stop:")]
+        assert len(ms_lines) == 1, "--pd: one '# motion_stop:' line expected"
+        k_pd_line = comments.index(pd_lines[0])
+        assert comments[k_pd_line + 1:k_pd_line + 2] == ms_lines, (
+            "--pd: the '# motion_stop:' line does not follow the '# pd:' "
+            "line")
+        ms_params = key_values(ms_lines[0])
+        assert tuple(sorted(ms_params)) == tuple(sorted(MOTION_STOP_KEYS)), (
+            f"--pd: '# motion_stop:' keys {sorted(ms_params)}, expected "
+            f"{sorted(MOTION_STOP_KEYS)}")
+        assert abs(float(ms_params["displacement_rad"])
+                   - STOP_DISPLACEMENT_RAD) <= STOP_SUMMARY_D_TOL, (
+            f"--pd: motion stop displacement_rad="
+            f"{ms_params['displacement_rad']}, the constant is "
+            f"{STOP_DISPLACEMENT_RAD:.6f} (30 degrees)")
+        assert float(ms_params["speed_rad_s"]) == STOP_SPEED_RAD_S, (
+            f"--pd: motion stop speed_rad_s={ms_params['speed_rad_s']}, the "
+            f"constant is {STOP_SPEED_RAD_S:g}")
+        assert float(ms_params["speed_window_s"]) == STOP_SPEED_WINDOW_S, (
+            f"--pd: motion stop speed_window_s={ms_params['speed_window_s']}"
+            f", the constant is {STOP_SPEED_WINDOW_S:g}")
+        assert ms_params["joints"] == f"0-{STOP_JOINTS - 1}", (
+            f"--pd: motion stop joints={ms_params['joints']}, not 0-6")
+        assert ms_params["from"] == "release", (
+            f"--pd: motion stop from={ms_params['from']}, not release")
+        # Its summary, the log's last line: self-consistent here, against
+        # the rows below.
+        ms_fields = key_values(motion_stop_summary_line)
+        assert tuple(sorted(ms_fields)) == tuple(
+            sorted(MOTION_STOP_SUMMARY_KEYS)), (
+            f"--pd: '# motion_stop_summary:' keys {sorted(ms_fields)}, "
+            f"expected {sorted(MOTION_STOP_SUMMARY_KEYS)}")
+        for key in ("stopped", "armed"):
+            assert ms_fields[key] in ("0", "1"), (
+                f"--pd: motion_stop_summary {key} is not 0 or 1")
+        assert ms_fields["kind"] in ("none", "displacement", "speed"), (
+            f"--pd: motion_stop_summary kind={ms_fields['kind']}")
+        pd_stop = {
+            "stopped": ms_fields["stopped"] == "1",
+            "armed": ms_fields["armed"] == "1",
+            "kind": ms_fields["kind"],
+            "joint": int(ms_fields["joint"]),
+            "value": float(ms_fields["value"]),
+            "limit": float(ms_fields["limit"]),
+            "t": float(ms_fields["t"]),
+            "max_d": [float(v) for v in
+                      ms_fields["max_displacement_rad"].split(",")],
+            "max_v": [float(v) for v in
+                      ms_fields["max_speed_rad_s"].split(",")],
+        }
+        assert len(pd_stop["max_d"]) == STOP_JOINTS \
+            and len(pd_stop["max_v"]) == STOP_JOINTS, (
+            "--pd: motion_stop_summary: seven largest displacements and "
+            "speeds expected")
+        for key in ("value", "limit", "t"):
+            assert math.isfinite(pd_stop[key]), (
+                f"--pd: motion_stop_summary {key} is not finite")
+        assert all(math.isfinite(v) and v >= 0.0
+                   for v in pd_stop["max_d"] + pd_stop["max_v"]), (
+            "--pd: motion_stop_summary: a largest displacement or speed "
+            "that is negative or not finite")
+        if pd_stop["stopped"]:
+            assert pd_stop["kind"] != "none" \
+                and 0 <= pd_stop["joint"] < STOP_JOINTS, (
+                f"--pd: motion_stop_summary stopped=1 with kind="
+                f"{pd_stop['kind']} joint={pd_stop['joint']}")
+            limit = (STOP_DISPLACEMENT_RAD if pd_stop["kind"] == "displacement"
+                     else STOP_SPEED_RAD_S)
+            assert abs(pd_stop["limit"] - limit) <= STOP_SUMMARY_D_TOL, (
+                f"--pd: motion_stop_summary limit={ms_fields['limit']}, the "
+                f"{pd_stop['kind']} limit is {limit:.6f}")
+            assert abs(pd_stop["value"]) >= limit - STOP_SUMMARY_D_TOL, (
+                f"--pd: motion_stop_summary value={ms_fields['value']} is "
+                f"inside the {pd_stop['kind']} limit {limit:.6f}")
+            assert pd_stop["armed"], (
+                "--pd: motion_stop_summary stopped=1 with armed=0")
+        else:
+            assert (pd_stop["kind"] == "none" and pd_stop["joint"] == -1
+                    and pd_stop["value"] == 0.0 and pd_stop["limit"] == 0.0
+                    and pd_stop["t"] == -1.0), (
+                "--pd: motion_stop_summary stopped=0 with a stop's kind, "
+                "joint, value, limit or time")
+        if not pd_stop["armed"]:
+            assert not any(pd_stop["max_d"] + pd_stop["max_v"]), (
+                "--pd: motion_stop_summary armed=0 with a nonzero largest "
+                "displacement or speed")
+        pd_motion_stopped = pd_stop["stopped"]
+
+
+def motion_stop_candidates(fb, history, lo, k):
+    """The rows of `history` (in time order, from index lo on) the motion
+    stop may have taken as row k's old sample, the newest at least one
+    window back, allowing for the stamps' rounding; None when it may have
+    had none yet. Returns (candidates, lo): rows before the new lo are
+    surely a window back behind a newer one, and never a candidate again."""
+    window = STOP_SPEED_WINDOW_S
+    while lo + 1 < len(history) \
+            and fb[k] - fb[history[lo + 1]] >= window + STOP_STAMP_TOL:
+        lo += 1
+    sure = fb[k] - fb[history[lo]] >= window + STOP_STAMP_TOL
+    out = []
+    i = lo
+    while i < len(history) \
+            and fb[k] - fb[history[i]] >= window - STOP_STAMP_TOL:
+        out.append(history[i])
+        i += 1
+    if not sure:
+        out.append(None)
+    return out, lo
+
+
+def check_motion_stop(rows, k_anchor, stop):
+    """The motion stop recomputed from the rows (apps/gravity/
+    motion_envelope.hpp, within print rounding) against its summary; a
+    phrase for the summary line."""
+    n = len(rows)
+    if k_anchor is None:
+        assert not stop["armed"] and not stop["stopped"], (
+            "motion_stop_summary: armed=1 or stopped=1, but the PD never "
+            "engaged on a logged row (the motion stop is armed there)")
+        return "motion stop never armed (no engaging row)"
+    assert stop["armed"], (
+        f"motion_stop_summary armed=0, but the PD engaged on row {k_anchor} "
+        "(the motion stop is armed there)")
+    joints = range(STOP_JOINTS)
+    fb = [float(r["feedback_time"]) for r in rows]
+    q = [[float(r[f"q{j}"]) for j in joints] for r in rows]
+    anchor = q[k_anchor]
+    history = [k_anchor]
+    lo = 0
+    # Bounds on the summary's largest values: rows the app finished (every
+    # row but a stop's) count toward the lower bound, every row toward the
+    # upper one (the stop's row is finished up to its tripping joint).
+    d_lo = [0.0] * STOP_JOINTS
+    d_hi = [0.0] * STOP_JOINTS
+    v_lo = [0.0] * STOP_JOINTS
+    v_hi = [0.0] * STOP_JOINTS
+    last = n - 1
+    for k in range(k_anchor + 1, n):
+        disp = [q[k][j] - anchor[j] for j in joints]
+        d_certain = [abs(d) > STOP_DISPLACEMENT_RAD + STOP_D_TOL
+                     for d in disp]
+        d_possible = [abs(d) > STOP_DISPLACEMENT_RAD - STOP_D_TOL
+                      for d in disp]
+        cands, lo = motion_stop_candidates(fb, history, lo, k)
+        speeds = {c: [(q[k][j] - q[c][j]) / (fb[k] - fb[c]) for j in joints]
+                  for c in cands if c is not None}
+        v_certain = {c: [abs(v) > STOP_SPEED_RAD_S + STOP_V_TOL for v in vs]
+                     for c, vs in speeds.items()}
+        v_possible = {c: [abs(v) > STOP_SPEED_RAD_S - STOP_V_TOL for v in vs]
+                      for c, vs in speeds.items()}
+        certain = any(d_certain) or (
+            None not in cands and all(any(v_certain[c]) for c in speeds))
+        possible = any(d_possible) or any(any(v_possible[c]) for c in speeds)
+        t = rows[k]["t"]
+        finished = k < last or not stop["stopped"]
+        for j in joints:
+            d_hi[j] = max(d_hi[j], abs(disp[j]))
+            if finished:
+                d_lo[j] = max(d_lo[j], abs(disp[j]))
+            if speeds:
+                v_hi[j] = max(v_hi[j], max(abs(vs[j])
+                                           for vs in speeds.values()))
+            if finished and None not in cands:
+                v_lo[j] = max(v_lo[j], min(abs(vs[j])
+                                           for vs in speeds.values()))
+        if k < last or not stop["stopped"]:
+            fastest = max((abs(v) for vs in speeds.values() for v in vs),
+                          default=0.0)
+            assert not certain, (
+                f"row {k} (t={t}): the motion stop trips here (displacement "
+                f"{max(abs(d) for d in disp):.6f} rad, limit "
+                f"{STOP_DISPLACEMENT_RAD:.6f}; speed over the window "
+                f"{fastest:.4f} rad/s, limit {STOP_SPEED_RAD_S:g}), but "
+                + ("the run went on" if k < last
+                   else "motion_stop_summary says stopped=0"))
+        else:
+            # The stop's row: it trips with the summary's kind, joint and
+            # value, in the order the app checks (every joint's
+            # displacement, then every joint's speed).
+            assert possible, (
+                f"row {k} (t={t}), the last: motion_stop_summary says "
+                "stopped=1, but the row is inside the limits")
+            joint = stop["joint"]
+            if stop["kind"] == "displacement":
+                ok = (d_possible[joint]
+                      and not any(d_certain[j] for j in range(joint))
+                      and abs(stop["value"] - disp[joint])
+                      <= STOP_D_TOL + STOP_SUMMARY_D_TOL)
+            else:
+                ok = not any(d_certain) and any(
+                    v_possible[c][joint]
+                    and not any(v_certain[c][j] for j in range(joint))
+                    and abs(stop["value"] - speeds[c][joint])
+                    <= STOP_V_TOL + STOP_SUMMARY_D_TOL
+                    for c in speeds)
+            assert ok, (
+                f"row {k} (t={t}), the last: motion_stop_summary says "
+                f"kind={stop['kind']} joint={joint} value={stop['value']}, "
+                "the rows say otherwise (displacements "
+                f"{[round(d, 6) for d in disp]})")
+            assert abs(stop["t"] - float(t)) <= 1e-9, (
+                f"motion_stop_summary t={stop['t']}, the last row's t is {t}")
+        if fb[k] > fb[history[-1]]:
+            history.append(k)
+    if stop["stopped"]:
+        assert last > k_anchor, (
+            "motion_stop_summary stopped=1, but no row follows the engaging "
+            "row")
+    for j in joints:
+        assert d_lo[j] - STOP_D_TOL - STOP_SUMMARY_D_TOL <= stop["max_d"][j] \
+            <= d_hi[j] + STOP_D_TOL + STOP_SUMMARY_D_TOL, (
+            f"motion_stop_summary: joint {j}'s largest displacement "
+            f"{stop['max_d'][j]}, the rows give {d_lo[j]:.6f}..{d_hi[j]:.6f}")
+        assert v_lo[j] - STOP_V_TOL - STOP_SUMMARY_V_TOL <= stop["max_v"][j] \
+            <= v_hi[j] + STOP_V_TOL + STOP_SUMMARY_V_TOL, (
+            f"motion_stop_summary: joint {j}'s largest speed "
+            f"{stop['max_v'][j]}, the rows give {v_lo[j]:.4f}..{v_hi[j]:.4f}")
+    if stop["stopped"]:
+        unit = "rad" if stop["kind"] == "displacement" else "rad/s"
+        return (f"MOTION STOP ended the run (a valid log of an unsuccessful "
+                f"run): joint {stop['joint']} {stop['kind']} "
+                f"{abs(stop['value']):.4f} {unit} over the limit "
+                f"{stop['limit']:g} at t={stop['t']:g} s")
+    jd = max(joints, key=lambda j: stop["max_d"][j])
+    jv = max(joints, key=lambda j: stop["max_v"][j])
+    return (f"motion stop armed, not tripped (largest displacement "
+            f"{stop['max_d'][jd]:.4f} rad on joint {jd}, largest speed "
+            f"{stop['max_v'][jv]:.4f} rad/s on joint {jv})")
+
 
 reply_summary = ""
 if reply:
@@ -725,6 +1068,23 @@ if reply:
             "feel-check nor ended by the operator")
     assert count["window_complete"] + count["marker_timeout"] \
         + count["operator_end"] <= 1, "contradictory marker outcomes"
+    if pd_stop is not None:
+        # x7_pd's motion stop (the newest generation): it ends the run
+        # through the observer, after its row, before the window and never
+        # without a marker (the operator's end press may share its cycle);
+        # every observer end has its reason.
+        if pd_motion_stopped:
+            assert end == "observer_veto" and t_marker is not None \
+                and not count["window_complete"] \
+                and not count["marker_timeout"], (
+                f"motion_stop_summary stopped=1 with end {end}, "
+                f"window_complete={count['window_complete']}, "
+                f"marker_timeout={count['marker_timeout']}")
+        elif end == "observer_veto":
+            assert count["window_complete"] + count["marker_timeout"] \
+                + count["operator_end"] == 1, (
+                "the observer ended the run without a reason (no window, "
+                "marker timeout, operator end or motion stop)")
     assert count["ignored_presses"] == 0 or t_marker is not None, (
         "ignored presses without a marker")
     # The operator's release protocol (x7_float --loop reply): whatever was
@@ -739,13 +1099,15 @@ if reply:
     # in a feel-check one per event mark (the operator's end of a run
     # writes none).
     dropped = count["console_lines_dropped"]
-    # x7_pd --move adds one: the wrist motion's start (at the marker, or
-    # with anchor=release at the engaging row), or its refusal.
+    # x7_pd --move adds one: the PD motion's start (at the marker, or with
+    # anchor=release at the engaging row), or its refusal; the motion stop
+    # adds its line.
     written = (1 + (0 if t_marker is None else 1) + count["ignored_presses"]
                + (event_rows if is_feel else 0)
                + (pd_fields["move_started"] if pd else 0)
                + (pd_fields["move_refused"] if pd and pd_anchor_release
-                  else 0))
+                  else 0)
+               + (1 if pd_motion_stopped else 0))
     assert dropped <= written, (
         f"{dropped} console lines dropped, {written} written")
     if is_feel and t_marker is not None and end == "completed":
@@ -753,7 +1115,11 @@ if reply:
             f"feel session ended at {t_end} s, requested {requested_s} s")
     marker = (f"marker at {t_marker:g} s" if t_marker is not None
               else "no marker")
-    if count["operator_end"]:
+    if pd_motion_stopped:
+        marker += (f", ended by the motion stop {t_end - t_marker:.2f} s "
+                   "later" + (" (the operator's end press in the same cycle)"
+                              if count["operator_end"] else ""))
+    elif count["operator_end"]:
         marker += f", ended by the operator {t_end - t_marker:.2f} s later"
     reply_summary = (
         f", reply-paced loop verified ({count['cycles']} cycles, end {end}, "
@@ -781,6 +1147,21 @@ elif pd:
             f"no marker, and the run did not end at the 8 s marker "
             f"deadline (last row t={t_end})")
         grid_outcome = "marker timeout (void attempt)"
+    elif pd_motion_stopped:
+        # x7_pd's motion stop ended the run on its last row (checked against
+        # the rows below), before the window's end; the operator's end
+        # press may share that row, and no other row carries one.
+        end_press = rows[-1]["operator_event"] == "1"
+        assert event_rows == (1 if end_press else 0), (
+            f"{event_rows} operator_event rows in a run the motion stop "
+            "ended")
+        assert (END_GUARD_S - 1e-4 if end_press else 0.0) <= t_end - t_marker \
+            <= evaluation_window_s + 0.3, (
+            f"motion stop {t_end - t_marker:.4f} s after the marker")
+        grid_outcome = (f"marker at {t_marker:g} s, ended by the motion stop "
+                        f"{t_end - t_marker:.2f} s later"
+                        + (" (the operator's end press in the same cycle)"
+                           if end_press else ""))
     elif rows[-1]["operator_event"] == "1":
         # The operator's end: the second ENTER, on the last row only.
         assert event_rows == 1, (
@@ -810,7 +1191,7 @@ elif pd:
         if r["applied_valid"] != "1":
             continue
         for i in range(DOF):
-            if i == WRIST_PD_JOINT:
+            if i == pd_joint:
                 continue
             tau_req = float(r[f"tau_request{i}"])
             if abs(tau_req) < 0.05:
@@ -915,8 +1296,9 @@ else:
 
 pd_summary = ""
 if pd:
-    cap = WRIST_PD_CAP_NM
-    q_col = f"q{WRIST_PD_JOINT}"
+    cap = pd_table["cap"]
+    q_col = f"q{pd_joint}"
+    k_engage = None  # the engaging row (anchor at release)
     move_started = pd_fields["move_started"] == 1
     move_t0 = pd_fields["move_t0"]
     if not pd_anchor_release:
@@ -1047,7 +1429,7 @@ if pd:
         anchor = (float(rows[k_engage][q_col]) if k_engage is not None
                   else None)
     leg = max(WRIST_PD_MIN_LEG_S,
-              (15.0 / 8.0) * abs(amplitude) / WRIST_PD_PEAK_SPEED)
+              (15.0 / 8.0) * abs(amplitude) / pd_table["peak_speed"])
     move_end = move_t0 + 2.0 * leg
 
     def reference(t):
@@ -1099,7 +1481,7 @@ if pd:
             assert span_lo - PD_Q_TOL <= q_ref <= span_hi + PD_Q_TOL, (
                 f"row {k}: the reference {q_ref} leaves "
                 f"[{span_lo}, {span_hi}]")
-            assert abs(dq_ref) <= WRIST_PD_PEAK_SPEED + PD_Q_TOL, (
+            assert abs(dq_ref) <= pd_table["peak_speed"] + PD_Q_TOL, (
                 f"row {k}: the reference speed {dq_ref} exceeds the peak")
             ref, dref = reference(t)
             assert abs(q_ref - ref) <= PD_PROFILE_TOL \
@@ -1111,9 +1493,9 @@ if pd:
         # engaging sample, engage_t), and the cap bounds the result;
         # pd_clamped says when it acted.
         if pd_anchor_release:
-            ramp = min(1.0, max(0.0, (t - engage_t) / WRIST_PD_RAMP_S))
+            ramp = min(1.0, max(0.0, (t - engage_t) / pd_table["ramp"]))
         else:
-            ramp = min(1.0, t / WRIST_PD_RAMP_S)
+            ramp = min(1.0, t / pd_table["ramp"])
         raw = ramp * (level_kp * (q_ref - q) + level_kd * (dq_ref - v))
         expected_tau = min(cap, max(-cap, raw))
         assert abs(tau - expected_tau) <= PD_LAW_TOL, (
@@ -1142,15 +1524,15 @@ if pd:
             "rows")
     limiter = ""
     if pd_anchor_release:
-        # The limiter on the wrist (not the PD cap): its clamp and gate
+        # The limiter on the PD joint (not the PD cap): its clamp and gate
         # flags, counted over the logged rows.
         for key, column in (("limiter_clamped_rows", "clamped"),
                             ("limiter_gated_rows", "gated")):
-            flagged = sum(r[f"{column}{WRIST_PD_JOINT}"] == "1" for r in rows)
+            flagged = sum(r[f"{column}{pd_joint}"] == "1" for r in rows)
             assert pd_fields[key] == flagged, (
                 f"pd_summary {key}={pd_fields[key]}, {flagged} rows with "
-                f"{column}{WRIST_PD_JOINT}=1")
-        limiter = (f"; limiter on joint {WRIST_PD_JOINT}: "
+                f"{column}{pd_joint}=1")
+        limiter = (f"; limiter on joint {pd_joint}: "
                    f"{pd_fields['limiter_clamped_rows']} clamped rows, "
                    f"{pd_fields['limiter_gated_rows']} gated rows")
     if move_started:
@@ -1162,13 +1544,18 @@ if pd:
         motion = "move refused (no room either way at the anchor)"
     else:
         motion = "move never started"
+    # The motion stop (the newest generation), against the rows: armed at
+    # the engaging row.
+    motion_stop = ""
+    if pd_stop is not None:
+        motion_stop = "; " + check_motion_stop(rows, k_engage, pd_stop)
     pd_summary = (
-        f", wrist PD level {pd_level} verified ({engagement}; {motion}; "
-        f"velocity estimate "
+        f", {pd_table['name']} PD level {pd_level} verified ({engagement}; "
+        f"{motion}; velocity estimate "
         f"{'with hysteresis' if pd_hysteresis else 'default'}; "
         f"max |pd_tau| "
         f"{max_tau:.4f} Nm, cap {cap:g} Nm acted on {clamped_rows} rows"
-        f"{limiter}); NEVER acceptance evidence")
+        f"{limiter}{motion_stop}); NEVER acceptance evidence")
 
 event_summary = f", {event_rows} operator events" if v2 else ""
 mode_summary = (
@@ -1186,7 +1573,7 @@ if operator_end:
         f"{float(rows[-1]['t']) - t_marker:.2f} s after the marker; NEVER "
         "acceptance evidence)")
 print(
-    f"{'wrist-PD' if pd else 'float'} log ok: {len(rows)} rows, "
+    f"{pd_table['name'] + '-PD' if pd else 'float'} log ok: {len(rows)} rows, "
     f"{len(expected)} columns, "
     f"{valid_seen} applied-valid{event_summary}{mode_summary}"
     f"{reply_summary}{pd_summary}"

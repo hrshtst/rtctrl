@@ -75,6 +75,7 @@
 //                 [--loop grid|reply [--rt-priority N --rt-cpu C]]
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
+//                 [--joint wrist|elbow]
 //                 --level N [--move] [--velocity-hysteresis]
 //                 [--evaluation-time seconds]
 //                 --loop grid|reply [--rt-priority N --rt-cpu C]
@@ -191,22 +192,28 @@
 //    * the end of the run prints a loop summary (rate, intervals,
 //      failures, reply-to-write times, why the arm stopped).
 //
-// x7_pd (FloatApp::kWristPd): the wrist rotation joint (canonical joint 6,
-// rtctrl::arm::tuning::wrist_pd::kJoint) runs arm::JointPd at one of the
-// gain levels of rtctrl::arm::tuning::wrist_pd, on either loop; every
-// other joint floats exactly as in x7_float (JointPd emits the same g(q)
-// there). Everything above holds unchanged (the activation, the
-// position-mode start, the soft-limit start check, the preloaded switch,
-// the release protocol, the backstops, the verified shutdown and the log),
-// except:
-//    * --level N (required, 1..kLevelCount) picks the gains; --move asks
-//      for one reference motion; --feel is refused. Both are refused before
-//      any bus contact when invalid.
+// x7_pd (FloatApp::kWristPd): one joint runs arm::JointPd at one of the
+// gain levels of its tuning table, every other joint floats exactly as in
+// x7_float (JointPd emits the same g(q) there). --joint picks the joint
+// (PdJointSpec below): wrist (the default) is the wrist rotation joint
+// (canonical joint 6, rtctrl::arm::tuning::wrist_pd), on either loop;
+// elbow is the elbow (canonical joint 3, servo ID 5,
+// rtctrl::arm::tuning::elbow_pd), on the reply-paced loop only. Below,
+// "the joint" is the selected one and its constants are its table's.
+// Everything above holds unchanged (the activation, the position-mode
+// start, the soft-limit start check, the preloaded switch, the release
+// protocol, the backstops, the verified shutdown and the log), except:
+//    * --level N (required, 1..kLevelCount of the joint's ladder) picks the
+//      gains; --move asks for one reference motion; --feel is refused;
+//      --joint takes wrist or elbow, once. Each is refused before any bus
+//      contact when invalid.
 //    * --loop grid|reply is REQUIRED (x7_float keeps its default), and
-//      --loop grid runs --level 1 only, without --velocity-hysteresis:
-//      levels 2 and 3 and the hysteresis are qualified in simulation on the
-//      reply-paced loop only (at 100 Hz, level 3 oscillates against the cap
-//      in simulation). Each refusal comes before the log is created and
+//      --loop grid runs the wrist at --level 1 only, without
+//      --velocity-hysteresis: levels 2 and 3 and the hysteresis are
+//      qualified in simulation on the reply-paced loop only (at 100 Hz,
+//      level 3 oscillates against the cap in simulation). --joint elbow
+//      requires --loop reply and refuses --velocity-hysteresis (offered on
+//      the wrist only). Each refusal comes before the log is created and
 //      before any bus contact.
 //    * PD runs are demonstrations, never acceptance evidence: the default
 //      evaluation window is 30 s (default duration 45 s), the window keeps
@@ -216,36 +223,51 @@
 //      engagement; reviewer blocker, gate 2: a reference captured at the
 //      first cycle pulled a joint the operator had moved while supporting
 //      the arm back toward a stale posture at release). Until then the
-//      wrist floats like every other joint (gravity alone). The marker
+//      joint floats like every other joint (gravity alone). The marker
 //      cycle's observer asks for the engagement, so the NEXT cycle's sample
-//      (the engaging sample) anchors the reference where the wrist is at
+//      (the engaging sample) anchors the reference where the joint is at
 //      that moment and starts the gain ramp; its own feedback is zero. The
 //      feedback torque is capped at kTorqueCapNm; nothing stops or trips
-//      the run on tracking error or speed (owner decision: the cap is the
-//      only new limit).
-//    * --velocity-hysteresis switches the PD's velocity estimate to the
-//      hysteresis variant (wrist_pd::kVelocityHysteresis and
-//      kVelocityResidualTau; JointPd explains it). The default is the
+//      the run on tracking error or on the PD's saturation (a nudge by hand
+//      saturates it by design).
+//    * the motion stop (gravity/motion_envelope.hpp; gate-2 review, owner
+//      decision 2026-11-30: a wide automatic stop after the release only):
+//      the engaging sample is also the release posture of all seven arm
+//      joints (0..6), held or floating. From the next sample on, the first
+//      one on which any of them is more than kStopDisplacementRad (30
+//      degrees) from it, or moved faster than kStopSpeedRadS (2 rad/s) on
+//      average over at least kStopSpeedWindowS (50 ms), ends the run: one
+//      "MOTION STOP" console line, that sample's row logged as the last
+//      one, then the same verified shutdown as the operator's second ENTER
+//      (the arm goes limp). A run the motion stop ended is unsuccessful
+//      (exit status 1, as every other unsuccessful end). The instructions
+//      before the switch say so.
+//    * --velocity-hysteresis (wrist only) switches the PD's velocity
+//      estimate to the hysteresis variant (wrist_pd::kVelocityHysteresis
+//      and kVelocityResidualTau; JointPd explains it). The default is the
 //      estimate that ran on the arm on 2026-11-30.
 //    * --move: the observer of the engaging sample chooses the direction
-//      from the ANCHOR and the soft limits (gravity/wrist_pd_support.hpp),
-//      so the whole planned excursion is checked from the posture the
-//      reference uses, and starts the motion (a minimum-jerk kMoveAmplitude
-//      out and back at kMovePeakSpeed) kMoveDelayS after the marker, once,
-//      saying when and which way on the console. With no room either way
-//      the motion is REFUSED: the run continues as a hold, and one console
-//      line says so.
-//    * the log header says "# run_mode: wrist-pd" and adds a "# pd:" line
-//      (joint, level, gains, cap, filter, ramp, motion and its unsigned
-//      amplitude, anchor=release); each row appends pd_q_ref, pd_dq_ref,
-//      pd_v, pd_tau, pd_clamped (JointPd's telemetry from this cycle's
-//      update), and a "# pd_summary:" line ends the log (after the reply
-//      loop's footer): the cap's count, the motion (started, its start and
-//      signed amplitude, or refused), the engagement (engaged, the engaging
-//      sample's time) and the rows on which the limiter clamped or gated
-//      the wrist's command (its clamped6/gated6 columns, separate from the
-//      PD cap). check_float_log.py --pd validates it and every other mode
-//      refuses it.
+//      from the ANCHOR and the joint's soft limits
+//      (gravity/wrist_pd_support.hpp), so the whole planned excursion is
+//      checked from the posture the reference uses, and starts the motion
+//      (a minimum-jerk kMoveAmplitude out and back at kMovePeakSpeed)
+//      kMoveDelayS after the marker, once, saying when and which way on the
+//      console. With no room either way the motion is REFUSED: the run
+//      continues as a hold, and one console line says so.
+//    * the log header says "# run_mode: wrist-pd" (or "elbow-pd") and adds
+//      a "# pd:" line (joint, level, gains, cap, filter, ramp, motion and
+//      its unsigned amplitude, anchor=release) and a "# motion_stop:" line
+//      (the stop's limits, joints 0-6, from the release); each row appends
+//      pd_q_ref, pd_dq_ref, pd_v, pd_tau, pd_clamped (JointPd's telemetry
+//      for the joint from this cycle's update), and after the reply loop's
+//      footer a "# pd_summary:" line (the cap's count, the motion: started,
+//      its start and signed amplitude, or refused; the engagement: engaged,
+//      the engaging sample's time; and the rows on which the limiter
+//      clamped or gated the joint's command, its clampedN/gatedN columns,
+//      separate from the PD cap) and a "# motion_stop_summary:" line (did
+//      the stop end the run, why, and the largest displacement and speed of
+//      each arm joint inside the limits) end the log. check_float_log.py
+//      --pd validates it and every other mode refuses it.
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -282,12 +304,15 @@
 #include "common/x7_common.hpp"
 #include "gravity/float_app.hpp"
 #include "gravity/gravity_support.hpp"
+#include "gravity/motion_envelope.hpp"
 #include "gravity/wrist_pd_support.hpp"
 
 namespace arm = rtctrl::arm;
 namespace hw = rtctrl::hw;
 namespace model = rtctrl::model;
 namespace wrist_pd = rtctrl::arm::tuning::wrist_pd;
+namespace elbow_pd = rtctrl::arm::tuning::elbow_pd;
+using x7::gravity::MotionEnvelope;
 
 namespace {
 
@@ -326,29 +351,122 @@ using ReportingGravityComp = Reporting<arm::GravityComp>;
 // [s].
 constexpr double kMoveDelayS = 2.0;
 
-// x7_pd's run: the gain level and whether there is a reference motion,
-// fixed before the switch to current mode. The motion's direction is not:
-// it is chosen from the anchor, at the release marker.
-struct WristPdRun {
-  int level = 0;  // 1..wrist_pd::kLevelCount
+// x7_pd's joint (--joint): its tuning table (crane_x7_tuning.hpp, one
+// source for the app, the sim acceptance and the tests) and how the console
+// names it. Every use of the joint's constants goes through one of these.
+struct PdJointSpec {
+  const char* name;  // --joint's value; the log's run_mode is "<name>-pd"
+  const char* article;  // "a" or "an", before the name in the texts
+  int joint;            // canonical joint
+  // The console's name for it: "the <part> (joint <joint>)", and with
+  // name_servo ", servo ID <dxl_id>" before the parenthesis closes (the
+  // wrist's texts never named its servo, and keep their words).
+  const char* part;
+  int dxl_id;
+  bool name_servo;
+  // What the operator sees move: the instructions' wording and the motion
+  // line's ("the hand rotates" before the run, "the hand turns" at it).
+  const char* motion_intro;
+  const char* motion_start;
+  // --loop grid (the 100 Hz loop) is offered: the wrist (at level 1 only),
+  // not the elbow.
+  bool grid_loop_offered;
+  const arm::tuning::PdLevel* levels;  // the gain ladder, softest first
+  int level_count;
+  double torque_cap_nm;
+  double velocity_filter_tau;  // [s]
+  // --velocity-hysteresis: offered or not, and its two values (0 when not
+  // offered).
+  bool velocity_hysteresis_offered;
+  double velocity_hysteresis_rad;
+  double velocity_residual_tau;  // [s]
+  double ramp_s;
+  double move_amplitude;   // [rad], unsigned
+  double move_peak_speed;  // [rad/s]
+};
+
+constexpr PdJointSpec kWristPdSpec{
+    "wrist",                         // name
+    "a",                             // article
+    wrist_pd::kJoint,                // joint
+    "wrist rotation joint",          // part
+    8,                               // dxl_id
+    false,                           // name_servo
+    "the hand rotates",              // motion_intro
+    "the hand turns",                // motion_start
+    true,                            // grid_loop_offered
+    wrist_pd::kLevels,               // levels
+    wrist_pd::kLevelCount,           // level_count
+    wrist_pd::kTorqueCapNm,          // torque_cap_nm
+    wrist_pd::kVelocityFilterTau,    // velocity_filter_tau
+    true,                            // velocity_hysteresis_offered
+    wrist_pd::kVelocityHysteresis,   // velocity_hysteresis_rad
+    wrist_pd::kVelocityResidualTau,  // velocity_residual_tau
+    wrist_pd::kRampS,                // ramp_s
+    wrist_pd::kMoveAmplitude,        // move_amplitude
+    wrist_pd::kMovePeakSpeed,        // move_peak_speed
+};
+
+constexpr PdJointSpec kElbowPdSpec{
+    "elbow",                       // name
+    "an",                          // article
+    elbow_pd::kJoint,              // joint
+    "elbow",                       // part
+    5,                             // dxl_id
+    true,                          // name_servo
+    "the forearm swings",          // motion_intro
+    "the forearm swings",          // motion_start
+    false,                         // grid_loop_offered
+    elbow_pd::kLevels,             // levels
+    elbow_pd::kLevelCount,         // level_count
+    elbow_pd::kTorqueCapNm,        // torque_cap_nm
+    elbow_pd::kVelocityFilterTau,  // velocity_filter_tau
+    false,                         // velocity_hysteresis_offered
+    0.0,                           // velocity_hysteresis_rad
+    0.0,                           // velocity_residual_tau
+    elbow_pd::kRampS,              // ramp_s
+    elbow_pd::kMoveAmplitude,      // move_amplitude
+    elbow_pd::kMovePeakSpeed,      // move_peak_speed
+};
+
+// "the wrist rotation joint (joint 6)", "the elbow (joint 3, servo ID 5)".
+std::string pdJointTitle(const PdJointSpec& spec) {
+  char buf[96];
+  if (spec.name_servo) {
+    std::snprintf(buf, sizeof buf, "the %s (joint %d, servo ID %d)",
+                  spec.part, spec.joint, spec.dxl_id);
+  } else {
+    std::snprintf(buf, sizeof buf, "the %s (joint %d)", spec.part,
+                  spec.joint);
+  }
+  return buf;
+}
+
+// x7_pd's run: the joint, the gain level and whether there is a reference
+// motion, fixed before the switch to current mode. The motion's direction
+// is not: it is chosen from the anchor, at the release marker.
+struct PdRun {
+  const PdJointSpec* spec = &kWristPdSpec;  // --joint (wrist by default)
+  int level = 0;  // 1..spec->level_count
   double kp = 0.0;
   double kd = 0.0;
   bool move = false;
-  bool velocity_hysteresis = false;  // --velocity-hysteresis
+  bool velocity_hysteresis = false;  // --velocity-hysteresis (wrist only)
 };
 
 // The feedback engages at the release marker (FloatLogObserver), never at
-// the first cycle: the operator may move the wrist while supporting the
+// the first cycle: the operator may move the joint while supporting the
 // arm.
-void configureWristPd(arm::JointPd& pd, const WristPdRun& run) {
+void configurePd(arm::JointPd& pd, const PdRun& run) {
+  const PdJointSpec& spec = *run.spec;
   pd.setDeferredEngage(true);
-  pd.setJoint(wrist_pd::kJoint, run.kp, run.kd, wrist_pd::kTorqueCapNm);
-  pd.setVelocityFilterTau(wrist_pd::kVelocityFilterTau);
+  pd.setJoint(spec.joint, run.kp, run.kd, spec.torque_cap_nm);
+  pd.setVelocityFilterTau(spec.velocity_filter_tau);
   if (run.velocity_hysteresis) {
-    pd.setVelocityHysteresis(wrist_pd::kVelocityHysteresis);
-    pd.setVelocityResidualTau(wrist_pd::kVelocityResidualTau);
+    pd.setVelocityHysteresis(spec.velocity_hysteresis_rad);
+    pd.setVelocityResidualTau(spec.velocity_residual_tau);
   }
-  pd.setRampTime(wrist_pd::kRampS);
+  pd.setRampTime(spec.ramp_s);
 }
 
 // Standard input made non-blocking for the release key, once.
@@ -429,6 +547,14 @@ struct ReleaseMarker {
   // ENTER presses sooner than kEndGuardS after the previous ENTER (the
   // marker or another ignored press): ignored.
   std::uint64_t ignored_presses = 0;
+  // x7_pd: the motion stop ended the run (kind kNone otherwise): which
+  // joint, the value against its limit, and the sample's time. With the
+  // operator's end press in the same cycle both are recorded, and the run
+  // is a motion stop.
+  MotionEnvelope::Stop motion_stop;
+  bool motionStopped() const {
+    return motion_stop.kind != MotionEnvelope::Kind::kNone;
+  }
 };
 
 // The feel-check EVENT MARK acknowledgement.
@@ -483,34 +609,62 @@ std::size_t formatIgnored(char* buf, std::size_t size, double t,
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
-// x7_pd --move: when and which way the wrist's reference motion starts,
+// x7_pd --move: when and which way the joint's reference motion starts,
 // written once, in the cycle after the release marker (the engaging
 // sample's). Read late, it still tells nobody to let go.
-std::size_t formatWristMotion(char* buf, std::size_t size, double t_start,
-                              int sign) {
+std::size_t formatPdMotion(char* buf, std::size_t size,
+                           const PdJointSpec& spec, double t_start,
+                           int sign) {
   const int n = std::snprintf(
       buf, size,
-      "wrist motion starts at t=%.2f s: the hand turns about %.0f degrees "
-      "in the %s direction of joint %d and back, slowly, once\n",
-      t_start, wrist_pd::kMoveAmplitude * 180.0 / M_PI,
-      sign > 0 ? "positive" : "negative", wrist_pd::kJoint);
+      "%s motion starts at t=%.2f s: %s about %.0f degrees in the %s "
+      "direction of joint %d and back, slowly, once\n",
+      spec.name, t_start, spec.motion_start,
+      spec.move_amplitude * 180.0 / M_PI, sign > 0 ? "positive" : "negative",
+      spec.joint);
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
 // x7_pd --move with too little room either way at the anchor: the motion
-// is refused and the wrist holds. A statement only: it asks the operator
+// is refused and the joint holds. A statement only: it asks the operator
 // to do nothing.
-std::size_t formatWristMotionRefused(char* buf, std::size_t size, double t,
-                                     double anchor, double lo, double hi) {
+std::size_t formatPdMotionRefused(char* buf, std::size_t size,
+                                  const PdJointSpec& spec, double t,
+                                  double anchor, double lo, double hi) {
   const int n = std::snprintf(
       buf, size,
-      "wrist motion refused (t=%.2f s): at the release posture joint %d is "
+      "%s motion refused (t=%.2f s): at the release posture joint %d is "
       "at %.3f rad, with less than the %.1f rad the motion needs to its "
-      "limits [%.3f, %.3f] either way; the wrist is held there, with no "
+      "limits [%.3f, %.3f] either way; the %s is held there, with no "
       "motion\n",
-      t, wrist_pd::kJoint, anchor,
-      wrist_pd::kMoveAmplitude + x7::gravity::kWristMoveClearanceRad, lo,
-      hi);
+      spec.name, t, spec.joint, anchor,
+      spec.move_amplitude + x7::gravity::kMoveClearanceRad, lo, hi,
+      spec.name);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// x7_pd: the motion stop's line, written once, in the cycle whose sample
+// tripped it (that sample's row is the log's last). It states what
+// happened and what the program does; it asks the operator to do nothing.
+std::size_t formatMotionStop(char* buf, std::size_t size,
+                             const MotionEnvelope::Stop& stop,
+                             const MotionEnvelope::Limits& limits) {
+  const int n =
+      stop.kind == MotionEnvelope::Kind::kSpeed
+          ? std::snprintf(buf, size,
+                          "MOTION STOP (t=%.2f s): joint %d moved at %.2f "
+                          "rad/s over %.0f ms (limit %.1f rad/s); the run "
+                          "ends and the arm goes limp.\n",
+                          stop.t, stop.joint, std::fabs(stop.value),
+                          1e3 * limits.speed_window_s, stop.limit)
+          : std::snprintf(buf, size,
+                          "MOTION STOP (t=%.2f s): joint %d moved %.1f "
+                          "degrees from where it was at the release marker "
+                          "(limit %.0f); the run ends and the arm goes "
+                          "limp.\n",
+                          stop.t, stop.joint,
+                          std::fabs(stop.value) * 180.0 / M_PI,
+                          stop.limit * 180.0 / M_PI);
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
@@ -616,34 +770,31 @@ struct FloatLogObserver : arm::CycleObserver {
       }
     }
     // x7_pd: the first cycle whose update engaged the feedback (the one
-    // after the marker). With --move the direction comes from the anchor
-    // just taken, the posture the reference uses, so the whole excursion is
-    // checked against the soft limits from there; the motion starts
+    // after the marker). Its sample is the release posture the motion stop
+    // measures from. With --move the direction comes from the anchor just
+    // taken, the posture the reference uses, so the whole excursion is
+    // checked against the joint's soft limits from there; the motion starts
     // kMoveDelayS after the marker, once, or is refused (no room either
-    // way: the wrist holds at the anchor).
-    if (pd_ != nullptr && !pd_engage_seen_ && pd_->engaged()) {
-      pd_engage_seen_ = true;
-      if (pd_move_) {
-        const double anchor = pd_->anchor(wrist_pd::kJoint);
-        const int sign = x7::gravity::wristMoveDirection(
-            anchor, pd_lo_, pd_hi_, wrist_pd::kMoveAmplitude);
-        char line[256];
-        if (sign == 0) {
-          pd_move_refused = true;
-          say(line, formatWristMotionRefused(line, sizeof line, t, anchor,
-                                             pd_lo_, pd_hi_));
-        } else {
-          const double t_start = marker_->t_released + kMoveDelayS;
-          const double amplitude = sign * wrist_pd::kMoveAmplitude;
-          // Engaged, enabled, finite, none pending: startMove accepts it.
-          if (pd_->startMove(wrist_pd::kJoint, t_start, amplitude,
-                             wrist_pd::kMovePeakSpeed)) {
-            pd_move_started = true;
-            pd_move_t0 = t_start;
-            pd_move_amplitude = amplitude;
-            say(line, formatWristMotion(line, sizeof line, t_start, sign));
-          }
+    // way: the joint holds at the anchor). Every later cycle checks the
+    // motion stop; the first sample outside it ends the run after its row.
+    bool motion_stop = false;
+    if (pd_ != nullptr && (pd_engage_seen_ || pd_->engaged())) {
+      double q[model::kCanonicalDof];
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        q[i] = zVecElemNC(state.q.get(), i);
+      }
+      if (pd_engage_seen_) {
+        if (envelope_.update(t, q) && !marker_->motionStopped()) {
+          marker_->motion_stop = envelope_.stop();
+          motion_stop = true;
+          char line[256];
+          say(line, formatMotionStop(line, sizeof line, envelope_.stop(),
+                                     envelope_.limits()));
         }
+      } else {
+        pd_engage_seen_ = true;
+        envelope_.arm(t, q);
+        if (pd_move_) startPdMotion(t);
       }
     }
     if (log_ != nullptr) {
@@ -687,8 +838,8 @@ struct FloatLogObserver : arm::CycleObserver {
             (applied.flags[i] & arm::kCmdGated) ? 1 : 0, goal_cnt, present_cnt);
       }
       if (pd_ != nullptr) {
-        // x7_pd: the wrist PD's telemetry from this cycle's update.
-        const auto& pd = pd_->telemetry(wrist_pd::kJoint);
+        // x7_pd: the joint PD's telemetry from this cycle's update.
+        const auto& pd = pd_->telemetry(pd_spec_->joint);
         log_->appendf(",%.6f,%.6f,%.6f,%.4f,%d", pd.q_ref, pd.dq_ref, pd.v,
                       pd.tau_pd, pd.clamped ? 1 : 0);
       }
@@ -699,21 +850,24 @@ struct FloatLogObserver : arm::CycleObserver {
       if (log_->commitRow()) {
         ++rows_logged;
         if (pd_ != nullptr) {
-          // x7_pd: the limiter on the wrist, as this row's clamped/gated
+          // x7_pd: the limiter on the PD joint, as this row's clamped/gated
           // columns record it (separate from the PD's own cap).
-          const auto flags = applied.flags[wrist_pd::kJoint];
+          const auto flags = applied.flags[pd_spec_->joint];
           if (flags & arm::kCmdClamped) ++pd_limiter_clamped_rows;
           if (flags & arm::kCmdGated) ++pd_limiter_gated_rows;
         }
       }
     }
     // The operator's second ENTER ends the run in this cycle (the
-    // verified shutdown follows; the operator is holding the arm).
+    // verified shutdown follows; the operator is holding the arm). So does
+    // the motion stop, after this cycle's row (the stop's sample is the
+    // log's last row). Both in one cycle: both are recorded, and the run
+    // counts as a motion stop.
     if (end_press) {
       marker_->operator_end = true;
       marker_->t_end = t;
-      return false;
     }
+    if (end_press || motion_stop) return false;
     // Marker-anchored termination (docs/records/history.md gravity calibration M-GC1),
     // the backstop when no second ENTER came: the full evaluation window
     // is logged; a run past the marker deadline without a marker is an
@@ -733,17 +887,24 @@ struct FloatLogObserver : arm::CycleObserver {
     return true;
   }
 
-  // x7_pd: the wrist PD (deferred engagement) whose telemetry each row
-  // appends and which the marker engages; with move, the wrist's soft
-  // limits [lo, hi] the motion's direction is chosen against. The
+  // x7_pd: the joint PD (deferred engagement) on spec's joint, whose
+  // telemetry each row appends and which the marker engages; with move,
+  // that joint's soft limits [lo, hi] the motion's direction is chosen
+  // against. Attaching it also arms the motion stop at the engagement. The
   // controller and this observer run on the same thread in both loops (the
   // runner calls the controller, then the observer). Before the run only.
-  void attachWristPd(arm::JointPd* pd, bool move, double lo, double hi) {
+  void attachPd(arm::JointPd* pd, const PdJointSpec* spec, bool move,
+                double lo, double hi) {
     pd_ = pd;
+    pd_spec_ = spec;
     pd_move_ = move;
     pd_lo_ = lo;
     pd_hi_ = hi;
   }
+
+  // x7_pd: the motion stop's state after the run (never armed without an
+  // engagement on a logged cycle).
+  const MotionEnvelope& motionEnvelope() const { return envelope_; }
 
   rtctrl::util::AsyncWriter* log_;  // rows are queued, never written here
   ReleaseMarker* marker_;
@@ -754,8 +915,8 @@ struct FloatLogObserver : arm::CycleObserver {
   x7::OperatorConsole* console_;  // reply only: the non-blocking console
   std::uint64_t rows_logged = 0;  // rows the writer accepted
   // Reply only: lines the console refused (READY, the marker
-  // acknowledgement, the wrist motion's start or refusal, an ignored
-  // press, EVENT MARKs); the run and the rows are unchanged.
+  // acknowledgement, the PD motion's start or refusal, the motion stop, an
+  // ignored press, EVENT MARKs); the run and the rows are unchanged.
   std::uint64_t console_lines_dropped = 0;
   // x7_pd --move: the reference motion was started after the marker, its
   // start time [s] (-1 until then) and signed amplitude [rad] (0 until
@@ -764,12 +925,39 @@ struct FloatLogObserver : arm::CycleObserver {
   double pd_move_t0 = -1.0;
   double pd_move_amplitude = 0.0;
   bool pd_move_refused = false;
-  // x7_pd: logged rows on which the limiter clamped (clamped6) or gated
-  // (gated6) the wrist's command.
+  // x7_pd: logged rows on which the limiter clamped (clampedN) or gated
+  // (gatedN) the PD joint's command.
   std::uint64_t pd_limiter_clamped_rows = 0;
   std::uint64_t pd_limiter_gated_rows = 0;
 
  private:
+  // x7_pd --move, in the engaging cycle: the direction from the anchor
+  // just taken and the joint's soft limits; the motion starts kMoveDelayS
+  // after the marker, or is refused (the joint holds at the anchor).
+  void startPdMotion(double t) {
+    const PdJointSpec& spec = *pd_spec_;
+    const double anchor = pd_->anchor(spec.joint);
+    const int sign = x7::gravity::moveDirection(anchor, pd_lo_, pd_hi_,
+                                                spec.move_amplitude);
+    char line[256];
+    if (sign == 0) {
+      pd_move_refused = true;
+      say(line, formatPdMotionRefused(line, sizeof line, spec, t, anchor,
+                                      pd_lo_, pd_hi_));
+      return;
+    }
+    const double t_start = marker_->t_released + kMoveDelayS;
+    const double amplitude = sign * spec.move_amplitude;
+    // Engaged, enabled, finite, none pending: startMove accepts it.
+    if (pd_->startMove(spec.joint, t_start, amplitude,
+                       spec.move_peak_speed)) {
+      pd_move_started = true;
+      pd_move_t0 = t_start;
+      pd_move_amplitude = amplitude;
+      say(line, formatPdMotion(line, sizeof line, spec, t_start, sign));
+    }
+  }
+
   // One protocol line. Reply: one non-blocking write; a refused line is
   // dropped and counted, never retried, and never ends or alters the run.
   // Grid: stdio, flushed so that a piped console shows it at once (this
@@ -785,13 +973,17 @@ struct FloatLogObserver : arm::CycleObserver {
 
   double t_last_enter_ = 0.0;  // the marker or the latest ignored press
   arm::JointPd* pd_ = nullptr;  // x7_pd only
+  const PdJointSpec* pd_spec_ = nullptr;  // x7_pd only: the PD's joint
   bool pd_move_ = false;
-  double pd_lo_ = 0.0;  // the wrist's soft limits [rad]
+  double pd_lo_ = 0.0;  // the PD joint's soft limits [rad]
   double pd_hi_ = 0.0;
   bool pd_engage_seen_ = false;  // the engaging cycle has been observed
+  // x7_pd: the motion stop, armed in the engaging cycle (unused by
+  // x7_float).
+  MotionEnvelope envelope_;
 };
 
-// x7_pd: what the wrist PD did over the run.
+// x7_pd: what the joint PD did over the run.
 struct PdOutcome {
   std::uint64_t clamped_updates = 0;  // updates in which the cap acted
   bool move_started = false;
@@ -800,15 +992,15 @@ struct PdOutcome {
   bool move_refused = false;    // no room either way at the anchor
   bool engaged = false;         // the feedback engaged (after the marker)
   double engage_t = -1.0;       // [s] the engaging sample's, -1 when none
-  // Logged rows on which the limiter clamped or gated the wrist's command.
+  // Logged rows on which the limiter clamped or gated the joint's command.
   std::uint64_t limiter_clamped_rows = 0;
   std::uint64_t limiter_gated_rows = 0;
 };
 
-PdOutcome pdOutcome(const arm::JointPd& pd,
+PdOutcome pdOutcome(const arm::JointPd& pd, const PdRun& run,
                     const FloatLogObserver& observer) {
   PdOutcome out;
-  out.clamped_updates = pd.clampedUpdates(wrist_pd::kJoint);
+  out.clamped_updates = pd.clampedUpdates(run.spec->joint);
   out.move_started = observer.pd_move_started;
   out.move_t0 = observer.pd_move_t0;
   out.move_amplitude = observer.pd_move_amplitude;
@@ -820,9 +1012,10 @@ PdOutcome pdOutcome(const arm::JointPd& pd,
   return out;
 }
 
-// x7_pd: the last line of the log, after the run (and after the reply
-// loop's footer). The keys after move_t0 came with the engagement at the
-// release marker (the header's anchor=release).
+// x7_pd: the summary line, after the run (and after the reply loop's
+// footer; the motion stop's summary follows it). The keys after move_t0
+// came with the engagement at the release marker (the header's
+// anchor=release).
 bool appendPdSummary(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
   const auto u = [](std::uint64_t v) {
     return static_cast<unsigned long long>(v);
@@ -848,13 +1041,46 @@ bool appendPdSummary(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
   return log.commitRow();
 }
 
+// x7_pd: the motion stop's account, the log's last line (after the
+// "# pd_summary:" line): whether it ended the run, why (the joint, the
+// value against its limit, the sample's run time), whether it was ever
+// armed (the PD engaged on a logged cycle), and each arm joint's largest
+// displacement and speed inside the limits (zeros when never armed).
+bool appendMotionStopSummary(rtctrl::util::AsyncWriter& log,
+                             const MotionEnvelope& envelope) {
+  const bool stopped = envelope.stopped();
+  const MotionEnvelope::Stop& stop = envelope.stop();
+  log.appendf(
+      "# motion_stop_summary: stopped=%d kind=%s joint=%d value=%.6f "
+      "limit=%.6f ",
+      stopped ? 1 : 0, x7::gravity::motionStopKindName(stop.kind),
+      stopped ? stop.joint : -1, stopped ? stop.value : 0.0,
+      stopped ? stop.limit : 0.0);
+  if (stopped) {
+    log.appendf("t=%.4f", stop.t);
+  } else {
+    log.appendf("t=-1");
+  }
+  log.appendf(" armed=%d max_displacement_rad=", envelope.armed() ? 1 : 0);
+  for (int j = 0; j < x7::gravity::kStopJoints; ++j) {
+    log.appendf("%s%.6f", j > 0 ? "," : "", envelope.maxDisplacement(j));
+  }
+  log.appendf(" max_speed_rad_s=");
+  for (int j = 0; j < x7::gravity::kStopJoints; ++j) {
+    log.appendf("%s%.4f", j > 0 ? "," : "", envelope.maxSpeed(j));
+  }
+  log.appendf("\n");
+  return log.commitRow();
+}
+
 // x7_pd: the console's account of the PD after the run. The limiter's
-// counts are the wrist's clamped/gated columns, not the PD's cap.
-void printPdSummary(const PdOutcome& pd, const WristPdRun& run) {
-  std::printf("wrist PD level %d%s: the %.2f Nm cap acted in %llu updates",
-              run.level,
+// counts are the joint's clamped/gated columns, not the PD's cap.
+void printPdSummary(const PdOutcome& pd, const PdRun& run) {
+  const PdJointSpec& spec = *run.spec;
+  std::printf("%s PD level %d%s: the %.2f Nm cap acted in %llu updates",
+              spec.name, run.level,
               run.velocity_hysteresis ? " (velocity hysteresis on)" : "",
-              wrist_pd::kTorqueCapNm,
+              spec.torque_cap_nm,
               static_cast<unsigned long long>(pd.clamped_updates));
   if (!run.move) {
     std::printf("; hold (no reference motion)\n");
@@ -864,8 +1090,9 @@ void printPdSummary(const PdOutcome& pd, const WristPdRun& run) {
                 pd.move_t0, pd.move_amplitude > 0.0 ? "positive" : "negative");
   } else if (pd.move_refused) {
     std::printf("; reference motion REFUSED (less than the needed room to "
-                "the joint's limits at the release posture; the wrist was "
-                "held there)\n");
+                "the joint's limits at the release posture; the %s was "
+                "held there)\n",
+                spec.name);
   } else {
     std::printf("; reference motion never started (no release marker)\n");
   }
@@ -874,14 +1101,52 @@ void printPdSummary(const PdOutcome& pd, const WristPdRun& run) {
                 "marker)\n",
                 pd.engage_t);
   } else {
-    std::printf("  PD never engaged (no release marker): the wrist floated "
-                "throughout\n");
+    std::printf("  PD never engaged (no release marker): the %s floated "
+                "throughout\n",
+                spec.name);
   }
   std::printf("  limiter on joint %d (not the PD cap): command clamped on "
               "%llu rows, soft-limit gate on %llu rows\n",
-              wrist_pd::kJoint,
+              spec.joint,
               static_cast<unsigned long long>(pd.limiter_clamped_rows),
               static_cast<unsigned long long>(pd.limiter_gated_rows));
+}
+
+// x7_pd: the closing block of a run the motion stop ended, after the
+// verified shutdown has confirmed the arm limp (a shutdown fault is
+// reported before this and ends the program there). An unsuccessful run.
+void printMotionStopEnd(const ReleaseMarker& marker,
+                        const std::string& log_path, bool log_ok) {
+  const MotionEnvelope::Limits limits;  // the observer's envelope's
+  const MotionEnvelope::Stop& stop = marker.motion_stop;
+  std::printf("MOTION STOP ended this run at t=%.2f s, %.2f s after the "
+              "release marker: ",
+              stop.t, stop.t - marker.t_released);
+  if (stop.kind == MotionEnvelope::Kind::kSpeed) {
+    std::printf("joint %d moved at %.2f rad/s over at least %.0f ms (limit "
+                "%.1f rad/s).\n",
+                stop.joint, std::fabs(stop.value),
+                1e3 * limits.speed_window_s, stop.limit);
+  } else {
+    std::printf("joint %d moved %.1f degrees from where it was at the "
+                "release posture (limit %.0f degrees).\n",
+                stop.joint, std::fabs(stop.value) * 180.0 / M_PI,
+                stop.limit * 180.0 / M_PI);
+  }
+  if (marker.operator_end) {
+    std::printf("  Your second ENTER came in the same cycle; the motion stop "
+                "is recorded as the run's end.\n");
+  }
+  std::printf("  The PD and the gravity support are off: torque is off on "
+              "every servo and the arm is limp.\n");
+  // A failed log write is reported after this block (LOG INCOMPLETE).
+  if (log_ok) {
+    std::printf("  The log %s is kept; its last row is the sample that "
+                "tripped the stop, and its last line the "
+                "motion_stop_summary.\n",
+                log_path.c_str());
+  }
+  std::printf("An unsuccessful run (NOT a completed demonstration).\n");
 }
 
 // --loop reply (docs/hardware/near-1khz.md): every number of the
@@ -1107,16 +1372,16 @@ void printReplySummary(const arm::ReplyPacedArm::Stats& s,
 // (both loops). The release is the operator's own decision, and so is the
 // end of a normal run; nothing printed tells them to let go (see the top
 // of this file).
-// pd (x7_pd only) adds what the wrist PD does; null prints the float's
-// instructions exactly.
+// pd (x7_pd only) adds what the joint PD does and the motion stop; null
+// prints the float's instructions exactly.
 void printInstructions(bool reply, bool feel, bool demonstration,
                        double duration_s, double evaluation_window_s,
-                       const WristPdRun* pd = nullptr) {
+                       const PdRun* pd = nullptr) {
   const char* loop = reply ? " on the reply-paced loop" : "";
   if (pd != nullptr) {
-    std::printf("wrist PD DEMONSTRATION%s, level %d (outer deadline %.0f "
+    std::printf("%s PD DEMONSTRATION%s, level %d (outer deadline %.0f "
                 "s).\n",
-                loop, pd->level, duration_s);
+                pd->spec->name, loop, pd->level, duration_s);
   } else if (feel) {
     std::printf("FEEL-CHECK session%s (outer deadline %.0f s).\n", loop,
                 duration_s);
@@ -1131,23 +1396,30 @@ void printInstructions(bool reply, bool feel, bool demonstration,
               "marks the time, and it is accepted only while the run is "
               "live (keys pressed before READY are discarded).\n");
   if (pd != nullptr) {
-    std::printf("From your first ENTER on, the wrist rotation joint (joint "
-                "%d) is held where it is at that moment by a PD controller "
-                "(level %d: Kp %.2f Nm/rad, Kd %.2f Nm s/rad, its torque "
-                "capped at %.2f Nm); until then, and on every other joint "
-                "throughout, the arm floats.\n",
-                wrist_pd::kJoint, pd->level, pd->kp, pd->kd,
-                wrist_pd::kTorqueCapNm);
+    const PdJointSpec& spec = *pd->spec;
+    std::printf("From your first ENTER on, %s is held where it is at that "
+                "moment by a PD controller (level %d: Kp %.2f Nm/rad, Kd "
+                "%.2f Nm s/rad, its torque capped at %.2f Nm); until then, "
+                "and on every other joint throughout, the arm floats.\n",
+                pdJointTitle(spec).c_str(), pd->level, pd->kp, pd->kd,
+                spec.torque_cap_nm);
     if (pd->move) {
-      std::printf("%.0f s after your first ENTER the hand rotates about "
-                  "%.0f degrees (%.1f rad) out and back, slowly (at most "
-                  "%.1f rad/s), once. The direction is chosen at that ENTER "
-                  "from the room to the joint's limits, and announced then; "
-                  "with too little room either way the motion is refused "
-                  "and the wrist just holds.\n",
-                  kMoveDelayS, wrist_pd::kMoveAmplitude * 180.0 / M_PI,
-                  wrist_pd::kMoveAmplitude, wrist_pd::kMovePeakSpeed);
+      std::printf("%.0f s after your first ENTER %s about %.0f degrees "
+                  "(%.1f rad) out and back, slowly (at most %.1f rad/s), "
+                  "once. The direction is chosen at that ENTER from the "
+                  "room to the joint's limits, and announced then; with too "
+                  "little room either way the motion is refused and the %s "
+                  "just holds.\n",
+                  kMoveDelayS, spec.motion_intro,
+                  spec.move_amplitude * 180.0 / M_PI, spec.move_amplitude,
+                  spec.move_peak_speed, spec.name);
     }
+    // The motion stop (gravity/motion_envelope.hpp), from its constants.
+    std::printf("The run ends by itself, arm limp, if any arm joint moves "
+                "more than %.0f degrees from where it is at your first "
+                "ENTER or faster than %g rad/s.\n",
+                x7::gravity::kStopDisplacementRad * 180.0 / M_PI,
+                x7::gravity::kStopSpeedRadS);
   }
   if (feel) {
     std::printf("Without ENTER the run ends %.0f s after the start and the "
@@ -1180,26 +1452,28 @@ std::FILE* openFloatLogFile(const std::string& path) {
 
 // reply (--loop reply only) adds the reply-mode lines after run_mode; null
 // leaves the grid header exactly as it was. pd (x7_pd only) makes the run
-// mode wrist-pd and adds the "# pd:" line and the PD columns; null leaves
-// the float's header exactly as it was.
+// mode wrist-pd or elbow-pd and adds the "# pd:" and "# motion_stop:" lines
+// and the PD columns; null leaves the float's header exactly as it was.
 void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
                          const hw::Config& config, bool feel,
                          bool demonstration, double duration_s,
                          double evaluation_window_s, const ReplyLoop* reply,
                          const rtctrl::util::RealtimePolicy& realtime,
-                         const WristPdRun* pd = nullptr) {
+                         const PdRun* pd = nullptr) {
   // The log self-classifies: feel-check and non-default demonstration
   // windows must never be readable as acceptance evidence. The requested
   // duration and evaluation window let the checker prove that the selected
   // timing contract completed (review finding: without duration provenance
-  // a truncated feel session passed validation). A wrist-PD log is evidence
-  // of no float protocol: every checker mode but --pd refuses it.
-  const char* run_mode =
-      pd != nullptr
-          ? "wrist-pd"
-          : (feel ? "feel-check"
-                  : (demonstration ? "demonstration" : "acceptance"));
-  log.appendf("# run_mode: %s\n", run_mode);
+  // a truncated feel session passed validation). A PD log (wrist-pd,
+  // elbow-pd) is evidence of no float protocol: every checker mode but --pd
+  // refuses it.
+  if (pd != nullptr) {
+    log.appendf("# run_mode: %s-pd\n", pd->spec->name);
+  } else {
+    log.appendf("# run_mode: %s\n",
+                feel ? "feel-check"
+                     : (demonstration ? "demonstration" : "acceptance"));
+  }
   // A reply-paced log is never M-GC3 evidence (defined at 100 Hz): the
   // checker refuses "# loop: reply" in every mode but --reply.
   if (reply != nullptr) {
@@ -1210,23 +1484,33 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
     log.appendf("# evaluation_window_s: %.17g\n", evaluation_window_s);
   }
   if (pd != nullptr) {
-    // The tuning in force (crane_x7_tuning.hpp, wrist_pd), and the motion:
-    // its UNSIGNED amplitude, 0 for a hold (the direction is chosen at the
-    // release marker; the summary records the signed amplitude started).
-    // anchor=release: the reference is anchored at the sample after the
-    // release marker, not at the first cycle (earlier logs carry no key).
+    const PdJointSpec& spec = *pd->spec;
+    // The tuning in force (crane_x7_tuning.hpp, the joint's table), and the
+    // motion: its UNSIGNED amplitude, 0 for a hold (the direction is chosen
+    // at the release marker; the summary records the signed amplitude
+    // started). anchor=release: the reference is anchored at the sample
+    // after the release marker, not at the first cycle (earlier logs carry
+    // no key).
     log.appendf(
         "# pd: joint=%d level=%d kp=%.9g kd=%.9g cap_nm=%.9g "
         "vel_tau_s=%.9g vel_hyst_rad=%.9g vel_res_tau_s=%.9g ramp_s=%.9g "
         "motion=%s amplitude_rad=%.9g "
         "peak_speed_rad_s=%.9g move_delay_s=%.9g anchor=release\n",
-        wrist_pd::kJoint, pd->level, pd->kp, pd->kd, wrist_pd::kTorqueCapNm,
-        wrist_pd::kVelocityFilterTau,
-        pd->velocity_hysteresis ? wrist_pd::kVelocityHysteresis : 0.0,
-        pd->velocity_hysteresis ? wrist_pd::kVelocityResidualTau : 0.0,
-        wrist_pd::kRampS,
-        pd->move ? "move" : "hold", pd->move ? wrist_pd::kMoveAmplitude : 0.0,
-        wrist_pd::kMovePeakSpeed, kMoveDelayS);
+        spec.joint, pd->level, pd->kp, pd->kd, spec.torque_cap_nm,
+        spec.velocity_filter_tau,
+        pd->velocity_hysteresis ? spec.velocity_hysteresis_rad : 0.0,
+        pd->velocity_hysteresis ? spec.velocity_residual_tau : 0.0,
+        spec.ramp_s, pd->move ? "move" : "hold",
+        pd->move ? spec.move_amplitude : 0.0, spec.move_peak_speed,
+        kMoveDelayS);
+    // The motion stop's limits (gravity/motion_envelope.hpp), measured on
+    // the arm joints from the release posture (the engaging sample). Its
+    // presence marks this header generation (earlier logs carry no line).
+    log.appendf(
+        "# motion_stop: displacement_rad=%.6f speed_rad_s=%g "
+        "speed_window_s=%g joints=0-%d from=release\n",
+        x7::gravity::kStopDisplacementRad, x7::gravity::kStopSpeedRadS,
+        x7::gravity::kStopSpeedWindowS, x7::gravity::kStopJoints - 1);
   }
   log.appendf(
       "# events per row: FEEDBACK (feedback_time/feedback_seq, "
@@ -1249,15 +1533,16 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
       "this row's feedback), reconstructed through the "
       "wire's own conversion at the 2.69 mA LSB.");
   if (pd != nullptr) {
+    const int joint = pd->spec->joint;
     log.appendf(
-        " pd_q_ref/pd_dq_ref/pd_v/pd_tau/pd_clamped are the wrist PD's "
+        " pd_q_ref/pd_dq_ref/pd_v/pd_tau/pd_clamped are the %s PD's "
         "telemetry from THIS CYCLE'S update (joint %d): its reference, the "
         "reference speed, the host velocity estimate, the feedback torque "
         "after the cap (included in tau_request%d) and whether the cap "
         "acted. Until the PD engages (the sample after the release "
         "marker, whose position is the anchor) the reference is the row's "
         "own q%d and there is no feedback.",
-        wrist_pd::kJoint, wrist_pd::kJoint, wrist_pd::kJoint);
+        pd->spec->name, joint, joint, joint);
   }
   log.appendf("\n");
   log.appendf("# command_torque_scale:");
@@ -1286,8 +1571,9 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
 }  // namespace
 
 int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
-  // x7_pd (the wrist PD on the float's skeleton) or x7_float: every branch
-  // on this flag is x7_pd's; with kFloat the program is x7_float as ever.
+  // x7_pd (a joint PD on the float's skeleton: the wrist or the elbow) or
+  // x7_float: every branch on this flag is x7_pd's; with kFloat the program
+  // is x7_float as ever.
   const bool wrist_pd_app = app == x7::FloatApp::kWristPd;
   const char* const prog = wrist_pd_app ? "x7_pd" : "x7_float";
   const auto cli = x7::parseCli(argc, argv);
@@ -1304,42 +1590,53 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   bool loop_given = false;  // --loop (x7_pd requires it)
   rtctrl::util::RealtimePolicy realtime;
   bool realtime_given = false;
-  WristPdRun pd_run;  // x7_pd only
+  PdRun pd_run;  // x7_pd only
   bool pd_level_given = false;
+  std::string pd_level_token;  // --level's value, checked once the joint is
+                               // known
+  bool pd_joint_given = false;
+  bool pd_feel_given = false;  // x7_pd refuses --feel once the joint is known
   const auto& rest = cli.rest;
   for (std::size_t i = 0; i < rest.size(); ++i) {
     if (std::strcmp(rest[i], "--feel") == 0) {
       if (wrist_pd_app) {
-        std::fprintf(stderr,
-                     "x7_pd has no feel-check mode (--feel is x7_float's): "
-                     "a wrist PD run is a demonstration\n");
+        pd_feel_given = true;
+      } else {
+        feel_mode = true;
+      }
+    } else if (wrist_pd_app && std::strcmp(rest[i], "--joint") == 0) {
+      if (i + 1 >= rest.size() ||
+          std::strncmp(rest[i + 1], "--", 2) == 0) {
+        std::fprintf(stderr, "--joint requires a value (wrist or elbow)\n");
         return 1;
       }
-      feel_mode = true;
+      if (pd_joint_given) {
+        std::fprintf(stderr, "--joint given more than once\n");
+        return 1;
+      }
+      const std::string joint = rest[++i];
+      if (joint == "wrist") {
+        pd_run.spec = &kWristPdSpec;
+      } else if (joint == "elbow") {
+        pd_run.spec = &kElbowPdSpec;
+      } else {
+        std::fprintf(stderr, "--joint must be wrist or elbow, not %s\n",
+                     joint.c_str());
+        return 1;
+      }
+      pd_joint_given = true;
     } else if (wrist_pd_app && std::strcmp(rest[i], "--level") == 0) {
-      long value = 0;
       if (i + 1 >= rest.size() ||
           std::strncmp(rest[i + 1], "--", 2) == 0) {
         std::fprintf(stderr, "--level requires a value (1..%d)\n",
-                     wrist_pd::kLevelCount);
+                     pd_run.spec->level_count);
         return 1;
       }
       if (pd_level_given) {
         std::fprintf(stderr, "--level given more than once\n");
         return 1;
       }
-      if (!x7::parseStrictLong(rest[i + 1], &value) || value < 1 ||
-          value > wrist_pd::kLevelCount) {
-        std::fprintf(stderr,
-                     "--level must be one of the wrist PD's gain levels "
-                     "1..%d, not %s\n",
-                     wrist_pd::kLevelCount, rest[i + 1]);
-        return 1;
-      }
-      ++i;
-      pd_run.level = static_cast<int>(value);
-      pd_run.kp = wrist_pd::kLevels[value - 1].kp;
-      pd_run.kd = wrist_pd::kLevels[value - 1].kd;
+      pd_level_token = rest[++i];
       pd_level_given = true;
     } else if (wrist_pd_app && std::strcmp(rest[i], "--move") == 0) {
       pd_run.move = true;
@@ -1411,11 +1708,14 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     } else if (duration_given) {
       if (wrist_pd_app) {
         std::fprintf(stderr, "usage: x7_pd [--config path] [--port dev] "
-                             "[--log out.csv] --level N [--move] "
+                             "[--log out.csv] [--joint wrist|elbow] "
+                             "--level N [--move] "
                              "[--velocity-hysteresis] "
                              "[--evaluation-time seconds] --loop "
                              "grid|reply [--rt-priority N --rt-cpu C] "
-                             "[seconds] (--loop grid: --level 1 only, no "
+                             "[seconds] (--loop grid: the wrist at --level 1 "
+                             "only, no --velocity-hysteresis; --joint elbow: "
+                             "--loop reply only, no "
                              "--velocity-hysteresis)\n");
       } else {
         std::fprintf(stderr, "usage: x7_float [--config path] [--port dev] "
@@ -1432,11 +1732,54 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     }
   }
 
+  // x7_pd: the joint is known now (--joint, wrist by default), and the
+  // options that depend on it are checked against its table.
+  const PdJointSpec& pd_spec = *pd_run.spec;
+  if (wrist_pd_app && pd_feel_given) {
+    std::fprintf(stderr,
+                 "x7_pd has no feel-check mode (--feel is x7_float's): "
+                 "%s %s PD run is a demonstration\n",
+                 pd_spec.article, pd_spec.name);
+    return 1;
+  }
   if (wrist_pd_app && !pd_level_given) {
     std::fprintf(stderr,
-                 "x7_pd requires --level N, one of the wrist PD's gain "
+                 "x7_pd requires --level N, one of the %s PD's gain "
                  "levels 1..%d (softest first)\n",
-                 wrist_pd::kLevelCount);
+                 pd_spec.name, pd_spec.level_count);
+    return 1;
+  }
+  if (wrist_pd_app) {
+    long value = 0;
+    if (!x7::parseStrictLong(pd_level_token.c_str(), &value) || value < 1 ||
+        value > pd_spec.level_count) {
+      std::fprintf(stderr,
+                   "--level must be one of the %s PD's gain levels "
+                   "1..%d, not %s\n",
+                   pd_spec.name, pd_spec.level_count,
+                   pd_level_token.c_str());
+      return 1;
+    }
+    pd_run.level = static_cast<int>(value);
+    pd_run.kp = pd_spec.levels[value - 1].kp;
+    pd_run.kd = pd_spec.levels[value - 1].kd;
+  }
+  // x7_pd --joint elbow: the reply-paced loop only (the 100 Hz grid loop is
+  // not offered on the elbow), and the velocity hysteresis is the wrist's.
+  if (wrist_pd_app && !pd_spec.grid_loop_offered && !reply) {
+    std::fprintf(stderr,
+                 "x7_pd --joint %s requires --loop reply: the 100 Hz grid "
+                 "loop is not offered on the %s, whose PD is qualified in "
+                 "simulation on the reply-paced loop only\n",
+                 pd_spec.name, pd_spec.name);
+    return 1;
+  }
+  if (wrist_pd_app && pd_run.velocity_hysteresis &&
+      !pd_spec.velocity_hysteresis_offered) {
+    std::fprintf(stderr,
+                 "x7_pd --joint %s refuses --velocity-hysteresis: the "
+                 "hysteresis is offered on the wrist only\n",
+                 pd_spec.name);
     return 1;
   }
   // x7_pd: the loop is always named, and the 100 Hz grid loop runs only
@@ -1444,8 +1787,9 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   // velocity estimate.
   if (wrist_pd_app && !loop_given) {
     std::fprintf(stderr,
-                 "x7_pd requires --loop grid or --loop reply: every wrist "
-                 "PD run names its loop\n");
+                 "x7_pd requires --loop grid or --loop reply: every %s "
+                 "PD run names its loop\n",
+                 pd_spec.name);
     return 1;
   }
   if (wrist_pd_app && !reply && pd_run.level != 1) {
@@ -1713,7 +2057,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       shutdown.run();
       return 1;
     }
-    // x7_pd --move: no direction is chosen here. The wrist may be moved
+    // x7_pd --move: no direction is chosen here. The joint may be moved
     // before the release marker, so the observer chooses it from the
     // anchor the PD takes after the marker (and refuses the motion when
     // there is no room either way from there).
@@ -1744,11 +2088,10 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              duration_s, evaluation_window_s, &console);
       if (wrist_pd_app) {
         reply_pd.emplace(chain, map);
-        configureWristPd(*reply_pd, pd_run);
-        reply_observer->attachWristPd(
-            &*reply_pd, pd_run.move,
-            session.arm->softLimitLo()[wrist_pd::kJoint],
-            session.arm->softLimitHi()[wrist_pd::kJoint]);
+        configurePd(*reply_pd, pd_run);
+        reply_observer->attachPd(&*reply_pd, pd_run.spec, pd_run.move,
+                                 session.arm->softLimitLo()[pd_spec.joint],
+                                 session.arm->softLimitHi()[pd_spec.joint]);
         reply_control = &*reply_pd;
       } else {
         reply_controller.emplace(chain, map);
@@ -1826,12 +2169,18 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       loop_stats = reply_arm->stats();
       loop_stop = reply_arm->stop();
       clean = shutdown.run();
-      if (wrist_pd_app) pd_outcome = pdOutcome(*reply_pd, *reply_observer);
+      if (wrist_pd_app) {
+        pd_outcome = pdOutcome(*reply_pd, pd_run, *reply_observer);
+      }
       // The outcome, after the release: queued in memory like the rows.
       if (log != nullptr) {
         (void)appendReplyFooter(*log, loop_stats, loop_stop, report, marker,
                                 *reply_observer);
-        if (wrist_pd_app) (void)appendPdSummary(*log, pd_outcome);
+        if (wrist_pd_app) {
+          (void)appendPdSummary(*log, pd_outcome);
+          (void)appendMotionStopSummary(*log,
+                                        reply_observer->motionEnvelope());
+        }
       }
     } else {
       arm::RealArm robot(*session.arm);
@@ -1844,18 +2193,21 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       }
       if (wrist_pd_app) {
         Reporting<arm::JointPd> controller(chain, map);
-        configureWristPd(controller, pd_run);
+        configurePd(controller, pd_run);
         FloatLogObserver observer(log.get(), &marker, &session.config,
                                   feel_mode, duration_s, evaluation_window_s);
-        observer.attachWristPd(&controller, pd_run.move,
-                               session.arm->softLimitLo()[wrist_pd::kJoint],
-                               session.arm->softLimitHi()[wrist_pd::kJoint]);
+        observer.attachPd(&controller, pd_run.spec, pd_run.move,
+                          session.arm->softLimitLo()[pd_spec.joint],
+                          session.arm->softLimitHi()[pd_spec.joint]);
         ran = arm::run(robot, controller, duration_s, &observer, &report);
         arm_end = x7::captureArmEnd(*session.arm);
         clean = shutdown.run();
-        pd_outcome = pdOutcome(controller, observer);
-        // After the rows, queued like them: the grid log's last line.
-        if (log != nullptr) (void)appendPdSummary(*log, pd_outcome);
+        pd_outcome = pdOutcome(controller, pd_run, observer);
+        // After the rows, queued like them: the grid log's last lines.
+        if (log != nullptr) {
+          (void)appendPdSummary(*log, pd_outcome);
+          (void)appendMotionStopSummary(*log, observer.motionEnvelope());
+        }
       } else {
         ReportingGravityComp controller(chain, map);
         FloatLogObserver observer(log.get(), &marker, &session.config,
@@ -1873,10 +2225,13 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     // a ran-based form could print "done" after a marker whose window the
     // outer deadline truncated). Feel-check: success is the marker
     // followed by the session reaching its outer deadline. Marker timeout
-    // and runner failure abort in both modes.
+    // and runner failure abort in both modes. x7_pd: a run the motion stop
+    // ended is unsuccessful, even when the operator's end press came in the
+    // same cycle.
     const bool success_pending =
-        feel_mode ? (ran && marker.released && !marker.marker_timeout)
-                  : (marker.window_complete || marker.operator_end);
+        !marker.motionStopped() &&
+        (feel_mode ? (ran && marker.released && !marker.marker_timeout)
+                   : (marker.window_complete || marker.operator_end));
     // Any attempt that did not succeed says why the run ended. A
     // completed window also ends the run through the observer, so the
     // runner's result alone cannot decide this. The reply loop has no
@@ -1901,12 +2256,19 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     // A reader that sees READY late sees this after it.
     std::printf("RUN OVER: the verified shutdown completed; torque is off "
                 "and the arm is limp\n");
+    // x7_pd: the motion stop's closing block (an unsuccessful run: exit
+    // status 1 below, as every other unsuccessful end); a failed log write
+    // is still reported after it.
+    if (marker.motionStopped()) {
+      printMotionStopEnd(marker, log_path, log_ok);
+    }
     if (!log_ok) {
       std::printf("LOG INCOMPLETE: writing %s failed — the telemetry of "
                   "this attempt is not complete (void attempt)\n",
                   log_path.c_str());
       return 1;
     }
+    if (marker.motionStopped()) return 1;
     if (marker.marker_timeout) {
       if (!marker.ready) {
         std::printf("standard input never went quiet (keys or data kept "
