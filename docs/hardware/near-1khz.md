@@ -288,6 +288,12 @@ float's.
   --log <unique name>.csv
 ```
 
+`--loop` has no default here: every PD run names its loop. On the 100 Hz
+loop (`--loop grid`) only level 1 runs and `--velocity-hysteresis` is
+refused, because the higher levels and the hysteresis are qualified in
+simulation on the reply-paced loop alone (level 3 oscillates against the
+cap at 100 Hz in simulation).
+
 **Status (2026-11-30).** It ran on the arm at all three gain levels on this
 loop and at level 1 on the 100 Hz loop (results in "On the arm" below). The
 velocity estimate turns encoder noise into torque ripple at 1 kHz. A
@@ -306,10 +312,20 @@ The control law on the wrist:
   own velocity reading is not used. In the 1 kHz logs of 2026-11-30 it
   lagged the encoder by 49 to 52 ms on every joint, as it does at 100 Hz,
   and a damping term on a signal that late drives instead of damps.
-- **Reference:** the position at the first cycle, so enabling the PD never
-  steps the torque; the gains also ramp in over 0.5 s. With `--move`, one
-  minimum-jerk motion of 0.3 rad out and back at no more than 0.5 rad/s
-  (the bring-up rule's first motion) starts 2 s after the release marker.
+- **Reference:** the position at the operator's release marker. Until the
+  first ENTER the PD is off and the wrist floats like every other joint;
+  the sample after the ENTER fixes the reference (the anchor) and starts
+  a 0.5 s gain ramp, so engaging never steps the torque. In the sittings
+  of 2026-11-30 the reference was still taken at the first cycle; the
+  external review found that a joint repositioned during the supported
+  phase is then let go against a stale posture (the elbow had moved 22 to
+  36 degrees by the marker), and the app was changed before any run on
+  another joint. With `--move`, one minimum-jerk motion of 0.3 rad out
+  and back at no more than 0.5 rad/s (the bring-up rule's first motion)
+  starts 2 s after the marker. Its direction is chosen at the marker from
+  the anchor's room to the soft limits, so the whole excursion is checked
+  against the limits with the posture the reference really uses; with too
+  little room either way the motion is refused and the wrist just holds.
 - **The cap** of 0.5 Nm on the feedback torque is the only new limit
   (owner decision 2026-11-30). Nothing stops a run on tracking error or
   speed: the operator cuts the power on any undesirable motion. The log
@@ -327,19 +343,23 @@ The gain levels (`--level`; all three ran on the arm on 2026-11-30):
 |---|---|---|---|
 | 1 | 1.2 | 0.10 | the stiffness the 100 Hz controller used on this joint |
 | 2 | 2.5 | 0.15 | |
-| 3 | 5.0 | 0.25 | the gains of Oaki et al. (2026) for an axis of 0.005 kg m^2 |
+| 3 | 5.0 | 0.25 | the motion-controller settings of Oaki et al. (2026), 1000 s^-2 and 50 s^-1, times 0.005 kg m^2 |
 
 ### Simulation (`joint_pd_1khz_sim_test`)
 
 The simulated arm at a 1 ms period, behind one cycle of command dead time,
 encoder quantization and frequent missed ticks, the other joints floating.
-The wrist's inertia is uncertain by a factor of ten between this project's
-assumption (0.05 kg m^2 of reflected rotor inertia) and the identification
-of Oaki et al. (about 0.005), so every check runs with both.
+The simulated arm's inertia is a setting, not a measurement: the
+simulation adds one "reflected inertia" value to every joint, 0.05 kg m^2
+by this project's engineering estimate. Every check also runs with a tenth
+of it, which is the order of the per-axis constants reported by Oaki et al.
+Those constants are settings of their motion controller in their units;
+they do not bound the physical inertia of any joint of this arm. The two
+values bracket the simulation's sensitivity, nothing more.
 
 | Check | Inertia 0.005 | Inertia 0.05 |
 |---|---|---|
-| Hold against 0.2 Nm, levels 1 to 3 | deflects by the load over `Kp`, returns within one encoder step | stable, lightly damped (the sim has no friction): rings for one to two seconds |
+| Hold against 0.2 Nm, levels 1 to 3 | deflects by the load over `Kp`, returns within one encoder step | stable, lightly damped (the sim has only a small viscous damping): rings for one to two seconds |
 | 0.3 rad motion, largest tracking error at levels 1 / 2 / 3 | 11 / 6 / 3 mrad | 84 / 44 / 19 mrad |
 | Largest feedback torque in the motion, levels 1 / 2 / 3 | 0.04 / 0.06 / 0.11 Nm | 0.14 / 0.16 / 0.16 Nm |
 | Twice the top gain with 5 ms of extra dead time (default velocity estimate) | stable | stable |
@@ -350,8 +370,9 @@ and level 3 oscillates against the cap with the light one. That is the
 difference the 1 kHz loop is expected to show on the arm; the comparison
 run on the 100 Hz loop therefore uses level 1 only.
 
-The simulation has no backlash, gear flexibility or Coulomb friction. A
-pass is necessary, never sufficient.
+The simulation has no backlash, gear flexibility or Coulomb friction. It
+is not free of dissipation: every joint carries a small viscous damping
+term scaled to its inertia. A pass is necessary, never sufficient.
 
 ### On the arm (2026-11-30)
 
@@ -390,7 +411,7 @@ feedback interval above 1.5 ms (1.63 ms). The probe's lowest 10 s window is
   deflection plus the damping term on every row.
 - **Every return was overdamped:** about 0.3 to 0.4 s, no overshoot, no
   ringing, at every level and on both loops. The joint has far more
-  friction than the simulation, which has none.
+  friction than the simulation, which has only a small viscous term.
 - **The rest error is friction.** It corresponds to 0.02 to 0.04 Nm of
   feedback torque left standing at each level, the expected result without
   an integral term.
@@ -424,8 +445,9 @@ What this does not show:
   alike, as the simulation predicted. Levels 2 and 3 were not tried at
   100 Hz, so the comparison is not made where the loops are expected to
   differ.
-- **No inertia estimate.** Nothing rang after a release, so the factor of
-  ten between the two inertia assumptions stays open.
+- **No inertia estimate.** Nothing rang after a release, so the wrist's
+  real inertia is still unknown; the two simulated values are settings,
+  not bounds.
 - **Short runs, one joint.** The longest run is 24 s, the wrist is the
   lightest axis, and whether the operator's hands were off the arm in the
   move runs was not recorded.
@@ -456,7 +478,7 @@ in two ways (`JointPd::setVelocityHysteresis`,
    differentiated behind its own 30 ms low-pass and added. Without this
    second path the estimate is blind inside the band: the simulated wrist
    then settles its last count late, or with the heavy inertia and no
-   friction never.
+   Coulomb friction never.
 
 The proportional term always uses the raw reading. The default estimate is
 unchanged: it is the one that ran on the arm.
@@ -475,7 +497,7 @@ readings, not the closed loop.
 
 **What it costs.** Smoothing the velocity is phase lag in the damping. The
 simulated margin corner (twice the top gain with 5 ms of extra dead time,
-light inertia, no friction) shows it:
+light inertia, no Coulomb friction) shows it:
 
 | Velocity estimate | Margin corner | Ripple against the default |
 |---|---|---|
@@ -492,9 +514,9 @@ the default with both inertias. Only the stressed corner is lost. No
 estimator tried cuts the ripple by more than a third and keeps that corner.
 
 That is why the option is not the default. Whether the corner matters on
-the arm is open: the real joint has friction that the simulation lacks (it
-was overdamped at every level), and friction is what stops a small
-oscillation.
+the arm is open: the real joint has Coulomb friction that the simulation
+lacks (it was overdamped at every level), and friction is what stops a
+small oscillation.
 
 **On the arm (2026-11-30, second wrist sitting).** A 60 s torque-off probe,
 then a hold run (twists by hand) and a move run with the option at each of
@@ -543,9 +565,14 @@ The logs are in the data archive under `near1k-s4-20261130/`
 
 A wrist-PD log says `# run_mode: wrist-pd`, records the gains, the
 velocity estimate (`vel_hyst_rad` and `vel_res_tau_s`, both 0 for the
-default; logs of 2026-11-30 predate the two keys) and the motion on a
-`# pd:` line, appends `pd_q_ref`, `pd_dq_ref`, `pd_v`, `pd_tau`
-and `pd_clamped` to every row, and ends with a `# pd_summary:` line.
+default), the motion and `anchor=release` on a `# pd:` line, appends
+`pd_q_ref`, `pd_dq_ref`, `pd_v`, `pd_tau` and `pd_clamped` to every row,
+and ends with a `# pd_summary:` line: whether and when the PD engaged, the
+motion's start and signed amplitude or its refusal, and three counts kept
+apart: updates in which the PD cap acted, and rows in which the downstream
+limiter clamped the wrist's command or gated it at a soft position limit.
+Logs of 2026-11-30 predate `anchor=release` (and the first sitting's the
+estimator keys); they anchor at the first row.
 `check_float_log.py --pd` validates it, recomputing the feedback torque
 and the reference from the row's own values; every other mode of the
 checker refuses it, so it can never pass as float evidence.

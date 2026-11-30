@@ -1188,9 +1188,14 @@ rotation joint (canonical joint 6) runs `arm::JointPd`, a PD with gravity
 feedforward, while every other joint floats. It takes the float's options
 except `--feel`, plus:
 
+- `--loop grid|reply` (required here; there is no default): on the 100 Hz
+  loop only level 1 runs, without `--velocity-hysteresis`.
 - `--level N` (required, 1 to 3): the gain level, softest first.
 - `--move`: one reference motion of 0.3 rad out and back, slowly, starting
-  2 s after the release marker. Without it the wrist holds its position.
+  2 s after the release marker. The direction is chosen at the marker from
+  the room to the joint's limits; with too little room the motion is
+  refused and the wrist holds. Without `--move` the wrist holds its
+  position.
 - `--velocity-hysteresis`: the velocity estimate that keeps encoder
   flicker out of the damping torque. It costs stability margin in
   simulation and is not the default (see the near-1 kHz page).
@@ -1203,9 +1208,10 @@ except `--feel`, plus:
 
 The release procedure is the float's: support the arm, wait for `READY`,
 press ENTER as you let go, and press ENTER again, holding the arm, to end
-the run. The wrist is under the PD from `READY` on. Its feedback torque is
-capped at 0.5 Nm; nothing stops the run on tracking error or speed, so the
-power cutoff stays within reach. Runs are demonstrations (default window
+the run. The wrist floats with the rest of the arm until that first ENTER;
+from then on the PD holds it where it was at that moment. Its feedback
+torque is capped at 0.5 Nm; nothing stops the run on tracking error or
+speed, so the power cutoff stays within reach. Runs are demonstrations (default window
 30 s; the float's 10 s acceptance window is refused), and their logs
 validate only with `check_float_log.py --pd`. The design, the gain levels
 and the simulation results are on the

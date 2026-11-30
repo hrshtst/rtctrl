@@ -9,11 +9,16 @@
 // torque) and what it costs (the margin corner).
 //
 // What the sim covers: the loop's stability and tracking against dead
-// time, quantization, gaps and the uncertainty of the wrist's inertia
-// (this project's 0.05 kg m^2 reflected-inertia assumption and a tenth of
-// it, near the identification of Oaki et al. 2026). What it does not:
-// backlash, gear flexibility and Coulomb friction. A pass is necessary,
-// never sufficient.
+// time, quantization, gaps and two settings of the simulated inertia:
+// SimArm adds one reflected-inertia value to EVERY joint's diagonal, this
+// project's 0.05 kg m^2 engineering estimate, and the cases repeat with a
+// tenth of it. Neither is a measurement of the wrist (the per-axis
+// constants of Oaki et al. 2026 are of that order, but they are settings
+// of their motion controller). What it does not cover: backlash, gear
+// flexibility and Coulomb friction. It is not free of dissipation: SimArm
+// subtracts a small inertia-scaled viscous torque on every joint
+// (Options::numeric_damping_ratio). A pass is necessary, never
+// sufficient.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
