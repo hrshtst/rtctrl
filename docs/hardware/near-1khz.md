@@ -181,6 +181,9 @@ What this does not show:
 - None of these runs is acceptance evidence for the float: that acceptance
   was defined at 100 Hz, and a run the operator ends is never evidence.
 
+The logs are in the data archive under `near1k-s2-20261130/`
+([manifest](../records/data-archive.md)).
+
 ## Simulation and emulator checks
 
 - **Simulation** (`gravity_1khz_sim_test`): gravity compensation on the

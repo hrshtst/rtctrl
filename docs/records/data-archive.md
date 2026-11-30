@@ -515,3 +515,25 @@ checksums taken 2026-11-28.
 | `r2-reply-3m.csv` | Reply-paced, 3 Mbps, 60 s: mean 999.994 Hz, two gaps near 2 ms (both on full-feedback cycles) | `90476a82669b9052df1e77cab89c9ae7c3efdb70817402b26051128a79a5f664` |
 | `r3-reply-4m.csv` | Reply-paced, 4 Mbps, 60 s: mean 1000.025 Hz, largest gap 1.126 ms | `9233ba5fab4baa2568907e5a1d405621747bea86fead8e2164c02af4e01966ef` |
 | `s-gap400-4m.csv` | Reply-paced, 4 Mbps, 400 us pause, 15 s: mean 944.5 Hz (the pause no longer fits) | `6cbb247aefe782d959701b9502df51dbf3db3ad167e30c812190c5903807310a` |
+
+## `near1k-s2-20261130/` (near-1 kHz sitting 2, first torque on, 2026-11-30)
+
+The first powered runs of the reply-paced loop: a 60 s torque-off probe at
+the float's read deadline (`x7_bus_timing`, budget 3 ms, guard 2 ms), a
+100 Hz float as the reference, and five gravity floats on the reply-paced
+loop (`x7_float --loop reply`, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor
+calibration). One earlier 8 s supported run without a release marker was
+not kept. Kept on the same volume as the control-rate sections; checksums
+taken 2026-11-30.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 8 files (99 MiB); verified against the originals after copying | `87840350d36055595d06e1d8bae91e474616b8d97b915dfc2a043c4d7bf14ab3` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 999.9 Hz, largest gap 2.182 ms, no failures | `f9cf4ac42c8543cf33721d00625b61e932a7008469f425b0ed25ca05a32e338d` |
+| `p1-probe.summary.toml` | Probe summary of the above | `276a939d0bf03fb62a245201f7fa610c9617e57f2463d7b0ec4b7737dfc18296` |
+| `f1-grid-100hz.csv` | 100 Hz float, the reference: 14.6 s, ended by the operator 10.99 s after the marker | `054710e3882cd57e7590307e9ea6248853cc1b2d1182d4f1ec4c0430266a1c90` |
+| `f2-reply-supported.csv` | 1 kHz float 1: 14.2 s, marker at 4.67 s, ended by the operator; largest gap 1.155 ms. Despite its name the run has a release marker; whether the hands were off was not recorded | `d3eb54b91bb3248149a86aa69300d2ba9e10b5015a4dc7ba0d6e2ab97a72dd68` |
+| `f3-reply-1khz.csv` | 1 kHz float 2: 23.5 s, ended by the operator; the arm moved by hand; largest gap 1.164 ms | `f069aabff629582897c2ca03259771f1182dd7dbf2ac518cc1a6a585fc5a7366` |
+| `f4-reply-1khz-long.csv` | 1 kHz float 3: 53.3 s, 50 s window completed; the arm moved by hand; largest gap 1.234 ms | `7231651381a6ee748270071f47d762f1e69a8d0b3d98c1c6a7f3835a6108e890` |
+| `f4-reply-1khz-long-2.csv` | 1 kHz float 4: 52.6 s, 50 s window completed; the arm moved by hand; largest gap 1.111 ms | `9c5df0cc2d2ac17c240bd4c762d9d55740b13fc6c6567ee6c955e851547d38d7` |
+| `f4-reply-1khz-long-3.csv` | 1 kHz float 5: 49.7 s, ended by the operator; the arm moved by hand; largest gap 1.101 ms | `1efc5b9ff68c1d787254abe87f23487bcaebaf7108d11474804fa6ef69bbb788` |
