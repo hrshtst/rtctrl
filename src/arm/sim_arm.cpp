@@ -36,6 +36,17 @@ SimArm::SimArm(Options options)
   if (static_cast<int>(options_.effort_limit8.size()) != kCanonicalDof) {
     throw std::invalid_argument("SimArm: effort_limit8 must have 8 entries");
   }
+  if (!options_.numeric_damping_ratio8.empty() &&
+      static_cast<int>(options_.numeric_damping_ratio8.size()) !=
+          kCanonicalDof) {
+    throw std::invalid_argument(
+        "SimArm: numeric_damping_ratio8 must have 8 entries");
+  }
+  if (!options_.reflected_inertia8.empty() &&
+      static_cast<int>(options_.reflected_inertia8.size()) != kCanonicalDof) {
+    throw std::invalid_argument(
+        "SimArm: reflected_inertia8 must have 8 entries");
+  }
 
   if (!options_.initial_q8.empty()) {
     if (static_cast<int>(options_.initial_q8.size()) != kCanonicalDof) {
@@ -54,7 +65,17 @@ SimArm::SimArm(Options options)
     limit_hi_[offset] = model_.jointMax(link_id);
     effort9_[offset] =
         options_.effort_limit8[std::min(canonical, kCanonicalDof - 1)];
-    damping9_[offset] = options_.numeric_damping_ratio *
+    reflected9_[offset] =
+        options_.reflected_inertia8.empty()
+            ? options_.reflected_inertia
+            : options_.reflected_inertia8[std::min(canonical,
+                                                   kCanonicalDof - 1)];
+    const double damping_ratio =
+        options_.numeric_damping_ratio8.empty()
+            ? options_.numeric_damping_ratio
+            : options_.numeric_damping_ratio8[std::min(canonical,
+                                                       kCanonicalDof - 1)];
+    damping9_[offset] = damping_ratio *
                         axisInertia(model_.chain(), link_id) /
                         options_.sim_dt;
   };
@@ -242,7 +263,7 @@ void SimArm::substep(double dt) {
   rkChainSetJointVelAll(chain, v9_.get());
   rkChainInertiaMatBiasVecG(chain, mass_mat_, rhs9_.get(), RK_GRAVITY6D);
   for (int i = 0; i < kModelDof; ++i) {
-    zMatElemNC(mass_mat_, i, i) += options_.reflected_inertia;
+    zMatElemNC(mass_mat_, i, i) += reflected9_[i];
   }
   zVecSubDRC(rhs9_.get(), tau9_.get());   // rhs = bias - tau
   zVecRevDRC(rhs9_.get());                // rhs = tau - bias
@@ -429,7 +450,7 @@ LinkForceStatus SimArm::substepWithLinkForce(double dt) {
   // effort clamp (tau9_ is already clamped).
   rkChainInertiaMatBiasVecG(chain, mass_mat_, rhs9_.get(), RK_GRAVITY6D);
   for (int i = 0; i < kModelDof; ++i) {
-    zMatElemNC(mass_mat_, i, i) += options_.reflected_inertia;
+    zMatElemNC(mass_mat_, i, i) += reflected9_[i];
   }
   zVecSubDRC(rhs9_.get(), tau9_.get());  // rhs = bias - tau
   zVecRevDRC(rhs9_.get());               // rhs = tau - bias

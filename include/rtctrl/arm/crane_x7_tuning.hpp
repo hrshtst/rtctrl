@@ -47,6 +47,13 @@ inline constexpr double kGainScale[model::kCanonicalDof] = {
     1.0, 1.0, 0.7, 0.7, 0.1, 0.3, 0.2, 0.2};
 
 
+// One step of a joint's gain ladder for arm::JointPd: stiffness [Nm/rad]
+// and damping [Nm s/rad], always chosen as a pair.
+struct PdLevel {
+  double kp;
+  double kd;
+};
+
 // The wrist PD of the reply-paced 1 kHz loop (arm::JointPd on the wrist
 // rotation joint; docs/hardware/near-1khz.md). One source for the app, the
 // sim acceptance and the tests. The three levels ran on the arm on
@@ -60,10 +67,7 @@ inline constexpr int kJoint = 6;
 // [Nm s/rad]. Level 1 is the stiffness the 100 Hz loop used on this joint
 // (kKp * kGainScale[6]); level 3 is what K_P = 1000 s^-2, K_V = 50 s^-1
 // (Oaki et al. 2026, the same servos at 1 kHz) give on a 5e-3 kg m^2 axis.
-struct Level {
-  double kp;
-  double kd;
-};
+using Level = PdLevel;
 inline constexpr Level kLevels[] = {{1.2, 0.10}, {2.5, 0.15}, {5.0, 0.25}};
 inline constexpr int kLevelCount = 3;
 // Bound on the feedback torque [Nm] (the gravity term is not capped).
@@ -95,5 +99,46 @@ inline constexpr double kRampS = 0.5;
 inline constexpr double kMoveAmplitude = 0.3;
 inline constexpr double kMovePeakSpeed = 0.5;
 }  // namespace wrist_pd
+
+// The elbow PD of the reply-paced 1 kHz loop (arm::JointPd on the elbow,
+// every other joint floating; docs/hardware/near-1khz.md). Chosen in
+// simulation after the gate-2 review; NOT yet run on the arm.
+namespace elbow_pd {
+// Canonical joint 3 (the elbow, DXL id 5): the first gravity-loaded joint
+// under the PD. Its link-side inertia is 0.028 to 0.031 kg m^2 over the
+// posture range (the model's mass-matrix diagonal), its gravity torque up
+// to 1.3 Nm.
+inline constexpr int kJoint = 3;
+// The gain ladder, softest first, as pairs. The 100 Hz loop's elbow gains
+// (kKp, kKd times kGainScale[3]: 4.2 and 0.7) are NOT carried over:
+//  * at 1 kHz the default velocity estimate turns one encoder count into a
+//    pulse of 0.38 rad/s, so Kd = 0.7 gives 0.27 Nm per count against a
+//    0.5 Nm cap. The budget here is 0.10 Nm per count, what the wrist ran
+//    cleanly at its level 3: Kd <= 0.25.
+//  * on the two-mass joint of apps/common/two_mass_arm.hpp, measured on
+//    the link side, the damping gain that leaves a transmission mode
+//    decaying is bounded by about 2 zeta omega (J_m + J_l); at the elbow's
+//    inertia the 13 Hz gear mode (zeta 0.05) allows 0.29 to 0.66 and
+//    Kd = 0.7 grows (joint_pd_elbow_sim_test).
+//  * Kp is paired so that the rigid joint keeps a damping ratio of 0.34 to
+//    0.54 without any friction over a reflected rotor inertia of 0.005 to
+//    0.05 kg m^2 (Kd / (2 sqrt(Kp J))); lowering Kd alone would leave it
+//    ringing.
+// The price is a soft hold: 0.6 to 1.5 Nm/rad, so the steady error from
+// friction and gravity-model error is larger than at the wrist.
+inline constexpr PdLevel kLevels[] = {{0.6, 0.15}, {1.0, 0.20}, {1.5, 0.25}};
+inline constexpr int kLevelCount = 3;
+// Bound on the feedback torque [Nm] (the gravity term is not capped).
+inline constexpr double kTorqueCapNm = 0.5;
+// Low-pass on the host velocity estimate [s]: the default estimate, as on
+// the wrist. The velocity hysteresis is not offered on this joint.
+inline constexpr double kVelocityFilterTau = 0.003;
+// Gain ramp after the engaging sample [s].
+inline constexpr double kRampS = 0.5;
+// The reference motion: out and back [rad], peak reference speed [rad/s].
+// Smaller and slower than the wrist's: the forearm and hand move with it.
+inline constexpr double kMoveAmplitude = 0.2;
+inline constexpr double kMovePeakSpeed = 0.3;
+}  // namespace elbow_pd
 
 }  // namespace rtctrl::arm::tuning

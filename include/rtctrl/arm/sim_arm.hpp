@@ -76,10 +76,21 @@ class SimArm : public Arm {
     // what keeps low-inertia links (fingers: ~3e-5 kg·m² bare) from
     // clamp-driven chatter that no real Dynamixel joint exhibits.
     double reflected_inertia = 0.05;  // [kg·m²]
+    // Per-joint override of the above, canonical order (the second finger
+    // takes the gripper's value); empty = reflected_inertia on every
+    // joint. For sensitivity tests that vary one axis alone.
+    std::vector<double> reflected_inertia8;
     // Small inertia-scaled viscous term standing in for the real joints'
     // (unmodeled) friction; keeps a fully limp arm from whipping
     // through the joint limits.
     double numeric_damping_ratio = 0.05;
+    // Per-joint override of the ratio, canonical order (the second finger
+    // takes the gripper's value); empty = the ratio above on every joint.
+    // The coefficient it gives is not small on every joint: at 0.05 the
+    // elbow gets about 1 Nm s/rad, several times a PD's damping gain, so
+    // an acceptance of a controller's damping must also run with its own
+    // joint at 0.
+    std::vector<double> numeric_damping_ratio8;
     std::vector<double> initial_q8;  // canonical start pose (default zeros)
     std::vector<double> effort_limit8 = {10.0, 10.0, 4.0, 4.0,
                                          4.0,  4.0,  4.0, 4.0};  // [Nm]
@@ -170,6 +181,7 @@ class SimArm : public Arm {
   model::ZVector limit_hi_{model::kModelDof};
   model::ZVector effort9_{model::kModelDof};
   model::ZVector damping9_{model::kModelDof};
+  model::ZVector reflected9_{model::kModelDof};
   model::ZVector disturbance_{model::kCanonicalDof + 1};  // [8] = finger_b
   model::ZvsWriter* log_ = nullptr;
 
