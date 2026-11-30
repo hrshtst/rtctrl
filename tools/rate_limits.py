@@ -82,11 +82,14 @@ key=value ..." lines) adds:
     ignored_presses (ENTER presses within 1 s of the previous ENTER,
     ignored) is a known key, not judged. Footer keys this tool does not
     know are tolerated and listed in the report, never judged.
-A reply-paced x7_pd log (the wrist PD on x7_float's skeleton) is read the
+A reply-paced x7_pd log (a joint PD on x7_float's skeleton) is read the
 same way: its column header is x7_float's followed by the PD's five
 columns (pd_q_ref, pd_dq_ref, pd_v, pd_tau, pd_clamped, not used here),
-and its last line, after the footer, is its "# pd_summary:" line (not
-judged here; check_float_log.py --pd validates both).
+and its last line, after the footer, is its "# pd_summary:" line, or since
+the motion stop that line followed by one "# motion_stop_summary:" line
+(neither judged here; check_float_log.py --pd validates them). A run the
+motion stop ended is an observer_veto with none of the three flags: an
+abnormal end here (only check_float_log.py reads the motion stop).
 For a reply-paced log the verdict line, the comparison table and --json
 also label a short run (no full rate window after the first second): its
 rate is a short-run measurement, judged against the same limit, so a
@@ -156,12 +159,14 @@ FLOAT_HEADER = (
     for c in ("q", "dqservo", "tau_meas", "tau_request", "tau_applied",
               "clamped", "gated", "goal_cnt", "present_cnt")]
 FLOAT_TIME = FLOAT_HEADER.index("feedback_time")
-# x7_pd (the wrist PD on the float's skeleton) writes the same log with its
+# x7_pd (a joint PD on the float's skeleton) writes the same log with its
 # PD's five columns after the per-joint ones, and ends it with one
-# "# pd_summary:" line after the footer. Neither is judged here.
+# "# pd_summary:" line after the footer, followed (since the motion stop) by
+# one "# motion_stop_summary:" line. None of them is judged here.
 PD_HEADER = FLOAT_HEADER + ["pd_q_ref", "pd_dq_ref", "pd_v", "pd_tau",
                             "pd_clamped"]
 PD_SUMMARY_PREFIX = "# pd_summary:"
+MOTION_STOP_SUMMARY_PREFIX = "# motion_stop_summary:"
 REPLY_MARK = "# loop: reply"
 FOOTER_PREFIX = "# reply_paced:"
 FOOTER_COUNTS = ("read_failures", "write_failures",
@@ -418,7 +423,10 @@ def load_float(path: pathlib.Path) -> dict:
         raise LogError("no rows")
     trailing = lines[tail:]
     if header == PD_HEADER:
-        # x7_pd: its summary is the last line, after the footer.
+        # x7_pd: its summary is the last line, after the footer, or the last
+        # but its motion stop's summary (since the motion stop).
+        if trailing and trailing[-1].startswith(MOTION_STOP_SUMMARY_PREFIX):
+            trailing = trailing[:-1]
         if not trailing or not trailing[-1].startswith(PD_SUMMARY_PREFIX):
             raise LogError(f"an x7_pd log whose last line is not its "
                            f"'{PD_SUMMARY_PREFIX}' line: the run did not "

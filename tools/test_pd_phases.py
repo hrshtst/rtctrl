@@ -9,8 +9,10 @@ out-and-back reference with a known error. Checked: the phase boundaries
 from the marker and the summary's move_t0, peak against final, the PD
 joint's largest error and the limiter counts per phase, a hold log (two
 phases), a log without a marker (one phase), the signed amplitude taken
-from the summary when it is there, the JSON output, and the refusals (no
-rows, not an x7_pd log, wrong arguments).
+from the summary when it is there, the JSON output, an elbow log whose
+motion stop ended the run (its line and JSON key, absent when the summary
+says stopped=0), and the refusals (no rows, not an x7_pd log, wrong
+arguments).
 """
 
 import json
@@ -35,10 +37,12 @@ def blend(u):
 
 def write_log(d, name, *, marker: float | None = 3.0,
               move_t0: float | None = 5.0, t_end=10.0,
-              summary_amplitude=None, pd_line=True, rows=True):
-    lines = ["# run_mode: wrist-pd"]
+              summary_amplitude=None, pd_line=True, rows=True,
+              elbow=False, motion_stop=None):
+    lines = [f"# run_mode: {'elbow' if elbow else 'wrist'}-pd"]
     if pd_line:
-        lines.append("# pd: joint=6 level=1 kp=1.2 kd=0.1 cap_nm=0.5 "
+        lines.append(f"# pd: joint={3 if elbow else 6} level=1 kp=1.2 "
+                     "kd=0.1 cap_nm=0.5 "
                      "vel_tau_s=0.003 ramp_s=0.5 motion="
                      f"{'move' if move_t0 is not None else 'hold'} "
                      f"amplitude_rad={0.3 if move_t0 is not None else 0} "
@@ -84,6 +88,10 @@ def write_log(d, name, *, marker: float | None = 3.0,
     if summary_amplitude is not None:
         summary += f" move_amplitude={summary_amplitude}"
     lines.append(summary)
+    if motion_stop is not None:
+        lines.append(f"# motion_stop_summary: {motion_stop} armed=1 "
+                     "max_displacement_rad=0,0,0,0,0,0,0 "
+                     "max_speed_rad_s=0,0,0,0,0,0,0")
     path = pathlib.Path(d) / name
     path.write_text("\n".join(lines) + "\n")
     return str(path)
@@ -159,6 +167,30 @@ with tempfile.TemporaryDirectory() as d:
     # the move's length as the header's does
     ph = phases(write_log(d, "signed.csv", summary_amplitude=-0.3))
     near(ph["move"]["t_end"], 5.0 + 2.0 * LEG)
+
+    # an elbow log (run_mode elbow-pd, joint 3) whose motion stop ended the
+    # run: the PD joint is the header's, and one more line (and JSON key)
+    # says what stopped it; a log whose summary says stopped=0 has neither
+    stopped = ("stopped=1 kind=displacement joint=4 value=0.524621 "
+               "limit=0.523599 t=9.5000")
+    path = write_log(d, "elbow_stop.csv", move_t0=None, elbow=True,
+                     motion_stop=stopped)
+    r = run(path, "--json")
+    assert r.returncode == 0, r.stderr
+    result = json.loads(r.stdout)
+    assert result["pd_joint"] == 3, result["pd_joint"]
+    assert result["motion_stop"] == {"kind": "displacement", "joint": 4,
+                                     "value": 0.524621, "limit": 0.523599,
+                                     "t": 9.5}, result["motion_stop"]
+    r = run(path)
+    assert r.returncode == 0, r.stderr
+    assert ("MOTION STOP ended the run at t=9.50 s: joint 4 moved 30.1 deg "
+            "from the release posture (limit 30 deg)") in r.stdout, r.stdout
+    clean = write_log(d, "clean_stop.csv", motion_stop=(
+        "stopped=0 kind=none joint=-1 value=0.000000 limit=0.000000 t=-1"))
+    r = run(clean, "--json")
+    assert r.returncode == 0 and "motion_stop" not in json.loads(r.stdout)
+    assert "MOTION STOP" not in run(clean).stdout
 
     # refusals
     r = run(write_log(d, "empty.csv", rows=False))

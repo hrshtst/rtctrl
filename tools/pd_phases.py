@@ -17,6 +17,11 @@ The log does not record contact: the operator takes hold of the arm again
 before ending a run, and may touch it in any phase. This tool says when a
 joint moved, never why.
 
+The PD joint is the header's (the wrist's or the elbow's log alike). When
+the log's "# motion_stop_summary:" line says the motion stop ended the run
+(stopped=1), one more line says so (JSON key motion_stop: its kind, joint,
+value, limit and time); otherwise there is no such line or key.
+
 usage: pd_phases.py LOG.csv [--json]
 """
 
@@ -55,7 +60,9 @@ def read_log(path):
     summary = [c for c in comments if c.startswith("# pd_summary:")]
     if len(pd) != 1 or len(summary) != 1:
         raise SystemExit(f"{path}: not an x7_pd log (pd/pd_summary lines)")
-    return header, rows, key_values(pd[0]), key_values(summary[0])
+    stop = [c for c in comments if c.startswith("# motion_stop_summary:")]
+    return (header, rows, key_values(pd[0]), key_values(summary[0]),
+            key_values(stop[0]) if stop else {})
 
 
 def phases_of(t, released, pd, summary):
@@ -82,7 +89,7 @@ def phases_of(t, released, pd, summary):
 
 
 def analyse(path):
-    header, rows, pd, summary = read_log(path)
+    header, rows, pd, summary, stop = read_log(path)
     col = {name: i for i, name in enumerate(header)}
     t = [float(r[col["t"]]) for r in rows]
     released = [int(r[col["released"]]) for r in rows]
@@ -112,6 +119,11 @@ def analyse(path):
                 int(rows[i][col[f"gated{pd_joint}"]])
                 for i in range(a, b + 1)),
         })
+    if stop.get("stopped") == "1":
+        result["motion_stop"] = {
+            "kind": stop["kind"], "joint": int(stop["joint"]),
+            "value": float(stop["value"]), "limit": float(stop["limit"]),
+            "t": float(stop["t"])}
     return result
 
 
@@ -132,6 +144,17 @@ def render(result):
             f"{ph['pd_cap_rows']}, current clamp "
             f"{ph['limiter_clamped_rows']}, position gate "
             f"{ph['limiter_gated_rows']}")
+    stop = result.get("motion_stop")
+    if stop is not None:
+        if stop["kind"] == "displacement":
+            what = (f"moved {math.degrees(abs(stop['value'])):.1f} deg from "
+                    f"the release posture (limit "
+                    f"{math.degrees(stop['limit']):.0f} deg)")
+        else:
+            what = (f"moved at {abs(stop['value']):.2f} rad/s (limit "
+                    f"{stop['limit']:g} rad/s)")
+        lines.append(f"  MOTION STOP ended the run at t={stop['t']:.2f} s: "
+                     f"joint {stop['joint']} {what}")
     lines.append("  contact is not recorded: this says when a joint moved, "
                  "not why")
     return "\n".join(lines)

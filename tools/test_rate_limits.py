@@ -941,6 +941,27 @@ with tempfile.TemporaryDirectory() as tmp:
                 "outcome", "verdict_label"):
         assert rpd_release[key] == rpd[key], (key, rpd_release[key], rpd[key])
     assert cli("--check", fpd_release).returncode == 0
+    # Since the motion stop, its summary follows the PD's as the last line:
+    # read the same; alone, or before the PD's, it is malformed.
+    motion_stop_summary = [
+        "# motion_stop_summary: stopped=0 kind=none joint=-1 value=0.000000 "
+        "limit=0.000000 t=-1 armed=1 max_displacement_rad="
+        "0,0,0,0,0,0,0 max_speed_rad_s=0,0,0,0,0,0,0"]
+    fpd_stop = write_float(d, "pd_motion_stop.csv", pd_body, header=PD_HEADER,
+                           footer=float_footer(pd_body) + pd_release_summary
+                           + motion_stop_summary)
+    rpd_stop = analyze(fpd_stop)
+    for key in ("source", "verdict", "rows", "t0_ns", "gaps", "rate",
+                "outcome", "verdict_label"):
+        assert rpd_stop[key] == rpd[key], (key, rpd_stop[key], rpd[key])
+    malformed(write_float(d, "pd_stop_only.csv", pd_body, header=PD_HEADER,
+                          footer=float_footer(pd_body)
+                          + motion_stop_summary),
+              "an x7_pd log whose last line is not its '# pd_summary:' line")
+    malformed(write_float(d, "pd_stop_first.csv", pd_body, header=PD_HEADER,
+                          footer=float_footer(pd_body) + motion_stop_summary
+                          + pd_release_summary),
+              "unexpected trailing line")
     malformed(write_float(d, "pd_nosummary.csv", pd_body, header=PD_HEADER),
               "an x7_pd log whose last line is not its '# pd_summary:' line")
     malformed(write_float(d, "pd_early_summary.csv", pd_body,
