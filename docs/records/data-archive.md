@@ -567,3 +567,28 @@ volume as the control-rate sections; checksums taken 2026-11-30.
 | `w6-move-l3.csv` | Level 3 move, 8.9 s: largest error 0.77 degrees, 0.18 degrees at rest afterwards | `9f791c2c13a4d0d2ec3206e1e7315d258bcf5a972da8fc2a76dc52a44f85e280` |
 | `w7-hold-l1-100hz.csv` | Level 1 hold on the 100 Hz loop, 13.2 s: five twists of 4.8 to 9.3 degrees | `5bcbb93878dd16856f51e73d61370b6ca51d66c069d208f7d9d45b3f6e3fbb4b` |
 | `w8-move-l1-100hz.csv` | Level 1 move on the 100 Hz loop, 10.1 s: largest error 2.0 degrees, 0.6 degrees at rest afterwards | `2893411cf4d570d3f9352330497c49dd4a038fb55dd940e6cfe129160c55964c` |
+
+## `near1k-s4-20261130/` (near-1 kHz sitting 4, wrist PD with the velocity hysteresis, 2026-11-30)
+
+The second wrist sitting of the day: a 60 s torque-off probe, then `x7_pd`
+on the wrist rotation joint with `--velocity-hysteresis` at gain levels 1
+to 3 (a hold run with twists by hand and a move run each), and two level 3
+rest runs with the default velocity estimate. Reply-paced loop, SCHED_FIFO
+80 on CPU 3, 4 Mbps, vendor calibration. Every run was ended by the
+operator unless noted. Kept on the same volume as the control-rate
+sections; checksums taken 2026-11-30.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 11 files (82 MiB); verified against the originals after copying | `d586f617365e008c706c29e8a3c6d21cf7f6e9e1719f556f7955540472bac067` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 1000.0 Hz, largest gap 1.162 ms, no failures | `5285cae97c27c249bd5d642c5dd6103f34fffa84287b33a092984a77c48df243` |
+| `p1-probe.summary.toml` | Probe summary of the above | `ab43cd3f76266418e968a4fd93279ad5d4df9c3eff5ca616b2473f13af92d54e` |
+| `v1-hold-l1-hyst.csv` | Level 1 hold with the option, 27.6 s: six twists of 5.5 to 6.9 degrees | `fcb53af64b1622661a75e888665c2f2d81005795016c18b6754112cd41275007` |
+| `v2-move-l1-hyst.csv` | Level 1 move with the option, 16.7 s: largest error 1.9 degrees, 0.5 degrees at rest afterwards | `2e972831812e8807bf78b46d2bbb96a00d9f252ae0af60407acb0205fa964848` |
+| `v3-hold-l2-hyst.csv` | Level 2 hold with the option, 28.0 s: six twists of 2.7 to 3.3 degrees | `b98edfb503cd927f4e638c84d902d4c876a7c257b1ab4e8c9d6f06e06f6336f6` |
+| `v4-move-l2-hyst.csv` | Level 2 move with the option, 12.8 s: largest error 1.2 degrees, 0.1 degrees at rest afterwards | `8b38433f032ab17452eaa65415b5da13bb544f2910817d2e3d59cc4ef59954da` |
+| `v5-rest-l3-default.csv` | Level 3 rest, default estimate, 8.0 s: ended on the marker timeout; rest data in a position with almost no encoder flicker | `37811b7a1ee18b0fc9e7a9733cdbd28b8ee339b7a69c11626d3c4836ddf4b61a` |
+| `v5-rest-l3-default-1.csv` | Level 3 rest, default estimate, 13.5 s: no twist; a rest position with little encoder flicker (16 to 40 changes per second) | `c204641e9b5f404cb33583ef9997aece2e3f8865e58489b538efdae710206aed` |
+| `v6-hold-l3-hyst.csv` | Empty: the start was refused (shoulder tilt outside its start range) before the log header was written | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `v6-hold-l3-hyst-1.csv` | Level 3 hold with the option, 27.4 s: six twists of 2.3 to 3.1 degrees, then 7 s at rest within one count | `4b2c1fff7322aea9e8299633c75aa8e8bcb252b200694b6d33588d7bc8ec4b7b` |
+| `v7-move-l3-hyst.csv` | Level 3 move with the option, 13.8 s: largest error 0.8 degrees, 0.1 degrees at rest afterwards | `c44aa6a822dfea2780c571c5aa000c2c42c0ef3554c1aa9cbdad2b87552b98a1` |
