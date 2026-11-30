@@ -92,11 +92,20 @@ target_link_libraries(x7_force_budget PRIVATE rtctrl::rtctrl)
 target_include_directories(x7_force_budget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 foreach(src bringup/x7_onoff bringup/x7_read bringup/x7_set_param
-        bringup/x7_move_simple bringup/x7_pose gravity/x7_float
+        bringup/x7_move_simple bringup/x7_pose
         gravity/x7_gravity_demo
         ident/x7_ident_sim)
   get_filename_component(app ${src} NAME)
   add_executable(${app} ${src}.cpp)
+  target_link_libraries(${app} PRIVATE rtctrl::rtctrl)
+  target_include_directories(${app} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endforeach()
+
+# The gravity float and the wrist PD on its skeleton: one implementation
+# (gravity/float_app.cpp), compiled into both binaries; each main only
+# names its program.
+foreach(app x7_float x7_pd)
+  add_executable(${app} gravity/${app}.cpp gravity/float_app.cpp)
   target_link_libraries(${app} PRIVATE rtctrl::rtctrl)
   target_include_directories(${app} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endforeach()

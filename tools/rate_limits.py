@@ -82,6 +82,11 @@ key=value ..." lines) adds:
     ignored_presses (ENTER presses within 1 s of the previous ENTER,
     ignored) is a known key, not judged. Footer keys this tool does not
     know are tolerated and listed in the report, never judged.
+A reply-paced x7_pd log (the wrist PD on x7_float's skeleton) is read the
+same way: its column header is x7_float's followed by the PD's five
+columns (pd_q_ref, pd_dq_ref, pd_v, pd_tau, pd_clamped, not used here),
+and its last line, after the footer, is its "# pd_summary:" line (not
+judged here; check_float_log.py --pd validates both).
 For a reply-paced log the verdict line, the comparison table and --json
 also label a short run (no full rate window after the first second): its
 rate is a short-run measurement, judged against the same limit, so a
@@ -95,8 +100,10 @@ wake_ns, a successful sample with no feedback time, feedback times that
 do not increase, or fewer than two successful samples after the first
 second (no gap to evaluate). For an x7_float log: a log without
 "# loop: reply" (the 100 Hz grid loop), a column header other than the
-app's, a row with another field count or a feedback_time that is not a
-finite decimal number, or a missing or malformed footer. The footer must
+app's (x7_float's or x7_pd's), a row with another field count or a
+feedback_time that is not a finite decimal number, a missing or malformed
+footer, or an x7_pd log whose last line is not its "# pd_summary:" line
+(any line after the footer of an x7_float log is malformed). The footer must
 carry read_failures, write_failures, max_consecutive_read_failures,
 last_feedback_time_s, max_feedback_interval_s, end, window_complete,
 marker_timeout and operator_end (x7_float writes every one: a log
@@ -149,6 +156,12 @@ FLOAT_HEADER = (
     for c in ("q", "dqservo", "tau_meas", "tau_request", "tau_applied",
               "clamped", "gated", "goal_cnt", "present_cnt")]
 FLOAT_TIME = FLOAT_HEADER.index("feedback_time")
+# x7_pd (the wrist PD on the float's skeleton) writes the same log with its
+# PD's five columns after the per-joint ones, and ends it with one
+# "# pd_summary:" line after the footer. Neither is judged here.
+PD_HEADER = FLOAT_HEADER + ["pd_q_ref", "pd_dq_ref", "pd_v", "pd_tau",
+                            "pd_clamped"]
+PD_SUMMARY_PREFIX = "# pd_summary:"
 REPLY_MARK = "# loop: reply"
 FOOTER_PREFIX = "# reply_paced:"
 FOOTER_COUNTS = ("read_failures", "write_failures",
@@ -386,15 +399,16 @@ def load_float(path: pathlib.Path) -> dict:
         rows = list(csv.reader(lines[head:tail]))
     except csv.Error as e:
         raise LogError(f"not a CSV text file: {e}") from None
-    if not rows or rows[0] != FLOAT_HEADER:
+    if not rows or rows[0] not in (FLOAT_HEADER, PD_HEADER):
         raise LogError("not a reply-paced x7_float log: the column header "
-                       "is not x7_float's")
+                       "is not x7_float's (nor x7_pd's)")
+    header = rows[0]
     times: list[int] = []
     for k, row in enumerate(rows[1:]):
         line = head + 2 + k  # 1-based: the comments, then the header
-        if len(row) != len(FLOAT_HEADER):
+        if len(row) != len(header):
             raise LogError(f"line {line}: {len(row)} fields, expected "
-                           f"{len(FLOAT_HEADER)}")
+                           f"{len(header)}")
         t = seconds_to_ns(row[FLOAT_TIME], line)
         if times and t <= times[-1]:
             raise LogError(f"line {line}: feedback time {t} ns does not "
@@ -402,7 +416,15 @@ def load_float(path: pathlib.Path) -> dict:
         times.append(t)
     if not times:
         raise LogError("no rows")
-    footer = parse_footer(lines[tail:])
+    trailing = lines[tail:]
+    if header == PD_HEADER:
+        # x7_pd: its summary is the last line, after the footer.
+        if not trailing or not trailing[-1].startswith(PD_SUMMARY_PREFIX):
+            raise LogError(f"an x7_pd log whose last line is not its "
+                           f"'{PD_SUMMARY_PREFIX}' line: the run did not "
+                           "finish its log")
+        trailing = trailing[:-1]
+    footer = parse_footer(trailing)
     rows = len(times)
     final = footer["last_feedback_time_ns"]
     if final > times[-1]:

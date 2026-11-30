@@ -1,0 +1,63 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <limits>
+
+#include "gravity/wrist_pd_support.hpp"
+#include "rtctrl/arm/crane_x7_tuning.hpp"
+
+namespace gravity = x7::gravity;
+namespace wrist = rtctrl::arm::tuning::wrist_pd;
+
+// The edge cases use binary-exact amplitudes and clearances (0.25, 0.125),
+// so that "exactly at the edge" is exact in floating point.
+TEST_CASE("x7_pd's wrist motion goes positive when there is room",
+          "[gravity][wrist_pd]") {
+  const double a = wrist::kMoveAmplitude;
+  CHECK(gravity::wristMoveDirection(0.0, -2.9, 2.9, a) == 1);
+  // Positive is preferred whenever both directions fit.
+  CHECK(gravity::wristMoveDirection(-1.0, -2.9, 2.9, a) == 1);
+  // Exactly at the edge, q + amplitude + clearance == hi, still fits.
+  CHECK(gravity::wristMoveDirection(1.0, -2.0, 1.375, 0.25, 0.125) == 1);
+  // The default clearance is the documented 0.1 rad.
+  CHECK(gravity::kWristMoveClearanceRad == 0.1);
+}
+
+TEST_CASE("x7_pd's wrist motion goes negative near the upper limit",
+          "[gravity][wrist_pd]") {
+  const double a = wrist::kMoveAmplitude;
+  // q + 0.4 > hi, and q - 0.4 >= lo.
+  CHECK(gravity::wristMoveDirection(2.6, -2.9, 2.9, a) == -1);
+  // Just past the positive edge.
+  CHECK(gravity::wristMoveDirection(1.0 + 1e-9, -2.0, 1.375, 0.25, 0.125) ==
+        -1);
+  // Exactly at the negative edge, q - amplitude - clearance == lo.
+  CHECK(gravity::wristMoveDirection(-1.0, -1.375, -0.75, 0.25, 0.125) == -1);
+}
+
+TEST_CASE("x7_pd refuses the wrist motion with no room either way",
+          "[gravity][wrist_pd]") {
+  const double a = wrist::kMoveAmplitude;
+  // A range narrower than amplitude + clearance on both sides.
+  CHECK(gravity::wristMoveDirection(0.0, -0.3, 0.3, a) == 0);
+  // Just short of the edge on both sides.
+  CHECK(gravity::wristMoveDirection(0.0, -0.375 + 1e-9, 0.375 - 1e-9, 0.25,
+                                    0.125) == 0);
+  // Exactly enough on one side is enough.
+  CHECK(gravity::wristMoveDirection(0.0, -0.25, 0.375, 0.25, 0.125) == 1);
+  CHECK(gravity::wristMoveDirection(0.0, -0.375, 0.25, 0.25, 0.125) == -1);
+}
+
+TEST_CASE("x7_pd's wrist motion direction refuses invalid input",
+          "[gravity][wrist_pd]") {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  const double a = wrist::kMoveAmplitude;
+  CHECK(gravity::wristMoveDirection(nan, -2.9, 2.9, a) == 0);
+  CHECK(gravity::wristMoveDirection(0.0, nan, 2.9, a) == 0);
+  CHECK(gravity::wristMoveDirection(0.0, -2.9, nan, a) == 0);
+  CHECK(gravity::wristMoveDirection(0.0, -inf, inf, a) == 0);
+  CHECK(gravity::wristMoveDirection(0.0, -2.9, 2.9, nan) == 0);
+  CHECK(gravity::wristMoveDirection(0.0, -2.9, 2.9, -a) == 0);
+  CHECK(gravity::wristMoveDirection(0.0, -2.9, 2.9, a, -0.1) == 0);
+  CHECK(gravity::wristMoveDirection(0.0, -2.9, 2.9, a, nan) == 0);
+}

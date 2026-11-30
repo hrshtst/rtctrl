@@ -50,6 +50,7 @@ add_executable(unit_tests
   unit/ident_common_test.cpp
   unit/gravity_demo_test.cpp
   unit/gravity_support_test.cpp
+  unit/wrist_pd_support_test.cpp
   unit/teach_config_test.cpp
   unit/teach_recording_test.cpp
   unit/bringup_test.cpp
@@ -724,6 +725,33 @@ add_test(NAME x7_float_reply_smoke
 set_tests_properties(x7_float_reply_smoke PROPERTIES
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PASS_REGULAR_EXPRESSION "float reply smoke OK"
+  RUN_SERIAL TRUE
+  LABELS integration)
+
+# x7_pd (the wrist PD on x7_float's skeleton) over the pty emulator, one
+# script for both loops: a hold ended by the operator, a move whose window
+# completes, the marker timeout, tampered logs that check_float_log.py --pd
+# refuses, every float mode refusing a wrist-PD log; on the grid loop the
+# option refusals before any bus contact, on the reply loop rate_limits.py
+# reading the PD logs (through uv, as the float's reply smoke). The reply
+# loop's test is RUN_SERIAL for the reason x7_float_reply_smoke's is.
+add_test(NAME x7_pd_log_smoke
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh grid
+          $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
+          $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/pd_log_smoke)
+set_tests_properties(x7_pd_log_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "pd smoke OK \\(grid\\)"
+  LABELS integration)
+add_test(NAME x7_pd_reply_smoke
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh reply
+      $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
+      $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/pd_reply_smoke)
+set_tests_properties(x7_pd_reply_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "pd smoke OK \\(reply\\)"
   RUN_SERIAL TRUE
   LABELS integration)
 

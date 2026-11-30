@@ -15,7 +15,11 @@ stop, a marker timeout is a labelled void attempt, the operator's second
 ENTER is a normal end), the labelled short run, the footer's largest
 interval against the rows', the comparison table's outcome column and the
 JSON keys; and their malformed forms (a footer key the verdict needs is
-missing, a flag other than 0 or 1, contradictory flags: exit 2).
+missing, a flag other than 0 or 1, contradictory flags: exit 2). A
+synthetic reply-paced x7_pd log (five more columns, a "# pd_summary:" last
+line) reads as the float's with the same verdicts; without that last line,
+or with x7_float's columns under x7_pd's header, it is malformed, and so
+is an x7_float log that carries one.
 """
 
 import importlib.util
@@ -107,6 +111,9 @@ FLOAT_HEADER = (
     f",q{i},dqservo{i},tau_meas{i},tau_request{i},tau_applied{i},"
     f"clamped{i},gated{i},goal_cnt{i},present_cnt{i}" for i in range(8))
 assert rl.FLOAT_HEADER == FLOAT_HEADER.split(",")
+# x7_pd's: the float's, then the wrist PD's five columns.
+PD_HEADER = FLOAT_HEADER + ",pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped"
+assert rl.PD_HEADER == PD_HEADER.split(",")
 FLOAT_HEAD = ["# run_mode: demonstration", "# loop: reply",
               "# reply_loop: nominal_period_s=0.001 rt_priority=80 rt_cpu=3",
               "# duration_s: 20.0", "# evaluation_window_s: 5",
@@ -906,6 +913,34 @@ with tempfile.TemporaryDirectory() as tmp:
                           footer=["# another comment"] + float_footer(body)),
               "unexpected trailing line")
     malformed(write_float(d, "float_norows.csv", []), "no rows")
+    # x7_pd's log (the wrist PD on x7_float's skeleton): five more columns
+    # and a "# pd_summary:" line after the footer. Read as the float's, with
+    # the same verdicts; the summary must be its last line, and an
+    # x7_float log never carries one.
+    pd_body = [r + ["0.100000", "0.000000", "0.000000", "0.0000", "0"]
+               for r in float_rows(ftimes)]
+    pd_summary = ["# pd_summary: clamped_updates=0 move_started=0 "
+                  "move_t0=-1"]
+    fpd = write_float(d, "pd_perfect.csv", pd_body, header=PD_HEADER,
+                      footer=float_footer(pd_body) + pd_summary)
+    rpd, rf = analyze(fpd), analyze(fperfect)
+    assert rpd["source"] == "x7_float" and rpd["verdict"] == "PASS", rpd
+    for key in ("rows", "t0_ns", "gaps", "rate", "outcome", "verdict_label"):
+        assert rpd[key] == rf[key], (key, rpd[key], rf[key])
+    assert cli("--check", fpd).returncode == 0
+    malformed(write_float(d, "pd_nosummary.csv", pd_body, header=PD_HEADER),
+              "an x7_pd log whose last line is not its '# pd_summary:' line")
+    malformed(write_float(d, "pd_early_summary.csv", pd_body,
+                          header=PD_HEADER,
+                          footer=pd_summary + float_footer(pd_body)),
+              "an x7_pd log whose last line is not its '# pd_summary:' line")
+    malformed(write_float(d, "pd_narrow.csv", float_rows(ftimes),
+                          header=PD_HEADER,
+                          footer=float_footer(body) + pd_summary),
+              "line 9: 84 fields, expected 89")
+    malformed(write_float(d, "float_pd_summary.csv", body,
+                          footer=float_footer(body) + pd_summary),
+              "unexpected trailing line")
     malformed(write_float(d, "float_brief.csv",
                           float_rows(float_times(0.9))),
               "0 successful feedback samples after")

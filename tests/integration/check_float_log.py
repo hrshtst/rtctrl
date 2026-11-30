@@ -60,7 +60,33 @@ the only operator_event is the operator's end of the run, on the last row
 of a run whose footer says operator_end=1, at least 1 s after the marker;
 and no more console lines were dropped than the run wrote (READY, the
 marker's acknowledgement, one per ignored press, one per feel-check event
-mark)."""
+mark).
+
+A wrist-PD log (x7_pd: its header says "# run_mode: wrist-pd") is evidence
+of no float protocol: every mode above refuses it, and only --pd validates
+it (on its own; --gate-free may be added). --pd refuses any other log and
+reads the loop from the header itself. A reply-paced PD log gets every
+--reply check above; a grid-paced one the demonstration checks (vendor
+scales, a declared window other than 10 s, the run's end at that window
+after the marker) except that, as with --reply, the run's end may also be
+the operator's (the second ENTER, on the last row, accepted and reported
+as such) or the marker timeout (no marker, the run ended at the 8 s
+deadline: a void attempt, reported as such). On both loops every applied
+record is paired with the submission it names (applied_seq) and its
+torque is scale * that request on every joint the limiter left alone, and
+the PD's own contract holds: the "# pd:" line matches the wrist_pd tuning
+table (crane_x7_tuning.hpp) for its level; the five columns pd_q_ref,
+pd_dq_ref, pd_v, pd_tau, pd_clamped follow the per-joint columns, finite,
+pd_clamped 0 or 1; the first row's feedback torque is 0 and its reference
+is that row's q6 (the anchor); pd_tau is the declared law (gains, ramp,
+cap) applied to the row's own q6, reference and velocity estimate, within
+print precision, never above the cap, and pd_clamped says when the cap
+acted; a hold keeps the reference at the anchor; a move keeps it there
+until 2 s after the marker, then follows the declared minimum-jerk motion
+out and back (within anchor..anchor + amplitude, the speed within the
+peak) and is back at the anchor once the motion is over; the final
+"# pd_summary:" line agrees with the rows (clamped count, whether and when
+the motion started). The summary ends with "NEVER acceptance evidence"."""
 import csv
 import hashlib
 import math
@@ -74,6 +100,8 @@ PER_JOINT = ("q", "dqservo", "tau_meas", "tau_request", "tau_applied",
              "clamped", "gated")
 SHARED_V2 = SHARED + ("operator_event",)
 PER_JOINT_V2 = PER_JOINT + ("goal_cnt", "present_cnt")
+# x7_pd's columns, after every per-joint column (wrist PD telemetry).
+PD_COLUMNS = ("pd_q_ref", "pd_dq_ref", "pd_v", "pd_tau", "pd_clamped")
 BOOLEAN = {"accepted", "applied_valid", "released"} | {
     f"{c}{i}" for i in range(DOF) for c in ("clamped", "gated")}
 INTEGER = {"feedback_seq", "submitted_seq", "applied_seq"}
@@ -111,6 +139,11 @@ reply = "--reply" in args  # reply-paced (--loop reply) logs, and only those
 # A grid-paced run the operator ended with a second ENTER (never acceptance
 # evidence); a reply-paced log says so in its footer instead.
 operator_end = "--operator-end" in args
+pd = "--pd" in args  # x7_pd's wrist-PD logs, and only those
+assert not (pd and (vendor or demo or feel or legacy or reply
+                    or operator_end)), (
+    "--pd validates an x7_pd log on its own (never with --vendor, --demo, "
+    "--feel, --legacy, --reply or --operator-end)")
 assert sum((vendor, demo, feel)) <= 1, (
     "--vendor, --demo and --feel are mutually exclusive")
 assert not (legacy and demo), "--legacy never validates as a demonstration"
@@ -132,6 +165,25 @@ footer = []  # a reply-paced log's trailing "# reply_paced:" lines
 while lines and lines[-1].startswith("#"):
     footer.insert(0, lines.pop())
 reply_loop = "# loop: reply" in comments
+# A wrist-PD log (x7_pd) is evidence of no float protocol, and only --pd
+# reads it: refused here, before any other check, in every other mode.
+declared_modes = [c.split(":", 1)[1].strip() for c in comments
+                  if c.startswith("# run_mode:")]
+if pd:
+    assert declared_modes == ["wrist-pd"], (
+        f"--pd: not an x7_pd wrist-PD log (run_mode {declared_modes})")
+    # Its last line, after the reply loop's footer when there is one.
+    assert footer and footer[-1].startswith("# pd_summary:"), (
+        "--pd: the '# pd_summary:' line does not end the log")
+    pd_summary_line = footer.pop()
+    # The loop is the header's: a reply-paced PD log gets every --reply
+    # check.
+    reply = reply_loop
+else:
+    assert "wrist-pd" not in declared_modes, (
+        "a wrist-PD log (x7_pd, run_mode: wrist-pd) is never float "
+        "evidence (acceptance, demonstration, feel-check or reply-paced): "
+        "validate it with --pd")
 if reply:
     assert reply_loop, "--reply: not a reply-paced log (no '# loop: reply')"
 else:
@@ -158,7 +210,11 @@ if mode_lines:
     # classification for any new log (review finding)
     assert not legacy, "--legacy rejected: this log carries run_mode"
     run_mode = mode_lines[0].split(":", 1)[1].strip()
-    if reply:
+    if pd:
+        # PD runs are demonstrations: never the acceptance window, never a
+        # feel-check.
+        is_feel, is_demo = False, True
+    elif reply:
         assert run_mode in ("acceptance", "demonstration", "feel-check"), (
             run_mode)
         is_feel = run_mode == "feel-check"
@@ -219,10 +275,17 @@ expected_v1 = list(SHARED) + [
 expected_v2 = list(SHARED_V2) + [
     f"{c}{i}" for i in range(DOF) for c in PER_JOINT_V2]
 header_row = list(rows[0].keys())
-v2 = header_row == expected_v2
-assert v2 or header_row == expected_v1, "column contract violated"
-expected = expected_v2 if v2 else expected_v1
-booleans = BOOLEAN | ({"operator_event"} if v2 else set())
+if pd:
+    # x7_pd: the float's v2 columns, then the wrist PD's five.
+    expected = expected_v2 + list(PD_COLUMNS)
+    assert header_row == expected, "x7_pd column contract violated"
+    v2 = True
+else:
+    v2 = header_row == expected_v2
+    assert v2 or header_row == expected_v1, "column contract violated"
+    expected = expected_v2 if v2 else expected_v1
+booleans = BOOLEAN | ({"operator_event"} if v2 else set()) | (
+    {"pd_clamped"} if pd else set())
 integers = INTEGER | (
     {f"{c}{i}" for i in range(DOF) for c in ("goal_cnt", "present_cnt")}
     if v2 else set())
@@ -344,6 +407,81 @@ REPLY_TORQUE_TOL = 2e-4  # two %.4f print roundings, at most scale 1
 # 0.1 ms).
 END_GUARD_S = 1.0
 STAMP_TOL = 2e-6         # %.6f stamps: one rounding at each end
+
+# x7_pd's wrist PD (--pd): the tuning table it must declare, mirroring
+# rtctrl::arm::tuning::wrist_pd (include/rtctrl/arm/crane_x7_tuning.hpp):
+# (kp, kd) per level, softest first, and the rest of its constants.
+WRIST_PD_JOINT = 6
+WRIST_PD_LEVELS = ((1.2, 0.10), (2.5, 0.15), (5.0, 0.25))
+WRIST_PD_CAP_NM = 0.5
+WRIST_PD_VEL_TAU_S = 0.003
+WRIST_PD_RAMP_S = 0.5
+WRIST_PD_AMPLITUDE_RAD = 0.3
+WRIST_PD_PEAK_SPEED = 0.5
+WRIST_PD_MOVE_DELAY_S = 2.0
+WRIST_PD_MIN_LEG_S = 0.2  # JointPd::kMinMoveLegS
+PD_KEYS = ("joint", "level", "kp", "kd", "cap_nm", "vel_tau_s", "ramp_s",
+           "motion", "amplitude_rad", "peak_speed_rad_s", "move_delay_s")
+PD_SUMMARY_KEYS = ("clamped_updates", "move_started", "move_t0")
+PD_Q_TOL = 2e-6     # two %.6f roundings
+PD_TAU_TOL = 5e-5   # one %.4f rounding
+# The law recomputed from printed values: the row's t (%.4f) in the ramp,
+# the positions and velocities (%.6f) times the gains, and pd_tau (%.4f).
+PD_LAW_TOL = 3e-4
+# The reference against the declared motion at a row's t (%.4f): at most
+# the peak speed (or the profile's largest acceleration) times half a
+# 0.1 ms print step, with room.
+PD_PROFILE_TOL = 2e-4
+PD_TIME_TOL = 1e-4  # the t column's 0.1 ms print step
+
+pd_params = {}
+pd_fields = {}
+if pd:
+    pd_lines = [c for c in comments if c.startswith("# pd:")]
+    assert len(pd_lines) == 1, "--pd: one '# pd:' line expected"
+    pd_params = key_values(pd_lines[0])
+    assert tuple(sorted(pd_params)) == tuple(sorted(PD_KEYS)), (
+        f"--pd: '# pd:' keys {sorted(pd_params)}, expected {sorted(PD_KEYS)}")
+    assert pd_params["joint"] == str(WRIST_PD_JOINT), (
+        f"--pd: the PD is on joint {pd_params['joint']}, not the wrist "
+        f"rotation joint {WRIST_PD_JOINT}")
+    assert pd_params["level"] in ("1", "2", "3"), (
+        f"--pd: unknown gain level {pd_params['level']}")
+    pd_level = int(pd_params["level"])
+    level_kp, level_kd = WRIST_PD_LEVELS[pd_level - 1]
+    declared = {k: float(pd_params[k]) for k in PD_KEYS
+                if k not in ("joint", "level", "motion")}
+    for key, value in declared.items():
+        assert math.isfinite(value), f"--pd: {key} is not finite"
+    for key, value in (("kp", level_kp), ("kd", level_kd),
+                       ("cap_nm", WRIST_PD_CAP_NM),
+                       ("vel_tau_s", WRIST_PD_VEL_TAU_S),
+                       ("ramp_s", WRIST_PD_RAMP_S),
+                       ("peak_speed_rad_s", WRIST_PD_PEAK_SPEED),
+                       ("move_delay_s", WRIST_PD_MOVE_DELAY_S)):
+        assert abs(declared[key] - value) <= 1e-12, (
+            f"--pd: level {pd_level} declares {key}={pd_params[key]}, the "
+            f"tuning table says {value:g}")
+    pd_motion = pd_params["motion"]
+    assert pd_motion in ("hold", "move"), f"--pd: unknown motion {pd_motion}"
+    pd_amplitude = declared["amplitude_rad"]
+    if pd_motion == "hold":
+        assert pd_amplitude == 0.0, "--pd: a hold with a nonzero amplitude"
+    else:
+        assert abs(abs(pd_amplitude) - WRIST_PD_AMPLITUDE_RAD) <= 1e-12, (
+            f"--pd: a move of {pd_amplitude} rad, the tuning table says "
+            f"+-{WRIST_PD_AMPLITUDE_RAD:g}")
+    pd_fields = key_values(pd_summary_line)
+    assert tuple(sorted(pd_fields)) == tuple(sorted(PD_SUMMARY_KEYS)), (
+        f"--pd: '# pd_summary:' keys {sorted(pd_fields)}")
+    assert pd_fields["clamped_updates"].isdigit(), (
+        "--pd: clamped_updates is not a count")
+    assert pd_fields["move_started"] in ("0", "1"), (
+        "--pd: move_started is not 0 or 1")
+    pd_fields = {"clamped_updates": int(pd_fields["clamped_updates"]),
+                 "move_started": int(pd_fields["move_started"]),
+                 "move_t0": float(pd_fields["move_t0"])}
+    assert math.isfinite(pd_fields["move_t0"]), "--pd: move_t0 not finite"
 
 reply_summary = ""
 if reply:
@@ -520,8 +658,10 @@ if reply:
     # in a feel-check one per event mark (the operator's end of a run
     # writes none).
     dropped = count["console_lines_dropped"]
+    # x7_pd --move adds one: the wrist motion's start, at the marker.
     written = (1 + (0 if t_marker is None else 1) + count["ignored_presses"]
-               + (event_rows if is_feel else 0))
+               + (event_rows if is_feel else 0)
+               + (pd_fields["move_started"] if pd else 0))
     assert dropped <= written, (
         f"{dropped} console lines dropped, {written} written")
     if is_feel and t_marker is not None and end == "completed":
@@ -536,6 +676,93 @@ if reply:
         f"arm stop {stop}, {marker}, {dropped} of {written} console lines "
         f"dropped, {checked} scaled-torque pairs, {limited} limited "
         "skipped)")
+elif pd:
+    # A grid-paced wrist-PD log (x7_pd --loop grid): the demonstration
+    # checks, and the run's end may also be the operator's or the marker
+    # timeout, as the footer of a reply-paced log would say.
+    for i, s in enumerate(scales):
+        assert abs(s - VENDOR_SCALES[i]) < 1e-9, (
+            f"scale j{i} = {s}, expected {VENDOR_SCALES[i]}")
+    # Keys typed before the run was live never count (the first cycle only
+    # drains them).
+    assert rows[0]["released"] == "0", (
+        "row 0: released set in the first cycle (keys typed before the run "
+        "never count)")
+    t_end = float(rows[-1]["t"])
+    if t_marker is None:
+        # The marker timeout: the run ended on the first row past the 8 s
+        # deadline (the t column prints 0.1 ms; a 100 Hz row is 10 ms).
+        assert event_rows == 0, "operator_event rows without a marker"
+        assert 8.0 <= t_end <= 8.3, (
+            f"no marker, and the run did not end at the 8 s marker "
+            f"deadline (last row t={t_end})")
+        grid_outcome = "marker timeout (void attempt)"
+    elif rows[-1]["operator_event"] == "1":
+        # The operator's end: the second ENTER, on the last row only.
+        assert event_rows == 1, (
+            "operator end: the last row is not the run's only "
+            "operator_event")
+        assert END_GUARD_S - 1e-4 <= t_end - t_marker \
+            <= evaluation_window_s + 0.3, (
+            f"operator end {t_end - t_marker:.4f} s after the marker")
+        grid_outcome = (f"marker at {t_marker:g} s, ended by the operator "
+                        f"{t_end - t_marker:.2f} s later")
+    else:
+        assert event_rows == 0, (
+            f"{event_rows} operator_event rows in a run the operator did not "
+            "end")
+        assert evaluation_window_s - 0.2 <= t_end - t_marker \
+            <= evaluation_window_s + 0.3, (
+            f"run did not terminate ~{evaluation_window_s:g} s after the "
+            f"marker (marker {t_marker}, end {t_end})")
+        grid_outcome = (f"marker at {t_marker:g} s, the "
+                        f"{evaluation_window_s:g} s window complete")
+    # The calibration applies exactly once, as for a demonstration (the
+    # applied record lags a cycle; a small margin covers it at hold), on
+    # every joint but the PD's, whose torque changes by up to its gains
+    # times the reference speed per cycle; the pairing below covers it.
+    checked = 0
+    for r in rows:
+        if r["applied_valid"] != "1":
+            continue
+        for i in range(DOF):
+            if i == WRIST_PD_JOINT:
+                continue
+            tau_req = float(r[f"tau_request{i}"])
+            if abs(tau_req) < 0.05:
+                continue
+            tau_app = float(r[f"tau_applied{i}"])
+            assert abs(tau_app - scales[i] * tau_req) < 0.02, (
+                f"j{i}: tau_applied {tau_app} != {scales[i]} * "
+                f"{tau_req}")
+            checked += 1
+    assert checked > 100, "too few scaled-torque comparisons"
+    # Each applied record names the submission it applied (applied_seq):
+    # its torque is scale * that row's request, on every joint the limiter
+    # left alone (its flags say so).
+    by_submission = {r["submitted_seq"]: r for r in rows}
+    paired = limited = 0
+    for k, r in enumerate(rows):
+        if r["applied_valid"] != "1":
+            continue
+        p = by_submission.get(r["applied_seq"])
+        assert p is not None, (
+            f"row {k}: applied_seq {r['applied_seq']} names no logged "
+            "submission")
+        for i in range(DOF):
+            if r[f"clamped{i}"] == "1" or r[f"gated{i}"] == "1":
+                limited += 1
+                continue
+            tau_req = float(p[f"tau_request{i}"])
+            tau_app = float(r[f"tau_applied{i}"])
+            assert abs(tau_app - scales[i] * tau_req) <= REPLY_TORQUE_TOL, (
+                f"row {k} j{i}: tau_applied {tau_app} != {scales[i]} * "
+                f"{tau_req} (the request of submission {r['applied_seq']})")
+            paired += 1
+    assert paired > 100, "too few paired scaled-torque comparisons"
+    reply_summary = (
+        f", grid-paced ({grid_outcome}, {paired} paired scaled-torque "
+        f"pairs, {limited} limited skipped)")
 elif vendor or demo:
     for i, s in enumerate(scales):
         assert abs(s - VENDOR_SCALES[i]) < 1e-9, (
@@ -602,6 +829,134 @@ else:
     assert legacy or t_marker is None, \
         "unexpected release marker in phase 1"
 
+pd_summary = ""
+if pd:
+    cap = WRIST_PD_CAP_NM
+    q_col = f"q{WRIST_PD_JOINT}"
+    # The first update anchors the reference at that sample and adds no
+    # torque (JointPd).
+    first = rows[0]
+    assert float(first["pd_tau"]) == 0.0 and first["pd_clamped"] == "0", (
+        "row 0: the PD's first torque is not 0")
+    anchor = float(first["pd_q_ref"])
+    assert abs(anchor - float(first[q_col])) <= 1e-9, (
+        f"row 0: the reference {anchor} is not that row's {q_col} "
+        f"{first[q_col]} (the anchor)")
+    assert float(first["pd_dq_ref"]) == 0.0 and float(first["pd_v"]) == 0.0, (
+        "row 0: a reference speed or a velocity estimate at the anchor")
+    # The motion: started at the marker of a move run, kMoveDelayS later,
+    # and never otherwise.
+    move_started = pd_fields["move_started"] == 1
+    move_t0 = pd_fields["move_t0"]
+    if pd_motion == "move" and t_marker is not None:
+        assert move_started, "a move run with a marker whose motion never " \
+            "started"
+        assert abs(move_t0 - (t_marker + WRIST_PD_MOVE_DELAY_S)) \
+            <= PD_TIME_TOL, (
+            f"the motion starts at {move_t0} s, not {WRIST_PD_MOVE_DELAY_S:g} "
+            f"s after the marker at {t_marker} s")
+    else:
+        assert not move_started and move_t0 == -1.0, (
+            f"pd_summary reports a motion (move_started="
+            f"{pd_fields['move_started']}, move_t0={move_t0}) in a "
+            f"{pd_motion} run {'without a marker' if t_marker is None else ''}")
+    leg = max(WRIST_PD_MIN_LEG_S,
+              (15.0 / 8.0) * abs(pd_amplitude) / WRIST_PD_PEAK_SPEED)
+    move_end = move_t0 + 2.0 * leg
+
+    def reference(t):
+        """JointPd's reference at run time t: the anchor, or the
+        minimum-jerk motion out and back."""
+        if not move_started or t <= move_t0 or t >= move_end:
+            return anchor, 0.0
+        s = t - move_t0
+        u = (s if s < leg else s - leg) / leg
+        blend = u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
+        rate = 30.0 * u * u * (1.0 - u) * (1.0 - u) / leg
+        if s < leg:
+            return anchor + pd_amplitude * blend, pd_amplitude * rate
+        return anchor + pd_amplitude * (1.0 - blend), -pd_amplitude * rate
+
+    span_lo, span_hi = sorted((anchor, anchor + pd_amplitude))
+    clamped_rows = 0
+    max_tau = 0.0
+    excursion = 0.0
+    for k, r in enumerate(rows):
+        t = float(r["t"])
+        q = float(r[q_col])
+        q_ref = float(r["pd_q_ref"])
+        dq_ref = float(r["pd_dq_ref"])
+        v = float(r["pd_v"])
+        tau = float(r["pd_tau"])
+        clamped = r["pd_clamped"] == "1"
+        clamped_rows += clamped
+        max_tau = max(max_tau, abs(tau))
+        excursion = max(excursion, abs(q_ref - anchor))
+        # The cap bounds the feedback torque, and a clamped update sits at
+        # it.
+        assert abs(tau) <= cap + PD_TAU_TOL, (
+            f"row {k}: pd_tau {tau} above the {cap:g} Nm cap")
+        if clamped:
+            assert abs(abs(tau) - cap) <= PD_TAU_TOL, (
+                f"row {k}: pd_clamped with pd_tau {tau}, not at the cap")
+        # The reference: the anchor outside the motion, the declared
+        # motion within it.
+        if not move_started or t < move_t0 - PD_TIME_TOL \
+                or t > move_end + PD_TIME_TOL:
+            assert abs(q_ref - anchor) <= 1e-9 and dq_ref == 0.0, (
+                f"row {k} (t={t}): the reference {q_ref} (speed {dq_ref}) "
+                f"is not the anchor {anchor}")
+        else:
+            assert span_lo - PD_Q_TOL <= q_ref <= span_hi + PD_Q_TOL, (
+                f"row {k}: the reference {q_ref} leaves "
+                f"[{span_lo}, {span_hi}]")
+            assert abs(dq_ref) <= WRIST_PD_PEAK_SPEED + PD_Q_TOL, (
+                f"row {k}: the reference speed {dq_ref} exceeds the peak")
+            ref, dref = reference(t)
+            assert abs(q_ref - ref) <= PD_PROFILE_TOL \
+                and abs(dq_ref - dref) <= PD_PROFILE_TOL, (
+                f"row {k} (t={t}): the reference {q_ref} (speed {dq_ref}) "
+                f"is not the declared motion's {ref:.6f} ({dref:.6f})")
+        # The law, from the row's own values: the gains ramp in over
+        # ramp_s from the first update (t = 0), and the cap bounds the
+        # result; pd_clamped says when it acted.
+        ramp = min(1.0, t / WRIST_PD_RAMP_S)
+        raw = ramp * (level_kp * (q_ref - q) + level_kd * (dq_ref - v))
+        expected_tau = min(cap, max(-cap, raw))
+        assert abs(tau - expected_tau) <= PD_LAW_TOL, (
+            f"row {k}: pd_tau {tau} is not the declared law's "
+            f"{expected_tau:.4f}")
+        if abs(raw) > cap + PD_LAW_TOL:
+            assert clamped, f"row {k}: the cap acted, pd_clamped says not"
+        elif abs(raw) < cap - PD_LAW_TOL:
+            assert not clamped, (
+                f"row {k}: pd_clamped, but the law is within the cap")
+    if move_started and float(rows[-1]["t"]) >= move_t0 + leg + PD_TIME_TOL:
+        # The run passed the motion's far end: the reference got there.
+        assert excursion >= abs(pd_amplitude) - 1e-3, (
+            f"the reference moved {excursion} rad, the motion is "
+            f"{abs(pd_amplitude):g} rad")
+    # The summary against the rows: every update has its row, but one whose
+    # command the arm refused (the run ends there, before the observer).
+    updates = pd_fields["clamped_updates"]
+    if reply and fields["end"] == "command_rejected":
+        assert clamped_rows <= updates <= clamped_rows + 1, (
+            f"pd_summary clamped_updates={updates}, {clamped_rows} clamped "
+            "rows")
+    else:
+        assert updates == clamped_rows, (
+            f"pd_summary clamped_updates={updates}, {clamped_rows} clamped "
+            "rows")
+    if not move_started:
+        motion = "hold" if pd_motion == "hold" else "move never started"
+    else:
+        motion = (f"move of {pd_amplitude:+g} rad from t={move_t0:g} s, "
+                  f"reference reached {excursion:.4f} rad")
+    pd_summary = (
+        f", wrist PD level {pd_level} verified ({motion}; max |pd_tau| "
+        f"{max_tau:.4f} Nm, cap {cap:g} Nm acted on {clamped_rows} rows); "
+        "NEVER acceptance evidence")
+
 event_summary = f", {event_rows} operator events" if v2 else ""
 mode_summary = (
     ", vendor-scale verified"
@@ -618,7 +973,8 @@ if operator_end:
         f"{float(rows[-1]['t']) - t_marker:.2f} s after the marker; NEVER "
         "acceptance evidence)")
 print(
-    f"float log ok: {len(rows)} rows, {len(expected)} columns, "
+    f"{'wrist-PD' if pd else 'float'} log ok: {len(rows)} rows, "
+    f"{len(expected)} columns, "
     f"{valid_seen} applied-valid{event_summary}{mode_summary}"
-    f"{reply_summary}"
+    f"{reply_summary}{pd_summary}"
 )
