@@ -17,7 +17,10 @@
 # log, and the release protocol (owner decision 2026-11-29: nothing printed
 # tells the operator to let go; the first ENTER marks the operator's own
 # release, a second one ends the run, the evaluation window is the
-# backstop), on a terminal whose reader resumes only after the app exited.
+# backstop), on a terminal whose reader resumes only after the app exited
+# and whose keyboard had 17 blank lines typed before the launch (review
+# finding: the startup drain must see an empty input before READY), and
+# with an input that never goes quiet.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
 EMU="$1"
@@ -30,7 +33,8 @@ LINK="$OUT/ttyDXL"
 rm -f "$LINK" "$OUT/float.csv" "$OUT/float_demo.csv" \
   "$OUT/float_feel.csv" "$OUT/float_feel_bad.csv" \
   "$OUT/float_feel_gated.csv" "$OUT/float_capped.csv" \
-  "$OUT/float_opend.csv" "$OUT/float_opend_moved.csv"
+  "$OUT/float_opend.csv" "$OUT/float_opend_moved.csv" \
+  "$OUT/float_noisy.csv"
 "$EMU" --link "$LINK" &
 EMU_PID=$!
 trap 'kill "$EMU_PID" 2>/dev/null || true' EXIT
@@ -55,20 +59,56 @@ fi
 echo "$PHASE1" | grep -q "NO release marker" || {
   echo "missing the marker-timeout message:"; echo "$PHASE1"; exit 1;
 }
+# An input at EOF is empty at once: READY in the first cycle.
+echo "$PHASE1" | grep -q "^READY (t=0.00 s): " || {
+  echo "missing the READY line:"; echo "$PHASE1"; exit 1;
+}
+if echo "$PHASE1" | grep -q "never went quiet"; then
+  echo "an empty input was reported as never quiet"; exit 1
+fi
 python3 "$(dirname "$0")/check_float_log.py" "$OUT/float.csv"
+
+# Phase 1b: standard input never goes quiet (review finding: READY and the
+# marker need an input observed empty; the drain continues on every
+# cycle). No READY, no marker: the run ends at the 8 s deadline as a void
+# attempt and says why.
+set +e
+NOISY=$(yes '' | "$FLOAT" --config config/crane_x7_vendor_scale.toml \
+  --port "$LINK" --log "$OUT/float_noisy.csv" 20 2>&1)
+RC=$?
+set -e
+if [ "$RC" -eq 0 ]; then
+  echo "noisy input: expected the abort, got success"; exit 1
+fi
+echo "$NOISY" | grep -q "^standard input never went quiet" || {
+  echo "noisy input: missing the reason:"; echo "$NOISY"; exit 1;
+}
+echo "$NOISY" | grep -q "NO release marker" || {
+  echo "noisy input: missing the marker-timeout message"; exit 1;
+}
+if echo "$NOISY" | grep -q "^READY\|^release marker recorded"; then
+  echo "noisy input: READY or a marker with input still arriving"; exit 1
+fi
+python3 "$(dirname "$0")/check_float_log.py" "$OUT/float_noisy.csv"
 
 # Phase 2 pipes the marker LATE (~5.5-6 s of run time; a full 2 s
 # clear of the 8 s deadline so parallel-suite load jitter cannot tip
 # it into a timeout) — the late-marker regression: the evaluation
 # window must still complete in full before the outer deadline (the
-# derived 16 s minimum guarantees the margin; review finding).
-DEMO=$( (sleep 6; echo) | "$FLOAT" \
+# derived 16 s minimum guarantees the margin; review finding). A byte
+# without a newline 3 s earlier is never a press (review finding): the
+# marker is the ENTER.
+DEMO=$( (sleep 3; printf x; sleep 3; echo) | "$FLOAT" \
   --config config/crane_x7_vendor_scale.toml \
   --port "$LINK" --log "$OUT/float_demo.csv" \
   --evaluation-time 6 16 2>&1)
 echo "$DEMO"
 echo "$DEMO" | grep -q "^demonstration window complete" || {
   echo "missing the completion message"; exit 1;
+}
+MARK=$(echo "$DEMO" | sed -n 's/^release marker recorded (t=\([0-9.]*\) s).*/\1/p')
+awk -v t="$MARK" 'BEGIN { exit !(t > 4.2) }' || {
+  echo "the release marker at t=$MARK s is not the ENTER"; exit 1;
 }
 # Nothing printed once the run is live tells the operator to let go (the
 # cue the app printed until 2026-11-29 matched every one of these).
@@ -203,9 +243,13 @@ echo "capped log voids the attempt without aborting the run"
 # regression, float_terminal_resume.py): the marker 2 s into the run, a
 # press 0.3 s later (ignored), and the operator's end 2.5 s after that,
 # before the 6 s window's. Nothing the terminal delivers afterwards tells
-# the operator to let go. The log validates only as an operator-ended run:
-# never as a demonstration or as acceptance evidence.
+# the operator to let go. Its keyboard is a second terminal in canonical
+# mode with 17 blank lines typed before the launch (the reviewer's case):
+# the first live ENTER must still be the release marker. The log validates
+# only as an operator-ended run: never as a demonstration or as acceptance
+# evidence.
 python3 "$(dirname "$0")/float_terminal_resume.py" --grid --operator-end \
+  --stale-lines=17 \
   "$OUT/float_opend.txt" "$OUT/float_opend.csv" \
   -- "$FLOAT" --config config/crane_x7_vendor_scale.toml \
   --port "$LINK" --log "$OUT/float_opend.csv" --evaluation-time 6 16

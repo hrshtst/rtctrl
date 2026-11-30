@@ -37,10 +37,16 @@
 // M-GC3 "release on the cue" wording): NOTHING this program prints ever
 // tells the operator to let go, and both transitions happen at the
 // operator's command. The instructions are printed before the switch to
-// current mode. The first cycle discards whatever is waiting on standard
-// input (keys typed before the run was live never count) and prints READY
-// ("the float has started. KEEP SUPPORTING THE ARM"). The first ENTER
-// after that is the operator's own RELEASE MARKER, pressed as they release
+// current mode. Keys typed before the run was live never count: from the
+// first cycle on, standard input is read and discarded (a bounded number
+// of reads per cycle) until a read finds it EMPTY; only then is READY
+// printed ("the float has started. KEEP SUPPORTING THE ARM") and a key
+// accepted (review finding: a drain limited to the first cycle left the
+// seventeenth of 17 stale lines to become the marker, and the operator's
+// release press then ended the run). Input that never goes quiet means no
+// READY, and the run ends at the marker deadline with the arm supported.
+// ENTER is a newline: other bytes are never a press. The first ENTER
+// after READY is the operator's own RELEASE MARKER, pressed as they release
 // the arm: the CSV records the `released` column transition and one
 // "release marker recorded" line acknowledges it. Outside feel-check, a
 // SECOND ENTER ENDS THE RUN: the operator takes hold of the arm again and
@@ -247,31 +253,54 @@ void configureReleaseKey() {
   }
 }
 
-// Nonblocking check for the release key (ENTER). Only actual bytes
-// count — EOF on a piped stdin must never read as a keypress.
-bool pollReleaseKey() {
-  configureReleaseKey();
-  char buf[64];
-  return read(STDIN_FILENO, buf, sizeof buf) > 0;
-}
+// One non-blocking read of standard input.
+enum class KeyRead {
+  kEmpty,  // nothing waiting (or end of input, or an unreadable input)
+  kEnter,  // bytes that include a newline: an ENTER press
+  kOther,  // bytes without a newline (or an interrupted read): no press
+};
 
-// First cycle: whatever is waiting on standard input was typed before the
-// run was live, and is discarded. At most this many
-// non-blocking reads (a terminal returns one line per read), so the cycle
-// stays short; anything left over counts from the second cycle on.
-constexpr int kStaleKeyReads = 16;
-
-void discardStaleKeys() {
+KeyRead readKeys() {
   configureReleaseKey();
   char buf[256];
-  for (int i = 0; i < kStaleKeyReads; ++i) {
-    if (read(STDIN_FILENO, buf, sizeof buf) <= 0) return;
+  const ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
+  if (n > 0) {
+    return std::memchr(buf, '\n', static_cast<std::size_t>(n)) != nullptr
+               ? KeyRead::kEnter
+               : KeyRead::kOther;
   }
+  if (n < 0 && errno == EINTR) return KeyRead::kOther;
+  return KeyRead::kEmpty;
+}
+
+// Nonblocking check for the release key: ENTER is a newline. Bytes
+// without one are discarded and never count (review finding), and EOF on
+// a piped stdin must never read as a keypress. Presses that arrive in one
+// read are one press.
+bool pollReleaseKey() { return readKeys() == KeyRead::kEnter; }
+
+// Whatever is waiting on standard input before the run is live was typed
+// before it, and is discarded. At most this many non-blocking reads per
+// cycle (a terminal returns one line per read), so a cycle stays short.
+constexpr int kStaleKeyReads = 16;
+
+// One cycle's share of the startup drain. True once a read has found
+// standard input EMPTY: only then may READY be issued and a key accepted.
+// False when the reads were used up with input still arriving: the caller
+// continues on the next cycle (review finding: stopping after one cycle's
+// reads let the next stale line become the release marker).
+bool drainStaleKeys() {
+  for (int i = 0; i < kStaleKeyReads; ++i) {
+    if (readKeys() == KeyRead::kEmpty) return true;
+  }
+  return false;
 }
 
 // Marker state shared between the observer (which detects and
 // terminates) and main (which interprets the run's end).
 struct ReleaseMarker {
+  // Standard input was observed empty and READY issued: keys count.
+  bool ready = false;
   bool released = false;
   double t_released = 0.0;
   bool window_complete = false;  // selected window ended after marker
@@ -380,14 +409,18 @@ struct FloatLogObserver : arm::CycleObserver {
                const arm::CommandReceipt& receipt) override {
     bool event_mark = false;
     bool end_press = false;
-    if (!live_) {
-      // The first cycle: the run is live from here on. Keys typed before
-      // it never count; READY says the float is active (and never when to
-      // let go).
-      live_ = true;
-      discardStaleKeys();
-      char line[128];
-      say(line, formatReady(line, sizeof line, t));
+    if (!marker_->ready) {
+      // Keys typed before the run was live never count: no key is accepted
+      // until standard input has been observed empty, normally in the
+      // first cycle. READY then says the float is active (and never when
+      // to let go). While input keeps arriving there is no READY and no
+      // marker, and the marker deadline ends the attempt with the arm
+      // still supported.
+      if (drainStaleKeys()) {
+        marker_->ready = true;
+        char line[128];
+        say(line, formatReady(line, sizeof line, t));
+      }
     } else if (pollReleaseKey()) {
       if (!marker_->released) {
         // The operator's own release marker, in THIS cycle; the line only
@@ -516,8 +549,6 @@ struct FloatLogObserver : arm::CycleObserver {
       std::fflush(stdout);
     }
   }
-
-  bool live_ = false;  // the first cycle has run
 };
 
 // --loop reply (docs/hardware/near-1khz.md): every number of the
@@ -1339,6 +1370,11 @@ int main(int argc, char* argv[]) {
       return 1;
     }
     if (marker.marker_timeout) {
+      if (!marker.ready) {
+        std::printf("standard input never went quiet (keys or data kept "
+                    "arriving): READY was never issued and no key was "
+                    "accepted\n");
+      }
       std::printf("NO release marker within %.0f s — aborted test "
                   "(void attempt, arm deactivated)\n",
                   kMarkerDeadlineS);

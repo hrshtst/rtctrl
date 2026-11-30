@@ -9,7 +9,9 @@
 #     is discarded in the first cycle and the release marker is the first
 #     live one (at ~4.5 s of run time); the press 0.3 s later is ignored
 #     (too soon to end the run); the one 3 s after that ends the run, before
-#     the 5 s window would. The console shows READY, the marker's
+#     the 5 s window would. A byte that is not a newline, once before the
+#     marker and once during the float, is never a press (review finding).
+#     The console shows READY, the marker's
 #     acknowledgement, the ignored press and the operator's end, and no
 #     instruction to let go; the log validates in check_float_log.py's
 #     reply mode and is refused in every other mode (a reply-paced log is
@@ -20,6 +22,10 @@
 #  2. only a stale ENTER (then EOF on standard input): it never counts, and
 #     the run ends in the marker-timeout abort (nonzero exit, void attempt)
 #     with a valid log;
+#  2b. standard input that never goes quiet (yes): READY is never issued,
+#     no key is accepted, and the run ends at the 8 s deadline as a void
+#     attempt that says why (review finding: the startup drain must see an
+#     empty input before READY; here it continues on every cycle);
 #  3-5. the console's reader stalls (float_console_stall.py): at the marker,
 #     before it with output unread, and with the pipe full at the marker.
 #     Each presses ENTER once, so the run ends when its 5 s window
@@ -31,7 +37,10 @@
 #     first ENTER and resumes only after the app has exited
 #     (float_terminal_resume.py, the reviewer's regression), the run ended
 #     by the operator's second ENTER: nothing the terminal delivers
-#     afterwards tells the operator to let go.
+#     afterwards tells the operator to let go. Its keyboard is a second
+#     terminal in canonical mode with 17 blank lines typed before the launch
+#     (the reviewer's case: one more than a cycle's reads of the startup
+#     drain); the first live ENTER must still be the release marker.
 # The emulator services its port on its own ~1 ms polling tick, so no rate
 # is asserted (and rate_limits.py runs without --check): the loop summary
 # and the rate report are printed for the record. Phases 3 to 6 assert the
@@ -79,8 +88,11 @@ after_switch() {
 # Phase 1: a stale ENTER at once (before the switch); the release marker at
 # ~4.5 s of run time, well clear of the 8 s deadline; a press 0.3 s later
 # (ignored); the operator's end 3 s after that, 1.7 s before the window's.
+# A byte without a newline 2 s before the marker and another 1.5 s before
+# the end: neither is a press.
 set +e
-RUN=$( (echo; sleep 5; echo; sleep 0.3; echo; sleep 3; echo) | "$FLOAT" \
+RUN=$( (echo; sleep 3; printf x; sleep 2; echo; sleep 0.3; echo; sleep 1.5;
+        printf x; sleep 1.5; echo) | "$FLOAT" \
   --config config/crane_x7_vendor_scale.toml \
   --port "$LINK" --loop reply --log "$OUT/reply.csv" \
   --evaluation-time 5 15 2>&1)
@@ -108,9 +120,10 @@ echo "$RUN" | grep -q "^READY (t=0.00 s): " || {
 }
 MARK=$(echo "$RUN" | sed -n 's/^release marker recorded (t=\([0-9.]*\) s).*/\1/p')
 [ -n "$MARK" ] || { echo "missing the marker acknowledgement"; exit 1; }
-# The stale ENTER (t = 0) never counts: the marker is the live press.
-awk -v t="$MARK" 'BEGIN { exit !(t > 2.0) }' || {
-  echo "the release marker at t=$MARK s is not the live press"; exit 1;
+# The stale ENTER (t = 0) never counts, nor does the byte without a newline
+# (t ~ 2.5 s): the marker is the live ENTER (t ~ 4.5 s).
+awk -v t="$MARK" 'BEGIN { exit !(t > 3.5) }' || {
+  echo "the release marker at t=$MARK s is not the live ENTER"; exit 1;
 }
 if echo "$RUN" | after_switch | grep -Eqi "$LET_GO"; then
   echo "a line once the run was live tells the operator to let go"; exit 1
@@ -136,7 +149,8 @@ grep -q '^# reply_paced: .* stop=none ' "$OUT/reply.csv"
 grep -q '^# reply_paced: .* released=1 .* console_lines_dropped=0$' \
   "$OUT/reply.csv"
 # The operator's end is the last row's operator_event, more than 1 s after
-# the marker and before the window's end.
+# the marker and before the window's end; had the byte without a newline
+# counted, the run would have ended 1.8 s after the marker.
 python3 - "$OUT/reply.csv" <<'EOF'
 import csv
 import sys
@@ -202,6 +216,29 @@ python3 "$CHECK" --reply "$OUT/reply_nomarker.csv"
 grep -q '^# reply_paced: end=observer_veto .* released=0 .* marker_timeout=1 operator_end=0 ' \
   "$OUT/reply_nomarker.csv"
 
+# Phase 2b: standard input never goes quiet. No READY, no marker; the run
+# ends at the 8 s deadline as a void attempt and says why.
+set +e
+RUN=$(yes '' | "$FLOAT" --config config/crane_x7_vendor_scale.toml \
+  --port "$LINK" --loop reply --log "$OUT/reply_noisy.csv" \
+  --evaluation-time 5 15 2>&1)
+RC=$?
+set -e
+echo "$RUN"
+[ "$RC" -ne 0 ] || { echo "noisy input: expected the abort"; exit 1; }
+echo "$RUN" | grep -q "^standard input never went quiet" || {
+  echo "noisy input: missing the reason"; exit 1;
+}
+echo "$RUN" | grep -q "^NO release marker within 8 s .*void attempt" || {
+  echo "noisy input: missing the marker-timeout message"; exit 1;
+}
+if echo "$RUN" | grep -q "^READY\|^release marker recorded"; then
+  echo "noisy input: READY or a marker with input still arriving"; exit 1
+fi
+python3 "$CHECK" --reply "$OUT/reply_noisy.csv"
+grep -q '^# reply_paced: end=observer_veto .* released=0 .* marker_timeout=1 operator_end=0 ' \
+  "$OUT/reply_noisy.csv"
+
 # Phases 3 to 5: the console's reader stalls at the marker, before it with
 # output unread, and with the pipe full at the marker. Each run ends
 # normally when its window completes (one ENTER only), and rate_limits.py
@@ -225,9 +262,10 @@ for mode in at-marker before-marker full-pipe; do
 done
 
 # Phase 6: the terminal whose reader resumes only after the app has exited,
-# the run ended by the operator's second ENTER.
+# the run ended by the operator's second ENTER; 17 blank lines were typed
+# on its keyboard before the launch.
 set +e
-python3 "$TERMINAL" --operator-end "$OUT/terminal.txt" \
+python3 "$TERMINAL" --operator-end --stale-lines=17 "$OUT/terminal.txt" \
   "$OUT/reply_terminal.csv" \
   -- "$FLOAT" --config config/crane_x7_vendor_scale.toml --port "$LINK" \
   --loop reply --log "$OUT/reply_terminal.csv" --evaluation-time 5 15
