@@ -7,11 +7,13 @@ replaces the strict qualification route of
 remains the record of the earlier investigation. The 100 Hz loops and their
 limits are unchanged.
 
-**Status (2026-11-28).** The pacing is measured on the arm with torque off
-and meets every limit below at 4 Mbps. The loop exists in the library, is
-wired into `x7_float --loop reply`, and passes its simulation and emulator
-tests. It has not yet driven the arm with torque on: that first sitting
-follows the external review.
+**Status (2026-11-30).** The pacing is measured on the arm with torque off
+and with torque on, and meets every limit below at 4 Mbps in both. The loop
+exists in the library, is wired into `x7_float --loop reply`, and passes its
+simulation and emulator tests. After the external review of the release
+procedure, the gravity float ran on the arm on this loop on 2026-11-30
+(five logged runs, about 193 s with torque on). No feedback controller has
+run on it yet: that is the next step, behind a second review.
 
 ## The constraint: the adapter's 1 ms tick
 
@@ -133,6 +135,51 @@ gives the time budget between the reply and the next request at 4 Mbps
 The loop is therefore designed for at most about 200 us of host work per
 cycle. The logs are in the data archive under `near1k-20261128/`
 ([manifest](../records/data-archive.md)).
+
+## Measurements (2026-11-30, torque on)
+
+`x7_float --loop reply` on the arm with the vendor calibration, SCHED_FIFO 80
+on CPU 3, 4 Mbps: gravity compensation only, the operator supporting,
+releasing and ending each run by the procedure below. The same sitting
+began with a 60 s torque-off probe at the float's read deadline (budget
+3 ms, guard 2 ms) and a 100 Hz float as the reference.
+
+| Run | Length | Lowest 10 s window | p99 | p99.9 | Max | Failures | Ended by |
+|---|---|---|---|---|---|---|---|
+| Probe, torque off | 60.0 s | 999.9 Hz | 1.019 ms | 1.034 ms | 2.182 ms | 0 | deadline |
+| Float 1 | 14.2 s | 1000.0 Hz | 1.019 ms | 1.039 ms | 1.155 ms | 0 | operator |
+| Float 2 | 23.5 s | 1000.0 Hz | 1.019 ms | 1.038 ms | 1.164 ms | 0 | operator |
+| Float 3 | 53.3 s | 1000.0 Hz | 1.018 ms | 1.032 ms | 1.234 ms | 0 | 50 s window |
+| Float 4 | 52.6 s | 1000.0 Hz | 1.020 ms | 1.031 ms | 1.111 ms | 0 | 50 s window |
+| Float 5 | 49.7 s | 1000.0 Hz | 1.018 ms | 1.030 ms | 1.101 ms | 0 | operator |
+
+Every run's verdict from `rate_limits.py --check` is PASS, every float log
+validates with `check_float_log.py --reply`, and every run ended with the
+verified shutdown. With torque on, no feedback interval exceeded 1.5 ms. One
+earlier supported run of 8 s without a release marker (the planned first
+contact) reported the same on its console summary; its log was not kept.
+
+What the arm did:
+
+- **Float 1:** at rest for the 9.5 s between the marker and the end; the
+  base yaw crept 0.6 degrees and every other joint stayed within 0.2
+  degrees. Whether the operator's hands were off was not recorded.
+- **Floats 2 to 5:** the operator moved the arm by hand between postures
+  for most of each run, at joint speeds up to 175 deg/s. In the stretches
+  at rest (2.5 to 7 s each) no joint changed by more than 0.3 degrees.
+- **Current:** on every joint the measured current followed the applied
+  command within 0.013 Nm on average and within 0.29 Nm at worst (during
+  fast motion). The limiter never clamped or gated a command.
+
+What this does not show:
+
+- The gap limits are stated per 60 s run. The app bounds a run at 60 s and
+  its window at 50 s, so the longest powered run is 53 s; the 60 s figure
+  is covered with torque off only.
+- No hands-off hold longer than about 7 s was recorded at 1 kHz, so the
+  posture drift is not compared with the 100 Hz float.
+- None of these runs is acceptance evidence for the float: that acceptance
+  was defined at 100 Hz, and a run the operator ends is never evidence.
 
 ## Simulation and emulator checks
 
