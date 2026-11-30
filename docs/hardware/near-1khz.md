@@ -13,7 +13,10 @@ exists in the library, is wired into `x7_float --loop reply`, and passes its
 simulation and emulator tests. After the external review of the release
 procedure, the gravity float ran on the arm on this loop on 2026-11-30
 (five logged runs, about 193 s with torque on). No feedback controller has
-run on it yet: that is the next step, behind a second review.
+run on the arm on this loop yet. The first one, a PD on the wrist alone
+(`x7_pd`, last section), is implemented and tested off the arm; the
+external reviewer sees its design and results before any other joint is
+put under feedback.
 
 ## The constraint: the adapter's 1 ms tick
 
@@ -268,3 +271,87 @@ Gravity compensation is the first powered test because its command depends
 only on the measured posture: no feedback gain depends on the loop rate, so
 the run exercises the loop itself (timing, limiter, writes, stop rules)
 with a control law already accepted on the arm.
+
+## The wrist PD: the first feedback controller on this loop
+
+`x7_pd` is the float with one addition: the wrist rotation joint (canonical
+joint 6, servo id 8) runs a PD with gravity feedforward (`arm::JointPd`),
+and every other joint floats as before. It is the same program as
+`x7_float` (one implementation, two binaries), so the start, the release
+procedure, the backstops, the verified shutdown and the log are the
+float's.
+
+```sh
+./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \
+  --loop reply --rt-priority 80 --rt-cpu 3 --level 1 [--move] \
+  --log <unique name>.csv
+```
+
+**Status (2026-11-30).** Implemented and tested in simulation and on the
+emulator. It has not run on the arm.
+
+The control law on the wrist:
+
+    tau = g(q) + clamp(Kp (q_ref - q) + Kd (dq_ref - v), +-0.5 Nm)
+
+- **Velocity** `v` comes from the encoder position on the host: a backward
+  difference over the measured interval, low-passed at 3 ms. The servo's
+  own velocity reading is not used. In the 1 kHz logs of 2026-11-30 it
+  lagged the encoder by 49 to 52 ms on every joint, as it does at 100 Hz,
+  and a damping term on a signal that late drives instead of damps.
+- **Reference:** the position at the first cycle, so enabling the PD never
+  steps the torque; the gains also ramp in over 0.5 s. With `--move`, one
+  minimum-jerk motion of 0.3 rad out and back at no more than 0.5 rad/s
+  (the bring-up rule's first motion) starts 2 s after the release marker.
+- **The cap** of 0.5 Nm on the feedback torque is the only new limit
+  (owner decision 2026-11-30). Nothing stops a run on tracking error or
+  speed: the operator cuts the power on any undesirable motion. The log
+  records the reference, the velocity estimate, the feedback torque and
+  whether the cap acted, on every row.
+- **No integral term.** Friction leaves a steady error of its torque
+  divided by `Kp`, and the log shows it. An integrator hunted against
+  stiction on this arm at 100 Hz.
+- **Gains are in requested torque.** The vendor calibration scales every
+  commanded torque (0.81 on this joint), the feedback term included.
+
+The gain levels (`--level`, provisional until the first sitting):
+
+| Level | Kp [Nm/rad] | Kd [Nm s/rad] | Origin |
+|---|---|---|---|
+| 1 | 1.2 | 0.10 | the stiffness the 100 Hz controller used on this joint |
+| 2 | 2.5 | 0.15 | |
+| 3 | 5.0 | 0.25 | the gains of Oaki et al. (2026) for an axis of 0.005 kg m^2 |
+
+### Simulation (`joint_pd_1khz_sim_test`)
+
+The simulated arm at a 1 ms period, behind one cycle of command dead time,
+encoder quantization and frequent missed ticks, the other joints floating.
+The wrist's inertia is uncertain by a factor of ten between this project's
+assumption (0.05 kg m^2 of reflected rotor inertia) and the identification
+of Oaki et al. (about 0.005), so every check runs with both.
+
+| Check | Inertia 0.005 | Inertia 0.05 |
+|---|---|---|
+| Hold against 0.2 Nm, levels 1 to 3 | deflects by the load over `Kp`, returns within one encoder step | stable, lightly damped (the sim has no friction): rings for one to two seconds |
+| 0.3 rad motion, largest tracking error at levels 1 / 2 / 3 | 11 / 6 / 3 mrad | 84 / 44 / 19 mrad |
+| Largest feedback torque in the motion, levels 1 / 2 / 3 | 0.04 / 0.06 / 0.11 Nm | 0.14 / 0.16 / 0.16 Nm |
+| Twice the top gain with 5 ms of extra dead time | stable | stable |
+| A push above the cap | the feedback saturates at 0.5 Nm, the wrist gives way and returns | same |
+
+At 100 Hz with two cycles of dead time, level 1 holds with both inertias,
+and level 3 oscillates against the cap with the light one. That is the
+difference the 1 kHz loop is expected to show on the arm; the comparison
+run on the 100 Hz loop therefore uses level 1 only.
+
+The simulation has no backlash, gear flexibility or Coulomb friction. A
+pass is necessary, never sufficient.
+
+### Log
+
+A wrist-PD log says `# run_mode: wrist-pd`, records the gains and the
+motion on a `# pd:` line, appends `pd_q_ref`, `pd_dq_ref`, `pd_v`, `pd_tau`
+and `pd_clamped` to every row, and ends with a `# pd_summary:` line.
+`check_float_log.py --pd` validates it, recomputing the feedback torque
+and the reference from the row's own values; every other mode of the
+checker refuses it, so it can never pass as float evidence.
+`rate_limits.py` reads the reply-paced ones as it reads the float's.

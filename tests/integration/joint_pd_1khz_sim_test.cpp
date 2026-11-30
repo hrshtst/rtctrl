@@ -197,11 +197,11 @@ void print(const char* what, const Case& c, const Result& r) {
       "wrist PD sim %-22s kp %.2f kd %.3f J %.3f dt %.0f ms delay %d "
       "vel_tau %.0f ms gaps %3d | max err %6.2f mrad, loaded %6.2f, "
       "overshoot %5.2f, final %5.2f, ripple q %5.2f mrad tau %6.1f mNm, "
-      "clamped %llu, others %5.1f mrad\n",
+      "max |tau_pd| %5.1f mNm, clamped %llu, others %5.1f mrad\n",
       what, c.kp, c.kd, c.reflected_inertia, 1e3 * c.control_dt,
       c.delay_cycles, 1e3 * c.vel_tau, r.gaps, 1e3 * r.max_error,
       1e3 * r.error_loaded, 1e3 * r.overshoot, 1e3 * r.final_error,
-      1e3 * r.settle_ripple, 1e3 * r.torque_ripple,
+      1e3 * r.settle_ripple, 1e3 * r.torque_ripple, 1e3 * r.max_feedback,
       static_cast<unsigned long long>(r.clamped), 1e3 * r.max_other_drift);
 }
 
@@ -325,8 +325,9 @@ TEST_CASE("the wrist PD tracks the 0.3 rad out-and-back motion at 1 kHz",
       INFO("kp " << level.kp << " J " << J);
       REQUIRE(r.ran);
       CHECK(r.end == RunEnd::kCompleted);
-      // the motion needs well under the cap: at most 0.17 Nm here, with
-      // the heavy inertia (0.06 Nm with the light one)
+      // the motion needs well under the cap: at most 0.16 Nm here with
+      // the heavy inertia and 0.11 Nm with the light one (at level 3,
+      // where the encoder steps show in the damping term)
       CHECK(r.clamped == 0);
       CHECK(r.max_feedback < 0.5 * wrist::kTorqueCapNm);
       CHECK(r.max_error < (J < 0.01 ? 0.015 : 0.100));

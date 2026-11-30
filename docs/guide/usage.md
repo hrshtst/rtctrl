@@ -1181,6 +1181,47 @@ wait on its storage inside the control loop; pipe the output instead
 (`| tee float-reply-01.txt`). Any other kind of standard output is refused
 too. Nothing else is printed during the run.
 
+#### The wrist PD on this loop (`x7_pd`)
+
+`x7_pd` is the same program as `x7_float` with one addition: the wrist
+rotation joint (canonical joint 6) runs `arm::JointPd`, a PD with gravity
+feedforward, while every other joint floats. It takes the float's options
+except `--feel`, plus:
+
+- `--level N` (required, 1 to 3): the gain level, softest first.
+- `--move`: one reference motion of 0.3 rad out and back, slowly, starting
+  2 s after the release marker. Without it the wrist holds its position.
+
+```sh
+./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \
+  --loop reply --rt-priority 80 --rt-cpu 3 --level 1 --move \
+  --log <unique name>.csv
+```
+
+The release procedure is the float's: support the arm, wait for `READY`,
+press ENTER as you let go, and press ENTER again, holding the arm, to end
+the run. The wrist is under the PD from `READY` on. Its feedback torque is
+capped at 0.5 Nm; nothing stops the run on tracking error or speed, so the
+power cutoff stays within reach. Runs are demonstrations (default window
+30 s; the float's 10 s acceptance window is refused), and their logs
+validate only with `check_float_log.py --pd`. The design, the gain levels
+and the simulation results are on the
+[near-1 kHz page](../hardware/near-1khz.md).
+
+```cpp
+#include "rtctrl/arm/crane_x7_tuning.hpp"
+#include "rtctrl/arm/joint_pd.hpp"
+
+namespace wrist = rtctrl::arm::tuning::wrist_pd;
+rtctrl::arm::JointPd pd(chain, map);            // gravity on every joint
+const auto& level = wrist::kLevels[0];
+pd.setJoint(wrist::kJoint, level.kp, level.kd,  // plus a capped PD here
+            wrist::kTorqueCapNm);
+pd.setVelocityFilterTau(wrist::kVelocityFilterTau);
+rtctrl::arm::run(arm, pd, 10.0, nullptr, &report,
+                 rtctrl::arm::replyPaced1kHzPolicy());
+```
+
 ### Logging from a control loop
 
 Do not write files from `update()`, a `CycleObserver`, or anything else on the
