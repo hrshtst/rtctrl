@@ -50,8 +50,8 @@ inline constexpr double kGainScale[model::kCanonicalDof] = {
 // The wrist PD of the reply-paced 1 kHz loop (arm::JointPd on the wrist
 // rotation joint; docs/hardware/near-1khz.md). One source for the app, the
 // sim acceptance and the tests. The three levels ran on the arm on
-// 2026-11-30; the velocity hysteresis was added after that sitting and has
-// not run on the arm.
+// 2026-11-30; the velocity hysteresis was added after that sitting and ran
+// on the wrist at all three levels the same day.
 namespace wrist_pd {
 // Canonical joint 6 (wrist rotation, DXL id 8): the bring-up rule's first
 // motion.

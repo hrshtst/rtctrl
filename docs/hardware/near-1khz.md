@@ -14,9 +14,10 @@ simulation and emulator tests. After the external review of the release
 procedure, the gravity float ran on the arm on this loop on 2026-11-30
 (five logged runs, about 193 s with torque on). The first feedback
 controller, a PD on the wrist alone (`x7_pd`, last section), ran on the arm
-on this loop the same day at all three of its gain levels. The external
-reviewer sees its design and results before any other joint is put under
-feedback.
+on this loop the same day at all three of its gain levels, first with its
+original velocity estimate and then with an optional one that keeps encoder
+noise out of the torque. The external reviewer sees its design and results
+before any other joint is put under feedback.
 
 ## The constraint: the adapter's 1 ms tick
 
@@ -291,8 +292,10 @@ float's.
 loop and at level 1 on the 100 Hz loop (results in "On the arm" below). The
 velocity estimate turns encoder noise into torque ripple at 1 kHz. A
 variant that keeps most of it out exists as an option
-(`--velocity-hysteresis`, "The velocity estimate and the ripple" below); it
-costs stability margin in simulation and has not run on the arm.
+(`--velocity-hysteresis`, "The velocity estimate and the ripple" below). It
+ran on the wrist the same day at all three levels and cut the ripple to
+about a fifth; it costs stability margin in simulation, so it is not the
+default.
 
 The control law on the wrist:
 
@@ -436,8 +439,9 @@ The logs are in the data archive under `near1k-s3-20261130/`
 
 ### The velocity estimate and the ripple
 
-Worked out after the sitting, in simulation and by replaying estimators on
-the recorded encoder data. Nothing in this section has run on the arm.
+Worked out after the first wrist sitting, in simulation and by replaying
+estimators on the recorded encoder data, then run on the wrist in a second
+sitting the same day (end of this section).
 
 **The option.** `x7_pd --velocity-hysteresis` changes the velocity estimate
 in two ways (`JointPd::setVelocityHysteresis`,
@@ -490,8 +494,50 @@ estimator tried cuts the ripple by more than a third and keeps that corner.
 That is why the option is not the default. Whether the corner matters on
 the arm is open: the real joint has friction that the simulation lacks (it
 was overdamped at every level), and friction is what stops a small
-oscillation. A wrist run with the option at levels 1 to 3 would show the
-ripple and the returns; it would not test the corner.
+oscillation.
+
+**On the arm (2026-11-30, second wrist sitting).** A 60 s torque-off probe,
+then a hold run (twists by hand) and a move run with the option at each of
+levels 1, 2 and 3, and two level 3 rest runs with the default estimate. The
+eight powered runs (about 148 s with torque on) meet every timing limit: no
+failure, largest gap 1.22 ms. Every log validates with
+`check_float_log.py --pd`, the cap never acted, and the operator saw and
+heard nothing unusual.
+
+Feedback torque at rest, standard deviation, in the seconds in which the
+encoder flickered (50 to 460 changes per second):
+
+| Level | With the option (measured) | Default estimate replayed on the same readings |
+|---|---|---|
+| 1 | up to 3 mNm | 9 to 15 mNm |
+| 2 | up to 5 mNm | 15 to 16 mNm |
+| 3 | up to 7 mNm | 22 to 33 mNm |
+
+Peak to peak it stayed within 23 mNm at level 3 (190 mNm in the first
+sitting), and the measured current ripple there was about 4 mNm (up to
+36 mNm in the first sitting). About half of what is left is the
+proportional term acting on the one count. The two rest runs with the default estimate are
+not a like-for-like reference: the joint happened to rest where the encoder
+hardly flickered (under 40 changes per second), so the comparison column is
+a replay, as before.
+
+Tracking and returns with the option:
+
+| Level | Largest error in the motion | Error at rest afterwards | Twists | Return |
+|---|---|---|---|---|
+| 1 | 1.9 deg | 0.5 deg | six, 5.5 to 6.9 deg | 0.3 to 0.4 s, no overshoot |
+| 2 | 1.2 deg | 0.1 deg | six, 2.7 to 3.3 deg | 0.3 to 0.4 s, no overshoot |
+| 3 | 0.8 deg | 0.1 deg | six, 2.3 to 3.1 deg | 0.3 to 0.4 s, no overshoot |
+
+The motion is tracked as with the default estimate, the error left at rest
+is the same or smaller, and after the last twist at level 3 the joint
+stayed within one count for 7 s. These runs are at the nominal gains and
+dead time: they do not test the margin corner. One start was refused
+because the shoulder tilt was outside its start range; the app writes
+nothing in that case, and the empty log is kept.
+
+The logs are in the data archive under `near1k-s4-20261130/`
+([manifest](../records/data-archive.md)).
 
 ### Log
 
