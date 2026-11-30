@@ -12,11 +12,11 @@ and with torque on, and meets every limit below at 4 Mbps in both. The loop
 exists in the library, is wired into `x7_float --loop reply`, and passes its
 simulation and emulator tests. After the external review of the release
 procedure, the gravity float ran on the arm on this loop on 2026-11-30
-(five logged runs, about 193 s with torque on). No feedback controller has
-run on the arm on this loop yet. The first one, a PD on the wrist alone
-(`x7_pd`, last section), is implemented and tested off the arm; the
-external reviewer sees its design and results before any other joint is
-put under feedback.
+(five logged runs, about 193 s with torque on). The first feedback
+controller, a PD on the wrist alone (`x7_pd`, last section), ran on the arm
+on this loop the same day at all three of its gain levels. The external
+reviewer sees its design and results before any other joint is put under
+feedback.
 
 ## The constraint: the adapter's 1 ms tick
 
@@ -287,8 +287,10 @@ float's.
   --log <unique name>.csv
 ```
 
-**Status (2026-11-30).** Implemented and tested in simulation and on the
-emulator. It has not run on the arm.
+**Status (2026-11-30).** It ran on the arm at all three gain levels on this
+loop and at level 1 on the 100 Hz loop (results in "On the arm" below). The
+velocity estimate turns encoder noise into torque ripple at 1 kHz; that is
+open.
 
 The control law on the wrist:
 
@@ -314,7 +316,7 @@ The control law on the wrist:
 - **Gains are in requested torque.** The vendor calibration scales every
   commanded torque (0.81 on this joint), the feedback term included.
 
-The gain levels (`--level`, provisional until the first sitting):
+The gain levels (`--level`; all three ran on the arm on 2026-11-30):
 
 | Level | Kp [Nm/rad] | Kd [Nm s/rad] | Origin |
 |---|---|---|---|
@@ -345,6 +347,92 @@ run on the 100 Hz loop therefore uses level 1 only.
 
 The simulation has no backlash, gear flexibility or Coulomb friction. A
 pass is necessary, never sufficient.
+
+### On the arm (2026-11-30)
+
+One sitting, wrist only, the operator at the arm: a 60 s torque-off probe,
+then hold runs (the operator twists the gripper and lets go) and move runs
+(the 0.3 rad motion) at levels 1, 2 and 3 on the reply-paced loop, then
+level 1 on the 100 Hz loop. Every log validates with
+`check_float_log.py --pd`, every run ended with the verified shutdown, and
+the operator saw and heard nothing unusual in any run.
+
+**Timing.** The twelve powered runs on the reply-paced loop (about 161 s
+with torque on) meet every limit above: no read or write failure, and one
+feedback interval above 1.5 ms (1.63 ms). The probe's lowest 10 s window is
+1000.0 Hz and its largest gap 1.17 ms.
+
+**The 0.3 rad motion** (17.2 degrees out and back, reference speed at most
+0.5 rad/s):
+
+| Loop | Level | Largest error in the motion | Error at rest afterwards | Largest feedback torque |
+|---|---|---|---|---|
+| 1 kHz | 1 | 2.0 deg | 0.8 deg | 0.08 Nm |
+| 1 kHz | 2 | 1.25 deg | 0.44 deg | 0.12 Nm |
+| 1 kHz | 3 | 0.77 deg | 0.18 deg | 0.16 Nm |
+| 100 Hz | 1 | 2.0 deg | 0.6 deg | 0.06 Nm |
+
+**Twists by hand:**
+
+| Loop | Level | Deflections | Largest feedback torque | Rest position after release |
+|---|---|---|---|---|
+| 1 kHz | 1 | six, 7 to 18 deg | 0.44 Nm | 1 to 1.9 deg short |
+| 1 kHz | 2 | five, 3.7 to 5.3 deg | 0.29 Nm | 0.35 to 0.5 deg short |
+| 1 kHz | 3 | four, 2.6 to 2.8 deg | 0.34 Nm | 0.1 to 0.3 deg short |
+| 100 Hz | 1 | five, 4.8 to 9.3 deg | 0.22 Nm | 0.5 deg short |
+
+- **The cap never acted.** The feedback torque matched `Kp` times the
+  deflection plus the damping term on every row.
+- **Every return was overdamped:** about 0.3 to 0.4 s, no overshoot, no
+  ringing, at every level and on both loops. The joint has far more
+  friction than the simulation, which has none.
+- **The rest error is friction.** It corresponds to 0.02 to 0.04 Nm of
+  feedback torque left standing at each level, the expected result without
+  an integral term.
+- **No other joint was disturbed:** during the motions the floating joints
+  stayed within 0.5 degrees, except 3.4 degrees on the forearm twist in the
+  level 2 run (not investigated).
+
+**Torque ripple at rest (open).** The wrist encoder flickers between two
+neighbouring counts, at 100 to 500 changes per second in most rest
+positions and at a few per second in others. It does so in the plain float
+runs as well, with a zero command on that joint, so it is sensor noise and
+not an oscillation of the controller. At 1 kHz one count in one cycle is an
+apparent 1.5 rad/s, or 0.38 rad/s after the 3 ms low-pass, and the damping
+term turns each flicker into a torque pulse (ripple figures are per second
+of rest, the largest over the sitting):
+
+| Level | Pulse per flicker | Commanded ripple at rest, peak to peak | Measured current ripple, standard deviation |
+|---|---|---|---|
+| 1 | 0.04 Nm | up to 0.12 Nm | up to 0.011 Nm |
+| 2 | 0.06 Nm | up to 0.13 Nm | up to 0.014 Nm |
+| 3 | 0.10 Nm | up to 0.19 Nm | up to 0.036 Nm |
+
+On the 100 Hz loop the same flicker gives pulses of 0.014 Nm, because one
+count over 10 ms is a tenth of the apparent speed. The ripple did no harm
+at these gains, but it grows with `Kd` and the estimator is unchanged so
+far. Replayed on the recorded encoder data, a hysteresis of one count in
+front of the difference removes the ripple at rest, and a 10 ms low-pass
+alone reduces it to about a third; neither has run in a closed loop.
+
+What this does not show:
+
+- **No benefit of 1 kHz over 100 Hz yet.** At level 1 the two loops behave
+  alike, as the simulation predicted. Levels 2 and 3 were not tried at
+  100 Hz, so the comparison is not made where the loops are expected to
+  differ.
+- **No inertia estimate.** Nothing rang after a release, so the factor of
+  ten between the two inertia assumptions stays open.
+- **Short runs, one joint.** The longest run is 24 s, the wrist is the
+  lightest axis, and whether the operator's hands were off the arm in the
+  move runs was not recorded.
+- **Five of the fourteen controller logs do not exercise the PD:** three
+  hold runs without a twist, one hold run in which the wrist bend joint was
+  moved instead, and one move run that ended on the marker timeout. They
+  are kept and are valid timing data.
+
+The logs are in the data archive under `near1k-s3-20261130/`
+([manifest](../records/data-archive.md)).
 
 ### Log
 
