@@ -264,8 +264,10 @@ for mode in at-marker before-marker full-pipe; do
 done
 
 # Phase 6: the terminal whose reader resumes only after the app has exited,
-# the run ended by the operator's second ENTER; Ctrl-D, ENTER and 17 blank
-# lines were typed on its keyboard before the launch.
+# the run ended by the operator's ENTER after five repeats at 0.3 s
+# intervals (a held key: every one ignored, since the guard restarts at each
+# ENTER); Ctrl-D, ENTER and 17 blank lines were typed on its keyboard before
+# the launch.
 set +e
 python3 "$TERMINAL" --operator-end --stale-keys=dn --stale-lines=17 \
   "$OUT/terminal.txt" \

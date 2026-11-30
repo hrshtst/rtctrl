@@ -147,7 +147,8 @@ cycle. The logs are in the data archive under `near1k-20261128/`
   start, the preloaded switch to current mode, the release marker and the
   marker timeout. A scripted lost reply costs one read failure and the run
   continues; two in a row stop the reads at about 8.5 ms with no third read.
-  A second ENTER ends the run, and one within 1 s of the marker is ignored.
+  A second ENTER ends the run, and one within 1 s of the previous ENTER is
+  ignored.
   With the console's reader stalled (a pipe, and a terminal that resumes
   reading only after the app has exited), the loop keeps its timing, the run
   ends normally, and nothing the reader sees afterwards tells it to let go.
@@ -184,8 +185,9 @@ happen at the operator's command:
 2. The operator presses ENTER as they let go. ENTER only marks the time.
 3. The arm floats for as long as the operator wants. To end, they take hold
    of the arm again and then press ENTER a second time: the run ends and
-   the arm goes limp in their hands. An ENTER within 1 s of the first is
-   ignored, so a double press cannot end the run at the moment of release.
+   the arm goes limp in their hands. An ENTER within 1 s of the previous
+   one is ignored, so neither a double press nor a held key can end the run
+   at the moment of release.
 4. The timers are backstops. Without a second ENTER the run ends the
    evaluation time after the first; without any ENTER it ends 8 s after the
    start. Either way the arm then goes limp, so a hand stays under it.

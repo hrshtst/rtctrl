@@ -338,9 +338,10 @@ STEP_STOPS = {"escalated", "deadman"}
 ARM_ENDS = {"read_failed": READ_STOPS, "command_rejected": WRITE_STOPS,
             "step_failed": STEP_STOPS}
 REPLY_TORQUE_TOL = 2e-4  # two %.4f print roundings, at most scale 1
-# x7_float's kEndGuardS: an ENTER sooner than this after the release marker
-# is ignored, so the operator's end of a run is never earlier (the t column
-# prints 0.1 ms).
+# x7_float's kEndGuardS: an ENTER sooner than this after the previous ENTER
+# (the release marker or an ignored press) is ignored, so the operator's end
+# of a run is never earlier than this after the marker (the t column prints
+# 0.1 ms).
 END_GUARD_S = 1.0
 STAMP_TOL = 2e-6         # %.6f stamps: one rounding at each end
 

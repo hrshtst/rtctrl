@@ -53,7 +53,8 @@
 // "release marker recorded" line acknowledges it. Outside feel-check, a
 // SECOND ENTER ENDS THE RUN: the operator takes hold of the arm again and
 // then presses, so the arm goes limp in their hands (an ENTER within 1 s
-// of the marker is ignored, so a double press cannot end the run at the
+// of the marker or of another ENTER is ignored, so neither a double press
+// nor a key held into autorepeat can end the run at the
 // moment of release). The timers are backstops: without a second ENTER
 // the run ends after the selected evaluation window (10 s by default),
 // and without a marker within 8 s of the switch the run aborts (the
@@ -320,7 +321,8 @@ struct ReleaseMarker {
   bool marker_timeout = false;   // no marker within 8 s of the switch
   bool operator_end = false;     // the second ENTER ended the run
   double t_end = 0.0;            // its time, when operator_end
-  // ENTER presses sooner than kEndGuardS after the marker: ignored.
+  // ENTER presses sooner than kEndGuardS after the previous ENTER (the
+  // marker or another ignored press): ignored.
   std::uint64_t ignored_presses = 0;
 };
 
@@ -370,18 +372,20 @@ std::size_t formatIgnored(char* buf, std::size_t size, double t,
                           double guard_s) {
   const int n = std::snprintf(
       buf, size,
-      "ENTER ignored (t=%.2f s): within %.0f s of the release marker; to "
-      "end the run, hold the arm and press ENTER again\n",
+      "ENTER ignored (t=%.2f s): within %.0f s of the previous ENTER; to "
+      "end the run, hold the arm and press ENTER once, after a pause\n",
       t, guard_s);
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
 constexpr double kDefaultEvaluationWindowS = 10.0;  // after the marker
 constexpr double kMarkerDeadlineS = 8.0;             // after the mode switch
-// Outside feel-check the second ENTER ends the run, but not sooner than
-// this after the release marker: a double press (or a key held into
-// autorepeat) at the moment of release would otherwise make the arm go
-// limp just as the operator lets go.
+// Outside feel-check an ENTER after the marker ends the run, but only
+// when no ENTER came in this long before it: a double press, or a key held
+// into autorepeat, at the moment of release would otherwise make the arm
+// go limp just as the operator lets go. The time counts from the previous
+// ENTER (the marker or an ignored press), not from the marker alone: a key
+// held for longer than this would otherwise end the run by its repeats.
 constexpr double kEndGuardS = 1.0;
 constexpr double kDurationMarginS = 2.0;
 constexpr double kMinEvaluationWindowS = 5.0;
@@ -440,6 +444,7 @@ struct FloatLogObserver : arm::CycleObserver {
         // acknowledges it.
         marker_->released = true;
         marker_->t_released = t;
+        t_last_enter_ = t;
         char line[256];
         say(line, formatMarker(line, sizeof line, feel_, t,
                                outer_deadline_s_, evaluation_window_s_));
@@ -452,9 +457,11 @@ struct FloatLogObserver : arm::CycleObserver {
         event_mark = true;
         char line[64];
         say(line, formatEventMark(line, sizeof line, t));
-      } else if (t < marker_->t_released + kEndGuardS) {
-        // Too soon after the marker to be the operator's end of the run.
+      } else if (t < t_last_enter_ + kEndGuardS) {
+        // Too soon after the previous ENTER to be the operator's end of
+        // the run; the guard restarts here.
         ++marker_->ignored_presses;
+        t_last_enter_ = t;
         char line[160];
         say(line, formatIgnored(line, sizeof line, t, kEndGuardS));
       } else {
@@ -562,6 +569,8 @@ struct FloatLogObserver : arm::CycleObserver {
       std::fflush(stdout);
     }
   }
+
+  double t_last_enter_ = 0.0;  // the marker or the latest ignored press
 };
 
 // --loop reply (docs/hardware/near-1khz.md): every number of the
@@ -813,7 +822,7 @@ void printInstructions(bool reply, bool feel, bool demonstration,
   } else {
     std::printf("To end the run, take hold of the arm again and then press "
                 "ENTER a second time: the arm goes limp in your hands (an "
-                "ENTER within %.0f s of the first is ignored).\n"
+                "ENTER within %.0f s of another is ignored).\n"
                 "Without a second ENTER the run ends %.1f s after the "
                 "first; without any ENTER it ends %.0f s after the start. "
                 "Either way the arm then goes limp: stay ready to catch "

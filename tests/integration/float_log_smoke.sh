@@ -242,7 +242,8 @@ echo "capped log voids the attempt without aborting the run"
 # The release protocol on a terminal whose reader stops before the first
 # ENTER and resumes only after the app has exited (the reviewer's
 # regression, float_terminal_resume.py): the marker 2 s into the run, a
-# press 0.3 s later (ignored), and the operator's end 2.5 s after that,
+# five presses at 0.3 s intervals (a held key: all ignored), and the
+# operator's end 1.3 s after the last,
 # before the 6 s window's. Nothing the terminal delivers afterwards tells
 # the operator to let go. Its keyboard is a second terminal in canonical
 # mode with Ctrl-D, ENTER and 17 blank lines typed before the launch (the
@@ -255,8 +256,8 @@ python3 "$(dirname "$0")/float_terminal_resume.py" --grid --operator-end \
   "$OUT/float_opend.txt" "$OUT/float_opend.csv" \
   -- "$FLOAT" --config config/crane_x7_vendor_scale.toml \
   --port "$LINK" --log "$OUT/float_opend.csv" --evaluation-time 6 16
-grep -q "^ENTER ignored (t=" "$OUT/float_opend.txt" || {
-  echo "operator end: the early press was not ignored"; exit 1;
+[ "$(grep -c "^ENTER ignored (t=" "$OUT/float_opend.txt")" -eq 5 ] || {
+  echo "operator end: expected five ignored presses"; exit 1;
 }
 python3 "$(dirname "$0")/check_float_log.py" --demo --operator-end \
   "$OUT/float_opend.csv"

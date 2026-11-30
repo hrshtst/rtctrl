@@ -12,9 +12,12 @@ a pseudo-terminal, the operator's console, and its standard input from this
 script (ENTER is a newline). The reader reads the startup instructions as
 they come, up to the last line before the run ("switching to current
 mode"), then stops reading. 2 s later, with the run live, it presses ENTER
-(the release marker). With --operator-end it presses again 0.3 s later (too
-soon: ignored) and once more 2.5 s after that (the operator's end of the
-run); without it the run ends when its evaluation window completes. The
+(the release marker). With --operator-end it presses five more times at
+0.3 s intervals, as a held key repeats (each within 1 s of the previous
+ENTER: ignored, although the last two come more than 1 s after the marker),
+and once more 1.3 s after the last (the operator's end of the run, 2.8 s
+after the marker); without it the run ends when its evaluation window
+completes. The
 reader resumes only after the app has exited; it then takes everything the
 terminal still holds, writes the whole transcript to TRANSCRIPT and checks
 the points below.
@@ -34,10 +37,11 @@ and the queued ENTER became the marker at t = 0).
 Checks:
   the first live ENTER is the release marker: the acknowledgement's time is
     at least 1 s into the run (a stale press would give t = 0), and with
-    --operator-end the run ends 2.8 s after it (the third live press);
+    --operator-end the run ends 2.8 s after it (the last live press, never
+    one of the repeats);
   the run: exit status 0 and, for a reply-paced run (no --grid), LOG's
     footer: released=1, window_complete=1 (with --operator-end:
-    operator_end=1 and ignored_presses=1), no read failure, the arm's stop
+    operator_end=1 and ignored_presses=5), no read failure, the arm's stop
     "none", no feedback or runner interval above 5 ms. A grid-paced log
     has no footer: its caller validates it with check_float_log.py;
   what the operator reads after resuming: the end of the run, and NO line
@@ -116,10 +120,12 @@ before = len(seen)
 time.sleep(2.0)
 press()
 if operator_end:
-    # Too soon after the marker (ignored), then the operator's end.
-    time.sleep(0.3)
-    press()
-    time.sleep(2.5)
+    # Five repeats, each too soon after the previous ENTER (ignored), then
+    # the operator's end.
+    for _ in range(5):
+        time.sleep(0.3)
+        press()
+    time.sleep(1.3)
     press()
 try:
     status = proc.wait(timeout=DEADLINE_S)
@@ -159,7 +165,7 @@ for line in lines:
             footer[key] = value
 if status != 0:
     fail(f"exit status {status}")
-ending = ((("operator_end", "1"), ("ignored_presses", "1"),
+ending = ((("operator_end", "1"), ("ignored_presses", "5"),
            ("window_complete", "0")) if operator_end
           else (("window_complete", "1"), ("operator_end", "0")))
 for key, value in () if grid else (

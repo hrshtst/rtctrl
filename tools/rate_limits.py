@@ -79,7 +79,7 @@ key=value ..." lines) adds:
                 observer_veto with none of the three flags): the verdict
                 is FAIL whatever the timing limits give, and names the end
                 (and the arm's stop= reason when it is not "none").
-    ignored_presses (ENTER presses within 1 s of the release marker,
+    ignored_presses (ENTER presses within 1 s of the previous ENTER,
     ignored) is a known key, not judged. Footer keys this tool does not
     know are tolerated and listed in the report, never judged.
 For a reply-paced log the verdict line, the comparison table and --json
