@@ -1191,6 +1191,9 @@ except `--feel`, plus:
 - `--level N` (required, 1 to 3): the gain level, softest first.
 - `--move`: one reference motion of 0.3 rad out and back, slowly, starting
   2 s after the release marker. Without it the wrist holds its position.
+- `--velocity-hysteresis`: the velocity estimate that keeps encoder
+  flicker out of the damping torque. It costs stability margin in
+  simulation and is not the default (see the near-1 kHz page).
 
 ```sh
 ./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \

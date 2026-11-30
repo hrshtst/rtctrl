@@ -289,8 +289,10 @@ float's.
 
 **Status (2026-11-30).** It ran on the arm at all three gain levels on this
 loop and at level 1 on the 100 Hz loop (results in "On the arm" below). The
-velocity estimate turns encoder noise into torque ripple at 1 kHz; that is
-open.
+velocity estimate turns encoder noise into torque ripple at 1 kHz. A
+variant that keeps most of it out exists as an option
+(`--velocity-hysteresis`, "The velocity estimate and the ripple" below); it
+costs stability margin in simulation and has not run on the arm.
 
 The control law on the wrist:
 
@@ -337,7 +339,7 @@ of Oaki et al. (about 0.005), so every check runs with both.
 | Hold against 0.2 Nm, levels 1 to 3 | deflects by the load over `Kp`, returns within one encoder step | stable, lightly damped (the sim has no friction): rings for one to two seconds |
 | 0.3 rad motion, largest tracking error at levels 1 / 2 / 3 | 11 / 6 / 3 mrad | 84 / 44 / 19 mrad |
 | Largest feedback torque in the motion, levels 1 / 2 / 3 | 0.04 / 0.06 / 0.11 Nm | 0.14 / 0.16 / 0.16 Nm |
-| Twice the top gain with 5 ms of extra dead time | stable | stable |
+| Twice the top gain with 5 ms of extra dead time (default velocity estimate) | stable | stable |
 | A push above the cap | the feedback saturates at 0.5 Nm, the wrist gives way and returns | same |
 
 At 100 Hz with two cycles of dead time, level 1 holds with both inertias,
@@ -410,10 +412,8 @@ of rest, the largest over the sitting):
 
 On the 100 Hz loop the same flicker gives pulses of 0.014 Nm, because one
 count over 10 ms is a tenth of the apparent speed. The ripple did no harm
-at these gains, but it grows with `Kd` and the estimator is unchanged so
-far. Replayed on the recorded encoder data, a hysteresis of one count in
-front of the difference removes the ripple at rest, and a 10 ms low-pass
-alone reduces it to about a third; neither has run in a closed loop.
+at these gains, but it grows with `Kd`. The next section is about what
+can be done.
 
 What this does not show:
 
@@ -434,10 +434,71 @@ What this does not show:
 The logs are in the data archive under `near1k-s3-20261130/`
 ([manifest](../records/data-archive.md)).
 
+### The velocity estimate and the ripple
+
+Worked out after the sitting, in simulation and by replaying estimators on
+the recorded encoder data. Nothing in this section has run on the arm.
+
+**The option.** `x7_pd --velocity-hysteresis` changes the velocity estimate
+in two ways (`JointPd::setVelocityHysteresis`,
+`setVelocityResidualTau`):
+
+1. **A hysteresis of just over one count** sits in front of the
+   difference. The position that is differentiated follows the reading
+   only when the reading leaves a band of one count around it, so a
+   flicker of one count gives no velocity at all. This path keeps the
+   3 ms low-pass, so real motion is seen as fast as before.
+2. **What the hysteresis holds back** (never more than one count) is
+   differentiated behind its own 30 ms low-pass and added. Without this
+   second path the estimate is blind inside the band: the simulated wrist
+   then settles its last count late, or with the heavy inertia and no
+   friction never.
+
+The proportional term always uses the raw reading. The default estimate is
+unchanged: it is the one that ran on the arm.
+
+**What it buys.** Torque ripple at rest, standard deviation, levels
+1 / 2 / 3:
+
+| Source | Default estimate | With the option |
+|---|---|---|
+| Replay on the sitting's encoder data (commanded) | 20 / 21 / 52 mNm | 2.4 / 2.6 / 6.2 mNm |
+| Simulation, flicker on every second reading | 24 / 41 / 68 mNm | 4.6 / 7.9 / 14 mNm |
+
+Peak to peak at level 3 the replay goes from 185 to 19 mNm. The replay is
+open loop: it shows what the estimator would have output on those
+readings, not the closed loop.
+
+**What it costs.** Smoothing the velocity is phase lag in the damping. The
+simulated margin corner (twice the top gain with 5 ms of extra dead time,
+light inertia, no friction) shows it:
+
+| Velocity estimate | Margin corner | Ripple against the default |
+|---|---|---|
+| Default (3 ms low-pass) | settles | 1 |
+| 5 ms low-pass | settles | about 0.7 |
+| 10 ms low-pass | oscillates, about 3 mrad | about 0.4 |
+| 20 ms low-pass | unstable, saturates at the cap | about 0.25 |
+| Hysteresis alone | oscillates, about 7 mrad | about 0.08 |
+| The option (hysteresis and the 30 ms path) | oscillates, about 7 mrad, torque 0.1 Nm standard deviation | about 0.2 |
+
+At the nominal dead time the option settles cleanly at every level, and at
+twice the top gain as well; it passes the same hold and motion checks as
+the default with both inertias. Only the stressed corner is lost. No
+estimator tried cuts the ripple by more than a third and keeps that corner.
+
+That is why the option is not the default. Whether the corner matters on
+the arm is open: the real joint has friction that the simulation lacks (it
+was overdamped at every level), and friction is what stops a small
+oscillation. A wrist run with the option at levels 1 to 3 would show the
+ripple and the returns; it would not test the corner.
+
 ### Log
 
-A wrist-PD log says `# run_mode: wrist-pd`, records the gains and the
-motion on a `# pd:` line, appends `pd_q_ref`, `pd_dq_ref`, `pd_v`, `pd_tau`
+A wrist-PD log says `# run_mode: wrist-pd`, records the gains, the
+velocity estimate (`vel_hyst_rad` and `vel_res_tau_s`, both 0 for the
+default; logs of 2026-11-30 predate the two keys) and the motion on a
+`# pd:` line, appends `pd_q_ref`, `pd_dq_ref`, `pd_v`, `pd_tau`
 and `pd_clamped` to every row, and ends with a `# pd_summary:` line.
 `check_float_log.py --pd` validates it, recomputing the feedback torque
 and the reference from the row's own values; every other mode of the
