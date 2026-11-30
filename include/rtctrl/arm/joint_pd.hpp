@@ -1,0 +1,255 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <stdexcept>
+
+#include "rtctrl/arm/runner.hpp"
+#include "rtctrl/model/chain_model.hpp"
+#include "rtctrl/model/joint_map.hpp"
+#include "rtctrl/model/zvector.hpp"
+
+namespace rtctrl::arm {
+
+// Joint PD with gravity feedforward in current (torque) mode, for the
+// reply-paced 1 kHz loop (docs/hardware/near-1khz.md):
+//
+//   tau_i = g_i(q) + clamp(ramp * (Kp_i (q_ref_i - q_i)
+//                                  + Kd_i (dq_ref_i - v_i)), +-cap_i)
+//
+// on the joints enabled with setJoint(); every other joint gets g_i(q)
+// alone, exactly what GravityComp emits (a controller with no joint
+// enabled is GravityComp).
+//
+//  * v_i is estimated on the host from the encoder position: a backward
+//    difference over the MEASURED interval, then a first-order low-pass.
+//    The servo's own PresentVelocity is not used: it lags the encoder by
+//    about 50 ms at 1 kHz as at 100 Hz (measured 2026-11-30), where a
+//    damping term drives instead of damps.
+//  * q_ref_i starts at the joint's position in the first sample (the
+//    anchor), so enabling the PD never steps the torque; `ramp` rises
+//    from 0 to 1 over the ramp time for the same reason (the operator may
+//    be moving the arm at that moment).
+//  * The cap bounds the FEEDBACK torque alone; the gravity term passes
+//    unclamped, as in the float. A clamped cycle is counted.
+//  * No integral term: the steady error from friction is tau_f / Kp and is
+//    left visible (an integrator hunted against stiction on this arm at
+//    100 Hz, docs/theory/computed-torque.md).
+//  * One optional reference motion per joint: a minimum-jerk displacement
+//    out and back (startMove). Until then the reference is the anchor.
+//
+// Nothing here stops a run: the caller's loop keeps its own stop rules,
+// and the telemetry (reference, velocity estimate, feedback torque,
+// clamp) is there to be logged.
+class JointPd : public Controller {
+ public:
+  // What the last update() used on one joint, for the log.
+  struct Telemetry {
+    bool enabled = false;
+    double q_ref = 0.0;   // [rad]
+    double dq_ref = 0.0;  // [rad/s]
+    double v = 0.0;       // [rad/s] host velocity estimate
+    double tau_pd = 0.0;  // [Nm] feedback torque AFTER the cap
+    bool clamped = false; // the cap acted in this update
+  };
+
+  JointPd(model::ChainModel& chain, const model::JointMap& map)
+      : chain_(chain), map_(map) {}
+
+  // Enables the PD on canonical joint i. kp [Nm/rad] and kd [Nm s/rad]
+  // are non-negative; tau_cap [Nm] is positive and bounds the feedback
+  // torque. Before the first update() only.
+  void setJoint(int i, double kp, double kd, double tau_cap) {
+    if (started()) throw std::logic_error("JointPd: setJoint after start");
+    checkJoint(i);
+    if (!(kp >= 0.0) || !(kd >= 0.0) || !(tau_cap > 0.0) ||
+        !std::isfinite(kp) || !std::isfinite(kd) || !std::isfinite(tau_cap)) {
+      throw std::invalid_argument("JointPd: invalid gains or cap");
+    }
+    joints_[i].enabled = true;
+    joints_[i].kp = kp;
+    joints_[i].kd = kd;
+    joints_[i].cap = tau_cap;
+  }
+
+  // Low-pass time constant of the velocity estimate [s]; 0 leaves the raw
+  // backward difference.
+  void setVelocityFilterTau(double tau_s) {
+    if (!(tau_s >= 0.0) || !std::isfinite(tau_s)) {
+      throw std::invalid_argument("JointPd: invalid velocity filter tau");
+    }
+    vel_tau_ = tau_s;
+  }
+
+  // Time over which the gains rise from zero after the first sample [s];
+  // 0 applies them at once.
+  void setRampTime(double ramp_s) {
+    if (!(ramp_s >= 0.0) || !std::isfinite(ramp_s)) {
+      throw std::invalid_argument("JointPd: invalid ramp time");
+    }
+    ramp_s_ = ramp_s;
+  }
+
+  // Starts joint i's reference motion at run time t_start: a minimum-jerk
+  // displacement of `amplitude` [rad] (signed) out and straight back, each
+  // way lasting 15/8 |amplitude| / peak_speed, so the reference speed
+  // peaks at peak_speed [rad/s]. One motion per joint; a second call while
+  // one is pending or running is refused (returns false).
+  bool startMove(int i, double t_start, double amplitude,
+                 double peak_speed) {
+    checkJoint(i);
+    Joint& j = joints_[i];
+    if (!j.enabled || !(peak_speed > 0.0) || !std::isfinite(amplitude) ||
+        !std::isfinite(t_start) || !std::isfinite(peak_speed)) {
+      return false;
+    }
+    if (j.move_set && !moveOver(j, t_last_)) return false;
+    j.move_set = true;
+    j.move_t0 = t_start;
+    j.move_amp = amplitude;
+    j.move_T = std::max(kMinMoveLegS,
+                        (15.0 / 8.0) * std::fabs(amplitude) / peak_speed);
+    return true;
+  }
+
+  // Run time at which joint i's motion ends (reference back at the
+  // anchor); negative when none was started.
+  double moveEnd(int i) const {
+    checkJoint(i);
+    const Joint& j = joints_[i];
+    return j.move_set ? j.move_t0 + 2.0 * j.move_T : -1.0;
+  }
+
+  const Telemetry& telemetry(int i) const {
+    checkJoint(i);
+    return telemetry_[i];
+  }
+  // Updates in which the cap acted on joint i.
+  std::uint64_t clampedUpdates(int i) const {
+    checkJoint(i);
+    return joints_[i].clamped_updates;
+  }
+  bool started() const { return t_first_ >= 0.0; }
+
+  void update(const JointState& state, JointCommand& cmd,
+              double t) override {
+    cmd.mode = ControlMode::Current;
+    if (started() && !(t > t_last_)) {
+      // Duplicate sample (the runner skips these; defense in depth): hold
+      // every state and emit the previous command again.
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        zVecElemNC(cmd.tau.get(), i) = tau_cmd_[i];
+      }
+      return;
+    }
+    chain_.gravityTorque(map_, state.q.get(), cmd.tau.get());
+    if (!started()) {
+      // First sample: anchor the references, emit gravity alone. The
+      // velocity estimate starts at zero and is never seeded from the
+      // servo's lagged reading.
+      t_first_ = t;
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        Joint& j = joints_[i];
+        const double q = zVecElemNC(state.q.get(), i);
+        j.anchor = q;
+        j.q_prev = q;
+        j.v = 0.0;
+        telemetry_[i] = Telemetry{};
+        telemetry_[i].enabled = j.enabled;
+        telemetry_[i].q_ref = q;
+      }
+    } else {
+      const double dt = t - t_last_;  // > 0 here
+      const double alpha = vel_tau_ <= 0.0 ? 1.0 : dt / (vel_tau_ + dt);
+      const double since = t - t_first_;
+      const double ramp =
+          ramp_s_ <= 0.0 ? 1.0 : std::min(1.0, since / ramp_s_);
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        Joint& j = joints_[i];
+        if (!j.enabled) continue;
+        const double q = zVecElemNC(state.q.get(), i);
+        const double raw = (q - j.q_prev) / dt;
+        j.v += alpha * (raw - j.v);
+        j.q_prev = q;
+        double q_ref = j.anchor;
+        double dq_ref = 0.0;
+        reference(j, t, &q_ref, &dq_ref);
+        const double pd =
+            ramp * (j.kp * (q_ref - q) + j.kd * (dq_ref - j.v));
+        const double capped = std::clamp(pd, -j.cap, j.cap);
+        const bool clamped = capped != pd;
+        if (clamped) ++j.clamped_updates;
+        zVecElemNC(cmd.tau.get(), i) += capped;
+        telemetry_[i] = {true, q_ref, dq_ref, j.v, capped, clamped};
+      }
+    }
+    t_last_ = t;
+    for (int i = 0; i < model::kCanonicalDof; ++i) {
+      tau_cmd_[i] = zVecElemNC(cmd.tau.get(), i);
+    }
+  }
+
+ private:
+  // A leg never shorter than this, whatever the amplitude: keeps the
+  // profile's time scale finite for a zero or tiny displacement.
+  static constexpr double kMinMoveLegS = 0.2;
+
+  struct Joint {
+    bool enabled = false;
+    double kp = 0.0;
+    double kd = 0.0;
+    double cap = 0.0;
+    double anchor = 0.0;
+    double q_prev = 0.0;
+    double v = 0.0;
+    bool move_set = false;
+    double move_t0 = 0.0;
+    double move_amp = 0.0;
+    double move_T = 0.0;
+    std::uint64_t clamped_updates = 0;
+  };
+
+  static void checkJoint(int i) {
+    if (i < 0 || i >= model::kCanonicalDof) {
+      throw std::out_of_range("JointPd: joint index");
+    }
+  }
+  static bool moveOver(const Joint& j, double t) {
+    return t >= j.move_t0 + 2.0 * j.move_T;
+  }
+  // Minimum-jerk blend s(u) = 10u^3 - 15u^4 + 6u^5 on [0, 1] and its
+  // derivative with respect to u.
+  static double blend(double u) {
+    return u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
+  }
+  static double blendRate(double u) {
+    return 30.0 * u * u * (1.0 - u) * (1.0 - u);
+  }
+  static void reference(const Joint& j, double t, double* q_ref,
+                        double* dq_ref) {
+    if (!j.move_set || t <= j.move_t0 || moveOver(j, t)) return;
+    const double s = t - j.move_t0;
+    if (s < j.move_T) {  // out
+      const double u = s / j.move_T;
+      *q_ref = j.anchor + j.move_amp * blend(u);
+      *dq_ref = j.move_amp * blendRate(u) / j.move_T;
+    } else {  // back
+      const double u = (s - j.move_T) / j.move_T;
+      *q_ref = j.anchor + j.move_amp * (1.0 - blend(u));
+      *dq_ref = -j.move_amp * blendRate(u) / j.move_T;
+    }
+  }
+
+  model::ChainModel& chain_;
+  const model::JointMap& map_;
+  double vel_tau_ = 0.003;  // [s]
+  double ramp_s_ = 0.5;     // [s]
+  double t_first_ = -1.0;
+  double t_last_ = -1.0;
+  Joint joints_[model::kCanonicalDof];
+  Telemetry telemetry_[model::kCanonicalDof];
+  double tau_cmd_[model::kCanonicalDof] = {};
+};
+
+}  // namespace rtctrl::arm

@@ -44,4 +44,34 @@ inline constexpr double kSettleKd = 0.8;  // [Nms/rad]
 inline constexpr double kGainScale[model::kCanonicalDof] = {
     1.0, 1.0, 0.7, 0.7, 0.1, 0.3, 0.2, 0.2};
 
+
+// The wrist PD of the reply-paced 1 kHz loop (arm::JointPd on the wrist
+// rotation joint; docs/hardware/near-1khz.md). One source for the app, the
+// sim acceptance and the tests. PROVISIONAL until the first wrist sitting.
+namespace wrist_pd {
+// Canonical joint 6 (wrist rotation, DXL id 8): the bring-up rule's first
+// motion.
+inline constexpr int kJoint = 6;
+// The gain ladder, softest first: stiffness [Nm/rad] and damping
+// [Nm s/rad]. Level 1 is the stiffness the 100 Hz loop used on this joint
+// (kKp * kGainScale[6]); level 3 is what K_P = 1000 s^-2, K_V = 50 s^-1
+// (Oaki et al. 2026, the same servos at 1 kHz) give on a 5e-3 kg m^2 axis.
+struct Level {
+  double kp;
+  double kd;
+};
+inline constexpr Level kLevels[] = {{1.2, 0.10}, {2.5, 0.15}, {5.0, 0.25}};
+inline constexpr int kLevelCount = 3;
+// Bound on the feedback torque [Nm] (the gravity term is not capped).
+inline constexpr double kTorqueCapNm = 0.5;
+// Low-pass on the host velocity estimate [s].
+inline constexpr double kVelocityFilterTau = 0.003;
+// Gain ramp after the first sample [s].
+inline constexpr double kRampS = 0.5;
+// The reference motion: out and back [rad], peak reference speed [rad/s]
+// (docs/hardware/bringup.md, first motion: about 0.3 rad at <= 0.5 rad/s).
+inline constexpr double kMoveAmplitude = 0.3;
+inline constexpr double kMovePeakSpeed = 0.5;
+}  // namespace wrist_pd
+
 }  // namespace rtctrl::arm::tuning
