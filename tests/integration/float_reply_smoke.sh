@@ -38,9 +38,11 @@
 #     (float_terminal_resume.py, the reviewer's regression), the run ended
 #     by the operator's second ENTER: nothing the terminal delivers
 #     afterwards tells the operator to let go. Its keyboard is a second
-#     terminal in canonical mode with 17 blank lines typed before the launch
-#     (the reviewer's case: one more than a cycle's reads of the startup
-#     drain); the first live ENTER must still be the release marker.
+#     terminal in canonical mode with Ctrl-D, ENTER and 17 blank lines
+#     typed before the launch (the reviewer's cases: a zero-byte read with
+#     a line queued behind it, and one more line than a cycle's reads of
+#     the startup drain); the first live ENTER must still be the release
+#     marker.
 # The emulator services its port on its own ~1 ms polling tick, so no rate
 # is asserted (and rate_limits.py runs without --check): the loop summary
 # and the rate report are printed for the record. Phases 3 to 6 assert the
@@ -262,10 +264,11 @@ for mode in at-marker before-marker full-pipe; do
 done
 
 # Phase 6: the terminal whose reader resumes only after the app has exited,
-# the run ended by the operator's second ENTER; 17 blank lines were typed
-# on its keyboard before the launch.
+# the run ended by the operator's second ENTER; Ctrl-D, ENTER and 17 blank
+# lines were typed on its keyboard before the launch.
 set +e
-python3 "$TERMINAL" --operator-end --stale-lines=17 "$OUT/terminal.txt" \
+python3 "$TERMINAL" --operator-end --stale-keys=dn --stale-lines=17 \
+  "$OUT/terminal.txt" \
   "$OUT/reply_terminal.csv" \
   -- "$FLOAT" --config config/crane_x7_vendor_scale.toml --port "$LINK" \
   --loop reply --log "$OUT/reply_terminal.csv" --evaluation-time 5 15

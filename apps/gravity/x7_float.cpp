@@ -43,7 +43,9 @@
 // printed ("the float has started. KEEP SUPPORTING THE ARM") and a key
 // accepted (review finding: a drain limited to the first cycle left the
 // seventeenth of 17 stale lines to become the marker, and the operator's
-// release press then ended the run). Input that never goes quiet means no
+// release press then ended the run; and on a terminal a zero-byte read, a
+// typed Ctrl-D, is not "empty": only "nothing waiting" is). Input that
+// never goes quiet means no
 // READY, and the run ends at the marker deadline with the arm supported.
 // ENTER is a newline: other bytes are never a press. The first ENTER
 // after READY is the operator's own RELEASE MARKER, pressed as they release
@@ -255,13 +257,21 @@ void configureReleaseKey() {
 
 // One non-blocking read of standard input.
 enum class KeyRead {
-  kEmpty,  // nothing waiting (or end of input, or an unreadable input)
+  kEmpty,  // nothing waiting
   kEnter,  // bytes that include a newline: an ENTER press
-  kOther,  // bytes without a newline (or an interrupted read): no press
+  kOther,  // anything else: no press, and not an empty input either
 };
 
+// On a TERMINAL only "nothing waiting" (EAGAIN) is empty: a zero-byte read
+// there is a typed Ctrl-D, and a line typed after it can still be queued
+// behind it (review finding: with Ctrl-D and ENTER typed before the
+// launch, taking the zero-byte read for "empty" issued READY one read too
+// early, the queued ENTER became the release marker, and the operator's
+// release press ended the run). Any other input (a pipe, /dev/null) keeps
+// its end-of-input and error behavior: nothing more can arrive from it.
 KeyRead readKeys() {
   configureReleaseKey();
+  static const bool terminal = isatty(STDIN_FILENO) == 1;
   char buf[256];
   const ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
   if (n > 0) {
@@ -269,7 +279,10 @@ KeyRead readKeys() {
                ? KeyRead::kEnter
                : KeyRead::kOther;
   }
-  if (n < 0 && errno == EINTR) return KeyRead::kOther;
+  if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+    return KeyRead::kEmpty;
+  }
+  if (terminal || (n < 0 && errno == EINTR)) return KeyRead::kOther;
   return KeyRead::kEmpty;
 }
 
@@ -1372,8 +1385,8 @@ int main(int argc, char* argv[]) {
     if (marker.marker_timeout) {
       if (!marker.ready) {
         std::printf("standard input never went quiet (keys or data kept "
-                    "arriving): READY was never issued and no key was "
-                    "accepted\n");
+                    "arriving, or the terminal could not be read): READY "
+                    "was never issued and no key was accepted\n");
       }
       std::printf("NO release marker within %.0f s — aborted test "
                   "(void attempt, arm deactivated)\n",

@@ -18,9 +18,10 @@
 # tells the operator to let go; the first ENTER marks the operator's own
 # release, a second one ends the run, the evaluation window is the
 # backstop), on a terminal whose reader resumes only after the app exited
-# and whose keyboard had 17 blank lines typed before the launch (review
-# finding: the startup drain must see an empty input before READY), and
-# with an input that never goes quiet.
+# and whose keyboard had Ctrl-D, ENTER and 17 blank lines typed before the
+# launch (review findings: the startup drain must see an empty input
+# before READY, and on a terminal a zero-byte read is not one), and with
+# an input that never goes quiet.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
 EMU="$1"
@@ -244,12 +245,13 @@ echo "capped log voids the attempt without aborting the run"
 # press 0.3 s later (ignored), and the operator's end 2.5 s after that,
 # before the 6 s window's. Nothing the terminal delivers afterwards tells
 # the operator to let go. Its keyboard is a second terminal in canonical
-# mode with 17 blank lines typed before the launch (the reviewer's case):
-# the first live ENTER must still be the release marker. The log validates
+# mode with Ctrl-D, ENTER and 17 blank lines typed before the launch (the
+# reviewer's cases): the first live ENTER must still be the release
+# marker. The log validates
 # only as an operator-ended run: never as a demonstration or as acceptance
 # evidence.
 python3 "$(dirname "$0")/float_terminal_resume.py" --grid --operator-end \
-  --stale-lines=17 \
+  --stale-keys=dn --stale-lines=17 \
   "$OUT/float_opend.txt" "$OUT/float_opend.csv" \
   -- "$FLOAT" --config config/crane_x7_vendor_scale.toml \
   --port "$LINK" --log "$OUT/float_opend.csv" --evaluation-time 6 16

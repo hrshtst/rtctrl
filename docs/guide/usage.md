@@ -1136,8 +1136,11 @@ authorizes a physical release:
    times per cycle, normally all in the first cycle, and goes on in the
    next cycles while input is still waiting (a terminal hands over one
    line per read, so a longer queue of lines would otherwise outlast one
-   cycle's reads). Only then a `READY` line says that the float has
-   started and to keep supporting the arm. Input that never goes quiet
+   cycle's reads). On a terminal, a typed Ctrl-D (a read of zero bytes)
+   is not an empty input, since a line can be queued behind it: only a
+   read that reports nothing waiting is. Only then a `READY` line says
+   that the float has started and to keep supporting the arm. Input that
+   never goes quiet
    gets no `READY`: the run ends 8 s after the start as a void attempt
    and says so.
 3. When the arm is steady, the operator presses ENTER while releasing it.
@@ -1145,7 +1148,8 @@ authorizes a physical release:
    the time: the first press after `READY` sets
    the marker and the log's `released` column in that cycle, and a
    `release marker recorded` line says how the run ends. Without ENTER
-   within 8 s the run ends as a void attempt.
+   within 8 s of the run's start (not of `READY`: a delayed `READY` leaves
+   less time) the run ends as a void attempt.
 4. To end the run, the operator takes hold of the arm again and then
    presses ENTER a second time: the run ends in that cycle and the arm
    goes limp in their hands. The press is the last row's `operator_event`.

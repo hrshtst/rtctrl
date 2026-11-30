@@ -5,7 +5,7 @@ written, so an instruction to let go could be displayed after the run had
 ended and torque was gone).
 
     float_terminal_resume.py [--grid] [--operator-end] [--stale-lines=N] \\
-        TRANSCRIPT LOG -- COMMAND...
+        [--stale-keys=SEQ] TRANSCRIPT LOG -- COMMAND...
 
 Runs COMMAND (x7_float ... --log LOG) with its standard output and error on
 a pseudo-terminal, the operator's console, and its standard input from this
@@ -25,6 +25,11 @@ app is launched (review finding: a canonical terminal returns one line per
 read, so 17 stale lines outlasted a startup drain of 16 reads; the
 seventeenth became the release marker at t = 0 and the operator's first
 live ENTER ended the run). The live presses then go through that terminal.
+--stale-keys=SEQ types SEQ first, also before the launch: "d" is Ctrl-D and
+"n" is ENTER (review finding: Ctrl-D at the start of a line makes one read
+return zero bytes, which is not an empty input; with "dn" queued, a drain
+that took the zero-byte read for "empty" issued READY one read too early
+and the queued ENTER became the marker at t = 0).
 
 Checks:
   the first live ENTER is the release marker: the acknowledgement's time is
@@ -50,9 +55,13 @@ own = sys.argv[1:sys.argv.index("--")]
 grid = "--grid" in own
 operator_end = "--operator-end" in own
 stale_lines = 0
+stale_keys = b""
 for a in own:
     if a.startswith("--stale-lines="):
         stale_lines = int(a.split("=", 1)[1])
+    if a.startswith("--stale-keys="):
+        stale_keys = b"".join({"d": b"\x04", "n": b"\n"}[key]
+                              for key in a.split("=", 1)[1])
 transcript, log = [a for a in own if not a.startswith("--")]
 command = sys.argv[sys.argv.index("--") + 1:]
 LAST_LINE = b"switching to current mode"
@@ -70,14 +79,14 @@ def fail(why, seen=b""):
 # The parent keeps the slave open as well, so reading the master after the
 # app has exited drains what the terminal holds instead of ending on EIO.
 master, slave = os.openpty()
-if stale_lines:
+if stale_lines or stale_keys:
     # The operator's keyboard: a terminal in canonical mode, with the stale
-    # lines typed before the app exists.
+    # keys and lines typed before the app exists.
     key_master, key_slave = os.openpty()
     attrs = termios.tcgetattr(key_slave)
     attrs[3] = (attrs[3] | termios.ICANON) & ~termios.ECHO
     termios.tcsetattr(key_slave, termios.TCSANOW, attrs)
-    os.write(key_master, b"\n" * stale_lines)
+    os.write(key_master, stale_keys + b"\n" * stale_lines)
     proc = subprocess.Popen(command, stdin=key_slave, stdout=slave,
                             stderr=slave, close_fds=True)
 
