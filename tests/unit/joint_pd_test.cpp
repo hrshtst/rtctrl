@@ -354,6 +354,89 @@ TEST_CASE("JointPd with a zero velocity hysteresis differentiates the raw "
   CHECK_THROWS_AS(c.pd.setVelocityHysteresis(-1e-3), std::invalid_argument);
 }
 
+TEST_CASE("a deferred JointPd is gravity compensation until engage(), then "
+          "anchors where the joint is at that moment",
+          "[joint_pd]") {
+  Fixture f;
+  const double kp = 4.2, kd = 0.7;
+  f.pd.setJoint(kWrist, kp, kd, 0.5);
+  f.pd.setRampTime(0.5);
+  f.pd.setDeferredEngage(true);
+  const double q0 = f.state.q[kWrist];
+  // The supported phase: the joint is carried 30 degrees away from where
+  // it was at the first sample, over 2 s. No feedback at all.
+  const double carried = 30.0 * M_PI / 180.0;
+  double t = 0.0;
+  f.step(t);
+  for (int k = 1; k <= 2000; ++k) {
+    t = 0.001 * k;
+    f.state.q[kWrist] = q0 + carried * k / 2000.0;
+    f.step(t);
+    INFO("cycle " << k);
+    REQUIRE(f.cmd.tau[kWrist] == f.ref.tau[kWrist]);
+    REQUIRE(f.pd.telemetry(kWrist).tau_pd == 0.0);
+    REQUIRE(f.pd.telemetry(kWrist).q_ref == f.state.q[kWrist]);
+    REQUIRE_FALSE(f.pd.telemetry(kWrist).clamped);
+  }
+  CHECK_FALSE(f.pd.engaged());
+  CHECK(f.pd.engageTime() < 0.0);
+  // the estimate kept running: it reads the carrying speed
+  CHECK_THAT(f.pd.telemetry(kWrist).v, WithinAbs(carried / 2.0, 1e-3));
+  // a motion cannot be planned before there is an anchor
+  CHECK_FALSE(f.pd.startMove(kWrist, t + 1.0, 0.3, 0.5));
+
+  // Still for 0.2 s, then the operator's release.
+  for (int k = 1; k <= 200; ++k) {
+    t += 0.001;
+    f.step(t);
+  }
+  CHECK(f.pd.engage());
+  CHECK_FALSE(f.pd.engage());       // once only
+  CHECK_FALSE(f.pd.engaged());      // the next sample engages
+  t += 0.001;
+  f.step(t);
+  CHECK(f.pd.engaged());
+  CHECK_THAT(f.pd.engageTime(), WithinAbs(t, 1e-12));
+  CHECK_THAT(f.pd.anchor(kWrist), WithinAbs(q0 + carried, 1e-12));
+  // zero correction at capture, although the joint is 30 degrees from the
+  // first sample (4.2 Nm/rad there would ask for 2.2 Nm)
+  CHECK(f.pd.telemetry(kWrist).tau_pd == 0.0);
+  CHECK(f.cmd.tau[kWrist] == f.ref.tau[kWrist]);
+  CHECK(f.pd.clampedUpdates(kWrist) == 0);
+  const double t_engage = t;
+
+  // A small displacement afterwards: the correction is about the NEW
+  // anchor, and the ramp counts from the engaging sample.
+  const double d = 0.02;
+  f.state.q[kWrist] = q0 + carried + d;
+  f.step(t_engage + 0.25);
+  f.step(t_engage + 0.2501);  // let the one-step velocity spike pass
+  for (int k = 1; k <= 60; ++k) f.step(t_engage + 0.2501 + 0.001 * k);
+  const double t_mid = t_engage + 0.2501 + 0.060;
+  CHECK_THAT(f.pd.telemetry(kWrist).tau_pd,
+             WithinAbs((t_mid - t_engage) / 0.5 * kp * -d, 1e-4));
+  f.step(t_engage + 2.0);
+  f.step(t_engage + 2.1);
+  CHECK_THAT(f.pd.telemetry(kWrist).tau_pd, WithinAbs(kp * -d, 1e-6));
+  CHECK_THAT(f.pd.telemetry(kWrist).q_ref, WithinAbs(q0 + carried, 1e-12));
+  // and now a motion can be planned
+  CHECK(f.pd.startMove(kWrist, t_engage + 3.0, 0.3, 0.5));
+}
+
+TEST_CASE("JointPd engages by itself unless deferred, and the deferral is "
+          "fixed before the start",
+          "[joint_pd]") {
+  Fixture f;
+  f.pd.setJoint(kWrist, 2.0, 0.2, 0.5);
+  CHECK_FALSE(f.pd.engage());  // not deferred: nothing to ask for
+  CHECK_FALSE(f.pd.engaged());
+  f.step(0.0);
+  CHECK(f.pd.engaged());
+  CHECK_THAT(f.pd.engageTime(), WithinAbs(0.0, 1e-12));
+  CHECK_THAT(f.pd.anchor(kWrist), WithinAbs(f.state.q[kWrist], 1e-12));
+  CHECK_THROWS_AS(f.pd.setDeferredEngage(true), std::logic_error);
+}
+
 TEST_CASE("JointPd holds its state on a duplicate sample", "[joint_pd]") {
   Fixture f;
   f.pd.setJoint(kWrist, 2.0, 0.2, 0.5);

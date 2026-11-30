@@ -38,10 +38,16 @@ namespace rtctrl::arm {
 //    blind inside the band. The proportional term keeps the raw position.
 //    Both are off by default, and both cost phase in the damping: see the
 //    margin case of joint_pd_1khz_sim_test.
-//  * q_ref_i starts at the joint's position in the first sample (the
-//    anchor), so enabling the PD never steps the torque; `ramp` rises
-//    from 0 to 1 over the ramp time for the same reason (the operator may
-//    be moving the arm at that moment).
+//  * q_ref_i starts at the joint's position in the sample that engages
+//    the feedback (the anchor), so enabling the PD never steps the torque;
+//    `ramp` rises from 0 to 1 over the ramp time from that sample for the
+//    same reason (the operator may be moving the arm at that moment).
+//    By default the first sample engages. With setDeferredEngage(true) the
+//    feedback stays off (gravity alone, as in the float) until engage() is
+//    called: an operator who supports and repositions the arm after the
+//    start would otherwise be let go against a reference left behind
+//    (reviewer blocker, gate 2: the elbow moved 22 to 36 degrees between
+//    the first sample and the release marker in the wrist sitting).
 //  * The cap bounds the FEEDBACK torque alone; the gravity term passes
 //    unclamped, as in the float. A clamped cycle is counted.
 //  * No integral term: the steady error from friction is tau_f / Kp and is
@@ -82,6 +88,35 @@ class JointPd : public Controller {
     joints_[i].kp = kp;
     joints_[i].kd = kd;
     joints_[i].cap = tau_cap;
+  }
+
+  // Deferred engagement: when set, update() emits gravity alone on every
+  // joint until engage() has been called. Before the first update() only.
+  void setDeferredEngage(bool deferred) {
+    if (started()) {
+      throw std::logic_error("JointPd: setDeferredEngage after start");
+    }
+    deferred_ = deferred;
+  }
+
+  // Asks for the feedback to engage: the NEXT update() anchors every
+  // enabled joint's reference at that sample's position and starts the
+  // gain ramp at that sample's time. Once only; false when it was already
+  // requested (or the controller is not deferred and engages by itself).
+  bool engage() {
+    if (!deferred_ || engage_requested_) return false;
+    engage_requested_ = true;
+    return true;
+  }
+  // The feedback has been anchored (see engageTime(), anchor()).
+  bool engaged() const { return t_engage_ >= 0.0; }
+  // Run time of the engaging sample; negative until then.
+  double engageTime() const { return t_engage_; }
+  // Joint i's anchor [rad]: its position in the engaging sample.
+  // Meaningful once engaged().
+  double anchor(int i) const {
+    checkJoint(i);
+    return joints_[i].anchor;
   }
 
   // Low-pass time constant of the velocity estimate [s]; 0 leaves the raw
@@ -135,7 +170,9 @@ class JointPd : public Controller {
   // displacement of `amplitude` [rad] (signed) out and straight back, each
   // way lasting 15/8 |amplitude| / peak_speed, so the reference speed
   // peaks at peak_speed [rad/s]. One motion per joint; a second call while
-  // one is pending or running is refused (returns false).
+  // one is pending or running is refused (returns false), and so is one
+  // asked for before a deferred controller has engaged (the motion is
+  // relative to the anchor, which does not exist yet).
   bool startMove(int i, double t_start, double amplitude,
                  double peak_speed) {
     checkJoint(i);
@@ -144,6 +181,7 @@ class JointPd : public Controller {
         !std::isfinite(t_start) || !std::isfinite(peak_speed)) {
       return false;
     }
+    if (deferred_ && !engaged()) return false;
     if (j.move_set && !moveOver(j, t_last_)) return false;
     j.move_set = true;
     j.move_t0 = t_start;
@@ -185,10 +223,11 @@ class JointPd : public Controller {
     }
     chain_.gravityTorque(map_, state.q.get(), cmd.tau.get());
     if (!started()) {
-      // First sample: anchor the references, emit gravity alone. The
-      // velocity estimate starts at zero and is never seeded from the
-      // servo's lagged reading.
+      // First sample: anchor the references (unless deferred), emit
+      // gravity alone. The velocity estimate starts at zero and is never
+      // seeded from the servo's lagged reading.
       t_first_ = t;
+      if (!deferred_) t_engage_ = t;
       for (int i = 0; i < model::kCanonicalDof; ++i) {
         Joint& j = joints_[i];
         const double q = zVecElemNC(state.q.get(), i);
@@ -205,13 +244,19 @@ class JointPd : public Controller {
     } else {
       const double dt = t - t_last_;  // > 0 here
       const double alpha = vel_tau_ <= 0.0 ? 1.0 : dt / (vel_tau_ + dt);
-      const double since = t - t_first_;
+      // Deferred: this sample engages when engage() was called since the
+      // last one. Its own feedback is zero (zero error, zero ramp).
+      const bool engaging = !engaged() && engage_requested_;
+      if (engaging) t_engage_ = t;
+      const double since = engaged() ? t - t_engage_ : 0.0;
       const double ramp =
-          ramp_s_ <= 0.0 ? 1.0 : std::min(1.0, since / ramp_s_);
+          !engaged() ? 0.0
+                     : ramp_s_ <= 0.0 ? 1.0 : std::min(1.0, since / ramp_s_);
       for (int i = 0; i < model::kCanonicalDof; ++i) {
         Joint& j = joints_[i];
         if (!j.enabled) continue;
         const double q = zVecElemNC(state.q.get(), i);
+        if (engaging) j.anchor = q;
         // the differentiated position: the reading itself, or (with a
         // hysteresis) dragged along only when the reading leaves its band
         const double held =
@@ -229,6 +274,12 @@ class JointPd : public Controller {
         }
         j.res = res;
         j.v = j.v_fast + j.v_res;
+        if (!engaged()) {
+          // not engaged yet: the estimate keeps running, the reference is
+          // the reading itself, and there is no feedback
+          telemetry_[i] = {true, q, 0.0, j.v, 0.0, false};
+          continue;
+        }
         double q_ref = j.anchor;
         double dq_ref = 0.0;
         reference(j, t, &q_ref, &dq_ref);
@@ -307,7 +358,10 @@ class JointPd : public Controller {
   double vel_hyst_ = 0.0;   // [rad]
   double res_tau_ = 0.0;    // [s]
   double ramp_s_ = 0.5;     // [s]
+  bool deferred_ = false;
+  bool engage_requested_ = false;
   double t_first_ = -1.0;
+  double t_engage_ = -1.0;  // the engaging sample's time; < 0 until then
   double t_last_ = -1.0;
   Joint joints_[model::kCanonicalDof];
   Telemetry telemetry_[model::kCanonicalDof];
