@@ -186,8 +186,9 @@ happen at the operator's command:
 3. The arm floats for as long as the operator wants. To end, they take hold
    of the arm again and then press ENTER a second time: the run ends and
    the arm goes limp in their hands. An ENTER within 1 s of the previous
-   one is ignored, so neither a double press nor a held key can end the run
-   at the moment of release.
+   one is ignored, so a double press or a held key's repeats do not end the
+   run at the moment of release; an ENTER that arrives after a gap of 1 s
+   or more does.
 4. The timers are backstops. Without a second ENTER the run ends the
    evaluation time after the first; without any ENTER it ends 8 s after the
    start. Either way the arm then goes limp, so a hand stays under it.

@@ -1154,9 +1154,12 @@ authorizes a physical release:
    presses ENTER a second time: the run ends in that cycle and the arm
    goes limp in their hands. The press is the last row's `operator_event`.
    An ENTER within 1 s of the previous ENTER (the marker or another
-   ignored press) is ignored (`ENTER ignored`), so neither a double press
-   nor a key held into autorepeat can end the run at the moment of
-   release. Without a
+   ignored press) is ignored (`ENTER ignored`), so a double press, or the
+   repeats of a held key less than 1 s apart, do not end the run at the
+   moment of release. The app sees only newline arrivals: any ENTER that
+   arrives 1 s or more after the previous one ends the run. So: tap ENTER
+   once; to finish, take hold of the arm, pause at least one second after
+   the last ENTER, then tap ENTER once more. Without a
    second ENTER the evaluation time is the backstop, so keep a hand under
    the arm. A run the operator ended is never acceptance evidence:
    `check_float_log.py` validates it only with `--operator-end` (a
