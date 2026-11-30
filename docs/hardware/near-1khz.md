@@ -577,3 +577,147 @@ estimator keys); they anchor at the first row.
 and the reference from the row's own values; every other mode of the
 checker refuses it, so it can never pass as float evidence.
 `rate_limits.py` reads the reply-paced ones as it reads the float's.
+
+## The motion stop and the elbow PD (after the gate-2 review)
+
+**Status (2026-11-30).** Software, simulation and emulator only: none of
+this has run on the arm. The elbow is the next joint; all seven arm joints
+holding at once come after it.
+
+### The motion stop
+
+A healthy bus and a capped feedback torque do not bound the motion: the
+gravity term is not capped, and a disturbance can exhaust the PD's 0.5 Nm
+while every packet arrives on time. `x7_pd` therefore ends a run by itself
+when, after the release marker, any of the seven arm joints (held or
+floating, the gripper excepted)
+
+- is more than **30 degrees** from where it was at the sample that engaged
+  the PD (the release posture), or
+- has moved faster than **2 rad/s**, taken as a displacement over at least
+  50 ms, never as a one-sample difference (one encoder count reads
+  1.5 rad/s in a 1 ms difference and 0.03 rad/s over 50 ms).
+
+The stop is the run's ordinary verified shutdown: the PD and the gravity
+support end and the arm goes limp, so the operator stays positioned to take
+it. The console prints one `MOTION STOP` line with the joint and the value,
+the run counts as unsuccessful, and the log keeps the row that tripped.
+
+The limits are wide on purpose (owner's decision): they are a backstop
+behind the operator's power cutoff, far outside the planned motions (the
+reference moves 0.2 to 0.3 rad at up to 0.5 rad/s), and there is no stop on
+tracking error and none on PD saturation, since a nudge by hand saturates
+the PD by design. Before the release marker nothing is checked: the
+operator is positioning the arm.
+
+In the two wrist sittings the planned motions stayed far inside (at most
+18 degrees and 1.6 rad/s over 50 ms, both from twisting the wrist by hand
+and letting it spring back). Two runs of the second sitting would have been
+stopped all the same: the floating forearm twist (joint 4) turned by 78 and
+95 degrees within two to four seconds of the marker, at up to 1.3 rad/s,
+while every other joint stayed still to the count. It was already creeping
+before the marker in both, and came to rest where it rested in most other
+runs. The log cannot tell a hand from gravity, but the picture is that of
+the float's gravity compensation tipping the forearm over from a balance
+point near zero twist with the wrist bent by about 50 degrees. Whatever
+moved it, a floating joint turning that far after release is what the stop
+is for.
+
+The logic is `apps/gravity/motion_envelope.hpp` (unit tested); the log
+records the limits on a `# motion_stop:` line and the outcome, with the
+largest displacement and speed of each joint, on a `# motion_stop_summary:`
+line, and `check_float_log.py --pd` recomputes the stop from the rows.
+
+### The elbow PD
+
+`x7_pd --joint elbow` puts the same controller on the elbow (canonical
+joint 3, servo id 5) with its own tuning (`tuning::elbow_pd`); `--joint
+wrist` is the default and unchanged. The elbow runs on the reply-paced loop
+only, with the default velocity estimate only. Its reference motion is 0.2
+rad out and back at up to 0.3 rad/s.
+
+The 100 Hz loop's elbow gains (4.2 Nm/rad, 0.7 Nm s/rad) are not carried
+over, for two reasons that both point at the damping gain:
+
+- **Ripple.** At 1 kHz one encoder count passes the default velocity
+  estimate as a pulse of 0.38 rad/s, so `Kd = 0.7` gives 0.27 Nm per count
+  against a 0.5 Nm cap. The budget is what the wrist ran cleanly at its top
+  level: 0.10 Nm per count, `Kd <= 0.25`.
+- **A flexible transmission.** On the project's two-mass joint (motor-side
+  torque, link-side position) a planted mode grows once `Kd` exceeds about
+  `2 zeta omega (J_m + J_l)`: the cubic coefficient of the loop's
+  characteristic polynomial is the transmission's own damping alone, so
+  neither a faster sample rate nor a shorter delay moves the bound. The
+  simulation reproduces the review's counterexample (the shoulder analog
+  with 6 Nm/rad and 1 Nm s/rad: +0.29 1/s at 4.45 Hz).
+
+`Kp` is then paired with `Kd` so that the rigid joint keeps a damping ratio
+of 0.34 to 0.54 without any friction, over a reflected rotor inertia of
+0.005 to 0.05 kg m^2 on top of the model's 0.031 kg m^2 of link inertia:
+
+| Level | `Kp` [Nm/rad] | `Kd` [Nm s/rad] | Pulse per count [Nm] | Deflection under 0.15 Nm |
+|---|---|---|---|---|
+| 1 | 0.6 | 0.15 | 0.057 | 14 degrees |
+| 2 | 1.0 | 0.20 | 0.077 | 8.6 degrees |
+| 3 | 1.5 | 0.25 | 0.096 | 5.7 degrees |
+
+The price is a soft hold. The steady error from friction and from any
+gravity-model error is their torque divided by `Kp`, several times the
+wrist's, and it will be measured, not hidden by an integral term.
+
+### Simulation (`joint_pd_elbow_sim_test`)
+
+**Rigid arm.** The simulator's own viscous damping is 1 Nm s/rad on the
+elbow at its default setting, four to six times the PD's damping gain, so a
+hold that only passes with it says nothing about the PD (one case pins
+this: the overshoot of 28 % disappears with it). The acceptance cases run
+with the elbow's simulator damping at zero, and vary separately the
+elbow's rotor inertia (0.005, 0.02, 0.05 kg m^2) and the other joints'
+(0.05, 0.005):
+
+- Hold against 0.15 Nm for 3 s, then release: the deflection is the load
+  divided by `Kp` within a tenth, the return overshoots by 4 to 28 % of it
+  and rests within two encoder counts after 6 s, at every level.
+- The floating joints move while the elbow swings, by inertial coupling:
+  the shoulder tilt most, 1.2 to 3.7 degrees while the elbow is 6 to 18
+  degrees from its reference, and they return with it. Nothing but inertia
+  holds them in the simulation.
+- The reference motion: largest error 0.7 to 5.7 degrees (no inertia
+  feedforward, so the lag is about `J a / Kp`), back within two counts.
+- Twice the top level's gains with 5 ms of extra dead time still settle.
+- Encoder flicker (a coin toss on every reading, harsher than the arm's):
+  the top level gives 0.19 Nm peak and 0.063 Nm standard deviation, what
+  the wrist's top level gives in the same simulation; the 100 Hz gains
+  reach the cap on flicker alone.
+- The motion stop with good communications: 2 Nm on the held elbow, or
+  1 Nm on the floating forearm twist, ends the run 0.11 to 0.13 s later,
+  by the speed limit, 8 to 9 degrees from the release posture.
+
+**Flexible joint.** The elbow's inertia with a planted transmission mode,
+released from a 0.05 rad gear deflection:
+
+| Planted mode | `Kd` bound [Nm s/rad] | Ladder (0.15, 0.20, 0.25) | 100 Hz gains (0.7) |
+|---|---|---|---|
+| 13 Hz, damping ratio 0.05 | 0.29 to 0.66 | decays at every level, with 1 and 3 cycles of delay | sustained against the cap: 2 to 3 degrees peak to peak |
+| 4.5 Hz, damping ratio 0.03 | 0.06 to 0.14 | **grows at every level** | grows |
+
+Two things in that table are recorded as they are:
+
+- The top level on the lightest rotor assumption is within 15 % of the
+  13 Hz bound. The mode decays, but the encoder's counts keep a 13 Hz
+  motion of under two counts alive there (0.10 Nm of torque). Levels 1 and
+  2 come fully to rest.
+- No level decays on a 4.5 Hz mode planted at the elbow's inertia, and the
+  0.5 Nm cap does not keep the result small: the simulated link ends up
+  swinging by 29 to 41 degrees peak to peak. The motion stop ends it by
+  its speed limit within about two seconds, with the link still about
+  5 degrees from where it started. Such a mode would mean a transmission of
+  3 to 15 Nm/rad between the motor and the encoder, which the elbow's
+  1.3 Nm of gravity load would wind up by 5 to 22 degrees; and by the same
+  bound (at most 0.085 Nm s/rad at the wrist's inertia) all three wrist
+  levels would have been above it, yet the wrist ran cleanly. Neither
+  argument is a measurement of the elbow. The first elbow hold at level 1 is that
+  measurement, behind the cap, the motion stop and the power cutoff.
+
+The simulation still has no Coulomb friction and no backlash. A pass is
+necessary, never sufficient.
