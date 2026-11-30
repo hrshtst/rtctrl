@@ -75,7 +75,8 @@
 //                 [--loop grid|reply [--rt-priority N --rt-cpu C]]
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
-//                 --level N [--move] [--evaluation-time seconds]
+//                 --level N [--move] [--velocity-hysteresis]
+//                 [--evaluation-time seconds]
 //                 [--loop grid|reply [--rt-priority N --rt-cpu C]]
 //                 [seconds]
 //   --config MUST carry the approved vendor scales in every mode
@@ -210,6 +211,10 @@
 //      in). The feedback torque is capped at kTorqueCapNm; nothing stops
 //      or trips the run on tracking error or speed (owner decision: the cap
 //      is the only new limit).
+//    * --velocity-hysteresis switches the PD's velocity estimate to the
+//      hysteresis variant (wrist_pd::kVelocityHysteresis and
+//      kVelocityResidualTau; JointPd explains it). The default is the
+//      estimate that ran on the arm on 2026-11-30.
 //    * --move: the direction is chosen before the switch, from the held
 //      posture and the soft limits (gravity/wrist_pd_support.hpp); with no
 //      room either way the run is refused as a soft-limit start is. At the
@@ -310,11 +315,16 @@ struct WristPdRun {
   double kd = 0.0;
   bool move = false;
   double amplitude = 0.0;  // [rad] signed; 0 for a hold
+  bool velocity_hysteresis = false;  // --velocity-hysteresis
 };
 
 void configureWristPd(arm::JointPd& pd, const WristPdRun& run) {
   pd.setJoint(wrist_pd::kJoint, run.kp, run.kd, wrist_pd::kTorqueCapNm);
   pd.setVelocityFilterTau(wrist_pd::kVelocityFilterTau);
+  if (run.velocity_hysteresis) {
+    pd.setVelocityHysteresis(wrist_pd::kVelocityHysteresis);
+    pd.setVelocityResidualTau(wrist_pd::kVelocityResidualTau);
+  }
   pd.setRampTime(wrist_pd::kRampS);
 }
 
@@ -724,8 +734,10 @@ bool appendPdSummary(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
 
 // x7_pd: the console's account of the PD after the run.
 void printPdSummary(const PdOutcome& pd, const WristPdRun& run) {
-  std::printf("wrist PD level %d: the %.2f Nm cap acted in %llu updates",
-              run.level, wrist_pd::kTorqueCapNm,
+  std::printf("wrist PD level %d%s: the %.2f Nm cap acted in %llu updates",
+              run.level,
+              run.velocity_hysteresis ? " (velocity hysteresis on)" : "",
+              wrist_pd::kTorqueCapNm,
               static_cast<unsigned long long>(pd.clamped_updates));
   if (!run.move) {
     std::printf("; hold (no reference motion)\n");
@@ -1064,10 +1076,14 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
     // its signed amplitude, 0 for a hold.
     log.appendf(
         "# pd: joint=%d level=%d kp=%.9g kd=%.9g cap_nm=%.9g "
-        "vel_tau_s=%.9g ramp_s=%.9g motion=%s amplitude_rad=%.9g "
+        "vel_tau_s=%.9g vel_hyst_rad=%.9g vel_res_tau_s=%.9g ramp_s=%.9g "
+        "motion=%s amplitude_rad=%.9g "
         "peak_speed_rad_s=%.9g move_delay_s=%.9g\n",
         wrist_pd::kJoint, pd->level, pd->kp, pd->kd, wrist_pd::kTorqueCapNm,
-        wrist_pd::kVelocityFilterTau, wrist_pd::kRampS,
+        wrist_pd::kVelocityFilterTau,
+        pd->velocity_hysteresis ? wrist_pd::kVelocityHysteresis : 0.0,
+        pd->velocity_hysteresis ? wrist_pd::kVelocityResidualTau : 0.0,
+        wrist_pd::kRampS,
         pd->move ? "move" : "hold", pd->move ? pd->amplitude : 0.0,
         wrist_pd::kMovePeakSpeed, kMoveDelayS);
   }
@@ -1183,6 +1199,9 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       pd_level_given = true;
     } else if (wrist_pd_app && std::strcmp(rest[i], "--move") == 0) {
       pd_run.move = true;
+    } else if (wrist_pd_app &&
+               std::strcmp(rest[i], "--velocity-hysteresis") == 0) {
+      pd_run.velocity_hysteresis = true;
     } else if (std::strcmp(rest[i], "--loop") == 0) {
       // As --log: a flag-looking next token is a missing value.
       if (i + 1 >= rest.size() ||
@@ -1248,6 +1267,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       if (wrist_pd_app) {
         std::fprintf(stderr, "usage: x7_pd [--config path] [--port dev] "
                              "[--log out.csv] --level N [--move] "
+                             "[--velocity-hysteresis] "
                              "[--evaluation-time seconds] [--loop "
                              "grid|reply [--rt-priority N --rt-cpu C]] "
                              "[seconds]\n");

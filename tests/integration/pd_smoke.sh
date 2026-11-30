@@ -121,9 +121,11 @@ echo "$RUN" | grep -q "^wrist PD level 1: the 0.50 Nm cap acted in [0-9]* update
 if echo "$RUN" | after_switch | grep -Eqi "$LET_GO"; then
   echo "a line once the run was live tells the operator to let go"; exit 1
 fi
-python3 "$CHECK" --pd "$OUT/pd_hold.csv"
+python3 "$CHECK" --pd "$OUT/pd_hold.csv" >"$OUT/pd_hold.check"
+cat "$OUT/pd_hold.check"
+grep -q 'velocity estimate default;' "$OUT/pd_hold.check"
 grep -q '^# run_mode: wrist-pd$' "$OUT/pd_hold.csv"
-grep -q '^# pd: joint=6 level=1 kp=1.2 kd=0.1 cap_nm=0.5 vel_tau_s=0.003 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.5 move_delay_s=2$' \
+grep -q '^# pd: joint=6 level=1 kp=1.2 kd=0.1 cap_nm=0.5 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.5 move_delay_s=2$' \
   "$OUT/pd_hold.csv"
 tail -n 1 "$OUT/pd_hold.csv" | grep -q '^# pd_summary: clamped_updates=[0-9]* move_started=0 move_t0=-1$'
 refused_by_float_modes "$OUT/pd_hold.csv"
@@ -132,8 +134,8 @@ echo "the wrist-PD hold log validates with --pd and is refused as float evidence
 # Phase 2: move, level 3, one ENTER: the window ends the run.
 set +e
 RUN=$( (sleep 4; echo) | "$PD" --config "$CONFIG" --port "$LINK" \
-  "${LOOP[@]}" --level 3 --move --log "$OUT/pd_move.csv" \
-  --evaluation-time 5 15 2>&1)
+  "${LOOP[@]}" --level 3 --move --velocity-hysteresis \
+  --log "$OUT/pd_move.csv" --evaluation-time 5 15 2>&1)
 RC=$?
 set -e
 echo "$RUN"
@@ -147,14 +149,16 @@ echo "$RUN" | grep -q "^wrist motion starts at t=[0-9.]* s: " || {
 echo "$RUN" | grep -q "^demonstration window complete (marker at .*NOT acceptance evidence) — done" || {
   echo "missing the completion message"; exit 1;
 }
-echo "$RUN" | grep -q "^wrist PD level 3: .*; reference motion started at t=" || {
+echo "$RUN" | grep -q "^wrist PD level 3 (velocity hysteresis on): .*; reference motion started at t=" || {
   echo "missing the PD summary"; exit 1;
 }
 if echo "$RUN" | after_switch | grep -Eqi "$LET_GO"; then
   echo "a line once the run was live tells the operator to let go"; exit 1
 fi
-python3 "$CHECK" --pd "$OUT/pd_move.csv"
-grep -q '^# pd: joint=6 level=3 kp=5 kd=0.25 .* motion=move amplitude_rad=0.3 ' \
+python3 "$CHECK" --pd "$OUT/pd_move.csv" >"$OUT/pd_move.check"
+cat "$OUT/pd_move.check"
+grep -q 'velocity estimate with hysteresis;' "$OUT/pd_move.check"
+grep -q '^# pd: joint=6 level=3 kp=5 kd=0.25 .* vel_hyst_rad=0.00154932[0-9]* vel_res_tau_s=0.03 .* motion=move amplitude_rad=0.3 ' \
   "$OUT/pd_move.csv"
 tail -n 1 "$OUT/pd_move.csv" | grep -q '^# pd_summary: clamped_updates=[0-9]* move_started=1 move_t0=[0-9.]*$'
 refused_by_float_modes "$OUT/pd_move.csv"
@@ -257,9 +261,17 @@ sed 's/^# pd_summary: clamped_updates=\([0-9]*\) /# pd_summary: clamped_updates=
 grep -v '^# pd_summary: ' "$OUT/pd_move.csv" >"$OUT/bad_no_summary.csv"
 sed 's/^# run_mode: wrist-pd$/# run_mode: demonstration/' \
   "$OUT/pd_hold.csv" >"$OUT/bad_run_mode.csv"
+# the velocity estimate: an unknown hysteresis, and half of the pair
+sed 's/^\(# pd: .*\) vel_hyst_rad=0 /\1 vel_hyst_rad=0.002 /' \
+  "$OUT/pd_hold.csv" >"$OUT/bad_hyst.csv"
+sed 's/^\(# pd: .*\) vel_res_tau_s=0.03 /\1 vel_res_tau_s=0 /' \
+  "$OUT/pd_move.csv" >"$OUT/bad_res_tau.csv"
+sed 's/^\(# pd: .*\) vel_res_tau_s=0 / /' \
+  "$OUT/pd_hold.csv" >"$OUT/bad_one_key.csv"
 for bad in bad_tau_over_cap bad_clamped_set bad_clamped_cleared \
     bad_q_ref_drift bad_first_tau bad_late_move bad_level bad_kp bad_cap \
-    bad_move_started bad_clamped_count bad_no_summary bad_run_mode; do
+    bad_move_started bad_clamped_count bad_no_summary bad_run_mode \
+    bad_hyst bad_res_tau bad_one_key; do
   for good in pd_hold pd_move; do
     if cmp -s "$OUT/$good.csv" "$OUT/$bad.csv"; then
       echo "$bad.csv: the tampering changed nothing"; exit 1
@@ -271,6 +283,17 @@ for bad in bad_tau_over_cap bad_clamped_set bad_clamped_cleared \
   echo "$bad.csv refused: $(echo "$WHY" | tail -n 1)"
 done
 echo "tampered wrist-PD logs correctly refused"
+
+# A log from before the option (the wrist sitting of 2026-11-30) carries
+# neither estimator key: it still validates, as the default estimate.
+sed 's/^\(# pd: .*\) vel_hyst_rad=0 vel_res_tau_s=0 /\1 /' \
+  "$OUT/pd_hold.csv" >"$OUT/legacy_hold.csv"
+if cmp -s "$OUT/pd_hold.csv" "$OUT/legacy_hold.csv"; then
+  echo "the legacy header was not produced"; exit 1
+fi
+python3 "$CHECK" --pd "$OUT/legacy_hold.csv" >"$OUT/legacy_hold.check"
+grep -q 'velocity estimate default;' "$OUT/legacy_hold.check"
+echo "a wrist-PD log without the estimator keys validates as the default"
 
 if [ "$MODE" = grid ]; then
   # Phase 5: refusals before any bus contact. Each exits before opening its
@@ -303,6 +326,8 @@ if [ "$MODE" = grid ]; then
     --evaluation-time 10 30
   refuse "unknown argument: --level" "$FLOAT" --level 1
   refuse "unknown argument: --move" "$FLOAT" --move
+  refuse "unknown argument: --velocity-hysteresis" "$FLOAT" \
+    --velocity-hysteresis
   echo "x7_pd and x7_float option refusals before any bus contact OK"
 else
   # Phase 6: rate_limits.py reads the reply-paced PD logs (five more

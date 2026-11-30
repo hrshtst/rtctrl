@@ -415,6 +415,11 @@ WRIST_PD_JOINT = 6
 WRIST_PD_LEVELS = ((1.2, 0.10), (2.5, 0.15), (5.0, 0.25))
 WRIST_PD_CAP_NM = 0.5
 WRIST_PD_VEL_TAU_S = 0.003
+# --velocity-hysteresis: both values, or both zero (the default estimate).
+# Logs from before the option (the wrist sitting of 2026-11-30) carry
+# neither key and used the default estimate.
+WRIST_PD_VEL_HYST_RAD = 1.01 * 2.0 * math.pi / 4096.0
+WRIST_PD_VEL_RES_TAU_S = 0.030
 WRIST_PD_RAMP_S = 0.5
 WRIST_PD_AMPLITUDE_RAD = 0.3
 WRIST_PD_PEAK_SPEED = 0.5
@@ -422,6 +427,7 @@ WRIST_PD_MOVE_DELAY_S = 2.0
 WRIST_PD_MIN_LEG_S = 0.2  # JointPd::kMinMoveLegS
 PD_KEYS = ("joint", "level", "kp", "kd", "cap_nm", "vel_tau_s", "ramp_s",
            "motion", "amplitude_rad", "peak_speed_rad_s", "move_delay_s")
+PD_ESTIMATOR_KEYS = ("vel_hyst_rad", "vel_res_tau_s")
 PD_SUMMARY_KEYS = ("clamped_updates", "move_started", "move_t0")
 PD_Q_TOL = 2e-6     # two %.6f roundings
 PD_TAU_TOL = 5e-5   # one %.4f rounding
@@ -440,8 +446,12 @@ if pd:
     pd_lines = [c for c in comments if c.startswith("# pd:")]
     assert len(pd_lines) == 1, "--pd: one '# pd:' line expected"
     pd_params = key_values(pd_lines[0])
-    assert tuple(sorted(pd_params)) == tuple(sorted(PD_KEYS)), (
-        f"--pd: '# pd:' keys {sorted(pd_params)}, expected {sorted(PD_KEYS)}")
+    pd_has_estimator = any(k in pd_params for k in PD_ESTIMATOR_KEYS)
+    pd_expected_keys = PD_KEYS + (PD_ESTIMATOR_KEYS if pd_has_estimator
+                                  else ())
+    assert tuple(sorted(pd_params)) == tuple(sorted(pd_expected_keys)), (
+        f"--pd: '# pd:' keys {sorted(pd_params)}, expected "
+        f"{sorted(pd_expected_keys)}")
     assert pd_params["joint"] == str(WRIST_PD_JOINT), (
         f"--pd: the PD is on joint {pd_params['joint']}, not the wrist "
         f"rotation joint {WRIST_PD_JOINT}")
@@ -449,10 +459,25 @@ if pd:
         f"--pd: unknown gain level {pd_params['level']}")
     pd_level = int(pd_params["level"])
     level_kp, level_kd = WRIST_PD_LEVELS[pd_level - 1]
-    declared = {k: float(pd_params[k]) for k in PD_KEYS
+    declared = {k: float(pd_params[k]) for k in pd_expected_keys
                 if k not in ("joint", "level", "motion")}
     for key, value in declared.items():
         assert math.isfinite(value), f"--pd: {key} is not finite"
+    pd_hysteresis = False
+    if pd_has_estimator:
+        hyst = declared["vel_hyst_rad"]
+        res_tau = declared["vel_res_tau_s"]
+        if hyst == 0.0 and res_tau == 0.0:
+            pd_hysteresis = False
+        else:
+            assert (abs(hyst - WRIST_PD_VEL_HYST_RAD) <= 1e-11
+                    and abs(res_tau - WRIST_PD_VEL_RES_TAU_S) <= 1e-12), (
+                f"--pd: velocity estimate vel_hyst_rad="
+                f"{pd_params['vel_hyst_rad']} vel_res_tau_s="
+                f"{pd_params['vel_res_tau_s']}: neither the default (both "
+                f"0) nor the tuning table's hysteresis "
+                f"({WRIST_PD_VEL_HYST_RAD:.9g}, {WRIST_PD_VEL_RES_TAU_S:g})")
+            pd_hysteresis = True
     for key, value in (("kp", level_kp), ("kd", level_kd),
                        ("cap_nm", WRIST_PD_CAP_NM),
                        ("vel_tau_s", WRIST_PD_VEL_TAU_S),
@@ -953,7 +978,9 @@ if pd:
         motion = (f"move of {pd_amplitude:+g} rad from t={move_t0:g} s, "
                   f"reference reached {excursion:.4f} rad")
     pd_summary = (
-        f", wrist PD level {pd_level} verified ({motion}; max |pd_tau| "
+        f", wrist PD level {pd_level} verified ({motion}; velocity "
+        f"estimate {'with hysteresis' if pd_hysteresis else 'default'}; "
+        f"max |pd_tau| "
         f"{max_tau:.4f} Nm, cap {cap:g} Nm acted on {clamped_rows} rows); "
         "NEVER acceptance evidence")
 
