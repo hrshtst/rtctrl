@@ -537,3 +537,33 @@ taken 2026-11-30.
 | `f4-reply-1khz-long.csv` | 1 kHz float 3: 53.3 s, 50 s window completed; the arm moved by hand; largest gap 1.234 ms | `7231651381a6ee748270071f47d762f1e69a8d0b3d98c1c6a7f3835a6108e890` |
 | `f4-reply-1khz-long-2.csv` | 1 kHz float 4: 52.6 s, 50 s window completed; the arm moved by hand; largest gap 1.111 ms | `9c5df0cc2d2ac17c240bd4c762d9d55740b13fc6c6567ee6c955e851547d38d7` |
 | `f4-reply-1khz-long-3.csv` | 1 kHz float 5: 49.7 s, ended by the operator; the arm moved by hand; largest gap 1.101 ms | `1efc5b9ff68c1d787254abe87f23487bcaebaf7108d11474804fa6ef69bbb788` |
+
+## `near1k-s3-20261130/` (near-1 kHz sitting 3, wrist PD, 2026-11-30)
+
+The first feedback controller on the reply-paced loop: a 60 s torque-off
+probe, then `x7_pd` on the wrist rotation joint (canonical joint 6, servo
+id 8) at gain levels 1 to 3 on the reply-paced loop (SCHED_FIFO 80 on
+CPU 3, 4 Mbps, vendor calibration) and at level 1 on the 100 Hz loop. Hold
+runs have no reference motion; move runs carry one 0.3 rad motion out and
+back. Every run was ended by the operator unless noted. Kept on the same
+volume as the control-rate sections; checksums taken 2026-11-30.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 16 files (90 MiB); verified against the originals after copying | `7f44c3f7bb87486827646317572aa88cec4e8a62ea40dfa3168433a21594c823` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 1000.0 Hz, largest gap 1.173 ms, no failures | `9565b34f34a6806796e7bc68586e31af45baf61d1db047d3cee28fffeb4737d8` |
+| `p1-probe.summary.toml` | Probe summary of the above | `266267e34d351f836401f04dff6594eed3f8b9d0c0d0975c537c5fe7855ce1af` |
+| `w1-hold-l1.csv` | Level 1 hold, 14.2 s: the wrist was not twisted; timing data only | `9b25b428aac0b6710b27b6c66137d1af8ef608a4a974439d11f1ab6d2c7fe691` |
+| `w1-hold-l1-2.csv` | Level 1 hold, 24.1 s: the operator moved the wrist bend joint (joint 5), not the controlled one; timing data only; one interval of 1.629 ms | `69198f9af73f1b6e9222e4e1480b3f5266ed07ee40f76a22f3a3c45b41af6394` |
+| `w1-hold-l1-3.csv` | Level 1 hold, 22.2 s: six twists of 7 to 18 degrees, feedback torque up to 0.44 Nm | `55b792991a9eb1fa4e5985d932d7e8c7cf1325a56459f048420787321e8dc4d6` |
+| `w2-move-l1.csv` | Level 1 move, 8.0 s: ended on the marker timeout, the motion never started | `c7507f77248543c3a7584d0c693bbc32b17f12e6a135570376bffee5c027f16a` |
+| `w2-move-l1-2.csv` | Level 1 move, 9.9 s: largest error 1.9 degrees; ended 0.85 s after the motion | `5b8dbb474924ac4b8d84c41cf8e4a6db9a519a8c279a60263ee9b926f3ba6f27` |
+| `w2-move-l1-3.csv` | Level 1 move, 12.7 s: largest error 2.0 degrees, 0.8 degrees at rest afterwards | `cded2b67450e6a50e605da96e574a031a99ea5ed8540159f1da3f2d9e9394c89` |
+| `w3-hold-l2.csv` | Level 2 hold, 8.6 s: no twist; rest data | `c2c464fef7a57af9783aaccfd47441bbc86d5f57f09675a771085842aeb92724` |
+| `w3-hold-l2-2.csv` | Level 2 hold, 16.5 s: no twist; rest data (a rest position with almost no encoder flicker) | `60f4da792db82690209f3b6437191f0d3e1472b457f7fbf1e383b0c67165b64c` |
+| `w3-hold-l2-3.csv` | Level 2 hold, 13.2 s: five twists of 3.7 to 5.3 degrees, feedback torque up to 0.29 Nm | `d262151267f664b4ab13e48e8c524e926ea45b4d3fc6f635d50669b690369159` |
+| `w4-move-l2.csv` | Level 2 move, 11.1 s: largest error 1.25 degrees, 0.44 degrees at rest afterwards | `96b7d6d234e4a6ac51625e5da7c54b2d5e89a615ae4ffe2b04e3681d014f67bb` |
+| `w5-hold-l3.csv` | Level 3 hold, 12.1 s: four twists of 2.6 to 2.8 degrees, feedback torque up to 0.34 Nm | `fb179c54166295a2a2cf50c42744690de8c5c2a7e0ed546be626ec8d05294efe` |
+| `w6-move-l3.csv` | Level 3 move, 8.9 s: largest error 0.77 degrees, 0.18 degrees at rest afterwards | `9f791c2c13a4d0d2ec3206e1e7315d258bcf5a972da8fc2a76dc52a44f85e280` |
+| `w7-hold-l1-100hz.csv` | Level 1 hold on the 100 Hz loop, 13.2 s: five twists of 4.8 to 9.3 degrees | `5bcbb93878dd16856f51e73d61370b6ca51d66c069d208f7d9d45b3f6e3fbb4b` |
+| `w8-move-l1-100hz.csv` | Level 1 move on the 100 Hz loop, 10.1 s: largest error 2.0 degrees, 0.6 degrees at rest afterwards | `2893411cf4d570d3f9352330497c49dd4a038fb55dd940e6cfe129160c55964c` |
