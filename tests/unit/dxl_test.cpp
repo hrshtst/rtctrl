@@ -130,6 +130,46 @@ TEST_CASE("current-based position mode moves with a current ceiling",
             motor->peek(reg::kPresentCurrent))) <= 100);
 }
 
+TEST_CASE("current mode keeps the position, unless a test scripts a ramp",
+          "[emu]") {
+  emu::MotorBus bus = craneBus();
+  emu::MotorEmulator* still = bus.find(2);
+  emu::MotorEmulator* carried = bus.find(8);
+  emu::FakePacketIO io(bus);
+  // 30 degrees, from 0.5 s after torque-on in Current mode, over 1 s
+  const double delta = 30.0 * M_PI / 180.0;
+  carried->setCurrentModeRamp(0.5, delta, 1.0);
+  // position mode and torque-off time never count toward the delay
+  REQUIRE(io.write8(8, reg::kTorqueEnable.addr, 1).ok());
+  for (int i = 0; i < 1000; ++i) bus.tick(0.001);
+  REQUIRE(io.write8(8, reg::kTorqueEnable.addr, 0).ok());
+  for (std::uint8_t id : {2, 8}) {
+    REQUIRE(io.write8(id, reg::kOperatingMode.addr, 0).ok());
+  }
+  for (int i = 0; i < 1000; ++i) bus.tick(0.001);
+  CHECK(carried->peek(reg::kPresentPosition) == dxl::kHomePulse);
+  for (std::uint8_t id : {2, 8}) {
+    REQUIRE(io.write8(id, reg::kTorqueEnable.addr, 1).ok());
+  }
+  for (int i = 0; i < 500; ++i) bus.tick(0.001);
+  CHECK(carried->peek(reg::kPresentPosition) == dxl::kHomePulse);
+  // halfway through, moving at the ramp's speed
+  for (int i = 0; i < 500; ++i) bus.tick(0.001);
+  CHECK(carried->presentPositionRad() == Approx(delta / 2).margin(2e-3));
+  CHECK(carried->moving());
+  CHECK(dxl::velocityToRadPerSec(static_cast<std::int32_t>(
+            carried->peek(reg::kPresentVelocity))) ==
+        Approx(delta).margin(0.05));
+  // done: displaced by delta, at rest, and never again
+  for (int i = 0; i < 600; ++i) bus.tick(0.001);
+  CHECK(carried->presentPositionRad() == Approx(delta).margin(2e-3));
+  CHECK_FALSE(carried->moving());
+  for (int i = 0; i < 3000; ++i) bus.tick(0.001);
+  CHECK(carried->presentPositionRad() == Approx(delta).margin(2e-3));
+  // the other servo in Current mode never moved
+  CHECK(still->peek(reg::kPresentPosition) == dxl::kHomePulse);
+}
+
 TEST_CASE("goal writes clamp against limits", "[emu]") {
   emu::MotorBus bus = craneBus();
   emu::MotorEmulator* motor = bus.find(2);

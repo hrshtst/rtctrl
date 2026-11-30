@@ -40,7 +40,8 @@ namespace rtctrl::emu {
 //   first-order toward the goal bounded by ProfileVelocity; current-based
 //   position does the same while capping PresentCurrent at GoalCurrent; Velocity
 //   mode integrates GoalVelocity; Current mode mirrors GoalCurrent into
-//   PresentCurrent.
+//   PresentCurrent and keeps the position (unless a test scripts a ramp:
+//   setCurrentModeRamp).
 class MotorEmulator {
  public:
   struct Config {
@@ -68,6 +69,12 @@ class MotorEmulator {
 
   // Test hooks.
   void setHardwareError(std::uint8_t status);
+  // A hand carrying the joint while the arm floats (dxl_emu --ramp): once
+  // torque has been on in Current mode for delay_s of simulated time, the
+  // present position moves by delta_rad, linearly over duration_s (> 0),
+  // once. Current mode otherwise never moves the position.
+  void setCurrentModeRamp(double delay_s, double delta_rad,
+                          double duration_s);
   bool watchdogTriggered() const { return watchdog_triggered_; }
   double presentPositionRad() const;
   bool moving() const;
@@ -85,10 +92,23 @@ class MotorEmulator {
   void resetGoals();
   bool overwritesTorqueOffGoals() const;
 
+  // The scripted Current-mode ramp (setCurrentModeRamp).
+  struct Ramp {
+    bool set = false;
+    double delay_s = 0.0;
+    double delta_pulses = 0.0;
+    double duration_s = 0.0;
+    double clock_s = 0.0;  // torque-on time in Current mode so far
+    bool started = false;
+    bool done = false;
+    std::int32_t base = 0;  // the present position when it started
+  };
+
   Config config_;
   std::array<std::uint8_t, 256> table_{};
   double watchdog_elapsed_ = 0.0;
   bool watchdog_triggered_ = false;
+  Ramp ramp_;
 };
 
 // A set of motors on one bus, sharing simulated time.
