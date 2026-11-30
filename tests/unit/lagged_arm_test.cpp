@@ -106,6 +106,42 @@ TEST_CASE("position and velocity quantization to the encoder LSBs",
   REQUIRE_THAT(zVecElemNC(state.dq.get(), 0), WithinAbs(0.0, 1e-15));
 }
 
+TEST_CASE("the flicker option reads one count high at random, and is off "
+          "by default",
+          "[lagged_arm]") {
+  RecorderArm rec;
+  rec.q_val = 0.01;
+  const double base =
+      std::round(0.01 / x7::LaggedArm::kPosLsb) * x7::LaggedArm::kPosLsb;
+  x7::LaggedArm plain(rec, 0.12);
+  x7::LaggedArmOptions opt;
+  opt.pos_flicker = 0.5;
+  x7::LaggedArm flickering(rec, 0.12, opt);
+  x7::LaggedArm again(rec, 0.12, opt);  // same seed: the same sequence
+  int high = 0;
+  int changes = 0;
+  double previous = base;
+  for (int k = 0; k < 1000; ++k) {
+    arm::JointState state;
+    plain.readState(state);
+    REQUIRE_THAT(zVecElemNC(state.q.get(), 0), WithinAbs(base, 1e-15));
+    flickering.readState(state);
+    const double q = zVecElemNC(state.q.get(), 0);
+    const double counts = (q - base) / x7::LaggedArm::kPosLsb;
+    REQUIRE((std::fabs(counts) < 1e-9 || std::fabs(counts - 1.0) < 1e-9));
+    if (counts > 0.5) ++high;
+    if (k > 0 && q != previous) ++changes;
+    previous = q;
+    arm::JointState repeat;
+    again.readState(repeat);
+    REQUIRE(zVecElemNC(repeat.q.get(), 0) == q);
+  }
+  CHECK(high > 400);
+  CHECK(high < 600);
+  CHECK(changes > 400);  // about 500 per 1000 readings
+  CHECK(changes < 600);
+}
+
 TEST_CASE("exact-velocity option passes dq through unfiltered",
           "[lagged_arm]") {
   RecorderArm rec;

@@ -2,7 +2,11 @@
 // in the reply-paced 1 kHz regime: a 1 ms control period, one cycle of
 // command dead time, encoder quantization and missed feedback ticks, run
 // under replyPaced1kHzPolicy(). Every other joint floats on gravity
-// compensation, as on the arm.
+// compensation, as on the arm. The hold and motion cases run with both
+// velocity estimates the app offers (the default, and the hysteresis of
+// x7_pd --velocity-hysteresis); two more cases show what the hysteresis
+// buys (the encoder flicker measured on the arm no longer reaches the
+// torque) and what it costs (the margin corner).
 //
 // What the sim covers: the loop's stability and tracking against dead
 // time, quantization, gaps and the uncertainty of the wrist's inertia
@@ -53,6 +57,11 @@ struct Case {
   double kd = 0.0;
   double cap = wrist::kTorqueCapNm;
   double vel_tau = wrist::kVelocityFilterTau;
+  // the velocity estimate: the default, or (useHysteresis) the app's
+  // --velocity-hysteresis
+  double vel_hysteresis = 0.0;
+  double residual_tau = 0.0;
+  double flicker = 0.0;  // LaggedArmOptions::pos_flicker
   double reflected_inertia = 0.05;
   double control_dt = 0.001;
   int delay_cycles = 1;
@@ -74,6 +83,7 @@ struct Result {
   double final_error = 0.0;     // [rad] |q_ref - q| at the end
   double settle_ripple = 0.0;   // [rad] peak-to-peak of q, last 0.5 s
   double torque_ripple = 0.0;   // [Nm] peak-to-peak of tau_pd, last 0.5 s
+  double torque_std = 0.0;      // [Nm] standard deviation of tau_pd, same
   double max_feedback = 0.0;    // [Nm] largest |tau_pd| over the run
   double max_other_drift = 0.0; // [rad] largest drift of another joint
   std::uint64_t clamped = 0;
@@ -125,6 +135,12 @@ struct Probe : CycleObserver {
       tau_hi_ = std::max(tau_hi_, tm.tau_pd);
       result_.settle_ripple = q_hi_ - q_lo_;
       result_.torque_ripple = tau_hi_ - tau_lo_;
+      ++tau_n_;
+      tau_sum_ += tm.tau_pd;
+      tau_sq_ += tm.tau_pd * tm.tau_pd;
+      const double mean = tau_sum_ / tau_n_;
+      result_.torque_std =
+          std::sqrt(std::max(0.0, tau_sq_ / tau_n_ - mean * mean));
       result_.final_error = std::fabs(e);
     }
     return true;
@@ -138,6 +154,8 @@ struct Probe : CycleObserver {
   bool unloaded_ = false;
   bool moved_ = false;
   double q_lo_ = 1e9, q_hi_ = -1e9, tau_lo_ = 1e9, tau_hi_ = -1e9;
+  int tau_n_ = 0;
+  double tau_sum_ = 0.0, tau_sq_ = 0.0;
 };
 
 Result runCase(const Case& c) {
@@ -151,12 +169,15 @@ Result runCase(const Case& c) {
   x7::LaggedArmOptions lag;
   lag.delay_cycles = c.delay_cycles;
   lag.first_passthrough = false;
+  lag.pos_flicker = c.flicker;
   x7::LaggedArm lagged{sim, kVelTau, lag};
   ChainModel model{opt.model_path};
   JointMap map{model};
   JointPd pd{model, map};
   pd.setJoint(wrist::kJoint, c.kp, c.kd, c.cap);
   pd.setVelocityFilterTau(c.vel_tau);
+  pd.setVelocityHysteresis(c.vel_hysteresis);
+  pd.setVelocityResidualTau(c.residual_tau);
   pd.setRampTime(wrist::kRampS);
 
   Result r;
@@ -195,17 +216,24 @@ Result runCase(const Case& c) {
 void print(const char* what, const Case& c, const Result& r) {
   std::printf(
       "wrist PD sim %-22s kp %.2f kd %.3f J %.3f dt %.0f ms delay %d "
-      "vel_tau %.0f ms gaps %3d | max err %6.2f mrad, loaded %6.2f, "
-      "overshoot %5.2f, final %5.2f, ripple q %5.2f mrad tau %6.1f mNm, "
-      "max |tau_pd| %5.1f mNm, clamped %llu, others %5.1f mrad\n",
+      "vel_tau %.0f ms hyst %.2f cnt res %.0f ms flicker %.1f gaps %3d | max err %6.2f "
+      "mrad, loaded %6.2f, overshoot %5.2f, final %5.2f, ripple q %5.2f "
+      "mrad tau %6.1f mNm (std %5.1f), max |tau_pd| %5.1f mNm, clamped "
+      "%llu, others %5.1f mrad\n",
       what, c.kp, c.kd, c.reflected_inertia, 1e3 * c.control_dt,
-      c.delay_cycles, 1e3 * c.vel_tau, r.gaps, 1e3 * r.max_error,
-      1e3 * r.error_loaded, 1e3 * r.overshoot, 1e3 * r.final_error,
-      1e3 * r.settle_ripple, 1e3 * r.torque_ripple, 1e3 * r.max_feedback,
+      c.delay_cycles, 1e3 * c.vel_tau, c.vel_hysteresis / kPosLsb,
+      1e3 * c.residual_tau, c.flicker, r.gaps, 1e3 * r.max_error, 1e3 * r.error_loaded,
+      1e3 * r.overshoot, 1e3 * r.final_error, 1e3 * r.settle_ripple,
+      1e3 * r.torque_ripple, 1e3 * r.torque_std, 1e3 * r.max_feedback,
       static_cast<unsigned long long>(r.clamped), 1e3 * r.max_other_drift);
 }
 
 constexpr double kInertias[] = {0.05, 0.005};
+
+void useHysteresis(Case& c) {
+  c.vel_hysteresis = wrist::kVelocityHysteresis;
+  c.residual_tau = wrist::kVelocityResidualTau;
+}
 
 }  // namespace
 
@@ -269,10 +297,76 @@ TEST_CASE("wrist PD explore", "[.][wrist_pd_explore]") {
   }
 }
 
+TEST_CASE("wrist PD explore velocity hysteresis", "[.][wrist_pd_explore]") {
+  struct Variant {
+    double vel_tau, width, residual_tau;
+  };
+  const Variant variants[] = {{0.003, 0.0, 0.0},   {0.010, 0.0, 0.0},
+                              {0.020, 0.0, 0.0},   {0.003, 1.01, 0.0},
+                              {0.003, 1.01, 0.010}, {0.003, 1.01, 0.020},
+                              {0.003, 1.01, 0.030}};
+  for (double J : kInertias) {
+    for (const auto& v : variants) {
+      for (const auto& level : wrist::kLevels) {
+        for (double flicker : {0.0, 0.5}) {
+          for (double duration : {4.0, 8.0}) {
+            Case c;
+            c.kp = level.kp;
+            c.kd = level.kd;
+            c.reflected_inertia = J;
+            c.vel_tau = v.vel_tau;
+            c.vel_hysteresis = v.width * kPosLsb;
+            c.residual_tau = v.residual_tau;
+            c.flicker = flicker;
+            c.disturbance = 0.2;
+            c.duration = duration;
+            print(duration > 5.0 ? "hyst hold 8 s" : "hyst hold 4 s", c,
+                  runCase(c));
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("wrist PD explore estimator margin", "[.][wrist_pd_explore]") {
+  struct Variant {
+    double vel_tau, width, residual_tau;
+  };
+  const Variant variants[] = {
+      {0.003, 0.0, 0.0},    {0.005, 0.0, 0.0},    {0.010, 0.0, 0.0},
+      {0.020, 0.0, 0.0},    {0.003, 1.01, 0.0},   {0.003, 1.01, 0.005},
+      {0.003, 1.01, 0.010}, {0.003, 1.01, 0.020}, {0.003, 1.01, 0.030}};
+  const auto& top = wrist::kLevels[wrist::kLevelCount - 1];
+  for (double J : kInertias) {
+    for (const auto& v : variants) {
+      // the margin corner (twice the top gain, 5 ms of extra dead time),
+      // without and with flicker, then the top level with flicker
+      for (int which : {0, 1, 2}) {
+        Case c;
+        c.kp = (which == 2 ? 1.0 : 2.0) * top.kp;
+        c.kd = (which == 2 ? 1.0 : 2.0) * top.kd;
+        c.reflected_inertia = J;
+        c.delay_cycles = which == 2 ? 1 : 6;
+        c.vel_tau = v.vel_tau;
+        c.vel_hysteresis = v.width * kPosLsb;
+        c.residual_tau = v.residual_tau;
+        c.flicker = which == 0 ? 0.0 : 0.5;
+        c.disturbance = 0.2;
+        c.duration = 8.0;
+        print(which == 0 ? "margin" : which == 1 ? "margin+flicker"
+                                                 : "level 3+flicker",
+              c, runCase(c));
+      }
+    }
+  }
+}
+
 TEST_CASE("the wrist PD holds against a load and recovers at 1 kHz, every "
           "level, both inertia assumptions",
           "[joint_pd][sim][1khz]") {
   constexpr double kLoad = 0.2;  // [Nm], inside the cap
+  for (bool hysteresis : {false, true}) {
   for (double J : kInertias) {
     for (const auto& level : wrist::kLevels) {
       Case c;
@@ -280,9 +374,10 @@ TEST_CASE("the wrist PD holds against a load and recovers at 1 kHz, every "
       c.kd = level.kd;
       c.reflected_inertia = J;
       c.disturbance = kLoad;
+      if (hysteresis) useHysteresis(c);
       const Result r = runCase(c);
       print("hold+load", c, r);
-      INFO("kp " << level.kp << " J " << J);
+      INFO("kp " << level.kp << " J " << J << " hysteresis " << hysteresis);
       REQUIRE(r.ran);
       CHECK(r.end == RunEnd::kCompleted);
       CHECK(r.gaps > 20);  // the missed ticks were really injected
@@ -308,10 +403,12 @@ TEST_CASE("the wrist PD holds against a load and recovers at 1 kHz, every "
       CHECK(r.max_other_drift < 0.05);  // the other joints still float
     }
   }
+  }
 }
 
 TEST_CASE("the wrist PD tracks the 0.3 rad out-and-back motion at 1 kHz",
           "[joint_pd][sim][1khz]") {
+  for (bool hysteresis : {false, true}) {
   for (double J : kInertias) {
     for (const auto& level : wrist::kLevels) {
       Case c;
@@ -320,9 +417,10 @@ TEST_CASE("the wrist PD tracks the 0.3 rad out-and-back motion at 1 kHz",
       c.reflected_inertia = J;
       c.move_amplitude = wrist::kMoveAmplitude;
       c.duration = 5.0;
+      if (hysteresis) useHysteresis(c);
       const Result r = runCase(c);
       print("move", c, r);
-      INFO("kp " << level.kp << " J " << J);
+      INFO("kp " << level.kp << " J " << J << " hysteresis " << hysteresis);
       REQUIRE(r.ran);
       CHECK(r.end == RunEnd::kCompleted);
       // the motion needs well under the cap: at most 0.16 Nm here with
@@ -335,6 +433,93 @@ TEST_CASE("the wrist PD tracks the 0.3 rad out-and-back motion at 1 kHz",
       CHECK(r.max_other_drift < 0.05);
     }
   }
+  }
+}
+
+TEST_CASE("encoder flicker reaches the torque through the damping term, "
+          "and the velocity hysteresis keeps most of it out",
+          "[joint_pd][sim][1khz]") {
+  // The wrist encoder on the arm flickers by one count at rest (100 to 500
+  // changes per second, 2026-11-30); the simulated one does so at the
+  // upper end of that. Held at rest, no load, the last 0.5 s of 8 s.
+  for (double J : kInertias) {
+    for (const auto& level : wrist::kLevels) {
+      Case c;
+      c.kp = level.kp;
+      c.kd = level.kd;
+      c.reflected_inertia = J;
+      c.flicker = 0.5;
+      c.duration = 8.0;
+      const Result raw = runCase(c);
+      print("flicker", c, raw);
+      Case h = c;
+      useHysteresis(h);
+      const Result hyst = runCase(h);
+      print("flicker", h, hyst);
+      INFO("kp " << level.kp << " J " << J);
+      REQUIRE(raw.ran);
+      REQUIRE(hyst.ran);
+      CHECK(raw.end == RunEnd::kCompleted);
+      CHECK(hyst.end == RunEnd::kCompleted);
+      // The default estimate: one count in one cycle is 1.53 rad/s, a
+      // quarter of it after the 3 ms low-pass. The arm showed a commanded
+      // ripple of up to 0.2 * Kd (standard deviation, in Nm); the sim's
+      // steadier flicker gives a little more.
+      CHECK(raw.torque_std > 0.2 * level.kd);
+      // With the hysteresis the ripple is at most a quarter of that...
+      CHECK(hyst.torque_std < 0.25 * raw.torque_std);
+      // ...and neither estimate lets the flicker move the joint by a count
+      CHECK(raw.settle_ripple < 1.5 * kPosLsb);
+      CHECK(hyst.settle_ripple < 1.5 * kPosLsb);
+      CHECK(raw.clamped == 0);
+      CHECK(hyst.clamped == 0);
+    }
+  }
+}
+
+TEST_CASE("the velocity hysteresis costs margin: at twice the top gain "
+          "with 5 ms of extra dead time it no longer settles on the light "
+          "inertia",
+          "[joint_pd][sim][1khz]") {
+  // Any smoothing of the velocity is phase lag in the damping. The default
+  // estimate settles at this corner; the hysteresis variant is left with a
+  // bounded oscillation of a few counts there (and a plain low-pass of
+  // 10 ms does the same). At the nominal dead time it settles even at
+  // twice the top gain. This is the reason the hysteresis is an option and
+  // not the default.
+  const auto& top = wrist::kLevels[wrist::kLevelCount - 1];
+  Case corner;
+  corner.kp = 2.0 * top.kp;
+  corner.kd = 2.0 * top.kd;
+  corner.reflected_inertia = 0.005;
+  corner.delay_cycles = 6;
+  corner.disturbance = 0.2;
+  corner.duration = 8.0;
+  const Result raw = runCase(corner);
+  print("corner", corner, raw);
+  REQUIRE(raw.ran);
+  CHECK(raw.clamped == 0);
+  CHECK(raw.settle_ripple < 1.05 * kPosLsb);
+  CHECK(raw.torque_std < 0.001);
+
+  Case with = corner;
+  useHysteresis(with);
+  const Result hyst = runCase(with);
+  print("corner", with, hyst);
+  REQUIRE(hyst.ran);
+  CHECK(hyst.end == RunEnd::kCompleted);
+  CHECK(hyst.settle_ripple > 2.0 * kPosLsb);   // it does not settle
+  CHECK(hyst.settle_ripple < 10.0 * kPosLsb);  // but stays bounded
+  CHECK(hyst.torque_std > 0.02);
+
+  Case nominal = with;
+  nominal.delay_cycles = 1;
+  const Result at_nominal = runCase(nominal);
+  print("2x gain", nominal, at_nominal);
+  REQUIRE(at_nominal.ran);
+  CHECK(at_nominal.clamped == 0);
+  CHECK(at_nominal.settle_ripple < 1.05 * kPosLsb);
+  CHECK(at_nominal.torque_std < 0.001);
 }
 
 TEST_CASE("the wrist PD keeps its margin at twice the top gain with 5 ms "

@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -202,6 +203,155 @@ TEST_CASE("JointPd's raw velocity is the backward difference", "[joint_pd]") {
   f.state.q[kWrist] += 0.002;
   f.step(0.004);
   CHECK_THAT(f.pd.telemetry(kWrist).v, WithinAbs(0.5, 1e-12));
+}
+
+TEST_CASE("JointPd's velocity hysteresis ignores a one-count flicker and "
+          "passes real motion",
+          "[joint_pd]") {
+  const double lsb = 2.0 * M_PI / 4096.0;
+  // Without it: a reading that toggles by one count every cycle gives
+  // velocity spikes, which Kd turns into torque.
+  {
+    Fixture f;
+    f.pd.setJoint(kWrist, 0.0, 0.25, 0.5);
+    f.pd.setRampTime(0.0);
+    const double q0 = f.state.q[kWrist];
+    f.step(0.0);
+    double worst = 0.0;
+    for (int k = 1; k <= 200; ++k) {
+      f.state.q[kWrist] = q0 + (k % 2 == 1 ? lsb : 0.0);
+      f.step(k * 0.001);
+      worst = std::max(worst, std::fabs(f.pd.telemetry(kWrist).tau_pd));
+    }
+    CHECK(worst > 0.05);  // 0.25 Nm s/rad on a quarter of 1.53 rad/s
+  }
+  // With it: the first count moves the held position by less than the
+  // band's slack, and after that the flicker is invisible.
+  {
+    Fixture f;
+    f.pd.setJoint(kWrist, 0.0, 0.25, 0.5);
+    f.pd.setRampTime(0.0);
+    f.pd.setVelocityHysteresis(1.01 * lsb);
+    const double q0 = f.state.q[kWrist];
+    f.step(0.0);
+    for (int k = 1; k <= 200; ++k) {
+      f.state.q[kWrist] = q0 + (k % 2 == 1 ? lsb : 0.0);
+      f.step(k * 0.001);
+      INFO("cycle " << k);
+      CHECK(f.pd.telemetry(kWrist).v == 0.0);
+      CHECK(f.pd.telemetry(kWrist).tau_pd == 0.0);
+    }
+    // a flicker to the other side as well (three counts in all) still
+    // fits the band
+    for (int k = 201; k <= 400; ++k) {
+      f.state.q[kWrist] = q0 + (k % 3 - 1) * lsb;
+      f.step(k * 0.001);
+    }
+    CHECK_THAT(f.pd.telemetry(kWrist).v, WithinAbs(0.0, 1e-9));
+  }
+  // Real motion passes: at a steady rate the estimate converges on the
+  // rate (the held position trails by the width, its difference is the
+  // reading's), and after a reversal it reads zero for 2 * width.
+  {
+    Fixture f;
+    f.pd.setJoint(kWrist, 0.0, 0.25, 0.5);
+    f.pd.setRampTime(0.0);
+    const double width = 1.01 * lsb;
+    f.pd.setVelocityHysteresis(width);
+    const double omega = 0.4;  // [rad/s]
+    const double q0 = f.state.q[kWrist];
+    f.step(0.0);
+    double t = 0.0;
+    for (int k = 1; k <= 200; ++k) {
+      t = k * 0.001;
+      f.state.q[kWrist] = q0 + omega * t;
+      f.step(t);
+    }
+    CHECK_THAT(f.pd.telemetry(kWrist).v, WithinAbs(omega, 1e-6));
+    const double q_turn = f.state.q[kWrist];
+    // back by less than 2 * width, slowly: the estimate decays to zero and
+    // stays there
+    for (int k = 1; k <= 100; ++k) {
+      t += 0.001;
+      f.state.q[kWrist] = q_turn - 1.9 * width * std::min(1.0, k / 50.0);
+      f.step(t);
+    }
+    CHECK_THAT(f.pd.telemetry(kWrist).v, WithinAbs(0.0, 1e-6));
+    // further back: it moves again
+    for (int k = 1; k <= 200; ++k) {
+      t += 0.001;
+      f.state.q[kWrist] = q_turn - 1.9 * width - omega * 0.001 * k;
+      f.step(t);
+    }
+    CHECK_THAT(f.pd.telemetry(kWrist).v, WithinAbs(-omega, 1e-6));
+  }
+}
+
+TEST_CASE("JointPd's residual path damps motion inside the hysteresis band",
+          "[joint_pd]") {
+  const double lsb = 2.0 * M_PI / 4096.0;
+  const double width = 1.01 * lsb;
+  // a slow ramp of 0.8 * width over 100 ms, well inside the band
+  const double rate = 0.8 * width / 0.1;
+  for (double residual_tau : {0.0, 0.030}) {
+    Fixture f;
+    f.pd.setJoint(kWrist, 0.0, 0.25, 0.5);
+    f.pd.setRampTime(0.0);
+    f.pd.setVelocityHysteresis(width);
+    f.pd.setVelocityResidualTau(residual_tau);
+    const double q0 = f.state.q[kWrist];
+    f.step(0.0);
+    for (int k = 1; k <= 100; ++k) {
+      f.state.q[kWrist] = q0 + rate * 0.001 * k;
+      f.step(0.001 * k);
+    }
+    INFO("residual tau " << residual_tau);
+    if (residual_tau == 0.0) {
+      CHECK(f.pd.telemetry(kWrist).v == 0.0);  // blind inside the band
+    } else {
+      // 100 ms is more than three time constants: within 5 % of the rate
+      CHECK_THAT(f.pd.telemetry(kWrist).v, WithinAbs(rate, 0.05 * rate));
+    }
+  }
+  // and the two paths together follow a real motion without double
+  // counting: once the band is left the residual is constant
+  Fixture f;
+  f.pd.setJoint(kWrist, 0.0, 0.25, 0.5);
+  f.pd.setRampTime(0.0);
+  f.pd.setVelocityHysteresis(width);
+  f.pd.setVelocityResidualTau(0.030);
+  const double omega = 0.4;
+  const double q0 = f.state.q[kWrist];
+  f.step(0.0);
+  for (int k = 1; k <= 400; ++k) {
+    f.state.q[kWrist] = q0 + omega * 0.001 * k;
+    f.step(0.001 * k);
+  }
+  CHECK_THAT(f.pd.telemetry(kWrist).v, WithinAbs(omega, 1e-4));
+  CHECK_THROWS_AS(f.pd.setVelocityResidualTau(-0.001), std::invalid_argument);
+}
+
+TEST_CASE("JointPd with a zero velocity hysteresis differentiates the raw "
+          "reading",
+          "[joint_pd]") {
+  Fixture a;
+  Fixture b;
+  for (Fixture* f : {&a, &b}) {
+    f->pd.setJoint(kWrist, 2.0, 0.2, 0.5);
+    f->pd.setRampTime(0.0);
+  }
+  b.pd.setVelocityHysteresis(0.0);
+  for (int k = 0; k <= 100; ++k) {
+    const double q = 0.01 * std::sin(0.05 * k);
+    a.state.q[kWrist] = q;
+    b.state.q[kWrist] = q;
+    a.step(k * 0.001);
+    b.step(k * 0.001);
+    CHECK(a.cmd.tau[kWrist] == b.cmd.tau[kWrist]);
+  }
+  CHECK_THROWS_AS(b.pd.setVelocityHysteresis(1e-3), std::logic_error);
+  Fixture c;
+  CHECK_THROWS_AS(c.pd.setVelocityHysteresis(-1e-3), std::invalid_argument);
 }
 
 TEST_CASE("JointPd holds its state on a duplicate sample", "[joint_pd]") {

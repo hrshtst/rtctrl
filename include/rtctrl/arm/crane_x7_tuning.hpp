@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+
 #include "rtctrl/model/joint_map.hpp"
 
 // The CRANE-X7's shipped computed-torque tuning — ONE source of truth
@@ -47,7 +49,9 @@ inline constexpr double kGainScale[model::kCanonicalDof] = {
 
 // The wrist PD of the reply-paced 1 kHz loop (arm::JointPd on the wrist
 // rotation joint; docs/hardware/near-1khz.md). One source for the app, the
-// sim acceptance and the tests. PROVISIONAL until the first wrist sitting.
+// sim acceptance and the tests. The three levels ran on the arm on
+// 2026-11-30; the velocity hysteresis was added after that sitting and has
+// not run on the arm.
 namespace wrist_pd {
 // Canonical joint 6 (wrist rotation, DXL id 8): the bring-up rule's first
 // motion.
@@ -66,6 +70,24 @@ inline constexpr int kLevelCount = 3;
 inline constexpr double kTorqueCapNm = 0.5;
 // Low-pass on the host velocity estimate [s].
 inline constexpr double kVelocityFilterTau = 0.003;
+// The optional velocity estimate (x7_pd --velocity-hysteresis; not the
+// default, see below). A hysteresis in front of the velocity difference
+// [rad], just over one encoder count (2 pi / 4096): the wrist encoder
+// flickers by one count at
+// rest, and at 1 kHz the damping term turned that into torque ripple of up
+// to 0.19 Nm peak to peak at level 3 (wrist sitting of 2026-11-30). The
+// main path of the estimate (3 ms) is blind inside that band, so the part
+// the hysteresis holds back is differentiated behind its own, longer
+// low-pass [s] and added: motion inside the band stays damped, and a
+// flicker is smoothed about eight times more than by the main filter.
+// Without that second path the simulated wrist settles its last count
+// late or, with the heavy inertia and no friction, never. With it the
+// ripple drops to about a fifth, but the simulated margin corner (twice
+// the top gain with 5 ms of extra dead time, light inertia) no longer
+// settles, which is why the default estimate stays as it ran on the arm
+// (joint_pd_1khz_sim_test, docs/hardware/near-1khz.md).
+inline constexpr double kVelocityHysteresis = 1.01 * 2.0 * M_PI / 4096.0;
+inline constexpr double kVelocityResidualTau = 0.030;
 // Gain ramp after the first sample [s].
 inline constexpr double kRampS = 0.5;
 // The reference motion: out and back [rad], peak reference speed [rad/s]

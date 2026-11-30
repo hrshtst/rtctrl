@@ -27,6 +27,17 @@ namespace rtctrl::arm {
 //    The servo's own PresentVelocity is not used: it lags the encoder by
 //    about 50 ms at 1 kHz as at 100 Hz (measured 2026-11-30), where a
 //    damping term drives instead of damps.
+//  * An optional hysteresis sits in front of that difference
+//    (setVelocityHysteresis): the differentiated position follows the
+//    encoder only once it is more than the width away. An encoder resting
+//    on a count boundary flickers by one count (a few hundred times per
+//    second on this arm), which the difference at 1 ms turns into
+//    1.5 rad/s spikes and Kd into torque ripple (measured 2026-11-30).
+//    What the hysteresis holds back can be differentiated behind a longer
+//    low-pass and added (setVelocityResidualTau), so the estimate is not
+//    blind inside the band. The proportional term keeps the raw position.
+//    Both are off by default, and both cost phase in the damping: see the
+//    margin case of joint_pd_1khz_sim_test.
 //  * q_ref_i starts at the joint's position in the first sample (the
 //    anchor), so enabling the PD never steps the torque; `ramp` rises
 //    from 0 to 1 over the ramp time for the same reason (the operator may
@@ -80,6 +91,35 @@ class JointPd : public Controller {
       throw std::invalid_argument("JointPd: invalid velocity filter tau");
     }
     vel_tau_ = tau_s;
+  }
+
+  // Hysteresis in front of the velocity difference [rad]: the position
+  // that is differentiated moves only as far as needed to stay within
+  // `width` of the encoder reading, so a reading that flickers by up to
+  // `width` gives zero velocity on this path. After a reversal the path
+  // reads zero until the joint has moved 2 * width. 0 differentiates the
+  // raw reading. Before the first update() only.
+  void setVelocityHysteresis(double width_rad) {
+    if (started()) {
+      throw std::logic_error("JointPd: setVelocityHysteresis after start");
+    }
+    if (!(width_rad >= 0.0) || !std::isfinite(width_rad)) {
+      throw std::invalid_argument("JointPd: invalid velocity hysteresis");
+    }
+    vel_hyst_ = width_rad;
+  }
+
+  // Low-pass time constant [s] for the part of the reading the hysteresis
+  // holds back (reading minus held position, never more than the width).
+  // Its filtered difference is added to the velocity estimate, so motion
+  // inside the band is still damped, slowly, while a flicker is smoothed
+  // far more than the main filter would. 0 drops that part: the estimate
+  // is then blind inside the band. Without a hysteresis it has no effect.
+  void setVelocityResidualTau(double tau_s) {
+    if (!(tau_s >= 0.0) || !std::isfinite(tau_s)) {
+      throw std::invalid_argument("JointPd: invalid velocity residual tau");
+    }
+    res_tau_ = tau_s;
   }
 
   // Time over which the gains rise from zero after the first sample [s];
@@ -153,8 +193,11 @@ class JointPd : public Controller {
         Joint& j = joints_[i];
         const double q = zVecElemNC(state.q.get(), i);
         j.anchor = q;
-        j.q_prev = q;
+        j.q_held = q;
         j.v = 0.0;
+        j.v_fast = 0.0;
+        j.v_res = 0.0;
+        j.res = 0.0;
         telemetry_[i] = Telemetry{};
         telemetry_[i].enabled = j.enabled;
         telemetry_[i].q_ref = q;
@@ -169,9 +212,23 @@ class JointPd : public Controller {
         Joint& j = joints_[i];
         if (!j.enabled) continue;
         const double q = zVecElemNC(state.q.get(), i);
-        const double raw = (q - j.q_prev) / dt;
-        j.v += alpha * (raw - j.v);
-        j.q_prev = q;
+        // the differentiated position: the reading itself, or (with a
+        // hysteresis) dragged along only when the reading leaves its band
+        const double held =
+            std::clamp(j.q_held, q - vel_hyst_, q + vel_hyst_);
+        const double raw = (held - j.q_held) / dt;
+        j.v_fast += alpha * (raw - j.v_fast);
+        j.q_held = held;
+        // what the hysteresis held back, differentiated behind its own,
+        // longer low-pass
+        const double res = q - held;
+        if (res_tau_ > 0.0) {
+          j.v_res += dt / (res_tau_ + dt) * ((res - j.res) / dt - j.v_res);
+        } else {
+          j.v_res = 0.0;
+        }
+        j.res = res;
+        j.v = j.v_fast + j.v_res;
         double q_ref = j.anchor;
         double dq_ref = 0.0;
         reference(j, t, &q_ref, &dq_ref);
@@ -201,8 +258,11 @@ class JointPd : public Controller {
     double kd = 0.0;
     double cap = 0.0;
     double anchor = 0.0;
-    double q_prev = 0.0;
-    double v = 0.0;
+    double q_held = 0.0;  // the position the velocity difference uses
+    double v = 0.0;       // the estimate: v_fast + v_res
+    double v_fast = 0.0;  // filtered difference of the held position
+    double v_res = 0.0;   // filtered difference of the held-back part
+    double res = 0.0;     // reading minus held position, last update
     bool move_set = false;
     double move_t0 = 0.0;
     double move_amp = 0.0;
@@ -244,6 +304,8 @@ class JointPd : public Controller {
   model::ChainModel& chain_;
   const model::JointMap& map_;
   double vel_tau_ = 0.003;  // [s]
+  double vel_hyst_ = 0.0;   // [rad]
+  double res_tau_ = 0.0;    // [s]
   double ramp_s_ = 0.5;     // [s]
   double t_first_ = -1.0;
   double t_last_ = -1.0;

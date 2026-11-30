@@ -32,6 +32,14 @@ struct LaggedArmOptions {
   bool first_passthrough = true;  // legacy startup; false = zero-preload
   bool exact_velocity = false;    // pass state.dq through unfiltered
   bool quantize_pos = true;       // round positions to the encoder LSB
+  // Encoder flicker: each position reading is one count high with this
+  // probability, independently per joint and per reading (0 = none). At
+  // 0.5 a resting joint's reading changes about 500 times per second at
+  // 1 kHz, the upper end of what the wrist showed on the arm on
+  // 2026-11-30 (100 to 500 changes per second, with a zero command).
+  // Needs quantize_pos.
+  double pos_flicker = 0.0;
+  std::uint32_t flicker_seed = 20261130;
 };
 
 struct LaggedArm : arm::Arm {
@@ -39,7 +47,10 @@ struct LaggedArm : arm::Arm {
   static constexpr double kPosLsb = 2.0 * M_PI / 4096.0;        // [rad]
 
   LaggedArm(arm::Arm& inner, double vel_tau, LaggedArmOptions options = {})
-      : inner_(inner), vel_tau_(vel_tau), opt_(options) {
+      : inner_(inner),
+        vel_tau_(vel_tau),
+        opt_(options),
+        flicker_state_(options.flicker_seed != 0 ? options.flicker_seed : 1) {
     if (!opt_.first_passthrough) {
       arm::JointCommand zero;
       zero.mode = arm::ControlMode::Current;
@@ -70,8 +81,11 @@ struct LaggedArm : arm::Arm {
             std::round(dq_filt_[i] / kVelLsb) * kVelLsb;
       }
       if (opt_.quantize_pos) {
-        zVecElemNC(state.q.get(), i) =
-            std::round(zVecElemNC(state.q.get(), i) / kPosLsb) * kPosLsb;
+        double counts = std::round(zVecElemNC(state.q.get(), i) / kPosLsb);
+        if (opt_.pos_flicker > 0.0 && flickerDraw() < opt_.pos_flicker) {
+          counts += 1.0;
+        }
+        zVecElemNC(state.q.get(), i) = counts * kPosLsb;
       }
     }
     // The wrapper owns the command records: its lag makes application
@@ -116,6 +130,14 @@ struct LaggedArm : arm::Arm {
     std::uint64_t seq;
   };
 
+  // Uniform in [0, 1): xorshift32, deterministic per seed.
+  double flickerDraw() {
+    flicker_state_ ^= flicker_state_ << 13;
+    flicker_state_ ^= flicker_state_ >> 17;
+    flicker_state_ ^= flicker_state_ << 5;
+    return flicker_state_ / 4294967296.0;
+  }
+
   // Take the inner sim's freshly synthesized records (they carry the
   // clamp truth) but stamp them with the WRAPPER's sequence.
   void adoptInnerRecords(std::uint64_t wrapper_seq, double now) {
@@ -140,6 +162,7 @@ struct LaggedArm : arm::Arm {
   arm::AppliedTargetRecord applied_rec_;
   arm::WriteAttemptRecord attempt_rec_;
   double dq_filt_[model::kCanonicalDof] = {};
+  std::uint32_t flicker_state_;
 };
 
 }  // namespace x7
