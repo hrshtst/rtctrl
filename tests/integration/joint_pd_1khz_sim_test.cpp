@@ -85,7 +85,12 @@ struct Result {
   double torque_ripple = 0.0;   // [Nm] peak-to-peak of tau_pd, last 0.5 s
   double torque_std = 0.0;      // [Nm] standard deviation of tau_pd, same
   double max_feedback = 0.0;    // [Nm] largest |tau_pd| over the run
-  double max_other_drift = 0.0; // [rad] largest drift of another joint
+  double max_other_drift = 0.0; // [rad] largest FINAL displacement of
+                                // another joint
+  double max_other_peak = 0.0;  // [rad] largest displacement of another
+                                // joint at any time in the run (a joint
+                                // that swings out and returns shows here
+                                // and not in the final figure)
   std::uint64_t clamped = 0;
   int gaps = 0;
 };
@@ -100,6 +105,15 @@ struct Probe : CycleObserver {
                const JointCommand&, const CommandReceipt&) override {
     JointState truth;
     if (!sim_.readState(truth)) return false;
+    if (!have_initial_) {
+      for (int i = 0; i < kCanonicalDof; ++i) q_initial_[i] = truth.q[i];
+      have_initial_ = true;
+    }
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      if (i == wrist::kJoint) continue;
+      result_.max_other_peak = std::max(
+          result_.max_other_peak, std::fabs(truth.q[i] - q_initial_[i]));
+    }
     const auto& tm = pd_.telemetry(wrist::kJoint);
     const double q = truth.q[wrist::kJoint];
     const double e = tm.q_ref - q;
@@ -156,6 +170,8 @@ struct Probe : CycleObserver {
   double q_lo_ = 1e9, q_hi_ = -1e9, tau_lo_ = 1e9, tau_hi_ = -1e9;
   int tau_n_ = 0;
   double tau_sum_ = 0.0, tau_sq_ = 0.0;
+  bool have_initial_ = false;
+  double q_initial_[kCanonicalDof] = {};
 };
 
 Result runCase(const Case& c) {
@@ -219,13 +235,14 @@ void print(const char* what, const Case& c, const Result& r) {
       "vel_tau %.0f ms hyst %.2f cnt res %.0f ms flicker %.1f gaps %3d | max err %6.2f "
       "mrad, loaded %6.2f, overshoot %5.2f, final %5.2f, ripple q %5.2f "
       "mrad tau %6.1f mNm (std %5.1f), max |tau_pd| %5.1f mNm, clamped "
-      "%llu, others %5.1f mrad\n",
+      "%llu, others final %5.1f peak %5.1f mrad\n",
       what, c.kp, c.kd, c.reflected_inertia, 1e3 * c.control_dt,
       c.delay_cycles, 1e3 * c.vel_tau, c.vel_hysteresis / kPosLsb,
       1e3 * c.residual_tau, c.flicker, r.gaps, 1e3 * r.max_error, 1e3 * r.error_loaded,
       1e3 * r.overshoot, 1e3 * r.final_error, 1e3 * r.settle_ripple,
       1e3 * r.torque_ripple, 1e3 * r.torque_std, 1e3 * r.max_feedback,
-      static_cast<unsigned long long>(r.clamped), 1e3 * r.max_other_drift);
+      static_cast<unsigned long long>(r.clamped), 1e3 * r.max_other_drift,
+      1e3 * r.max_other_peak);
 }
 
 constexpr double kInertias[] = {0.05, 0.005};
@@ -401,6 +418,7 @@ TEST_CASE("the wrist PD holds against a load and recovers at 1 kHz, every "
         CHECK(r.final_error < 0.15 * expected);
       }
       CHECK(r.max_other_drift < 0.05);  // the other joints still float
+      CHECK(r.max_other_peak < 0.05);   // and never swung out meanwhile
     }
   }
   }
@@ -431,6 +449,7 @@ TEST_CASE("the wrist PD tracks the 0.3 rad out-and-back motion at 1 kHz",
       CHECK(r.max_error < (J < 0.01 ? 0.015 : 0.100));
       CHECK(r.final_error < 2.0 * kPosLsb);
       CHECK(r.max_other_drift < 0.05);
+      CHECK(r.max_other_peak < 0.05);
     }
   }
   }
