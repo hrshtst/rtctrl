@@ -53,6 +53,7 @@ add_executable(unit_tests
   unit/wrist_pd_support_test.cpp
   unit/motion_envelope_test.cpp
   unit/breakaway_probe_test.cpp
+  unit/breakaway_sequence_test.cpp
   unit/teach_config_test.cpp
   unit/teach_recording_test.cpp
   unit/bringup_test.cpp
@@ -257,6 +258,7 @@ add_executable(integration_tests
   integration/joint_pd_1khz_sim_test.cpp
   integration/joint_pd_elbow_sim_test.cpp
   integration/breakaway_probe_sim_test.cpp
+  integration/breakaway_sequence_sim_test.cpp
   integration/tracking_sim_test.cpp
   integration/ident_sim_test.cpp
   integration/quiesce_pty_test.cpp

@@ -47,11 +47,22 @@
 //     joint's command, so the bias was not delivered).
 // It never ends the run: the app's motion stop (with its own, tighter
 // displacement limit on the probed joint) and the operator do that.
+//
+// The posture gate (the second direction of a two-direction launch,
+// breakaway_sequence.hpp; reviewer, 2026-12-01). A probe given a gate
+// starts its staircase only if, when its own still window completes, the
+// still posture and the probed joint's gravity term are those of the
+// gate's reference within the tolerances fixed for combining two runs
+// (kProbeMatchPostureRad on joints kProbeMatchJointFirst to
+// kProbeMatchJointLast, kProbeMatchGravityNm). Otherwise it ends as
+// posture_changed with no bias: the two directions would not have been
+// observed at one posture.
 #pragma once
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 #include "rtctrl/model/joint_map.hpp"
 
@@ -84,6 +95,16 @@ inline constexpr int kProbeOtherCounts = 6;
 inline constexpr double kProbeExcursionRad = 5.0 * M_PI / 180.0;
 // The seven arm joints (canonical 0..6); the gripper is left out.
 inline constexpr int kProbeJoints = rtctrl::model::kCanonicalDof - 1;
+// When two observations count as made at one posture (figures fixed before
+// the first sitting and accepted by the reviewer as its criteria; the same
+// as tools/breakaway.py's MATCH_POSTURE_DEG and MATCH_GRAVITY_NM): the
+// still positions of shoulder tilt, upper-arm twist, elbow, forearm twist
+// and wrist bend (canonical joints 1..5) each within 3 degrees, and the
+// probed joint's gravity term within 0.05 Nm.
+inline constexpr double kProbeMatchPostureRad = 3.0 * M_PI / 180.0;
+inline constexpr double kProbeMatchGravityNm = 0.05;
+inline constexpr int kProbeMatchJointFirst = 1;
+inline constexpr int kProbeMatchJointLast = 5;
 
 // A requested ceiling [Nm] is well formed when it is finite and a whole
 // number of steps, at least one.
@@ -122,8 +143,23 @@ class BreakawayProbe {
     kOtherMoved,  // ended: another joint moved (not a measurement)
     kAborted,     // ended: abort() (not a measurement)
     // ended at the ceiling with a displacement pending (not a measurement,
-    // and not a ceiling). Last, so that the logged codes above keep theirs.
+    // and not a ceiling). After the codes above, which keep theirs.
     kInconclusive,
+    // ended when its still window completed: the still posture or the
+    // gravity term is not the gate's reference within the tolerance (not
+    // started, no bias). Only a probe with a gate. Last, as above.
+    kPostureChanged,
+  };
+
+  // The posture gate (see the top of this file). Set before start().
+  struct Gate {
+    bool enabled = false;
+    // the reference: a still posture (every arm joint) and the probed
+    // joint's gravity term there [Nm]
+    std::array<double, kProbeJoints> q_ref{};
+    double gravity_ref_nm = 0.0;
+    double posture_tol_rad = kProbeMatchPostureRad;
+    double gravity_tol_nm = kProbeMatchGravityNm;
   };
 
   struct Params {
@@ -165,6 +201,15 @@ class BreakawayProbe {
     // after the probe ended, signed along the bias direction [rad]; 0 when
     // the staircase never began.
     double peak_after_rad = 0.0;
+    // The probed joint's gravity term in the sample that completed the
+    // still window [Nm]; NaN when update() was not given one, 0 before.
+    double gravity_still_nm = 0.0;
+    // kPostureChanged: what was out. gate_joint is the first joint whose
+    // still position differs from the reference by more than the
+    // tolerance (gate_diff, rad), or -1 when every joint is within it and
+    // the gravity term is out (gate_diff, Nm).
+    int gate_joint = -1;
+    double gate_diff = 0.0;
   };
 
   BreakawayProbe() = default;
@@ -177,6 +222,12 @@ class BreakawayProbe {
   }
 
   const Params& params() const { return params_; }
+
+  // Gives the probe a posture gate. Before start() only (ignored later).
+  void setGate(const Gate& gate) {
+    if (result_.state == State::kIdle) gate_ = gate;
+  }
+  const Gate& gate() const { return gate_; }
 
   // Starts the probe on canonical joint `joint` in direction `sign` (+1 or
   // -1) at run time t, with that sample's positions. Once; a second call,
@@ -195,7 +246,12 @@ class BreakawayProbe {
 
   // One feedback sample: the bias for the probed joint [Nm, signed], to be
   // applied from the next command on. 0 before start() and after the end.
-  double update(double t, const double* q) {
+  // gravity_nm is the probed joint's gravity term for this sample; a gate
+  // needs it (a probe with a gate that is not given one does not start).
+  double update(double t, const double* q,
+                double gravity_nm =
+                    std::numeric_limits<double>::quiet_NaN()) {
+    gravity_ = gravity_nm;
     switch (result_.state) {
       case State::kSettling:
         settle(t, q);
@@ -280,6 +336,12 @@ class BreakawayProbe {
     if (t - window_start_ >= params_.still_window_s) {
       for (int j = 0; j < kProbeJoints; ++j) {
         result_.q_still[j] = 0.5 * (lo_[j] + hi_[j]);
+      }
+      result_.gravity_still_nm = gravity_;
+      if (gate_.enabled && !gateOpen()) {
+        // Not the reference posture: no staircase, no bias.
+        end(State::kPostureChanged, t);
+        return;
       }
       result_.state = State::kRamping;
       result_.t_ramp = t;
@@ -366,6 +428,25 @@ class BreakawayProbe {
     level_ = k;
   }
 
+  // The still posture just taken against the gate's reference.
+  bool gateOpen() {
+    for (int j = kProbeMatchJointFirst; j <= kProbeMatchJointLast; ++j) {
+      const double d = result_.q_still[j] - gate_.q_ref[j];
+      if (!std::isfinite(d) || std::fabs(d) > gate_.posture_tol_rad) {
+        result_.gate_joint = j;
+        result_.gate_diff = d;
+        return false;
+      }
+    }
+    const double d = result_.gravity_still_nm - gate_.gravity_ref_nm;
+    if (!std::isfinite(d) || std::fabs(d) > gate_.gravity_tol_nm) {
+      result_.gate_joint = -1;
+      result_.gate_diff = d;
+      return false;
+    }
+    return true;
+  }
+
   void end(State state, double t) {
     result_.state = state;
     result_.t_end = t;
@@ -374,7 +455,9 @@ class BreakawayProbe {
   }
 
   Params params_;
+  Gate gate_;
   Result result_;
+  double gravity_ = std::numeric_limits<double>::quiet_NaN();
   double window_start_ = 0.0;
   std::array<double, kProbeJoints> lo_{};
   std::array<double, kProbeJoints> hi_{};
@@ -396,6 +479,7 @@ inline const char* probeStateName(BreakawayProbe::State state) {
     case BreakawayProbe::State::kOtherMoved: return "other_moved";
     case BreakawayProbe::State::kAborted: return "aborted";
     case BreakawayProbe::State::kInconclusive: return "inconclusive";
+    case BreakawayProbe::State::kPostureChanged: return "posture_changed";
   }
   return "unknown";
 }
