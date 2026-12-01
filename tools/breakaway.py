@@ -39,7 +39,23 @@ Per run, from the log's own records (its "# probe:", "# probe_summary:" and
   approach       the side of the still position the elbow was last on at 10
                  encoder counts or more, in the rows before the still window:
                  "from below" (it arrived moving in the positive direction),
-                 "from above", or "none"
+                 "from above", or "none". For the second leg of a
+                 two-direction log only the rows from the start of the
+                 first leg's staircase on are searched (the first leg's
+                 motion and the settling after it), and when the elbow
+                 was never that far in them the approach is "unresolved":
+                 the operator's placement before the first leg is not the
+                 approach to the second
+  limiter        the current limiter on the leg's biased commands, from the
+                 applied records (clamped3, gated3 on the row whose
+                 applied_seq is the command's submitted_seq: the row
+                 after the command's). The app ends a leg when it sees
+                 such a flag, but the flag of a leg's LAST biased command
+                 arrives one sample after the leg's end, when the result
+                 already stands. A leg with any such flag starts with a
+                 "*** LIMITER" line:
+                 what it recorded is kept and shown, and it is excluded
+                 from every combination pending review
   currents       the median goal and present current counts of the elbow
                  (goal_cnt3, present_cnt3: raw servo units) over the rows of
                  the last level held with none detected and of the level of
@@ -73,9 +89,10 @@ rows (those whose probe_leg is that leg: the currents), with these
 differences: the first leg's travel after its end runs up to the row where
 the second leg's staircase began (through the last row when it never
 began); the second leg's entry says how far the elbow was from the first
-leg's still position when it took its own (the excursion), and for a
-second leg that did not start its staircase at the first leg's posture
-(posture_changed) what the posture gate found; the banners come once per
+leg's still position when it took its own (the observed
+inter-leg displacement: the signed difference of the two settled elbow
+positions), and for a second leg that did not start its staircase at the
+first leg's posture (posture_changed) what the posture gate found; the banners come once per
 log, before its first leg, and a stop excludes both entries. A
 one-direction log, with or without the legs key, gives one entry, "LOG",
 as ever. After the entries, one line per two-direction log under
@@ -84,7 +101,8 @@ detected and no stop, the two detected biases, their mean and
 half-difference (which by themselves measure neither the friction nor a
 gravity error), the excursion and the difference of the gravity terms;
 otherwise why there is no pair, in the outcome's own words (a stop:
-"ended by a stop: excluded pending review").
+"ended by a stop: excluded pending review"; a limiter flag on a biased
+command of either leg: "limiter event ...: excluded pending review").
 
 Then the summary of the detections, per direction: by default only runs
 whose outcome is onset, that neither the motion stop nor a loop stop
@@ -139,7 +157,8 @@ MATCH_GRAVITY_NM = 0.05
 POSTURE_JOINTS = (("shoulder_tilt", 1), ("upper_arm_twist", 2),
                   ("elbow", 3), ("forearm_twist", 4), ("wrist_bend", 5))
 COLUMNS = ("t", "goal_cnt3", "present_cnt3", "probe_bias", "probe_level",
-           "probe_state")
+           "probe_state", "submitted_seq", "applied_valid", "applied_seq",
+           "clamped3", "gated3")
 STATE_CODES = ("idle", "settling", "ramping", "onset", "ceiling",
                "not_still", "reverse", "other_moved", "aborted",
                "inconclusive")
@@ -216,14 +235,17 @@ def read_log(path):
     return header, rows, p, summaries, key_values(stop[0]), loop
 
 
-def approach_of(t, q, q_still, window_start):
+def approach_of(t, q, q_still, window_start, since=None):
     """The side of q_still the joint was last on at APPROACH_COUNTS counts
-    or more, among the rows before window_start: "from below" (it arrived
-    moving in the positive direction), "from above", or "none"."""
+    or more, among the rows before window_start (and, with `since`, not
+    before it): "from below" (it arrived moving in the positive direction),
+    "from above", or "none"."""
     far = (APPROACH_COUNTS - 0.5) * COUNT_RAD
     for k in range(len(t) - 1, -1, -1):
         if t[k] >= window_start:
             continue
+        if since is not None and t[k] < since:
+            break
         d = q[k] - q_still
         if abs(d) >= far:
             return "from below" if d < 0.0 else "from above"
@@ -293,6 +315,45 @@ def loop_stop_of(loop, t_last, t_probe_end):
                        "using its result ***")}
 
 
+def limiter_of(rows, col, t, applied_row, biased):
+    """The current limiter on a leg's biased commands (rows `biased`), from
+    the applied records: applied_row maps a command's sequence number to
+    the row that carries its applied record. None when no biased command
+    was clamped or gated. (A command whose applied record is not in the
+    log, the last row's, cannot be judged: only a result reached on a
+    run's very last sample would hide a flag there.)"""
+    clamped = gated = 0
+    first = None
+    last_flagged = False
+    for k in biased:
+        a = applied_row.get(int(rows[k][col["submitted_seq"]]))
+        last_flagged = False
+        if a is None:
+            continue
+        c = rows[a][col["clamped3"]] == "1"
+        g = rows[a][col["gated3"]] == "1"
+        clamped += c
+        gated += g
+        if c or g:
+            last_flagged = True
+            if first is None:
+                first = k
+    if not (clamped or gated):
+        return None
+    last = ("; its last biased command among them, a flag the app sees "
+            "only after the leg's end" if last_flagged else "")
+    return {"clamped": clamped, "gated": gated,
+            "last_command_flagged": last_flagged, "t_first": t[first],
+            "reason": (f"the limiter acted on a biased command ({clamped} "
+                       f"clamped, {gated} gated)"),
+            "banner": (f"*** LIMITER: the current limiter clamped {clamped} "
+                       f"and gated {gated} of this leg's biased commands "
+                       f"(first at t={t[first]:.3f} s{last}): the bias was "
+                       "not delivered as commanded; what the leg recorded "
+                       "is kept and shown below, and excluded from every "
+                       "combination pending review ***")}
+
+
 def gate_text(s):
     """A second leg's posture-gate finding (its summary's gate_joint and
     gate_diff), "forearm twist +4.02 deg" or "gravity term +0.060 Nm"."""
@@ -333,6 +394,13 @@ def analyse(path):
     # The row where the second leg's staircase began, if it did.
     k_ramp2 = (next((k for k in leg_rows[2] if states[k] == 2), None)
                if legs == 2 else None)
+    # The row that carries each command's applied record (the limiter's
+    # flags): the one whose applied_seq is the command's submitted_seq.
+    applied_row = {}
+    for k, r in enumerate(rows):
+        if r[col["applied_valid"]] == "1":
+            applied_row.setdefault(int(r[col["applied_seq"]]), k)
+    t_ramp1 = float(summaries[0]["t_ramp"])
     entries = []
     for i, s in enumerate(summaries, start=1):
         leg_sign = sign if i == 1 else -sign
@@ -372,6 +440,14 @@ def analyse(path):
                         if released else None)}
                 if legs == 1:
                     del travel["through_last_row"]
+        approach = None
+        if stilled and i == 1:
+            approach = approach_of(t, q, q_still[joint], t_ramp - window)
+        elif stilled:
+            approach = approach_of(t, q, q_still[joint], t_ramp - window,
+                                   t_ramp1)
+            if approach == "none":
+                approach = "unresolved"
         result = {
             "log": path if legs == 1 else f"{path} [leg {i}]",
             "leg": i,
@@ -402,8 +478,11 @@ def analyse(path):
             "settled_deg": (math.degrees(q_still[joint] - q_release[joint])
                             if stilled and released else None),
             "gravity_at_ramp_nm": float(s["gravity_at_ramp_nm"]),
-            "approach": (approach_of(t, q, q_still[joint], t_ramp - window)
-                         if stilled else None),
+            # The second leg's approach: from the first leg's motion and
+            # the settling after it only (never the operator's placement
+            # before the first leg), "unresolved" when the elbow was never
+            # APPROACH_COUNTS away in them.
+            "approach": approach,
             "held": level_currents(bias, goal, present,
                                    int(s["steps_held"]), step, leg_rows[i]),
             "detected_level": (level_currents(bias, goal, present,
@@ -415,6 +494,10 @@ def analyse(path):
             "t_onset": float(s["t_onset"]) if state == "onset" else None,
             "t_end": float(s["t_end"]) if float(s["t_end"]) >= 0.0 else None,
             "motion_stop": motion_stop_of(stop),
+            # The leg's biased commands: those whose bias has its sign.
+            "limiter": limiter_of(
+                rows, col, t, applied_row,
+                [k for k in range(len(rows)) if leg_sign * bias[k] > 0.0]),
         }
         if i == 2:
             # How far the elbow was from the first leg's still position when
@@ -463,6 +546,13 @@ def pair_of(path, entries):
         out["reason"] = "ended by a stop: excluded pending review"
         out["line"] = f"{path}: {out['reason']}"
         return out
+    flagged = [r["leg"] for r in entries if r["limiter"] is not None]
+    if flagged:
+        out["reason"] = ("limiter event on a biased command (leg "
+                         + " and leg ".join(str(x) for x in flagged)
+                         + "): excluded pending review")
+        out["line"] = f"{path}: {out['reason']}"
+        return out
     if second["outcome"] == "idle":
         why = {"idle": "the first never started",
                "settling": "the first was still running when the run ended",
@@ -496,9 +586,9 @@ def pair_of(path, entries):
         f"negative detected at {neg['detected_nm']:.3f} Nm; mean "
         f"{out['mean_nm']:.4f} Nm, half-difference "
         f"{out['half_difference_nm']:+.4f} Nm (not a friction or "
-        "gravity-error measurement by themselves); leg 2 started "
-        f"{second['excursion_deg']:+.2f} deg from leg 1's still position, "
-        f"gravity term {gravity:+.3f} Nm")
+        "gravity-error measurement by themselves); inter-leg displacement "
+        f"{second['excursion_deg']:+.2f} deg, gravity term "
+        f"{gravity:+.3f} Nm")
     return out
 
 
@@ -541,6 +631,9 @@ def classify(results, include_stopped):
             # motion stop's.
             review.append(f"ended by a loop stop (end {r['loop_stop']['end']}"
                           f", arm stop {r['loop_stop']['stop']})")
+        if r["limiter"] is not None:
+            # Never put back by --include-stopped either.
+            review.append(r["limiter"]["reason"])
         if r["outcome"] == "inconclusive":
             review.append("inconclusive: a displacement pending at the "
                           "ceiling")
@@ -613,6 +706,9 @@ def render(results, summary, pairs=()):
             lines.append(r["motion_stop"]["banner"])
         if r["loop_stop"] is not None and r["leg"] == 1:
             lines.append(r["loop_stop"]["banner"])
+        # The limiter's banner: per leg (its own biased commands).
+        if r["limiter"] is not None:
+            lines.append(r["limiter"]["banner"])
         method = (f"dwell {r['dwell_s']:g} s per level; detection "
                   f"{r['detection_counts']} counts for "
                   f"{1e3 * r['detection_sustain_s']:g} ms; "
@@ -641,10 +737,14 @@ def render(results, summary, pairs=()):
                      f"direction, ceiling {r['ceiling_nm']:.3f} Nm{capped}: "
                      f"{what}")
         if r["still_deg"] is not None:
-            approach = (f"approached {r['approach']}"
-                        if r["approach"] != "none" else
-                        f"no approach ({APPROACH_COUNTS} counts or more "
-                        "away) before the still window")
+            approach = (f"no approach ({APPROACH_COUNTS} counts or more "
+                        "away) before the still window"
+                        if r["approach"] == "none" else
+                        f"approach unresolved (never {APPROACH_COUNTS} "
+                        "counts or more away since the first leg's "
+                        "staircase began)"
+                        if r["approach"] == "unresolved" else
+                        f"approached {r['approach']}")
             settled = (f"settled {r['settled_deg']:+.2f} deg from its release "
                        "posture" if r["settled_deg"] is not None
                        else "no release posture")
@@ -660,12 +760,13 @@ def render(results, summary, pairs=()):
             lines.append("  never still: no staircase")
         if r["leg"] == 2 and r["outcome"] != "idle":
             if r["excursion_deg"] is not None:
-                lines.append(f"  leg 2 took its still position "
-                             f"{r['excursion_deg']:+.2f} deg from leg 1's "
-                             "(the excursion)")
+                counts = math.radians(r["excursion_deg"]) / COUNT_RAD
+                lines.append(f"  observed inter-leg displacement: leg 2's "
+                             f"still position {r['excursion_deg']:+.2f} deg "
+                             f"({counts:+.1f} counts) from leg 1's")
             else:
                 lines.append("  leg 2 took no still position (no "
-                             "excursion)")
+                             "inter-leg displacement)")
         lines.append("  elbow current counts (median): "
                      + currents_text(r["held"], "last level with none "
                                      "detected") + "; "

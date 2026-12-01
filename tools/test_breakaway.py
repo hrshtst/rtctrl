@@ -65,6 +65,40 @@ REST = (0.1, -0.2, 0.3, -1.2, 0.4, 0.5, -0.6)
 STOP_LIMIT = math.radians(5.0)
 
 
+# The command sequence numbers and the applied record's limiter flags, as
+# x7_pd logs them: row i submits command i + 1 and carries the applied
+# record of command i (the one the row before submitted).
+SEQ_COLUMNS = ["submitted_seq", "applied_valid", "applied_seq", "clamped3",
+               "gated3"]
+
+
+def seq_cells(i):
+    return [str(i + 1), str(int(i > 0)), str(i), "0", "0"]
+
+
+def flag_limiter(path, name, *, bias_sign, which="last", column="clamped3"):
+    """A copy of the log at `path` with the limiter's flag `column` set on
+    the applied record of one biased command: the last ("last") or the
+    first ("first") command whose probe_bias has the sign bias_sign. The
+    record is on the row after the command's."""
+    lines = pathlib.Path(path).read_text().splitlines()
+    h = next(i for i, ln in enumerate(lines) if not ln.startswith("#"))
+    header = lines[h].split(",")
+    end = next(i for i in range(h + 1, len(lines))
+               if lines[i].startswith("#"))
+    rows = [ln.split(",") for ln in lines[h + 1:end]]
+    b = header.index("probe_bias")
+    biased = [k for k, r in enumerate(rows) if bias_sign * float(r[b]) > 0.0]
+    k = biased[-1] if which == "last" else biased[0]
+    assert rows[k + 1][header.index("applied_seq")] == rows[k][
+        header.index("submitted_seq")]
+    rows[k + 1][header.index(column)] = "1"
+    out = pathlib.Path(path).with_name(name)
+    out.write_text("\n".join(lines[:h + 1] + [",".join(r) for r in rows]
+                             + lines[end:]) + "\n")
+    return str(out)
+
+
 def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
               onset_level=5, ceiling="0.6", requested=None, q_rest=REST,
               gravity=0.837, stop_deg=None, run_mode="elbow-breakaway",
@@ -89,7 +123,8 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
              "onset_counts=3 onset_sustain_s=0.005 other_counts=6"]
     cols = (["t", "released"] + [f"q{j}" for j in range(8)]
             + ["goal_cnt3", "present_cnt3", "pd_q_ref", "pd_tau",
-               "probe_gravity", "probe_bias", "probe_level", "probe_state"])
+               "probe_gravity", "probe_bias", "probe_level", "probe_state"]
+            + SEQ_COLUMNS)
     lines.append(",".join(cols))
     n = int(round(12.0 / DT)) + 1
     levels = round(float(ceiling) / STEP)
@@ -132,6 +167,7 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
         cells += [f"{x:.6f}" for x in q]
         cells += [str(goal), str(goal - 2), f"{q[3]:.6f}", "0.0000",
                   f"{gravity:.6f}", f"{bias:.6f}", str(level), str(state)]
+        cells += seq_cells(i)
         lines.append(",".join(cells))
     still = ",".join(f"{x:.6f}" for x in q_rest)
     zeros = ",".join(["0.000000"] * 7)
@@ -211,11 +247,13 @@ def summary_fields(state, sign, t_start, t_ramp, t_end, steps_held,
 def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
                level1=5, level2=3, ceiling="0.6", gravity=0.837,
                gravity2=0.847, loop_end="observer_veto", loop_stop="none",
-               legs_key="2", leg_column=True, summary2=True):
+               legs_key="2", leg_column=True, summary2=True,
+               slip_counts=9):
     """One synthetic two-direction probe log (legs=2) at 100 Hz from t = 0
     to 20 s, the release marker at 3.0 s. Leg 1 (direction sign): the
     staircase from 5.0 s; onset in level1 (the elbow 6 counts along the
-    bias, then 9 counts 0.2 s after the end, where it rests), ceiling, or
+    bias, then slip_counts counts (9) 0.2 s after the end, where it rests),
+    ceiling, or
     reverse (6 counts against the bias: no leg 2). Leg 2 (the other
     direction) settles from the row after leg 1's end, its staircase 2 s
     after the elbow rests; onset in level2 (the elbow 20 counts along its
@@ -251,7 +289,7 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
     cols = (["t", "released"] + [f"q{j}" for j in range(8)]
             + ["goal_cnt3", "present_cnt3", "pd_q_ref", "pd_tau",
                "probe_gravity", "probe_bias", "probe_level", "probe_state"]
-            + (["probe_leg"] if leg_column else []))
+            + SEQ_COLUMNS + (["probe_leg"] if leg_column else []))
     lines.append(",".join(cols))
     n = int(round(20.0 / DT)) + 1
     k_end1 = None
@@ -271,7 +309,9 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
             state, level = 2, 1 + int((t - T_RAMP) / 0.5 + 1e-9)
         if outcome1 in ("onset", "reverse") and t >= t_onset1 - 1e-9:
             along = 1 if outcome1 == "onset" else -1
-            q[3] += along * sign * (9 if t >= rest1 - 1e-9 else 6) * COUNT
+            q[3] += along * sign * (
+                (slip_counts if along > 0 else 9) if t >= rest1 - 1e-9
+                else 6) * COUNT
         if t >= t_end1 - 1e-9:
             state, level = {"onset": 3, "ceiling": 4,
                             "reverse": 6}[outcome1], 0
@@ -306,6 +346,7 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
         cells += [f"{x:.6f}" for x in q]
         cells += [str(goal), str(goal - 2), f"{q[3]:.6f}", "0.0000",
                   f"{g:.6f}", f"{bias:.6f}", str(level), str(state)]
+        cells += seq_cells(i)
         if leg_column:
             cells.append(str(leg))
         lines.append(",".join(cells))
@@ -314,10 +355,11 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
     still1 = list(REST)
     still2 = list(REST)
     if outcome1 == "onset":
-        still2[3] += sign * 9 * COUNT
+        still2[3] += sign * slip_counts * COUNT
     if outcome2 == "posture_changed":
         still2[4] += math.radians(4.02)
-    peak1 = {"onset": 9 * COUNT, "reverse": -6 * COUNT}.get(outcome1, 0.0)
+    peak1 = {"onset": slip_counts * COUNT,
+             "reverse": -6 * COUNT}.get(outcome1, 0.0)
     if outcome1 == "onset":
         s1 = summary_fields("onset", sign, 3.01, T_RAMP, t_end1, level1 - 1,
                             (level1 - 1) * STEP, level1 * STEP, t_onset1,
@@ -662,7 +704,12 @@ with tempfile.TemporaryDirectory() as d:
     # the excursion: leg 2's still position 9 counts from leg 1's
     near(r2["excursion_deg"], math.degrees(9 * COUNT), 1e-3)
     assert "excursion_deg" not in r1 and r2["gate"] is None, (r1, r2)
-    assert r2["approach"] == "from below", r2["approach"]
+    # leg 2's approach: the elbow came 9 counts from leg 1's still position
+    # (the slip), under the 10 counts an approach needs, and the placement
+    # 20 counts below before leg 1 is not leg 2's approach: unresolved
+    assert r2["approach"] == "unresolved", r2["approach"]
+    assert r1["approach"] == "from below", r1["approach"]
+    assert r1["limiter"] is None and r2["limiter"] is None, (r1, r2)
     # leg 2 matches leg 1 (the reference): both detections are combined
     assert r2["match"]["matched"] and r1["included"] and r2["included"]
     # the within-launch pair
@@ -677,16 +724,18 @@ with tempfile.TemporaryDirectory() as d:
             "Nm: sustained displacement first detected at 0.125 Nm",
             both + " [leg 2]: joint 3, negative direction, ceiling 0.600 "
             "Nm: sustained displacement first detected at 0.075 Nm",
-            "  leg 2 took its still position +0.79 deg from leg 1's (the "
-            "excursion)",
+            "  observed inter-leg displacement: leg 2's still position "
+            "+0.79 deg (+9.0 counts) from leg 1's",
+            "approach unresolved (never 10 counts or more away since the "
+            "first leg's staircase began)",
             "rows up to the second leg's staircase): +0.79 deg along the "
             "bias",
             "within-launch pairs (both directions in one launch):\n  " + both
             + ": positive first: positive detected at 0.125 Nm, negative "
             "detected at 0.075 Nm; mean 0.1000 Nm, half-difference +0.0250 Nm "
-            "(not a friction or gravity-error measurement by themselves); leg "
-            "2 started +0.79 deg from leg 1's still position, gravity term "
-            "+0.010 Nm\ndetections combined"):
+            "(not a friction or gravity-error measurement by themselves); "
+            "inter-leg displacement +0.79 deg, gravity term +0.010 Nm\n"
+            "detections combined"):
         assert words in t, (words, t)
     # negative first: the pair still names positive, then negative
     p = result(write_log2(d, "both_neg.csv", sign=-1))["pairs"][0]
@@ -772,6 +821,75 @@ with tempfile.TemporaryDirectory() as d:
     assert len(out["pairs"]) == 1, out["pairs"]
     near(out["runs"][2]["match"]["posture_diff_deg"]["elbow"],
          out["runs"][2]["excursion_deg"], 1e-9)
+    # The limiter on a leg's LAST biased command: the app sees that flag
+    # only after the leg's end, so the result stands in the log. The leg is
+    # flagged, kept and shown, and excluded from every combination; the
+    # launch gives no pair; --include-stopped does not put it back.
+    for name, bias_sign, column, leg in (
+            ("both_clamp2.csv", -1, "clamped3", 2),
+            ("both_gate1.csv", 1, "gated3", 1)):
+        flagged = flag_limiter(both, name, bias_sign=bias_sign,
+                               column=column)
+        for args in ((flagged,), (flagged, "--include-stopped")):
+            out = result(*args)
+            hit, clean = out["runs"][leg - 1], out["runs"][2 - leg]
+            lim = hit["limiter"]
+            assert lim is not None and clean["limiter"] is None, out["runs"]
+            assert (lim["clamped"], lim["gated"]) == (
+                (1, 0) if column == "clamped3" else (0, 1)), lim
+            assert lim["last_command_flagged"], lim
+            assert hit["outcome"] == "onset" and hit["detection"], hit
+            assert not hit["included"] and "limiter acted" in hit[
+                "excluded"]["reason"], hit["excluded"]
+            assert clean["included"], clean
+            (p,) = out["pairs"]
+            assert not p["paired"] and p["mean_nm"] is None, p
+            assert p["reason"] == (f"limiter event on a biased command (leg "
+                                   f"{leg}): excluded pending review"), p
+            assert out["summary"]["pair"] is None, out["summary"]
+        t = run(flagged).stdout
+        assert t.count("*** LIMITER: the current limiter clamped") == 1, t
+        assert "its last biased command among them, a flag the app sees " \
+            "only after the leg's end" in t, t
+        assert f"  {flagged}: limiter event on a biased command (leg " \
+            f"{leg}): excluded pending review\n" in t, t
+        assert "half-difference" not in t, t
+    # a flag on an earlier biased command (the app ends the leg on it) is
+    # reported the same way, without the last-command words
+    out = result(flag_limiter(both, "both_clamp_first.csv", bias_sign=1,
+                              which="first"))
+    assert not out["runs"][0]["limiter"]["last_command_flagged"], out["runs"]
+    assert not out["pairs"][0]["paired"], out["pairs"]
+    # a one-direction log: a detection and a ceiling with the flag are both
+    # excluded pending review (a flagged ceiling is not a "no detection")
+    out = result(flag_limiter(up, "up_clamp.csv", bias_sign=1))
+    r = out["runs"][0]
+    assert r["limiter"]["clamped"] == 1 and not r["included"], r
+    assert r["excluded"]["list"] == "excluded pending review", r["excluded"]
+    assert "*** LIMITER" in run(str(pathlib.Path(d) / "up_clamp.csv")).stdout
+    out = result(up, flag_limiter(ceiling, "ceiling_clamp.csv", bias_sign=1,
+                                  which="first"))
+    assert out["runs"][1]["excluded"]["list"] == "excluded pending review", (
+        out["runs"][1]["excluded"])
+    # a log without the applied-record columns is not read
+    stripped = pathlib.Path(d) / "noseq.csv"
+    text = pathlib.Path(up).read_text().splitlines()
+    stripped.write_text("\n".join(
+        ln if ln.startswith("#") else ",".join(ln.split(",")[:-5])
+        for ln in text) + "\n")
+    r = run(str(stripped))
+    assert r.returncode == 1 and "not a breakaway-probe log" in r.stderr, r
+
+    # Leg 2's approach when leg 1's slip is large enough to resolve it: the
+    # elbow was 12 counts below leg 2's still position during leg 1's
+    # staircase, so leg 2 was approached from below (positive first) or
+    # from above (negative first).
+    for sign, side in ((1, "from below"), (-1, "from above")):
+        r2 = result(write_log2(d, f"slip12_{sign}.csv", sign=sign,
+                               slip_counts=12))["runs"][1]
+        assert r2["approach"] == side, (sign, r2["approach"])
+        near(r2["excursion_deg"], sign * math.degrees(12 * COUNT), 1e-3)
+
     # one-direction logs only: no within-launch section, an empty pairs list
     assert result(up, close)["pairs"] == []
     assert "within-launch pairs" not in run(up, close).stdout

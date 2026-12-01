@@ -118,7 +118,11 @@
 #     value, every probe refusal with a pair, a default window above the
 #     reviewed 50 s) and the second staircase's too-short window warning;
 # 22. the tools on two-direction logs: rate_limits.py, pd_phases.py, and
-#     breakaway.py's two entries per log and within-launch pairs.
+#     breakaway.py's two entries per log and within-launch pairs; and a
+#     copy of case 14's log with the limiter's flag on the second leg's
+#     last biased command (seen by the app only after the leg's end):
+#     valid for --pd with one clamped row, the leg flagged by breakaway.py
+#     and the launch without a pair.
 # RUN_SERIAL in ctest, as the other reply-paced smokes. Run from the repo
 # root (models/ and config/ by relative path).
 set -eu
@@ -1845,9 +1849,9 @@ cat "$OUT/breakaway2.txt"
 for words in \
   "^$OUT/legs_onset.csv \[leg 1\]: joint 3, positive direction, ceiling 0.100 Nm: sustained displacement first detected at " \
   "^$OUT/legs_onset.csv \[leg 2\]: joint 3, negative direction, ceiling 0.100 Nm: sustained displacement first detected at " \
-  "^  leg 2 took its still position +1\.[0-9][0-9] deg from leg 1's (the excursion)$" \
+  "^  observed inter-leg displacement: leg 2's still position +1\.[0-9][0-9] deg (+1[23]\.[0-9] counts) from leg 1's$" \
   "^within-launch pairs (both directions in one launch):$" \
-  "^  $OUT/legs_onset.csv: positive first: positive detected at 0\.[0-9]* Nm, negative detected at 0\.[0-9]* Nm; mean 0\.[0-9]* Nm, half-difference [-+]0\.[0-9]* Nm (not a friction or gravity-error measurement by themselves); leg 2 started +1\.[0-9][0-9] deg from leg 1's still position, gravity term [-+]0\.[0-9]* Nm$" \
+  "^  $OUT/legs_onset.csv: positive first: positive detected at 0\.[0-9]* Nm, negative detected at 0\.[0-9]* Nm; mean 0\.[0-9]* Nm, half-difference [-+]0\.[0-9]* Nm (not a friction or gravity-error measurement by themselves); inter-leg displacement +1\.[0-9][0-9] deg, gravity term [-+]0\.[0-9]* Nm$" \
   "^  $OUT/legs_ceil_pn.csv: positive first: positive none detected through 0.100 Nm (not a lower bound), negative none detected through 0.100 Nm (not a lower bound): no pair$" \
   "^  $OUT/legs_posture.csv: positive first: positive none detected through 0.100 Nm (not a lower bound); second direction: posture_changed (forearm twist +4\.0[0-9] deg): no pair$" \
   "^  $OUT/legs_reverse.csv: positive first: positive reverse: no result; second direction not run (the first ended without a completed observation): no pair$" \
@@ -1877,5 +1881,65 @@ print(f"breakaway.py: legs_onset pair mean {onset['mean_nm']:.4f} Nm, "
       f"half-difference {onset['half_difference_nm']:+.4f} Nm, excursion "
       f"{onset['excursion_deg']:+.2f} deg; legs_stop excluded")
 EOF
+# The limiter on a leg's LAST biased command (the reviewer's reproduction):
+# the app sees that flag one sample after the leg's end, when the result
+# already stands. A copy of the two-detection log with the applied record
+# of leg 2's last biased command marked clamped, and the footer's count
+# with it, is a consistent log (--pd accepts it and counts the row);
+# breakaway.py flags the leg, keeps its detection, and gives no pair.
+python3 - "$OUT/legs_onset.csv" "$OUT/legs_onset_clamp2.csv" <<'EOF'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+head = next(i for i, ln in enumerate(lines) if not ln.startswith("#"))
+tail = next(i for i in range(head + 1, len(lines)) if lines[i].startswith("#"))
+columns = lines[head].split(",")
+rows = [ln.split(",") for ln in lines[head + 1:tail]]
+col = {name: i for i, name in enumerate(columns)}
+sign = next(int(tok.split("=")[1]) for ln in lines if ln.startswith("# probe:")
+            for tok in ln.split() if tok.startswith("sign="))
+biased = [k for k, r in enumerate(rows)
+          if -sign * float(r[col["probe_bias"]]) > 0.0]
+k = biased[-1]
+# the leg ended on that row (its last biased command had left already)
+assert rows[k][col["probe_leg"]] == "2" and rows[k][col["probe_state"]] == "3"
+a = next(i for i, r in enumerate(rows)
+         if r[col["applied_valid"]] == "1"
+         and r[col["applied_seq"]] == rows[k][col["submitted_seq"]])
+assert a == k + 1, (k, a)
+rows[a][col["clamped3"]] = "1"
+footer = [ln.replace(" limiter_clamped_rows=0 ", " limiter_clamped_rows=1 ")
+          if ln.startswith("# pd_summary:") else ln for ln in lines[tail:]]
+assert footer != lines[tail:]
+open(sys.argv[2], "w").write("\n".join(
+    lines[:head + 1] + [",".join(r) for r in rows] + footer) + "\n")
+EOF
+python3 "$CHECK" --pd "$OUT/legs_onset_clamp2.csv" >"$OUT/legs_onset_clamp2.check"
+cat "$OUT/legs_onset_clamp2.check"
+grep -q "leg 2 sustained displacement first detected at .*limiter on joint 3: 1 clamped rows, 0 gated rows" \
+  "$OUT/legs_onset_clamp2.check"
+uv run --project tools python tools/breakaway.py "$OUT/legs_onset_clamp2.csv" \
+  >"$OUT/breakaway_clamp2.txt"
+cat "$OUT/breakaway_clamp2.txt"
+[ "$(grep -c '^\*\*\* LIMITER: the current limiter clamped 1 and gated 0 of this leg.s biased commands (first at t=[0-9.]* s; its last biased command among them, a flag the app sees only after the leg.s end): the bias was not delivered as commanded; what the leg recorded is kept and shown below, and excluded from every combination pending review \*\*\*$' "$OUT/breakaway_clamp2.txt")" = 1 ] || {
+  echo "breakaway.py: the limiter banner is not there once"; exit 1;
+}
+grep -A 1 '^\*\*\* LIMITER' "$OUT/breakaway_clamp2.txt" | sed -n 2p | grep -q "^$OUT/legs_onset_clamp2.csv \[leg 2\]: joint 3, negative direction, ceiling 0.100 Nm: sustained displacement first detected at " || {
+  echo "breakaway.py: the limiter banner does not lead leg 2's entry"; exit 1;
+}
+grep -q "^  $OUT/legs_onset_clamp2.csv: limiter event on a biased command (leg 2): excluded pending review$" \
+  "$OUT/breakaway_clamp2.txt" || {
+  echo "breakaway.py: the clamped launch is not excluded from the pairs"; exit 1;
+}
+if grep -q "half-difference" "$OUT/breakaway_clamp2.txt"; then
+  echo "breakaway.py: a pair from a launch with a limiter flag"; exit 1
+fi
+grep -q "^  $OUT/legs_onset_clamp2.csv \[leg 2\]: the limiter acted on a biased command (1 clamped, 0 gated)$" \
+  "$OUT/breakaway_clamp2.txt" || {
+  echo "breakaway.py: the clamped leg is not listed as excluded"; exit 1;
+}
+# The clean log's legs carry no such line.
+if grep -q "LIMITER" "$OUT/breakaway2.txt"; then
+  echo "breakaway.py: a limiter banner on a clean log"; exit 1
+fi
 echo "two-direction cases done in $(( $(date +%s) - TWO_START )) s"
 echo "breakaway smoke OK ($MODE) in $(( $(date +%s) - START )) s"
