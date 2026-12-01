@@ -65,7 +65,10 @@ detection" (ceiling, or no result). Per direction with two or more included
 runs: the lowest and highest undetected_nm and detected_nm. When both
 directions have at least one: the mean of the two directions' median
 detected_nm and half their difference, which by themselves measure neither
-the friction nor a gravity error.
+the friction nor a gravity error. Every included run is listed with its
+gravity term's difference from the reference's: MATCH_GRAVITY_NM is two
+staircase steps wide, so a one-step difference between runs is read
+against it.
 
 A log that is not a breakaway-probe log (no "# run_mode: elbow-breakaway",
 "# probe:", "# probe_summary:" or "# motion_stop_summary:" line, a summary
@@ -473,8 +476,18 @@ def render(results, summary):
     included = [r for r in results if r["included"]]
     for r in included:
         mark = " (ended by the motion stop)" if r["motion_stop"] else ""
+        # The gravity tolerance is two staircase steps wide: each combined
+        # run keeps its actual gravity difference next to its level.
+        gravity = ("gravity term: the reference's" if r["match"]["reference"]
+                   else f"gravity term {r['match']['gravity_diff_nm']:+.3f} "
+                        "Nm from the reference's")
         lines.append(f"  included: {r['log']} ({r['direction']}, detected at "
-                     f"{r['detected_nm']:.3f} Nm){mark}")
+                     f"{r['detected_nm']:.3f} Nm; {gravity}){mark}")
+    if len(included) >= 2:
+        lines.append(f"  a matched run's gravity term can differ from the "
+                     f"reference's by up to {MATCH_GRAVITY_NM:g} Nm: read a "
+                     "difference between detected levels against the gravity "
+                     "differences above")
     if not included:
         lines.append("  none")
     p = summary["pair"]

@@ -316,8 +316,15 @@ with tempfile.TemporaryDirectory() as d:
     out = result(up, stopped, "--include-stopped")
     assert out["include_stopped"] and out["runs"][1]["included"], out
     t = run(up, stopped, "--include-stopped").stdout
-    assert ("included: " + stopped + " (positive, detected at 0.125 Nm) "
+    assert ("included: " + stopped + " (positive, detected at 0.125 Nm; "
+            "gravity term +0.000 Nm from the reference's) "
             "(ended by the motion stop)") in t, t
+    # The combined runs keep their actual gravity difference (the tolerance
+    # is two staircase steps wide), and the reference says it is one.
+    assert ("included: " + up + " (positive, detected at 0.125 Nm; gravity "
+            "term: the reference's)") in t, t
+    assert "read a difference between detected levels against the " \
+        "gravity differences above" in t, t
     two = write_log(d, "up_again.csv")
     out = result(up, stopped, two, "--include-stopped")
     assert out["summary"]["directions"]["positive"]["stopped_included"] == 1
