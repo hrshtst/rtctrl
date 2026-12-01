@@ -1015,6 +1015,9 @@ between -12 and +92 degrees.
 
 **What the runs show, as observations under this dwell and threshold:**
 
+- **None of the eight staircases that produced an outcome detected a
+  sustained displacement through 0.500 Nm**, in either direction. This is
+  the firmest statement the sitting supports (the reviewer's reading).
 - A sustained displacement was first detected at 0.525 Nm of downward bias
   (twice) and at 0.625 and 0.925 Nm (twice) of lifting bias. One downward
   run reached 0.6 Nm with none detected, and lifting runs reached 0.6 and
@@ -1024,10 +1027,13 @@ between -12 and +92 degrees.
 - The current followed the request on every level (median goal and present
   counts equal within one count), and neither the current clamp nor the
   position gate acted on the elbow.
-- **Before a detection the elbow often creeps by less than the
+- **Before some detections the reading changes by less than the
   threshold.** In `b8-neg-08` the position drifted by about one count over
   the last four levels; in `b9-pos-10-5` by two counts from 0.3 Nm on. In
-  `b8-neg-08-2` and `b9-pos-10-2` there was no drift before the slip.
+  `b8-neg-08-2` and `b9-pos-10-2` there was no drift before the slip. A
+  slow creep would look like this, and so would encoder flicker or a small
+  elastic displacement: at one or two counts the log cannot tell them
+  apart.
 - **After a detection the elbow moved 0.2 to 0.8 degrees and was at rest
   again at once** (within 40 ms of the bias removal in `b9-pos-10`, peak
   speed 0.19 rad/s). It never came back when the bias was gone. No run
@@ -1042,8 +1048,20 @@ between -12 and +92 degrees.
   ended the run before any bias).
 
 For the elbow PD this agrees with the sitting before: a feedback request
-of 0.5 Nm is at or below what starts the elbow in these postures, in
-either direction.
+of 0.5 Nm is at or below the bias at which a displacement was first
+detected in these postures, in either direction. That explains why the
+earlier cap was a poor basis for expecting a return. It does not select a
+new gain or cap.
+
+**How far the runs above 0.6 Nm count** (the reviewer's reading). The
+0.8 and 1.0 Nm runs are exploratory observations: passing through 0.6 Nm
+again at a new posture is evidence for that run only and does not
+reproduce the matched, reviewed condition for raising a ceiling. Across
+every pair of settled runs the closest two still differ by 9.8 degrees on
+a joint and by 0.070 Nm of gravity term. The launch right after the
+motion stop of `b9-pos-10-4` skipped the pause agreed for exactly that
+event; the report after every run is to be restored before any paired
+sitting.
 
 **A stop by the 10 ms feedback limit.** `b8-neg-08-2` ended 1.2 s after
 its detection: the control thread did not start its next read until
@@ -1055,11 +1073,54 @@ nothing at that moment; the cause of the stall is not known. It is the
 first stop of this kind recorded in the torque-on sittings on this loop. The
 owner's position after it: a short gap of this kind should be warned
 about and survived under a longer limit, and no stop should switch the
-torque off under a moving arm. Both are open design points, put to the
-reviewer.
+torque off under a moving arm. Both were put to the reviewer.
 
-**Two logs do not pass `check_float_log.py --pd` as it stands**, for
-reasons outside the probe's rules:
+**The reviewer's reading of the stall** (2026-12-01), which sets the next
+steps and changes nothing on the arm yet:
+
+- The 10 ms rule stays for powered runs while any change is designed and
+  tested.
+- A limited change is worth designing for the float and the probe: a
+  bounded chance to get fresh feedback after one isolated gap, with the
+  age check kept immediately before every command. Today one setting
+  governs the read's admission, the late sample and the stale command, and
+  the runner limits the sample interval separately; raising that one
+  setting would relax more than the event calls for. The gap is to be
+  logged even when no sample follows, and a timing violation stays visible
+  in the run's verdict even when the arm stays supported.
+- What a gap costs depends on the phase. Here the last current was the
+  gravity term alone; during a staircase it holds the bias, during a PD
+  recovery possibly a large correction, and the host checks neither the
+  5-degree limit nor the detection meanwhile. A staircase interrupted by a
+  gap is to be invalidated, its bias removed with the first fresh command,
+  and the arm settled before another attempt; a detection completed before
+  the gap is kept with the fault attached. The 100 Hz float does not show
+  what the probe or a PD tolerates.
+- The longer limit is to come from motion and timing evidence: pauses
+  injected after a write and between a read and its write, with the
+  gravity term alone and with the largest bias under review, single and
+  repeated, the displacement and speed measured until fresh feedback
+  returns, and the packets actually sent checked on the emulator. The
+  80 ms transport allowance and the 100 ms servo watchdog are about
+  communication, not about how long a frozen current is acceptable.
+- Keeping the gravity support at a stop is a recovery state on a healthy
+  host and bus, not a brake: it needs a bounded exit, an explicit handover
+  to the operator, and an immediate escalation when the motion continues,
+  the feedback ages or a write fails. `b9-pos-10-4` is the counterexample
+  to using it as a general motion stop: the forearm twist rolled 30
+  degrees under exactly that command regime.
+- The damping on seven joints and the catch in position mode are
+  deferred. The servo manual's watchdog example is in velocity mode and
+  does not establish a load-bearing hold in current mode on this arm; and
+  because reads feed the servo watchdog and the reply loop checks its
+  deadman from its own step, the two timers are not independent during a
+  frozen host.
+- No software keeps the arm up through a frozen host, a lost bus or a
+  power loss. If a drop is unacceptable, the experiment needs a physical
+  support or catch that does not depend on a person reacting.
+
+**Two logs did not pass `check_float_log.py --pd` as it stood on the day
+of the sitting**, for reasons outside the probe's rules:
 
 - `b8-neg-08-2`: the checker requires a counted read failure behind an end
   of `read_failed`, and this stop had none (the read was never sent). The
@@ -1071,6 +1132,23 @@ reasons outside the probe's rules:
   one count further (the operator was still placing the arm). No feedback
   torque exists before the marker.
 
-With those two assertions set aside in a scratch copy, both logs verify in
-every other respect. Neither the checker nor the logs were changed; both
-points wait for a proper fix with tests.
+Both rules were then corrected narrowly, as the reviewer asked, and all
+ten logs of the sitting validate with the checker unmodified otherwise:
+
+- an end of `read_failed` with no failed read is accepted only behind the
+  arm stop `feedback_gap` (the read that was never sent);
+- on the second row alone, and only when it repeats the first row's
+  control time of zero, the reference must be the first row's and the
+  request must repeat the first row's on every joint; the zero-feedback
+  checks before the marker are unchanged.
+
+The reviewer found a third defect: `tools/breakaway.py`, given
+`b8-neg-08-2` alone, listed its detection as included without a word
+about the stop that ended the run. The tool now reads how the control
+loop ended: such a run starts with a `*** LOOP STOP` line, keeps and
+shows its detection, and is excluded from any combination pending review
+(`--include-stopped` does not put it back). The emulator test carries
+synthetic copies of both checker cases with their refused variants (the
+emulator cannot place such a stall or move a joint between the first two
+samples), and the tool's tests the loop-stop case; the logs themselves
+stay in the archive and were rerun from there.

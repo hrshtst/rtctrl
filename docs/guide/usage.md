@@ -1271,15 +1271,20 @@ recomputes the probe from the rows.
 `tools/breakaway.py` reports one or more such logs. A run the motion stop
 ended starts with a `*** MOTION STOP ... ***` banner, and its observed
 travel is computed from the rows through the tripping sample, from the
-still position and from the release posture. The first log is the
+still position and from the release posture. A run the control loop
+itself ended (the arm refused a read or a command, for example after a
+stall of the host) starts with a `*** LOOP STOP ... ***` banner that names
+the end and says how long after the probe's end it came; what the probe
+recorded before it is kept and shown. The first log is the
 reference: every other run's still posture (shoulder tilt, upper-arm
 twist, elbow, forearm twist, wrist bend) and gravity term are compared with
 its, against a tolerance predeclared for the first sitting (3 degrees per
 joint, 0.05 Nm), so a changed load shows before results are combined. The
 combined detections per direction take only runs that detected a
 displacement, were not ended by the motion stop (`--include-stopped` puts
-those back, marked) and match the reference; stopped, inconclusive and
-unmatched runs are listed as excluded pending review, with the reason.
+those back, marked) or by a loop stop (never put back) and match the
+reference; stopped, inconclusive and unmatched runs are listed as excluded
+pending review, with the reason.
 With both directions present it also prints the mean and half-difference
 of the two directions' median detected biases, which by themselves measure
 neither the friction nor a gravity error.
