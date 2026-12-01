@@ -1181,9 +1181,10 @@ confirmation of the probe (0.6 Nm, one direction) does not cover it yet.
   there is no leg 2.
 - **The stops are unchanged.** The motion stop anchors at the release
   posture for the whole launch (5 degrees on the elbow, 30 degrees on the
-  others, 2 rad/s), so the travel of both legs counts against one
-  5-degree allowance. The 10 ms feedback rule and the torque-off shutdown
-  are as before.
+  others, 2 rad/s): the 5 degrees are the largest displacement from the
+  release posture, over both legs. They are not a distance travelled and
+  not a bound on the travel after the torque is off. The 10 ms feedback
+  rule and the torque-off shutdown are as before.
 - **The windows.** The ceiling applies to each leg. The default window is
   two settling deadlines, two staircases and 2 s (at least 40 s): 42 s at
   0.6 Nm and 50 s at 0.8 Nm, the reviewed maximum. A higher ceiling fits
@@ -1237,3 +1238,43 @@ during a two-direction run. One known edge is conservative: a limiter
 flag on the very last biased command of leg 1 is seen one sample after
 leg 1's end and ends leg 2 while it waits, with leg 1's result left as
 it was.
+
+**The reviewer's reading** (2026-12-01, at `bfcd58d`): he supports a
+paired sitting at the 0.6 Nm ceiling, each launch reviewed before the
+next, the cushion checked against the posture chosen for the launch. The
+single release anchor, a leg 2 after a detection in leg 1, leg 1's travel
+record through the handoff and the unchanged time limits stand. A
+detection in one direction with a completed ceiling in the other is
+already a within-posture result. Two findings, both in the report tool
+and both fixed there (the app is unchanged):
+
+- **A limiter flag on a leg's last biased command left a pair marked
+  valid.** The app acts on such a flag one sample later; after the last
+  command of leg 2 no leg is running, so nothing happened, and the tool
+  printed the pair's mean and half-difference. The tool now reads the
+  applied records itself: a leg with a clamped or gated biased command is
+  flagged with a `*** LIMITER` line, its result kept and shown, and
+  excluded from every combination pending review; the launch gives no
+  pair. The same holds for a one-direction log. The emulator test carries
+  the reviewer's reproduction (a copy of the two-detection log with that
+  flag set), and the tool's tests the leg 1, gate and one-direction
+  variants. Until a launch has been through the tool, the rule is his:
+  zero clamp and gate counts on the elbow before a pair or a ceiling
+  result is accepted.
+- **Leg 2's approach side could come from before leg 1.** The search for
+  the last position 10 counts away ran over the whole launch, so with a
+  slip of a few counts (2 to 9 in sitting 6) it found the operator's
+  placement. It now runs only from the start of leg 1's staircase and
+  reports "unresolved" when the elbow never was that far in that time;
+  the signed difference of the two settled positions is reported as the
+  observed inter-leg displacement.
+
+**Before a paired 0.8 Nm launch** he wants reviewed 0.6 Nm launches in
+both orders (both legs with a detection or a completed ceiling, the
+posture check passing, the current following the command, clean motion
+and timing records), the full 50 s window exercised through the app on
+the emulator, and the limiter case in the reporting regressions (done).
+The ceiling is shared by both directions, and under the owner's ladder
+only a direction that reached 0.6 Nm with nothing detected has earned the
+next rung: for the other one he would use the one-direction probe at
+0.8 Nm or give the paired mode a ceiling per direction (not built).

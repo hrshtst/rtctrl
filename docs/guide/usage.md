@@ -1322,7 +1322,20 @@ A two-direction log gives one entry per leg (`LOG [leg 1]`, `LOG [leg 2]`),
 the first leg's travel counted up to the row where the second staircase
 began, and one line under "within-launch pairs": the two detected biases
 with their mean and half-difference when both legs detected and no stop
-ended the run, otherwise why there is no pair.
+ended the run, otherwise why there is no pair. The second leg's entry
+gives the observed inter-leg displacement (the signed difference of the
+two settled elbow positions). Its approach side is taken only from the
+first leg's motion and the settling after it, and is "unresolved" when
+the elbow never was 10 counts away in that time: the operator's placement
+before the first leg is not the approach to the second.
+
+The current limiter's flag on a command reaches the app one sample later.
+The app ends a leg on such a flag, but the flag of a leg's last biased
+command arrives after the leg's end, when its result already stands. The
+tool therefore reads the applied records itself: a leg with a clamped or
+gated biased command starts with a `*** LIMITER ... ***` line, keeps and
+shows what it recorded, and is excluded from every combination pending
+review (never put back by `--include-stopped`); its launch gives no pair.
 
 ```sh
 ./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \
