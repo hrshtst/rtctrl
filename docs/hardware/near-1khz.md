@@ -760,13 +760,31 @@ were inside the limits (largest gap 1.99 ms, no read or write failure).
 | `e9-nudge-l3` | 3 | 5.5 s hands off, then pushed 20 deg down | Stayed (19.9 deg) | 0.50 Nm (the cap, for 8 s) |
 
 **The elbow never came back.** With the elbow bent by about a right angle
-(1.2 to 1.3 Nm of gravity support requested), the joint held still against
-0.37 Nm in both directions and against the full 0.5 Nm cap in the lifting
-direction. Its breakaway friction is above the cap, so under this cap no
-level of the ladder moves the elbow: the joint is held by its own friction
-and the PD adds its ripple. The wrist returned at every level in its
-sittings because a twist of 6 degrees at its level 1 (0.12 Nm) already
-exceeds its friction.
+(1.2 to 1.3 Nm of gravity support requested), the tested commands did not
+start a return: 0.37 Nm requested with the elbow resting at about 109
+degrees of bend (level 2, lifting) and at about 71 degrees (level 2,
+lowering), and 0.50 Nm at about 115 degrees (level 3, lifting). The
+current followed the request in each case, and the downstream current
+clamp and position gate did not act.
+
+What this does and does not establish (corrected after the reviewer's
+reading of the logs):
+
+- Static friction is the leading explanation, but the elbow's breakaway
+  torque is not measured. The figures are feedback requests in model units
+  on top of the gravity term; no output torque was measured.
+- The two directions were tested from different resting postures, so a
+  gravity-model bias that differs between them is not excluded. One
+  direction alone bounds the friction from below by half the request only
+  (the float also holds the joint where it is left).
+- The cap was not the only limit. At level 3 the uncapped request at 19.9
+  degrees is 0.52 Nm, so a higher cap alone would have added 0.02 Nm; at
+  level 2 the cap never acted. A stiffer level, not only a higher cap, is
+  what a return would need.
+
+Under this ladder the elbow is held where it is left and the PD adds its
+ripple. The wrist returned at every level in its sittings because a twist
+of 6 degrees at its level 1 (0.12 Nm) already moves it.
 
 **What the runs do show:** at rest and after every push the elbow was
 quiet at all three levels. The position stayed within one encoder count,

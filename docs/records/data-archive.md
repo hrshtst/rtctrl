@@ -598,8 +598,8 @@ sections; checksums taken 2026-11-30.
 The first sitting on the elbow: a 60 s torque-off probe, then `x7_pd
 --joint elbow` at gain levels 1 to 3, one run at a time (a hands-off hold,
 then pushes by hand). Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps,
-vendor calibration. The elbow never returned after a push (its breakaway
-friction is above the 0.5 Nm cap), one run was ended by the motion stop,
+vendor calibration. The elbow never returned after a push (requests up to
+the 0.5 Nm cap did not start a return), one run was ended by the motion stop,
 and seven launches failed before the control loop started. Kept on the same
 volume as the control-rate sections; checksums taken 2026-12-01.
 
