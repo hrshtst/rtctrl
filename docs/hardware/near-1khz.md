@@ -828,3 +828,104 @@ failure.
 
 The logs, with the failed attempts, are in the data archive under
 `near1k-s5-20261201/` ([manifest](../records/data-archive.md)).
+
+## The breakaway probe (after the elbow sitting)
+
+The elbow sitting showed that feedback requests up to 0.5 Nm did not start
+a return, and nothing more: how much torque the elbow needs to break away
+was not measured. The reviewer's order of work, which this section
+follows: measure that first, in both directions from one posture; model
+sticking and sliding separately in the simulation; choose a stiffer ladder
+only then.
+
+### What it does
+
+`x7_pd --joint elbow --loop reply --breakaway positive|negative` runs the
+float with no PD on any joint. After the release marker, hands off:
+
+1. **Entry condition.** The staircase starts only after every arm joint
+   has stayed within 2 encoder counts for 2 s. The quietest hands-off
+   record of 2026-12-01 stayed within 2 counts on every joint over any 2 s;
+   releases left 3 to 12 counts of settling on the base and the upper-arm
+   twist in the first seconds, and a forearm twist released while turning
+   moved 220 counts in one second. Without that stillness inside 8 s the
+   probe does not start and no bias is applied: a turning forearm changes
+   the load on the elbow.
+2. **Staircase.** A bias torque is added to the elbow's gravity term in the
+   chosen direction: 0.025 Nm more every 0.5 s, up to 1.0 Nm (40 levels,
+   20 s).
+3. **Onset.** The first time the elbow is 3 counts from its still position
+   in the bias direction for 5 ms (one count is flicker), the bias is
+   removed and the elbow floats again. The result is an interval: the last
+   level held for a full step without motion, and the level at which the
+   motion began.
+4. **Other ends, bias removed, not a measurement:** the same displacement
+   against the bias; another arm joint more than 6 counts from its still
+   position; the current limiter acting on the elbow's command. At the
+   ceiling without motion the result is a one-sided bound.
+
+The motion stop runs as in every `x7_pd` run, with a limit of its own for
+the probed joint: the run ends, arm limp, if the elbow is more than
+**5 degrees** from the release posture, any other arm joint more than 30
+degrees, or any arm joint faster than 2 rad/s.
+
+One run measures one direction. Both directions are run from the same
+elbow and forearm posture, because a gravity-model error `b` on the elbow
+shifts the two thresholds to `F_s - b` and `F_s + b`: their mean is the
+friction and half their difference the error. The log keeps the gravity
+term, the bias and the goal and present current counts separately, and
+`tools/breakaway.py` reports each run's interval, posture, approach
+direction and currents, and the spread over repeated runs per direction.
+
+### Sticking and sliding in the simulation
+
+`SimArm` gained dry friction with the two states kept apart
+(`static_friction8`, `kinetic_friction8`). A joint at rest is held by a
+constraint torque solved in the coupled dynamics and stays exactly still
+(velocity zero, position unchanged) while that torque is within the static
+limit; beyond it the joint breaks away and slides against the kinetic
+torque, and it is caught at rest again when its velocity returns to zero.
+A term proportional to the sign of the velocity alone, zero at rest, would
+not hold a joint still and would miss what the sitting showed. Its tests
+(`sim_friction_test`) include the hold under residual torques up to the
+limit, the slip beyond it, re-sticking, stick-slip under a spring with the
+period and stroke of the analytic Coulomb oscillator, and a second joint
+slipping under the reaction torque. Without the two options the simulated
+arm's arithmetic is unchanged, bit for bit.
+
+### Simulation (`breakaway_probe_sim_test`)
+
+The probe on the simulated elbow in the 1 kHz regime (command dead time,
+encoder quantization, the app's deferred engagement and motion stop), with
+every arm joint held by its own friction:
+
+| Case | Result |
+|---|---|
+| Static friction 0.31 and 0.81 Nm, sliding friction equal to it and a tenth of it, light and heavy rotor, both directions | The interval brackets the planted value in all 16 runs; the elbow is exactly still at every level reported as held |
+| A gravity-model error of +0.12 and -0.20 Nm on the elbow | The two directions report `F_s - b` and `F_s + b`; mean and half difference recover both to half a step |
+| One-count flicker, missed feedback ticks, three cycles of dead time, and all three together | The same interval |
+| Static friction above the ceiling | `ceiling`, the elbow exactly still |
+| A forearm twist that keeps turning | The probe does not start; no bias |
+| The forearm twist turned during the staircase; the elbow pushed against the bias | Ended without a measurement, bias removed |
+
+**How far the elbow travels after the onset** depends on the sliding
+friction, which is not known:
+
+| Sliding friction | Largest true travel after the onset |
+|---|---|
+| Equal to the static value | 0.3 degrees |
+| 0.3 of it | 1.9 degrees |
+| 0.1 of it | 4.8 degrees |
+
+**The abrupt release is not excluded.** If the gravity error left on the
+elbow exceeds its sliding friction, the elbow does not stop by itself once
+it is loose: in that simulated case (0.56 Nm static, 0.06 Nm sliding,
+0.2 Nm of error) the motion stop ended the run at its 5-degree limit, 0.1
+to 0.2 s after the onset, with the elbow at 0.6 to 0.9 rad/s. On the arm
+the forearm then drops into the operator's hand. The elbow moved by hand
+under the float has always stayed where it was left, which argues against
+that case; it is an argument, not a measurement.
+
+Not in this simulation: gear flexibility, backlash, friction that depends
+on dwell time, load or temperature, and presliding displacement. A pass is
+necessary, never sufficient.
