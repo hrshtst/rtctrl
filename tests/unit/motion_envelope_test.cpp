@@ -241,3 +241,51 @@ TEST_CASE("the release posture is taken once", "[motion_envelope]") {
   q[0] = 0.75;  // 0.55 rad from the first posture, 0.15 from the second
   CHECK(env.update(3.0, q.data()));
 }
+
+TEST_CASE("one joint can have a tighter displacement limit of its own",
+          "[motion_envelope]") {
+  // x7_pd's breakaway probe: 5 degrees on the joint under a bias torque,
+  // 30 degrees on every floating joint.
+  const double tight = 5.0 * M_PI / 180.0;
+  const Posture start{0.3, 0.6, 0.2, -1.3, 0.4, -0.4, 0.1, 0.2};
+  {
+    MotionEnvelope env;
+    CHECK(env.displacementLimit(3) == kStopDisplacementRad);
+    REQUIRE(env.setJointDisplacementLimit(3, tight));
+    CHECK(env.displacementLimit(3) == tight);
+    CHECK(env.displacementLimit(4) == kStopDisplacementRad);
+    env.arm(0.0, start.data());
+    // 0.1 rad/s: far below the speed limit
+    const double stop = drive(
+        env, start, 3, [](double s) { return -0.1 * s; }, 0.0, 5.0, 0.001);
+    REQUIRE(stop > 0.0);
+    CHECK_THAT(stop, WithinAbs(tight / 0.1, 0.002));
+    CHECK(env.stop().kind == MotionEnvelope::Kind::kDisplacement);
+    CHECK(env.stop().joint == 3);
+    CHECK(env.stop().limit == tight);
+    CHECK(std::fabs(env.stop().value) > tight);
+  }
+  {
+    // the other joints keep the common limit
+    MotionEnvelope env;
+    REQUIRE(env.setJointDisplacementLimit(3, tight));
+    env.arm(0.0, start.data());
+    const double stop = drive(
+        env, start, 4, [](double s) { return 0.1 * s; }, 0.0, 10.0, 0.001);
+    REQUIRE(stop > 0.0);
+    CHECK_THAT(stop, WithinAbs(kStopDisplacementRad / 0.1, 0.002));
+    CHECK(env.stop().limit == kStopDisplacementRad);
+  }
+  {
+    // refused: after arm(), outside the arm, not positive, not finite
+    MotionEnvelope env;
+    CHECK_FALSE(env.setJointDisplacementLimit(7, tight));
+    CHECK_FALSE(env.setJointDisplacementLimit(-1, tight));
+    CHECK_FALSE(env.setJointDisplacementLimit(3, 0.0));
+    CHECK_FALSE(env.setJointDisplacementLimit(
+        3, std::numeric_limits<double>::quiet_NaN()));
+    env.arm(0.0, start.data());
+    CHECK_FALSE(env.setJointDisplacementLimit(3, tight));
+    CHECK(env.displacementLimit(3) == kStopDisplacementRad);
+  }
+}

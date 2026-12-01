@@ -1,0 +1,321 @@
+// x7_pd's breakaway probe: pure logic, kept out of the app so that it is
+// unit tested and the sim acceptance runs the same code.
+//
+// The elbow sitting of 2026-12-01 established that feedback requests up to
+// 0.5 Nm did not start a return, and nothing more: the joint's breakaway
+// torque was not measured (gate-2 follow-up review). This probe measures
+// it in one direction per run. With the joint floating, hands off and the
+// whole arm still, it adds a bias torque to that one joint as a staircase
+// (kProbeStepNm every kProbeStepS) and removes it at the first sustained
+// displacement in the bias direction. The result is an INTERVAL: the last
+// bias level held for a full step without motion, and the level at which
+// the motion began. At the ceiling without motion the result is a
+// one-sided bound.
+//
+// Entry condition: the staircase starts only after every arm joint has
+// stayed within kProbeStillCounts encoder counts for kProbeStillWindowS
+// (the quietest hands-off record of 2026-12-01 stayed within 2 counts on
+// every joint over any 2 s; releases left 3 to 12 counts of settling on the
+// base and the upper-arm twist in the first seconds, and a forearm twist
+// released while turning moved 220 counts in one second). Without that
+// stillness inside kProbeStillDeadlineS the probe does not start: a moving
+// forearm changes the load on the joint under test.
+//
+// The probe ends, bias removed, on the first of:
+//   * onset: the joint is kProbeOnsetCounts counts from its still position
+//     in the bias direction for kProbeOnsetSustainS (one count is flicker);
+//   * the ceiling: every level up to kProbeCeilingNm was held for a step;
+//   * reverse: the same displacement against the bias (a hand, or a gravity
+//     error larger than the bias): not a measurement;
+//   * another arm joint more than kProbeOtherCounts from its still
+//     position: not a measurement;
+//   * abort(): the caller's reason (the current limiter clamped the
+//     joint's command, so the bias was not delivered).
+// It never ends the run: the app's motion stop (with its own, tighter
+// displacement limit on the probed joint) and the operator do that.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+#include "rtctrl/model/joint_map.hpp"
+
+namespace x7::gravity {
+
+// One encoder count of the servos' 4096-count position [rad].
+inline constexpr double kEncoderCountRad = 2.0 * M_PI / 4096.0;
+
+inline constexpr double kProbeStepNm = 0.025;
+inline constexpr double kProbeStepS = 0.5;
+// The largest bias [Nm]: 40 steps, 20 s.
+inline constexpr double kProbeCeilingNm = 1.0;
+inline constexpr double kProbeStillWindowS = 2.0;
+inline constexpr int kProbeStillCounts = 2;
+inline constexpr double kProbeStillDeadlineS = 8.0;
+inline constexpr int kProbeOnsetCounts = 3;
+inline constexpr double kProbeOnsetSustainS = 0.005;
+inline constexpr int kProbeOtherCounts = 6;
+// The motion stop's displacement limit on the probed joint during a probe
+// run [rad]: 5 degrees from the release posture, well inside the 30 degrees
+// of every other joint.
+inline constexpr double kProbeExcursionRad = 5.0 * M_PI / 180.0;
+// The seven arm joints (canonical 0..6); the gripper is left out.
+inline constexpr int kProbeJoints = rtctrl::model::kCanonicalDof - 1;
+
+class BreakawayProbe {
+ public:
+  enum class State {
+    kIdle,        // not started
+    kSettling,    // waiting for the arm to be still
+    kRamping,     // the staircase is running
+    kOnset,       // ended: motion in the bias direction (a measurement)
+    kCeiling,     // ended: no motion up to the ceiling (a one-sided bound)
+    kNotStill,    // ended: the arm was never still (not started)
+    kReverse,     // ended: motion against the bias (not a measurement)
+    kOtherMoved,  // ended: another joint moved (not a measurement)
+    kAborted,     // ended: abort() (not a measurement)
+  };
+
+  struct Params {
+    double step_nm = kProbeStepNm;
+    double step_s = kProbeStepS;
+    double ceiling_nm = kProbeCeilingNm;
+    double still_window_s = kProbeStillWindowS;
+    int still_counts = kProbeStillCounts;
+    double still_deadline_s = kProbeStillDeadlineS;
+    int onset_counts = kProbeOnsetCounts;
+    double onset_sustain_s = kProbeOnsetSustainS;
+    int other_counts = kProbeOtherCounts;
+  };
+
+  struct Result {
+    State state = State::kIdle;
+    int joint = -1;
+    int sign = 0;  // +1 or -1: the bias direction on the joint
+    double t_start = -1.0;       // start() time
+    double t_ramp = -1.0;        // the staircase's first step (still since)
+    double t_end = -1.0;         // the sample that ended the probe
+    // The still position of every arm joint (the middle of its band over
+    // the still window); the probed joint's is the onset's reference.
+    std::array<double, kProbeJoints> q_still{};
+    int steps_held = 0;            // levels held for a full step, no motion
+    double last_still_nm = 0.0;    // steps_held * step (unsigned)
+    double onset_nm = 0.0;         // the level at the motion's first sample
+    double t_onset = -1.0;         // that sample's time
+    int other_joint = -1;          // kOtherMoved: which joint
+    // The probed joint's largest displacement from its still position
+    // after the probe ended, signed along the bias direction [rad]; 0 when
+    // the staircase never began.
+    double peak_after_rad = 0.0;
+  };
+
+  BreakawayProbe() = default;
+  explicit BreakawayProbe(const Params& params) : params_(params) {}
+
+  const Params& params() const { return params_; }
+
+  // Starts the probe on canonical joint `joint` in direction `sign` (+1 or
+  // -1) at run time t, with that sample's positions. Once; a second call,
+  // a joint outside the arm or a sign other than +-1 is ignored.
+  void start(double t, int joint, int sign, const double* q) {
+    if (result_.state != State::kIdle) return;
+    if (joint < 0 || joint >= kProbeJoints || (sign != 1 && sign != -1)) {
+      return;
+    }
+    result_.state = State::kSettling;
+    result_.joint = joint;
+    result_.sign = sign;
+    result_.t_start = t;
+    restartWindow(t, q);
+  }
+
+  // One feedback sample: the bias for the probed joint [Nm, signed], to be
+  // applied from the next command on. 0 before start() and after the end.
+  double update(double t, const double* q) {
+    switch (result_.state) {
+      case State::kSettling:
+        settle(t, q);
+        break;
+      case State::kRamping:
+        ramp(t, q);
+        break;
+      case State::kIdle:
+        break;
+      default: {
+        // after the end: only a probe whose staircase began has a still
+        // position to measure the aftermath from
+        if (result_.t_ramp < 0.0) break;
+        const double d =
+            result_.sign * (q[result_.joint] - result_.q_still[result_.joint]);
+        if (std::isfinite(d) &&
+            std::fabs(d) > std::fabs(result_.peak_after_rad)) {
+          result_.peak_after_rad = d;
+        }
+        break;
+      }
+    }
+    return bias();
+  }
+
+  // The caller's end (e.g. the current limiter clamped the joint): the
+  // bias is removed; not a measurement. Only while settling or ramping.
+  void abort(double t) {
+    if (!running()) return;
+    result_.steps_held = std::max(level_ - 1, 0);
+    end(State::kAborted, t);
+  }
+
+  State state() const { return result_.state; }
+  bool running() const {
+    return result_.state == State::kSettling ||
+           result_.state == State::kRamping;
+  }
+  bool finished() const {
+    return result_.state != State::kIdle && !running();
+  }
+  const Result& result() const { return result_; }
+  // The bias the last update() decided [Nm, signed].
+  double bias() const { return result_.sign * level_ * params_.step_nm; }
+  // The staircase's current level (0 when not ramping).
+  int level() const { return level_; }
+
+ private:
+  void restartWindow(double t, const double* q) {
+    window_start_ = t;
+    for (int j = 0; j < kProbeJoints; ++j) lo_[j] = hi_[j] = q[j];
+  }
+
+  void settle(double t, const double* q) {
+    bool still = true;
+    for (int j = 0; j < kProbeJoints; ++j) {
+      if (!std::isfinite(q[j]) || !std::isfinite(lo_[j]) ||
+          !std::isfinite(hi_[j])) {
+        still = false;  // the window restarts below, from this sample
+        continue;
+      }
+      lo_[j] = std::min(lo_[j], q[j]);
+      hi_[j] = std::max(hi_[j], q[j]);
+      if (hi_[j] - lo_[j] > (params_.still_counts + 0.5) * kEncoderCountRad) {
+        still = false;
+      }
+    }
+    if (!still) {
+      // the band is measured over one unbroken window: start it again here
+      restartWindow(t, q);
+      if (t - result_.t_start > params_.still_deadline_s) {
+        end(State::kNotStill, t);
+      }
+      return;
+    }
+    if (t - window_start_ >= params_.still_window_s) {
+      for (int j = 0; j < kProbeJoints; ++j) {
+        result_.q_still[j] = 0.5 * (lo_[j] + hi_[j]);
+      }
+      result_.state = State::kRamping;
+      result_.t_ramp = t;
+      level_ = 1;
+      onset_since_ = reverse_since_ = -1.0;
+      return;
+    }
+    if (t - result_.t_start > params_.still_deadline_s) {
+      end(State::kNotStill, t);
+    }
+  }
+
+  void ramp(double t, const double* q) {
+    const int levels = static_cast<int>(
+        std::floor(params_.ceiling_nm / params_.step_nm + 1e-9));
+    // Another joint left its still position: the load on the probed joint
+    // is no longer the one the staircase started against.
+    for (int j = 0; j < kProbeJoints; ++j) {
+      if (j == result_.joint) continue;
+      const double d = q[j] - result_.q_still[j];
+      if (!std::isfinite(d) ||
+          std::fabs(d) > (params_.other_counts + 0.5) * kEncoderCountRad) {
+        result_.other_joint = j;
+        result_.steps_held = level_ - 1;
+        end(State::kOtherMoved, t);
+        return;
+      }
+    }
+    const double d =
+        result_.sign * (q[result_.joint] - result_.q_still[result_.joint]);
+    const double threshold = (params_.onset_counts - 0.5) * kEncoderCountRad;
+    if (!std::isfinite(d)) {
+      result_.steps_held = level_ - 1;
+      end(State::kAborted, t);
+      return;
+    }
+    if (d >= threshold) {
+      if (onset_since_ < 0.0) {
+        onset_since_ = t;
+        onset_level_ = level_;
+      }
+      if (t - onset_since_ >= params_.onset_sustain_s) {
+        // The motion began at onset_level_: the levels below it were held.
+        result_.steps_held = onset_level_ - 1;
+        result_.onset_nm = onset_level_ * params_.step_nm;
+        result_.t_onset = onset_since_;
+        end(State::kOnset, t);
+        return;
+      }
+    } else {
+      onset_since_ = -1.0;
+    }
+    if (d <= -threshold) {
+      if (reverse_since_ < 0.0) reverse_since_ = t;
+      if (t - reverse_since_ >= params_.onset_sustain_s) {
+        result_.steps_held = level_ - 1;
+        end(State::kReverse, t);
+        return;
+      }
+    } else {
+      reverse_since_ = -1.0;
+    }
+    // The level of this sample's time: level k from (k-1) to k steps after
+    // the staircase began. Past the last level, every level was held.
+    const int k = 1 + static_cast<int>(std::floor(
+                          (t - result_.t_ramp) / params_.step_s + 1e-9));
+    if (k > levels) {
+      result_.steps_held = levels;
+      end(State::kCeiling, t);
+      return;
+    }
+    level_ = k;
+  }
+
+  void end(State state, double t) {
+    result_.state = state;
+    result_.t_end = t;
+    result_.last_still_nm = result_.steps_held * params_.step_nm;
+    level_ = 0;
+  }
+
+  Params params_;
+  Result result_;
+  double window_start_ = 0.0;
+  std::array<double, kProbeJoints> lo_{};
+  std::array<double, kProbeJoints> hi_{};
+  int level_ = 0;
+  int onset_level_ = 0;
+  double onset_since_ = -1.0;
+  double reverse_since_ = -1.0;
+};
+
+inline const char* probeStateName(BreakawayProbe::State state) {
+  switch (state) {
+    case BreakawayProbe::State::kIdle: return "idle";
+    case BreakawayProbe::State::kSettling: return "settling";
+    case BreakawayProbe::State::kRamping: return "ramping";
+    case BreakawayProbe::State::kOnset: return "onset";
+    case BreakawayProbe::State::kCeiling: return "ceiling";
+    case BreakawayProbe::State::kNotStill: return "not_still";
+    case BreakawayProbe::State::kReverse: return "reverse";
+    case BreakawayProbe::State::kOtherMoved: return "other_moved";
+    case BreakawayProbe::State::kAborted: return "aborted";
+  }
+  return "unknown";
+}
+
+}  // namespace x7::gravity

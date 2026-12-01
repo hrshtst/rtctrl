@@ -19,7 +19,10 @@ missing, a flag other than 0 or 1, contradictory flags: exit 2). A
 synthetic reply-paced x7_pd log (five more columns, a "# pd_summary:" last
 line) reads as the float's with the same verdicts; without that last line,
 or with x7_float's columns under x7_pd's header, it is malformed, and so
-is an x7_float log that carries one.
+is an x7_float log that carries one. A synthetic x7_pd --breakaway log
+(four more columns, a "# probe_summary:" line between the PD's summary and
+the motion stop's) reads the same; without that line, with it elsewhere,
+with x7_pd's columns under its header, or in a PD log, it is malformed.
 """
 
 import importlib.util
@@ -114,6 +117,9 @@ assert rl.FLOAT_HEADER == FLOAT_HEADER.split(",")
 # x7_pd's: the float's, then the wrist PD's five columns.
 PD_HEADER = FLOAT_HEADER + ",pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped"
 assert rl.PD_HEADER == PD_HEADER.split(",")
+# x7_pd --breakaway's: the PD's, then the breakaway probe's four columns.
+PROBE_HEADER = PD_HEADER + ",probe_gravity,probe_bias,probe_level,probe_state"
+assert rl.PROBE_HEADER == PROBE_HEADER.split(",")
 FLOAT_HEAD = ["# run_mode: demonstration", "# loop: reply",
               "# reply_loop: nominal_period_s=0.001 rt_priority=80 rt_cpu=3",
               "# duration_s: 20.0", "# evaluation_window_s: 5",
@@ -975,6 +981,47 @@ with tempfile.TemporaryDirectory() as tmp:
     malformed(write_float(d, "float_pd_summary.csv", body,
                           footer=float_footer(body) + pd_summary),
               "unexpected trailing line")
+    # x7_pd --breakaway (the breakaway probe): four more columns, and its
+    # "# probe_summary:" line between the PD's summary and the motion
+    # stop's. Read as the float's, with the same verdicts; without that
+    # line, or with it elsewhere, it is malformed, and so is a PD log (five
+    # columns) that carries one.
+    probe_body = [r + ["-0.012334", "0.000000", "0", "1"] for r in pd_body]
+    probe_summary = [
+        "# probe_summary: state=onset sign=+1 t_start=3.448101 "
+        "t_ramp=5.449047 t_end=9.270828 steps_held=7 last_still_nm=0.175000 "
+        "onset_nm=0.200000 t_onset=9.265569 other_joint=-1 "
+        "peak_after_rad=0.019942 gravity_at_ramp_nm=-0.012334 "
+        "q_still=0,0,0,0,0,0,0"]
+    fprobe = write_float(d, "probe.csv", probe_body, header=PROBE_HEADER,
+                         footer=float_footer(probe_body) + pd_release_summary
+                         + probe_summary + motion_stop_summary)
+    rprobe = analyze(fprobe)
+    for key in ("source", "verdict", "rows", "t0_ns", "gaps", "rate",
+                "outcome", "verdict_label"):
+        assert rprobe[key] == rpd[key], (key, rprobe[key], rpd[key])
+    assert cli("--check", fprobe).returncode == 0
+    malformed(write_float(d, "probe_nosummary.csv", probe_body,
+                          header=PROBE_HEADER,
+                          footer=float_footer(probe_body) + pd_release_summary
+                          + motion_stop_summary),
+              "an x7_pd breakaway-probe log without its '# probe_summary:' "
+              "line after its '# pd_summary:' line")
+    malformed(write_float(d, "probe_summary_last.csv", probe_body,
+                          header=PROBE_HEADER,
+                          footer=float_footer(probe_body) + pd_release_summary
+                          + motion_stop_summary + probe_summary),
+              "an x7_pd log whose last line is not its '# pd_summary:' line")
+    malformed(write_float(d, "pd_probe_summary.csv", pd_body,
+                          header=PD_HEADER,
+                          footer=float_footer(pd_body) + pd_release_summary
+                          + probe_summary + motion_stop_summary),
+              "an x7_pd log whose last line is not its '# pd_summary:' line")
+    malformed(write_float(d, "probe_narrow.csv", pd_body,
+                          header=PROBE_HEADER,
+                          footer=float_footer(pd_body) + pd_release_summary
+                          + probe_summary + motion_stop_summary),
+              "line 9: 89 fields, expected 93")
     malformed(write_float(d, "float_brief.csv",
                           float_rows(float_times(0.9))),
               "0 successful feedback samples after")

@@ -1,0 +1,703 @@
+#!/usr/bin/env bash
+# x7_pd --joint elbow --breakaway positive|negative (the breakaway probe,
+# apps/gravity/breakaway_probe.hpp, wired into gravity/float_app.cpp) end to
+# end over the dxl_emu pty, on the reply-paced loop (the only loop it runs
+# on), with the vendor-scale config the app requires. Each run on a fresh
+# emulator (dxl_emu --firmware 45, Return Delay Time 0, as pd_smoke.sh's
+# reply runs). The emulated servos do not move under current commands, so
+# the arm is still unless dxl_emu --ramp ID:T:DELTA:DUR carries one servo
+# DELTA rad over DUR s, T s of emulator time after torque-on in current
+# mode. The ENTER comes 4 s after the launch (the marker about 3.5 s into
+# the run, the probe's start one sample later), so on a still arm the
+# staircase begins about 5.5 s into the run. Emulator time runs slower than
+# the run's (the emulator ticks a fixed step per poll, and sleeps between
+# polls): a ramp at T = 7.25 s starts about 0.4 s later in run time.
+# Every run: no output once the run is live tells the operator to let go,
+# its log validates with check_float_log.py --pd (the probe recomputed from
+# the rows), every float mode refuses it, and the numbers are printed.
+#  1. ceiling: a still arm, --breakaway positive, --evaluation-time 24: the
+#     staircase starts 2 s after the engagement and climbs 40 steps to
+#     1 Nm, state ceiling, last_still_nm=1.000000, then the window ends the
+#     run (exit 0, 2 s after the ceiling);
+#  2. onset: the elbow (id 5) ramped 13 counts (0.02 rad) over 0.2 s in the
+#     bias direction 7.25 s of emulator time after torque-on: state onset,
+#     onset_nm - last_still_nm = 0.025, no bias on any row after the end,
+#     and the interval in the band the ramp's timing allows (see
+#     ONSET_LEVELS below); the operator's second ENTER ends the run;
+#  3. the same, negative direction, with the ramp negative;
+#  4. reverse: positive bias, the elbow ramped negative: state reverse;
+#  5. other joint: the forearm twist (id 6, joint 4) ramped 10 counts during
+#     the staircase: state other_moved, other_joint=4;
+#  6. not still: the forearm twist turning at 0.01 rad/s from before the
+#     marker until long after the 8 s still deadline (a 2.5-count band
+#     lasts 0.38 s): state not_still, probe_bias 0 on every row, no
+#     staircase line;
+#  7. the probe joint's own stop: the elbow ramped 8 degrees over 1 s in
+#     the bias direction during the staircase: the onset is detected and
+#     the bias removed, then the motion stop ends the run on joint 3 at its
+#     own 5-degree limit (exit 1), the log valid;
+#  8. the limiter: the elbow's Current Limit register lowered on the
+#     emulator so that the limiter clamps the staircase's request at level
+#     10 (0.250 Nm): the applied record's clamped3 flag ends the probe
+#     (aborted, not a measurement), the bias removed, the log valid;
+#  9. tampered copies of the onset log, each refused by --pd, and one copy
+#     that must still validate: a one-count flicker of the elbow inside the
+#     still window puts its still position on a half count, where the onset
+#     comparison falls exactly on its limit and the print cannot decide it
+#     (the checker follows the log); with a two-count flicker the onset row
+#     is impossible and the copy is refused;
+# 10. the refusals before any bus contact (none opens the log);
+# 11. tools/rate_limits.py reads probe logs (normal end) and
+#     tools/pd_phases.py reads one.
+# RUN_SERIAL in ctest, as the other reply-paced smokes. Run from the repo
+# root (models/ and config/ by relative path).
+set -eu
+MODE="$1"
+EMU="$2"
+PD="$3"
+FLOAT="$4"
+INSPECT="$5"
+OUT="$6"
+CHECK="$(dirname "$0")/check_float_log.py"
+CONFIG=config/crane_x7_vendor_scale.toml
+LET_GO='release the arm|let go|RELEASED|\bNOW\b'
+[ "$MODE" = reply ] || {
+  echo "usage: breakaway_smoke.sh reply EMU X7_PD X7_FLOAT DXL_INSPECT OUT"
+  echo "(the breakaway probe runs on the reply-paced loop only)"
+  exit 2
+}
+START=$(date +%s)
+mkdir -p "$OUT"
+# x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
+for n in 1 2 3 4 5 6 7 8; do rm -f "$OUT/tty$n"; done
+rm -f "$OUT"/*.csv "$OUT"/*.check "$OUT"/*.txt
+EMU_PIDS=""
+trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
+
+# start_emu LINK LOG [dxl_emu options]: one emulator on its own pty link.
+start_emu() {
+  local link="$1" log="$2"
+  shift 2
+  # Fast Sync Read needs firmware v45 or later.
+  "$EMU" --link "$link" --firmware 45 "$@" >"$log" 2>&1 &
+  EMU_PIDS="$EMU_PIDS $!"
+  for _ in $(seq 1 50); do
+    [ -e "$link" ] && break
+    sleep 0.1
+  done
+  [ -e "$link" ] || { echo "emulator link $link never appeared"; exit 1; }
+  # The bounded read assumes Return Delay Time 0, as on the arm.
+  for id in 2 3 4 5 6 7 8 9; do
+    "$INSPECT" --port "$link" write "$id" return_delay_time 0 >/dev/null
+  done
+}
+
+after_switch() {
+  sed -n '/^switching to current mode/,$p' | tail -n +2
+}
+
+no_let_go() {
+  if echo "$1" | after_switch | grep -Eqi "$LET_GO"; then
+    echo "a line once the run was live tells the operator to let go"; exit 1
+  fi
+}
+
+# Every float mode refuses a probe log, and says to use --pd.
+refused_by_float_modes() {
+  local log="$1" mode why
+  local expect="an elbow breakaway-probe log (x7_pd --breakaway, run_mode: elbow-breakaway) is never float evidence"
+  for mode in "" --demo --vendor --feel --reply "--demo --operator-end" \
+      "--vendor --operator-end" "--legacy --vendor"; do
+    # shellcheck disable=SC2086  # flags in one word; empty is no argument
+    if why=$(python3 "$CHECK" $mode "$log" 2>&1); then
+      echo "$log validated as '${mode:-phase 1}' float evidence"; exit 1
+    fi
+    echo "$why" | grep -q "$expect" || {
+      echo "'${mode:-phase 1}' refused $log for another reason:"
+      echo "$why"; exit 1;
+    }
+  done
+}
+
+# probe_run NAME LINK DIRECTION END [x7_pd options]: one probe run. END is
+# the second ENTER's delay after the first (s), or "none" (one ENTER only).
+# RUN and RC are its result.
+probe_run() {
+  local name="$1" link="$2" direction="$3" end="$4"
+  shift 4
+  set +e
+  if [ "$end" = none ]; then
+    RUN=$( (sleep 4; echo) | "$PD" --config "$CONFIG" --port "$link" \
+      --loop reply --joint elbow --breakaway "$direction" \
+      --log "$OUT/$name.csv" "$@" 2>&1)
+  else
+    RUN=$( (sleep 4; echo; sleep "$end"; echo) | "$PD" --config "$CONFIG" \
+      --port "$link" --loop reply --joint elbow --breakaway "$direction" \
+      --log "$OUT/$name.csv" "$@" 2>&1)
+  fi
+  RC=$?
+  set -e
+  echo "$RUN"
+  echo "$RUN" | grep -q "^elbow BREAKAWAY PROBE on the reply-paced loop, $direction direction (outer deadline [0-9]* s).$" || {
+    echo "$name: missing the probe's headline"; exit 1;
+  }
+  echo "$RUN" | grep -q "^From your first ENTER on, the elbow (joint 3, servo ID 5) keeps floating like every other joint; once the whole arm has been still for 2 s, a bias torque is added to the elbow in the $direction direction of joint 3, in steps of 0.025 Nm every 0.5 s up to 1.0 Nm, and removed at the first motion of the elbow.$" || {
+    echo "$name: missing the probe's instructions"; exit 1;
+  }
+  echo "$RUN" | grep -q "^The run ends by itself, arm limp, if the elbow moves more than 5 degrees or any other arm joint more than 30 degrees from where it is at your first ENTER, or any arm joint faster than 2 rad/s.$" || {
+    echo "$name: missing the motion stop's sentence with the elbow's limit"
+    exit 1;
+  }
+  if echo "$RUN" | grep -q "PD DEMONSTRATION\|PD level\|held where it is"; then
+    echo "$name: a probe run described a PD"; exit 1
+  fi
+  echo "$RUN" | grep -q "^READY (t=0.00 s): " || {
+    echo "$name: missing the READY line"; exit 1;
+  }
+  echo "$RUN" | grep -q "^release marker recorded (t=" || {
+    echo "$name: missing the marker acknowledgement"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  probe started at t=[0-9.]* s (the sample after the release marker)$" || {
+    echo "$name: missing the probe's start in its closing block"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  limiter on joint 3: command clamped on $CLAMPED rows, soft-limit gate on 0 rows$" || {
+    echo "$name: missing the limiter counts (or the limiter acted otherwise)"
+    exit 1;
+  }
+  echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+    echo "$name: missing the verified shutdown"; exit 1;
+  }
+  no_let_go "$RUN"
+  python3 "$CHECK" --pd "$OUT/$name.csv" >"$OUT/$name.check"
+  cat "$OUT/$name.check"
+  grep -q "^elbow breakaway-probe log ok: .*, elbow breakaway probe verified (anchor at release, engaged at t=[0-9.]* s; breakaway probe $direction: .*; zero gains: pd_tau 0 on every row; limiter on joint 3: $CLAMPED clamped rows, 0 gated rows; .*); NEVER acceptance evidence$" \
+    "$OUT/$name.check"
+  grep -q '^# run_mode: elbow-breakaway$' "$OUT/$name.csv"
+  grep -q '^# pd: joint=3 level=0 kp=0 kd=0 cap_nm=0.5 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.3 move_delay_s=2 anchor=release$' \
+    "$OUT/$name.csv"
+  local sign=+1
+  [ "$direction" = negative ] && sign=-1
+  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 2p | grep -q '^# motion_stop: displacement_rad=0.523599 speed_rad_s=2 speed_window_s=0.05 joints=0-6 from=release probe_joint=3 probe_displacement_rad=0.087266$' || {
+    echo "$name: the motion stop's line (with the elbow's limit) does not follow the pd line"
+    exit 1;
+  }
+  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=1 still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6\$" || {
+    echo "$name: the probe line does not follow the motion stop's"; exit 1;
+  }
+  grep -q '^t,.*,pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped,probe_gravity,probe_bias,probe_level,probe_state$' \
+    "$OUT/$name.csv"
+  # The last three lines: the PD's summary, the probe's, the motion stop's.
+  tail -n 3 "$OUT/$name.csv" | sed -n 1p | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 limiter_clamped_rows=$CLAMPED limiter_gated_rows=0\$"
+  tail -n 3 "$OUT/$name.csv" | sed -n 2p | grep -q "^# probe_summary: state=[a-z_]* sign=$sign t_start=[0-9.]* t_ramp=[-0-9.]* t_end=[-0-9.]* steps_held=[0-9]* last_still_nm=[0-9.]* onset_nm=[0-9.]* t_onset=[-0-9.]* other_joint=-\?[0-9] peak_after_rad=[-0-9.]* gravity_at_ramp_nm=[-0-9.]* q_still=[-0-9.]*\(,[-0-9.]*\)\{6\}\$"
+  tail -n 1 "$OUT/$name.csv" | grep -q '^# motion_stop_summary: '
+  refused_by_float_modes "$OUT/$name.csv"
+}
+
+# The rows on which the limiter clamped the elbow's command, as every run
+# expects them: none, but in case 8 (the limiter's own case).
+CLAMPED=0
+
+# summary NAME KEY: a value of the log's "# probe_summary:" line.
+summary() {
+  sed -n 's/^# probe_summary: //p' "$OUT/$1.csv" | tr ' ' '\n' \
+    | sed -n "s/^$2=//p"
+}
+
+# measure NAME: the run's numbers from its log, for the record (and the
+# checks below): the engagement, the staircase, the elbow's first move from
+# its still position, the end, the bias rows.
+measure() {
+  python3 - "$OUT/$1.csv" <<'EOF'
+import csv
+import math
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
+s = dict(tok.split("=", 1) for tok in next(
+    ln for ln in lines if ln.startswith("# probe_summary:")).split(":", 1)[1].split())
+state = [int(r["probe_state"]) for r in rows]
+k_engage = state.index(1)
+q_still = [float(v) for v in s["q_still"].split(",")]
+count = 2 * math.pi / 4096
+first = {}
+for j in (3, 4):
+    first[j] = next((r["t"] for r in rows[k_engage:]
+                     if abs(float(r[f"q{j}"]) - float(rows[k_engage][f"q{j}"]))
+                     > 0.5 * count), "never")
+biased = [r for r in rows if float(r["probe_bias"]) != 0.0]
+k_end = next((k for k, x in enumerate(state) if x > 2), None)
+after = [r for r in rows[k_end + 1:]] if k_end is not None else []
+print(f"{sys.argv[1].rsplit('/', 1)[-1]}: {len(rows)} rows; engaged t="
+      f"{rows[k_engage]['t']}; staircase t_ramp={s['t_ramp']}; elbow first "
+      f"moved t={first[3]}, forearm twist t={first[4]}; state {s['state']} "
+      f"at t_end={s['t_end']}; steps_held={s['steps_held']} interval "
+      f"[{s['last_still_nm']}, {s['onset_nm']}] Nm, t_onset={s['t_onset']}, "
+      f"other_joint={s['other_joint']}, peak_after="
+      f"{math.degrees(float(s['peak_after_rad'])):.2f} deg, gravity at ramp "
+      f"{s['gravity_at_ramp_nm']} Nm; {len(biased)} rows with a bias (largest "
+      f"{max((abs(float(r['probe_bias'])) for r in biased), default=0):.3f} "
+      f"Nm); {sum(float(r['probe_bias']) != 0.0 for r in after)} biased rows "
+      "after the end")
+EOF
+}
+
+# Case 1: ceiling. A still arm; the 24 s window ends the run 2 s after the
+# staircase's last step (marker + 2 s still + 40 x 0.5 s).
+start_emu "$OUT/tty1" "$OUT/emu1.log"
+probe_run ceiling "$OUT/tty1" positive none --evaluation-time 24
+[ "$RC" -eq 0 ] || { echo "ceiling run failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the positive direction of joint 3, 0.025 Nm every 0.5 s, up to 1.000 Nm$" || {
+  echo "missing the staircase's start line"; exit 1;
+}
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): no motion up to 1.000 Nm of bias; the bias is removed and the elbow floats$" || {
+  echo "missing the ceiling line"; exit 1;
+}
+echo "$RUN" | grep -q "^elbow breakaway probe, positive direction: no motion up to 1.000 Nm: a lower bound only (gravity term [-0-9.]* Nm when the staircase began at t=[0-9.]* s); the elbow then moved at most 0.00 degrees along the bias$" || {
+  echo "missing the ceiling's closing line"; exit 1;
+}
+echo "$RUN" | grep -q "^demonstration window complete (marker at .*NOT acceptance evidence) — done$" || {
+  echo "the ceiling run did not end at its window"; exit 1;
+}
+grep -q "; breakaway probe positive: no motion up to 1.000 Nm (a lower bound only);" \
+  "$OUT/ceiling.check"
+[ "$(summary ceiling state)" = ceiling ] || { echo "ceiling: state $(summary ceiling state)"; exit 1; }
+[ "$(summary ceiling last_still_nm)" = 1.000000 ] || { echo "ceiling: last_still_nm $(summary ceiling last_still_nm)"; exit 1; }
+[ "$(summary ceiling steps_held)" = 40 ] || { echo "ceiling: steps_held $(summary ceiling steps_held)"; exit 1; }
+measure ceiling
+python3 - "$OUT/ceiling.csv" <<'EOF'
+import csv
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
+s = dict(tok.split("=", 1) for tok in next(
+    ln for ln in lines if ln.startswith("# probe_summary:")).split(":", 1)[1].split())
+k_engage = [r["probe_state"] for r in rows].index("1")
+t_engage, t_ramp, t_end = (float(rows[k_engage]["t"]), float(s["t_ramp"]),
+                           float(s["t_end"]))
+# The staircase starts 2 s after the engagement on a still arm (the first
+# sample at least 2 s after it), and the ceiling 40 steps of 0.5 s later.
+assert 2.0 <= t_ramp - t_engage <= 2.0 + 0.012, (t_engage, t_ramp)
+assert 20.0 <= t_end - t_ramp <= 20.0 + 0.012, (t_ramp, t_end)
+levels = sorted({int(r["probe_level"]) for r in rows})
+assert levels == list(range(41)), levels
+biases = sorted({round(float(r["probe_bias"]), 6) for r in rows})
+assert biases == [round(0.025 * k, 6) for k in range(41)], biases
+print(f"ceiling: staircase {t_ramp - t_engage:.4f} s after the engagement, "
+      f"ceiling {t_end - t_ramp:.4f} s after the staircase began; levels "
+      f"0..40 and biases 0..1.000 Nm all logged")
+EOF
+
+# The onset cases. Emulator time runs about 5 % slower than the run's, so
+# a ramp at T = 7.25 s starts about 7.65 s into the run, and the elbow
+# reaches 3 counts 0.03 s later; the staircase begins about 5.45 s into the
+# run (the marker at about 3.45 s, plus 2 s). The onset then falls in the
+# middle of level 5 (5.45 + 2.0 .. 2.5 s), [0.100, 0.125] Nm. The marker's
+# time (the launch's startup) and the emulator's lag (the host's load) each
+# move it by a few hundredths of a second here, more on a loaded host, and
+# one level is 0.5 s: the asserted band is levels 3 to 7 (onset_nm 0.075 to
+# 0.175 Nm). The checker recomputes the exact level from the rows.
+ONSET_DELAY=7.25
+check_onset() {
+  local name="$1" direction="$2"
+  [ "$(summary "$name" state)" = onset ] || { echo "$name: state $(summary "$name" state)"; exit 1; }
+  python3 - "$OUT/$name.csv" <<'EOF'
+import csv
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
+s = dict(tok.split("=", 1) for tok in next(
+    ln for ln in lines if ln.startswith("# probe_summary:")).split(":", 1)[1].split())
+last, onset = float(s["last_still_nm"]), float(s["onset_nm"])
+assert abs(onset - last - 0.025) <= 1e-9, (last, onset)
+assert 0.075 - 1e-9 <= onset <= 0.175 + 1e-9, (
+    f"onset at {onset} Nm, outside the band the ramp's timing allows")
+k_end = [int(r["probe_state"]) for r in rows].index(3)
+late = [r["t"] for r in rows[k_end + 1:] if float(r["probe_bias"]) != 0.0]
+assert not late, f"a bias after the probe ended, at t={late[:3]}"
+print(f"onset: interval [{last:.3f}, {onset:.3f}] Nm, no bias on the "
+      f"{len(rows) - k_end - 1} rows after the end")
+EOF
+}
+
+# Case 2: onset, positive.
+start_emu "$OUT/tty2" "$OUT/emu2.log" --ramp "5:$ONSET_DELAY:0.02:0.2"
+probe_run onset_pos "$OUT/tty2" positive 6
+[ "$RC" -eq 0 ] || { echo "onset run failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the elbow moved; first motion between 0\.[0-9]* and 0\.[0-9]* Nm of bias; the bias is removed and the elbow floats$" || {
+  echo "missing the onset line"; exit 1;
+}
+echo "$RUN" | grep -q "^elbow breakaway probe, positive direction: first motion between 0\.[0-9]* and 0\.[0-9]* Nm of bias (gravity term [-0-9.]* Nm when the staircase began at t=[0-9.]* s); the elbow then moved at most [0-9.]* degrees along the bias$" || {
+  echo "missing the onset's closing line"; exit 1;
+}
+echo "$RUN" | grep -q "^run ended by the operator at t=.*NOT acceptance evidence" || {
+  echo "missing the operator-end message"; exit 1;
+}
+# The probe's defaults: a 55 s outer deadline and a 40 s window.
+echo "$RUN" | grep -q "^elbow BREAKAWAY PROBE on the reply-paced loop, positive direction (outer deadline 55 s).$" || {
+  echo "the probe's default outer deadline is not 55 s"; exit 1;
+}
+echo "$RUN" | grep -q "^Without a second ENTER the run ends 40.0 s after the first; " || {
+  echo "the probe's default window is not 40 s"; exit 1;
+}
+grep -q '^# duration_s: 55.0$' "$OUT/onset_pos.csv"
+grep -q '^# evaluation_window_s: 40$' "$OUT/onset_pos.csv"
+grep -q "; breakaway probe positive: first motion between 0\.[0-9]* and 0\.[0-9]* Nm (staircase from t=" \
+  "$OUT/onset_pos.check"
+check_onset onset_pos positive
+measure onset_pos
+
+# Case 3: onset, negative (the ramp negative too).
+start_emu "$OUT/tty3" "$OUT/emu3.log" --ramp "5:$ONSET_DELAY:-0.02:0.2"
+probe_run onset_neg "$OUT/tty3" negative 6
+[ "$RC" -eq 0 ] || { echo "negative onset run failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the negative direction of joint 3, 0.025 Nm every 0.5 s, up to 1.000 Nm$" || {
+  echo "missing the negative staircase's start line"; exit 1;
+}
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the elbow moved; first motion between " || {
+  echo "missing the negative onset line"; exit 1;
+}
+echo "$RUN" | grep -q "^elbow breakaway probe, negative direction: first motion between .* along the bias$" || {
+  echo "missing the negative onset's closing line"; exit 1;
+}
+grep -q "; breakaway probe negative: first motion between " "$OUT/onset_neg.check"
+check_onset onset_neg negative
+# The bias is negative on every biased row.
+python3 - "$OUT/onset_neg.csv" <<'EOF'
+import csv
+import sys
+rows = list(csv.DictReader(ln for ln in open(sys.argv[1]) if not ln.startswith("#")))
+b = [float(r["probe_bias"]) for r in rows if float(r["probe_bias"]) != 0.0]
+assert b and all(x < 0.0 for x in b), "a non-negative bias in a negative run"
+EOF
+measure onset_neg
+
+# Case 4: reverse: positive bias, the elbow carried the other way.
+start_emu "$OUT/tty4" "$OUT/emu4.log" --ramp "5:$ONSET_DELAY:-0.02:0.2"
+probe_run reverse "$OUT/tty4" positive 6
+[ "$RC" -eq 0 ] || { echo "reverse run failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe ended (t=[0-9.]* s): the elbow moved against the bias at 0\.[0-9]* Nm; the bias is removed; not a measurement$" || {
+  echo "missing the reverse line"; exit 1;
+}
+echo "$RUN" | grep -q "^elbow breakaway probe, positive direction: ended at t=[0-9.]* s: the elbow moved against the bias at 0\.[0-9]* Nm (not a measurement)$" || {
+  echo "missing the reverse closing line"; exit 1;
+}
+[ "$(summary reverse state)" = reverse ] || { echo "reverse: state $(summary reverse state)"; exit 1; }
+[ "$(summary reverse onset_nm)" = 0.000000 ] || { echo "reverse: an onset level"; exit 1; }
+grep -q "; breakaway probe positive: ended at t=[0-9.]* s, the joint moved against the bias at " \
+  "$OUT/reverse.check"
+measure reverse
+
+# Case 5: another joint: the forearm twist (id 6, joint 4) carried 10
+# counts during the staircase.
+start_emu "$OUT/tty5" "$OUT/emu5.log" --ramp "6:$ONSET_DELAY:0.0153398:0.2"
+probe_run other "$OUT/tty5" positive 6
+[ "$RC" -eq 0 ] || { echo "other-joint run failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe ended (t=[0-9.]* s): joint 4 moved at 0\.[0-9]* Nm of bias; the bias is removed; not a measurement$" || {
+  echo "missing the other-joint line"; exit 1;
+}
+[ "$(summary other state)" = other_moved ] || { echo "other: state $(summary other state)"; exit 1; }
+[ "$(summary other other_joint)" = 4 ] || { echo "other: other_joint $(summary other other_joint)"; exit 1; }
+grep -q "; breakaway probe positive: ended at t=[0-9.]* s, joint 4 moved at " \
+  "$OUT/other.check"
+measure other
+
+# Case 6: not still: the forearm twist turning at 0.01 rad/s from 1 s of
+# emulator time (before the marker) for 13 s, past the probe's 8 s deadline
+# (about 11.5 s into the run); the operator ends the run 9.5 s after the
+# marker.
+start_emu "$OUT/tty6" "$OUT/emu6.log" --ramp "6:1.0:0.13:13.0"
+probe_run not_still "$OUT/tty6" positive 9.5
+[ "$RC" -eq 0 ] || { echo "not-still run failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe not started (t=[0-9.]* s): the arm was not still for 2 s within 8 s of the release marker; no bias was applied$" || {
+  echo "missing the not-started line"; exit 1;
+}
+if echo "$RUN" | grep -q "a bias on the elbow starts"; then
+  echo "not still: a staircase line"; exit 1
+fi
+[ "$(summary not_still state)" = not_still ] || { echo "not_still: state $(summary not_still state)"; exit 1; }
+[ "$(summary not_still t_ramp)" = -1 ] || { echo "not_still: a staircase"; exit 1; }
+python3 - "$OUT/not_still.csv" <<'EOF'
+import csv
+import sys
+rows = list(csv.DictReader(ln for ln in open(sys.argv[1]) if not ln.startswith("#")))
+biased = [r["t"] for r in rows if float(r["probe_bias"]) != 0.0]
+assert not biased, f"a bias at t={biased[:3]}"
+print(f"not still: probe_bias 0 on all {len(rows)} rows")
+EOF
+grep -q "; breakaway probe positive: not started (the arm was not still for 2 s within 8 s); not a measurement;" \
+  "$OUT/not_still.check"
+measure not_still
+
+# Case 7: the probed joint's own stop: the elbow carried 8 degrees over 1 s
+# in the bias direction during the staircase (0.14 rad/s, far below the
+# speed limit): the onset first, then the 5-degree displacement stop.
+start_emu "$OUT/tty7" "$OUT/emu7.log" --ramp "5:$ONSET_DELAY:0.1396263402:1.0"
+probe_run own_stop "$OUT/tty7" positive none
+[ "$RC" -eq 1 ] || { echo "own stop: expected exit 1 (the motion stop), got $RC"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the elbow moved; first motion between " || {
+  echo "own stop: missing the onset line before the stop"; exit 1;
+}
+echo "$RUN" | grep -q "^MOTION STOP (t=[0-9.]* s): joint 3 moved 5\.[0-9] degrees from where it was at the release marker (limit 5); the run ends and the arm goes limp.$" || {
+  echo "own stop: missing the MOTION STOP line on joint 3 at 5 degrees"; exit 1;
+}
+echo "$RUN" | grep -q "^MOTION STOP ended this run at t=[0-9.]* s, [0-9.]* s after the release marker: joint 3 moved 5\.[0-9] degrees from where it was at the release posture (limit 5 degrees).$" || {
+  echo "own stop: missing the closing MOTION STOP block"; exit 1;
+}
+echo "$RUN" | grep -q "^An unsuccessful run (NOT a completed demonstration).$" || {
+  echo "own stop: missing the unsuccessful verdict"; exit 1;
+}
+[ "$(summary own_stop state)" = onset ] || { echo "own stop: state $(summary own_stop state)"; exit 1; }
+tail -n 1 "$OUT/own_stop.csv" | grep -q '^# motion_stop_summary: stopped=1 kind=displacement joint=3 value=0.08[0-9]* limit=0.087266 t=[0-9.]* armed=1 ' || {
+  echo "own stop: the motion stop's summary is not joint 3 at 0.087266"
+  tail -n 1 "$OUT/own_stop.csv"; exit 1;
+}
+grep -q "; MOTION STOP ended the run (a valid log of an unsuccessful run): joint 3 displacement 0.08[0-9]* rad over the limit 0.087266 at t=" \
+  "$OUT/own_stop.check"
+measure own_stop
+
+# Case 8: the limiter. The elbow's Current Limit register (id 5, EEPROM,
+# torque off before the run) lowered on its own emulator to 224 counts
+# (0.603 A): less the config's 0.5 A margin, the limiter clamps the elbow
+# at 0.103 A, about 0.226 Nm of request at the vendor scale. The request is
+# the gravity term (-0.012 Nm at the emulator's posture) plus the bias, so
+# level 9 (0.213 Nm) passes and level 10 (0.238 Nm) is clamped: the applied
+# record says so one row after the clamped write, and the probe ends there
+# (aborted, not a measurement), the bias removed. The flag is on the two
+# rows whose applied writes carried level 10's bias.
+start_emu "$OUT/tty8" "$OUT/emu8.log"
+"$INSPECT" --port "$OUT/tty8" write 5 current_limit 224 >/dev/null
+CLAMPED=2
+probe_run limiter "$OUT/tty8" positive 8.5
+CLAMPED=0
+[ "$RC" -eq 0 ] || { echo "limiter run failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe ended (t=[0-9.]* s): the bias could not be applied (limiter or refused) at 0.250 Nm; the bias is removed; not a measurement$" || {
+  echo "missing the limiter's abort line at 0.250 Nm"; exit 1;
+}
+echo "$RUN" | grep -q "^elbow breakaway probe, positive direction: ended at t=[0-9.]* s: the bias could not be applied (limiter or refused) at 0.250 Nm (not a measurement)$" || {
+  echo "missing the limiter's closing line"; exit 1;
+}
+[ "$(summary limiter state)" = aborted ] || { echo "limiter: state $(summary limiter state)"; exit 1; }
+[ "$(summary limiter steps_held)" = 9 ] || { echo "limiter: steps_held $(summary limiter steps_held)"; exit 1; }
+grep -q "; breakaway probe positive: ended at t=[0-9.]* s by the limiter at 0.250 Nm of bias; not a measurement;" \
+  "$OUT/limiter.check"
+python3 - "$OUT/limiter.csv" <<'EOF'
+import csv
+import sys
+rows = list(csv.DictReader(ln for ln in open(sys.argv[1]) if not ln.startswith("#")))
+state = [int(r["probe_state"]) for r in rows]
+k_end = state.index(8)
+flagged = [k for k, r in enumerate(rows) if r["clamped3"] == "1"]
+# the abort's row is the first with the flag, under level 10's bias
+assert flagged and flagged[0] == k_end, (flagged, k_end)
+assert abs(float(rows[k_end]["probe_bias"]) - 0.25) < 1e-9, rows[k_end]["probe_bias"]
+late = [r["t"] for r in rows[k_end + 1:] if float(r["probe_bias"]) != 0.0]
+assert not late, f"a bias after the abort at t={late[:3]}"
+print(f"limiter: clamped3 on rows {flagged} (t="
+      f"{[rows[k]['t'] for k in flagged]}); aborted on row {k_end} under "
+      f"probe_bias {rows[k_end]['probe_bias']}; no bias on the "
+      f"{len(rows) - k_end - 1} rows after it")
+EOF
+measure limiter
+GOOD="ceiling onset_pos onset_neg reverse other not_still own_stop limiter"
+
+# Case 9: tampered copies of the onset log. Rows are edited in place
+# (header and footer kept where they are).
+tamper() {
+  python3 - "$@" <<'EOF'
+import math
+import sys
+src, dst, what = sys.argv[1:4]
+lines = open(src).read().splitlines()
+head = 0
+while lines[head].startswith("#"):
+    head += 1
+tail = len(lines)
+while lines[tail - 1].startswith("#"):
+    tail -= 1
+columns = lines[head].split(",")
+rows = [ln.split(",") for ln in lines[head + 1:tail]]
+footer = lines[tail:]
+col = {c: i for i, c in enumerate(columns)}
+state = [int(r[col["probe_state"]]) for r in rows]
+k_engage = state.index(1)
+k_ramp = state.index(2)
+k_end = next(k for k, s in enumerate(state) if s > 2)
+k_probe = next(k for k, ln in enumerate(footer)
+               if ln.startswith("# probe_summary:"))
+count = 2 * math.pi / 4096
+if what == "bias_changed":
+    k = (k_ramp + k_end) // 2
+    rows[k][col["probe_bias"]] = f"{float(rows[k][col['probe_bias']]) + 0.001:.6f}"
+elif what == "state_changed":
+    rows[(k_ramp + k_end) // 2][col["probe_state"]] = "1"
+elif what == "level_changed":
+    k = (k_ramp + k_end) // 2
+    rows[k][col["probe_level"]] = str(int(rows[k][col["probe_level"]]) + 1)
+elif what == "pd_tau":
+    rows[(k_ramp + k_end) // 2][col["pd_tau"]] = "0.0001"
+elif what == "pre_engage_bias":
+    k = k_engage // 2
+    rows[k][col["probe_bias"]] = "0.025000"
+elif what == "aborted":
+    # the onset's row reported as an abort (no limiter flag, no stop)
+    rows[k_end][col["probe_state"]] = "8"
+elif what in ("flicker1", "flicker2"):
+    # The elbow flickers by one (or two) counts inside the still window
+    # (after the engaging row, through the row that began the staircase):
+    # its still position is the middle of the band. The summary follows.
+    up = 1 if what == "flicker1" else 2
+    for k in range(k_engage + 1, k_ramp + 1, 2):
+        rows[k][col["q3"]] = f"{float(rows[k][col['q3']]) + up * count:.6f}"
+    band = [float(r[col["q3"]]) for r in rows[k_engage:k_ramp + 1]]
+    still = 0.5 * (min(band) + max(band))
+    after = [float(r[col["q3"]]) - still for r in rows[k_end + 1:]]
+    peak = max(after, key=abs)
+    keys = footer[k_probe].split(" ")
+    for i, tok in enumerate(keys):
+        if tok.startswith("q_still="):
+            q = tok.split("=", 1)[1].split(",")
+            q[3] = f"{still:.6f}"
+            keys[i] = "q_still=" + ",".join(q)
+        elif tok.startswith("peak_after_rad="):
+            keys[i] = f"peak_after_rad={peak:.6f}"
+    footer[k_probe] = " ".join(keys)
+else:
+    raise SystemExit(f"unknown tampering {what}")
+out = lines[:head + 1] + [",".join(r) for r in rows] + footer
+open(dst, "w").write("\n".join(out) + "\n")
+EOF
+}
+BAD=""
+bad() {
+  tamper "$OUT/$2.csv" "$OUT/$1.csv" "$3"
+  BAD="$BAD $1"
+}
+bad_sed() {
+  local name="$1" src="$2"
+  shift 2
+  sed "$@" "$OUT/$src.csv" >"$OUT/$name.csv"
+  BAD="$BAD $name"
+}
+bad_sed bad_probe_step onset_pos 's/^\(# probe: .*\) step_nm=0.025 /\1 step_nm=0.03 /'
+bad_sed bad_probe_ceiling onset_pos 's/^\(# probe: .*\) ceiling_nm=1 /\1 ceiling_nm=2 /'
+bad_sed bad_probe_still onset_pos 's/^\(# probe: .*\) still_counts=2 /\1 still_counts=3 /'
+bad_sed bad_probe_line onset_pos '/^# probe: /d'
+bad_sed bad_probe_sign onset_pos -e 's/^\(# probe: .*\) sign=+1 /\1 sign=-1 /' \
+  -e 's/^\(# probe_summary: .*\) sign=+1 /\1 sign=-1 /'
+bad_sed bad_probe_limit onset_pos 's/ probe_displacement_rad=0.087266$/ probe_displacement_rad=0.100000/'
+bad_sed bad_probe_stop_keys onset_pos 's/ probe_joint=3 probe_displacement_rad=0.087266$//'
+bad_sed bad_run_mode onset_pos 's/^# run_mode: elbow-breakaway$/# run_mode: elbow-pd/'
+bad_sed bad_level onset_pos 's/^# pd: joint=3 level=0 kp=0 kd=0 /# pd: joint=3 level=1 kp=0.6 kd=0.15 /'
+bad bad_bias onset_pos bias_changed
+bad bad_state onset_pos state_changed
+bad bad_probe_level onset_pos level_changed
+bad bad_pd_tau onset_pos pd_tau
+bad bad_pre_engage_bias onset_pos pre_engage_bias
+bad bad_aborted onset_pos aborted
+bad bad_flicker2 onset_pos flicker2
+bad_sed bad_interval onset_pos 's/^\(# probe_summary: .*\) onset_nm=\([0-9.]*\) /\1 onset_nm=0.300000 /'
+bad_sed bad_last_still onset_pos 's/^\(# probe_summary: .*\) last_still_nm=0\.\([0-9]*\) /\1 last_still_nm=0.9\2 /'
+bad_sed bad_steps_held onset_pos 's/^\(# probe_summary: .*\) steps_held=\([0-9]*\) /\1 steps_held=1\2 /'
+bad_sed bad_summary_state onset_pos 's/^\(# probe_summary:\) state=onset /\1 state=ceiling /'
+bad_sed bad_gravity onset_pos 's/^\(# probe_summary: .*\) gravity_at_ramp_nm=\([-0-9.]*\) /\1 gravity_at_ramp_nm=1.000000 /'
+bad_sed bad_q_still onset_pos 's/^\(# probe_summary: .*\) q_still=\([-0-9.]*\),/\1 q_still=0.100000,/'
+bad_sed bad_no_summary onset_pos '/^# probe_summary: /d'
+bad_sed bad_not_still_bias not_still 's/^\(# probe_summary: .*\) t_ramp=-1 /\1 t_ramp=5.000000 /'
+bad_sed bad_ceiling_steps ceiling 's/^\(# probe_summary: .*\) steps_held=40 /\1 steps_held=39 /'
+# A one-count flicker in the still window: the onset comparison sits on
+# its limit and the print cannot decide it; the log's choice is followed.
+tamper "$OUT/onset_pos.csv" "$OUT/flicker1.csv" flicker1
+python3 "$CHECK" --pd "$OUT/flicker1.csv" >"$OUT/flicker1.check"
+cat "$OUT/flicker1.check"
+grep -q "probe recomputed on [0-9]* rows ([1-9][0-9]* with a comparison the print cannot decide)" \
+  "$OUT/flicker1.check" || {
+  echo "the half-count still position left no undecided comparison"; exit 1;
+}
+for b in $BAD; do
+  for good in $GOOD flicker1; do
+    if cmp -s "$OUT/$good.csv" "$OUT/$b.csv"; then
+      echo "$b.csv: the tampering changed nothing"; exit 1
+    fi
+  done
+  if WHY=$(python3 "$CHECK" --pd "$OUT/$b.csv" 2>&1); then
+    echo "$b.csv validated with --pd"; exit 1
+  fi
+  echo "$b.csv refused: $(echo "$WHY" | tail -n 1)"
+done
+echo "tampered probe logs correctly refused"
+
+# Case 10: refusals before any bus contact. Each exits before opening its
+# log (the port is opened after it): no log file, no "bus:" line; and the
+# port named is one that does not exist.
+refuse() {
+  local expect="$1" log="$OUT/never.csv" why
+  shift
+  rm -f "$log"
+  if why=$("$@" --config "$CONFIG" --port /nonexistent-rtctrl-port \
+      --log "$log" 2>&1); then
+    echo "accepted: $*"; exit 1
+  fi
+  echo "$why" | grep -q -- "$expect" || {
+    echo "refused for another reason: $*"; echo "$why"; exit 1;
+  }
+  if echo "$why" | grep -q "^bus:" || [ -e "$log" ]; then
+    echo "reached the log or the bus: $*"; exit 1
+  fi
+}
+refuse "x7_pd --breakaway is offered on the elbow only (--joint elbow), not on the wrist" \
+  "$PD" --loop reply --breakaway positive
+refuse "x7_pd --breakaway is offered on the elbow only (--joint elbow), not on the wrist" \
+  "$PD" --joint wrist --loop reply --breakaway negative
+refuse "x7_pd --breakaway requires --loop reply" \
+  "$PD" --joint elbow --loop grid --breakaway positive
+refuse "x7_pd --breakaway requires --loop reply" \
+  "$PD" --joint elbow --breakaway positive
+refuse "x7_pd --breakaway refuses --level" \
+  "$PD" --joint elbow --loop reply --breakaway positive --level 1
+refuse "x7_pd --breakaway refuses --move" \
+  "$PD" --joint elbow --loop reply --breakaway positive --move
+refuse "x7_pd --breakaway refuses --velocity-hysteresis" \
+  "$PD" --joint elbow --loop reply --breakaway positive --velocity-hysteresis
+refuse "x7_pd --breakaway refuses --feel" \
+  "$PD" --joint elbow --loop reply --breakaway positive --feel
+refuse "--breakaway given more than once" \
+  "$PD" --joint elbow --loop reply --breakaway positive --breakaway negative
+refuse "--breakaway requires a value (positive or negative)" \
+  "$PD" --joint elbow --loop reply --breakaway
+refuse "--breakaway requires a value (positive or negative)" \
+  "$PD" --joint elbow --breakaway --loop reply
+refuse "--breakaway must be positive or negative, not up" \
+  "$PD" --joint elbow --loop reply --breakaway up
+refuse "unknown argument: --breakaway" "$FLOAT" --breakaway positive
+# --level stays required for every PD run; the probe's defaults (40 s
+# window) keep the duration rules, and its 10 s window is refused as a PD
+# run's is.
+refuse "x7_pd requires --level N, one of the elbow PD's gain levels" \
+  "$PD" --joint elbow --loop reply
+refuse "x7_pd refuses the 10 s evaluation window" \
+  "$PD" --joint elbow --loop reply --breakaway positive --evaluation-time 10
+refuse "duration 45.0 s is shorter than the marker deadline + evaluation window + margin (50.0 s minimum)" \
+  "$PD" --joint elbow --loop reply --breakaway positive 45
+echo "x7_pd --breakaway refusals before any bus contact OK"
+
+# Case 11: the tools read probe logs.
+for log in ceiling onset_pos not_still; do
+  uv run --project tools python tools/rate_limits.py "$OUT/$log.csv" \
+    >"$OUT/rate_$log.txt" 2>&1 || {
+    cat "$OUT/rate_$log.txt"; echo "rate_limits.py refused $log.csv"; exit 1;
+  }
+  grep -q "): normal end " "$OUT/rate_$log.txt" || {
+    cat "$OUT/rate_$log.txt"; echo "rate_limits.py: $log not a normal end"
+    exit 1;
+  }
+done
+cat "$OUT/rate_onset_pos.txt"
+uv run --project tools python tools/pd_phases.py "$OUT/onset_pos.csv" \
+  >"$OUT/phases_onset_pos.txt" 2>&1 || {
+  cat "$OUT/phases_onset_pos.txt"; echo "pd_phases.py refused onset_pos.csv"
+  exit 1;
+}
+cat "$OUT/phases_onset_pos.txt"
+grep -q "PD on joint 3" "$OUT/phases_onset_pos.txt"
+grep -q "^  released " "$OUT/phases_onset_pos.txt"
+echo "breakaway smoke OK ($MODE) in $(( $(date +%s) - START )) s"

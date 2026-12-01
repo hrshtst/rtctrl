@@ -80,6 +80,10 @@
 //                 [--evaluation-time seconds]
 //                 --loop grid|reply [--rt-priority N --rt-cpu C]
 //                 [seconds]
+//        x7_pd    [--config path] [--port dev] [--log out.csv]
+//                 --joint elbow --breakaway positive|negative
+//                 [--evaluation-time seconds]
+//                 --loop reply [--rt-priority N --rt-cpu C] [seconds]
 //   --config MUST carry the approved vendor scales in every mode
 //   (config/crane_x7_vendor_scale.toml) — refused before bus contact
 //   otherwise; the repo default config is deliberately NOT accepted.
@@ -277,6 +281,39 @@
 //      the stop end the run, why, and the largest displacement and speed of
 //      each arm joint inside the limits) end the log. check_float_log.py
 //      --pd validates it and every other mode refuses it.
+//    * --breakaway positive|negative (the elbow on the reply-paced loop only;
+//      PdJointSpec::breakaway_offered) MEASURES the joint's breakaway torque
+//      instead of running a PD: gravity/breakaway_probe.hpp holds the rules
+//      (BreakawayProbe), this file only wires them in. The joint runs
+//      JointPd with zero gains (no feedback at all) and a bias limit of
+//      kProbeCeilingNm, engaged at the release marker as above, so it floats
+//      like every other joint. The engaging cycle's observer starts the
+//      probe with that sample; every later cycle whose sample the motion
+//      stop let through ends the probe when the limiter clamped or gated the
+//      joint's applied command (the bias was not delivered), updates it, and
+//      hands its bias to JointPd (setBias: applied from the NEXT cycle's
+//      command; a refused bias ends the probe, bias 0). Once the whole arm
+//      has been still for kProbeStillWindowS the bias climbs by
+//      kProbeStepNm every kProbeStepS in the chosen direction, up to
+//      kProbeCeilingNm, and is removed at the first sustained motion of the
+//      joint (or another end the probe names). The motion stop's
+//      displacement limit on the joint is kProbeExcursionRad (5 degrees)
+//      instead of 30; a trip removes the bias and ends the probe before the
+//      run ends. One console line per probe transition (statements only).
+//      Refused before any bus contact: on the wrist, on --loop grid (or
+//      without --loop), with --level (the probe has no gain level), --move,
+//      --velocity-hysteresis or --feel, given twice, without a value or with
+//      another. Defaults: a 40 s window, a 55 s outer duration. The log says
+//      "# run_mode: elbow-breakaway", its "# pd:" line level=0 kp=0 kd=0
+//      motion=hold, its "# motion_stop:" line ends with the joint's own limit
+//      (probe_joint, probe_displacement_rad), a "# probe:" line (the probe's
+//      constants) follows it, each row appends probe_gravity (JointPd's
+//      gravity term for the joint), probe_bias (the bias in this row's
+//      command), probe_level and probe_state (the probe's after this row),
+//      and a "# probe_summary:" line (the probe's result) comes between the
+//      "# pd_summary:" and "# motion_stop_summary:" lines. The exit status
+//      follows the rules above, whatever the probe's outcome.
+//      tools/breakaway.py reads such logs.
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -311,6 +348,7 @@
 #include "common/operator_console.hpp"
 #include "common/timing_log.hpp"
 #include "common/x7_common.hpp"
+#include "gravity/breakaway_probe.hpp"
 #include "gravity/float_app.hpp"
 #include "gravity/gravity_support.hpp"
 #include "gravity/motion_envelope.hpp"
@@ -321,6 +359,7 @@ namespace hw = rtctrl::hw;
 namespace model = rtctrl::model;
 namespace wrist_pd = rtctrl::arm::tuning::wrist_pd;
 namespace elbow_pd = rtctrl::arm::tuning::elbow_pd;
+using x7::gravity::BreakawayProbe;
 using x7::gravity::MotionEnvelope;
 
 namespace {
@@ -392,6 +431,9 @@ struct PdJointSpec {
   double ramp_s;
   double move_amplitude;   // [rad], unsigned
   double move_peak_speed;  // [rad/s]
+  // --breakaway (the breakaway probe, gravity/breakaway_probe.hpp) is
+  // offered: the elbow, not the wrist.
+  bool breakaway_offered;
 };
 
 constexpr PdJointSpec kWristPdSpec{
@@ -414,6 +456,7 @@ constexpr PdJointSpec kWristPdSpec{
     wrist_pd::kRampS,                // ramp_s
     wrist_pd::kMoveAmplitude,        // move_amplitude
     wrist_pd::kMovePeakSpeed,        // move_peak_speed
+    false,                           // breakaway_offered
 };
 
 constexpr PdJointSpec kElbowPdSpec{
@@ -436,6 +479,7 @@ constexpr PdJointSpec kElbowPdSpec{
     elbow_pd::kRampS,              // ramp_s
     elbow_pd::kMoveAmplitude,      // move_amplitude
     elbow_pd::kMovePeakSpeed,      // move_peak_speed
+    true,                          // breakaway_offered
 };
 
 // "the wrist rotation joint (joint 6)", "the elbow (joint 3, servo ID 5)".
@@ -461,11 +505,22 @@ struct PdRun {
   double kd = 0.0;
   bool move = false;
   bool velocity_hysteresis = false;  // --velocity-hysteresis (wrist only)
+  // --breakaway: the bias direction on the joint, +1 or -1; 0 for a PD run.
+  // A probe run has no level and zero gains (level, kp and kd stay 0).
+  int breakaway_sign = 0;
+  bool breakaway() const { return breakaway_sign != 0; }
 };
+
+// "positive" or "negative": the console's and the instructions' name of a
+// direction on a joint.
+const char* directionName(int sign) {
+  return sign > 0 ? "positive" : "negative";
+}
 
 // The feedback engages at the release marker (FloatLogObserver), never at
 // the first cycle: the operator may move the joint while supporting the
-// arm.
+// arm. A breakaway probe run (zero gains: no feedback at all) also accepts a
+// bias up to the probe's ceiling on the joint.
 void configurePd(arm::JointPd& pd, const PdRun& run) {
   const PdJointSpec& spec = *run.spec;
   pd.setDeferredEngage(true);
@@ -476,6 +531,9 @@ void configurePd(arm::JointPd& pd, const PdRun& run) {
     pd.setVelocityResidualTau(spec.velocity_residual_tau);
   }
   pd.setRampTime(spec.ramp_s);
+  if (run.breakaway()) {
+    pd.setBiasLimit(spec.joint, x7::gravity::kProbeCeilingNm);
+  }
 }
 
 // Standard input made non-blocking for the release key, once.
@@ -689,11 +747,93 @@ std::size_t formatMotionStop(char* buf, std::size_t size,
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
+// x7_pd --breakaway: one line per probe transition, written in the cycle
+// that made it, through the non-blocking console (droppable). `state` is
+// the probe's state after that cycle, `t` its time, `bias_nm` the
+// magnitude of the bias in force in that cycle's command (the level before
+// the transition). Statements only: read late, none of them asks the
+// operator to do anything. The motion stop's own end of the probe has no
+// line (the MOTION STOP line says it); nor has a state with no transition.
+std::size_t formatProbeTransition(char* buf, std::size_t size,
+                                  const PdJointSpec& spec, int sign,
+                                  BreakawayProbe::State state,
+                                  const BreakawayProbe::Result& result,
+                                  double t, double bias_nm) {
+  using State = BreakawayProbe::State;
+  int n = 0;
+  switch (state) {
+    case State::kRamping:
+      n = std::snprintf(
+          buf, size,
+          "breakaway probe (t=%.2f s): the arm has been still for %.0f s; a "
+          "bias on the %s starts in the %s direction of joint %d, %.3f Nm "
+          "every %.1f s, up to %.3f Nm\n",
+          t, x7::gravity::kProbeStillWindowS, spec.name, directionName(sign),
+          spec.joint, x7::gravity::kProbeStepNm, x7::gravity::kProbeStepS,
+          x7::gravity::kProbeCeilingNm);
+      break;
+    case State::kOnset:
+      n = std::snprintf(
+          buf, size,
+          "breakaway probe (t=%.2f s): the %s moved; first motion between "
+          "%.3f and %.3f Nm of bias; the bias is removed and the %s floats\n",
+          t, spec.name, result.last_still_nm, result.onset_nm, spec.name);
+      break;
+    case State::kCeiling:
+      n = std::snprintf(
+          buf, size,
+          "breakaway probe (t=%.2f s): no motion up to %.3f Nm of bias; the "
+          "bias is removed and the %s floats\n",
+          t, result.last_still_nm, spec.name);
+      break;
+    case State::kNotStill:
+      n = std::snprintf(
+          buf, size,
+          "breakaway probe not started (t=%.2f s): the arm was not still for "
+          "%.0f s within %.0f s of the release marker; no bias was applied\n",
+          t, x7::gravity::kProbeStillWindowS,
+          x7::gravity::kProbeStillDeadlineS);
+      break;
+    case State::kReverse:
+      n = std::snprintf(
+          buf, size,
+          "breakaway probe ended (t=%.2f s): the %s moved against the bias at "
+          "%.3f Nm; the bias is removed; not a measurement\n",
+          t, spec.name, bias_nm);
+      break;
+    case State::kOtherMoved:
+      n = std::snprintf(
+          buf, size,
+          "breakaway probe ended (t=%.2f s): joint %d moved at %.3f Nm of "
+          "bias; the bias is removed; not a measurement\n",
+          t, result.other_joint, bias_nm);
+      break;
+    case State::kAborted:
+      n = std::snprintf(
+          buf, size,
+          "breakaway probe ended (t=%.2f s): the bias could not be applied "
+          "(limiter or refused) at %.3f Nm; the bias is removed; not a "
+          "measurement\n",
+          t, bias_nm);
+      break;
+    case State::kIdle:
+    case State::kSettling:
+      return 0;
+  }
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
 constexpr double kDefaultEvaluationWindowS = 10.0;  // after the marker
 // x7_pd: PD runs are demonstrations, never acceptance evidence, so the
 // 10 s acceptance window is refused and the defaults are these.
 constexpr double kPdDefaultEvaluationWindowS = 30.0;
 constexpr double kPdDefaultDurationS = 45.0;
+// x7_pd --breakaway: the probe needs up to the 8 s still deadline plus the
+// whole 20 s staircase after the marker; 40 s leaves room to watch the
+// joint after it, and the duration covers the marker deadline, the window
+// and the margin (8 + 40 + 2 s) within the 60 s bound.
+constexpr double kProbeDefaultEvaluationWindowS = 40.0;
+constexpr double kProbeDefaultDurationS = 55.0;
 constexpr double kMarkerDeadlineS = 8.0;             // after the mode switch
 // Outside feel-check an ENTER after the marker ends the run, but only
 // when no ENTER came in this long before it: a double press, or a key held
@@ -805,7 +945,8 @@ struct FloatLogObserver : arm::CycleObserver {
         q[i] = zVecElemNC(state.q.get(), i);
       }
       if (pd_engage_seen_) {
-        if (envelope_.update(t, q) && !marker_->motionStopped()) {
+        const bool tripped = envelope_.update(t, q);
+        if (tripped && !marker_->motionStopped()) {
           marker_->motion_stop = envelope_.stop();
           motion_stop = true;
           // The line in this cycle only where writing it cannot wait: the
@@ -820,10 +961,27 @@ struct FloatLogObserver : arm::CycleObserver {
                                        envelope_.limits()));
           }
         }
+        // x7_pd --breakaway, after the motion stop's check: a trip removes
+        // the bias and ends the probe (not a measurement) before the veto
+        // below ends the run; otherwise the probe takes this sample.
+        if (probe_attached_) {
+          if (tripped) {
+            if (probe_.running()) {
+              probe_ended_by_stop_ = true;
+              probe_end_bias_nm_ = probe_.level() * x7::gravity::kProbeStepNm;
+            }
+            (void)pd_->setBias(probe_joint_, 0.0);
+            probe_.abort(t);
+          } else {
+            stepProbe(t, q, cmds);
+          }
+        }
       } else {
         pd_engage_seen_ = true;
         envelope_.arm(t, q);
         if (pd_move_) startPdMotion(t);
+        // x7_pd --breakaway: the probe starts with the release posture.
+        if (probe_attached_) probe_.start(t, probe_joint_, probe_sign_, q);
       }
     }
     if (log_ != nullptr) {
@@ -871,6 +1029,12 @@ struct FloatLogObserver : arm::CycleObserver {
         const auto& pd = pd_->telemetry(pd_spec_->joint);
         log_->appendf(",%.6f,%.6f,%.6f,%.4f,%d", pd.q_ref, pd.dq_ref, pd.v,
                       pd.tau_pd, pd.clamped ? 1 : 0);
+        if (probe_attached_) {
+          // x7_pd --breakaway: the gravity term and the bias in this
+          // cycle's command, and the probe after this cycle's sample.
+          log_->appendf(",%.6f,%.6f,%d,%d", pd.tau_g, pd.tau_bias,
+                        probe_.level(), static_cast<int>(probe_.state()));
+        }
       }
       log_->appendf("\n");
       // A dropped row or failed write latches in the writer and voids the
@@ -931,9 +1095,31 @@ struct FloatLogObserver : arm::CycleObserver {
     pd_hi_ = hi;
   }
 
+  // x7_pd --breakaway: the breakaway probe on the PD's joint (attachPd
+  // first; its controller runs with zero gains and a bias limit), in the
+  // direction sign (+1 or -1). The motion stop's displacement limit on that
+  // joint becomes the probe's own (kProbeExcursionRad). The probe starts in
+  // the engaging cycle; each later cycle's row appends its columns. Before
+  // the run only.
+  void attachProbe(int sign) {
+    probe_attached_ = true;
+    probe_joint_ = pd_spec_->joint;
+    probe_sign_ = sign;
+    (void)envelope_.setJointDisplacementLimit(
+        probe_joint_, x7::gravity::kProbeExcursionRad);
+  }
+
   // x7_pd: the motion stop's state after the run (never armed without an
   // engagement on a logged cycle).
   const MotionEnvelope& motionEnvelope() const { return envelope_; }
+
+  // x7_pd --breakaway: the probe after the run, and the gravity term of the
+  // joint in the cycle whose sample began the staircase (0 when it never
+  // began).
+  const BreakawayProbe& probe() const { return probe_; }
+  double probeGravityAtRamp() const { return probe_gravity_at_ramp_; }
+  double probeEndBiasNm() const { return probe_end_bias_nm_; }
+  bool probeEndedByMotionStop() const { return probe_ended_by_stop_; }
 
   rtctrl::util::AsyncWriter* log_;  // rows are queued, never written here
   ReleaseMarker* marker_;
@@ -987,6 +1173,43 @@ struct FloatLogObserver : arm::CycleObserver {
     }
   }
 
+  // x7_pd --breakaway, in a cycle after the engaging one whose sample the
+  // motion stop let through: (a) a limiter that clamped or gated the joint's
+  // applied command (the latest applied record) means the bias was not
+  // delivered, and ends a running probe; (b) the probe takes the sample;
+  // (c) its bias goes to JointPd, which applies it from the NEXT cycle's
+  // command on (this observer runs after the controller); a refused bias
+  // ends the probe and leaves the bias at 0. A transition writes its line.
+  void stepProbe(double t, const double* q, const arm::CommandSnapshot& cmds) {
+    const int j = probe_joint_;
+    const BreakawayProbe::State before = probe_.state();
+    const int level_before = probe_.level();
+    if (probe_.running() && cmds.applied.valid &&
+        (cmds.applied.flags[j] & (arm::kCmdClamped | arm::kCmdGated)) != 0) {
+      probe_.abort(t);
+    }
+    const double bias = probe_.update(t, q);
+    if (!pd_->setBias(j, bias)) {
+      probe_.abort(t);
+      (void)pd_->setBias(j, 0.0);  // refused: already 0; said once more
+    }
+    if (!probe_ramp_seen_ && probe_.result().t_ramp >= 0.0) {
+      // the sample that began the staircase: its gravity term, for the
+      // summary
+      probe_ramp_seen_ = true;
+      probe_gravity_at_ramp_ = pd_->telemetry(j).tau_g;
+    }
+    const BreakawayProbe::State after = probe_.state();
+    if (after == before) return;
+    const double bias_nm = level_before * x7::gravity::kProbeStepNm;
+    if (probe_.finished()) probe_end_bias_nm_ = bias_nm;
+    char line[256];
+    const std::size_t n =
+        formatProbeTransition(line, sizeof line, *pd_spec_, probe_sign_,
+                              after, probe_.result(), t, bias_nm);
+    if (n > 0) say(line, n);
+  }
+
   // One protocol line. Reply: one non-blocking write; a refused line is
   // dropped and counted, never retried, and never ends or alters the run.
   // Grid: stdio, flushed so that a piped console shows it at once (this
@@ -1010,6 +1233,15 @@ struct FloatLogObserver : arm::CycleObserver {
   // x7_pd: the motion stop, armed in the engaging cycle (unused by
   // x7_float).
   MotionEnvelope envelope_;
+  // x7_pd --breakaway only (attachProbe).
+  bool probe_attached_ = false;
+  int probe_joint_ = -1;
+  int probe_sign_ = 0;
+  BreakawayProbe probe_;
+  bool probe_ramp_seen_ = false;
+  double probe_gravity_at_ramp_ = 0.0;
+  double probe_end_bias_nm_ = 0.0;  // the bias in force when it ended
+  bool probe_ended_by_stop_ = false;  // the motion stop ended it
 };
 
 // x7_pd: what the joint PD did over the run.
@@ -1136,6 +1368,154 @@ void printPdSummary(const PdOutcome& pd, const PdRun& run) {
   }
   std::printf("  limiter on joint %d (not the PD cap): command clamped on "
               "%llu rows, soft-limit gate on %llu rows\n",
+              spec.joint,
+              static_cast<unsigned long long>(pd.limiter_clamped_rows),
+              static_cast<unsigned long long>(pd.limiter_gated_rows));
+}
+
+// x7_pd --breakaway: how the probe ended, for the summaries after the run.
+struct ProbeOutcome {
+  BreakawayProbe::Result result;  // the probe's (gravity/breakaway_probe.hpp)
+  BreakawayProbe::State state = BreakawayProbe::State::kIdle;
+  int sign = 0;   // the run's direction (--breakaway), +1 or -1
+  int level = 0;  // the staircase's level when the run ended (0: none)
+  double gravity_at_ramp_nm = 0.0;  // the joint's gravity term then
+  double end_bias_nm = 0.0;  // the bias in force when the probe ended
+  bool ended_by_motion_stop = false;  // the motion stop ended it
+};
+
+ProbeOutcome probeOutcome(const FloatLogObserver& observer,
+                          const PdRun& run) {
+  ProbeOutcome out;
+  const BreakawayProbe& probe = observer.probe();
+  out.result = probe.result();
+  out.state = probe.state();
+  out.sign = run.breakaway_sign;
+  out.level = probe.level();
+  out.gravity_at_ramp_nm = observer.probeGravityAtRamp();
+  out.end_bias_nm = observer.probeEndBiasNm();
+  out.ended_by_motion_stop = observer.probeEndedByMotionStop();
+  return out;
+}
+
+// A time of the probe's for the summary line: -1 when not reached.
+void appendProbeTime(rtctrl::util::AsyncWriter& log, const char* key,
+                     double t) {
+  if (t >= 0.0) {
+    log.appendf(" %s=%.6f", key, t);
+  } else {
+    log.appendf(" %s=-1", key);
+  }
+}
+
+// x7_pd --breakaway: the probe's summary line, after the "# pd_summary:"
+// line and before the motion stop's (the log's last). Every value is the
+// probe's result (BreakawayProbe::Result), but gravity_at_ramp_nm (the
+// probe_gravity column of the row that began the staircase, 0 when it never
+// began) and sign (the run's, also when the probe never started).
+bool appendProbeSummary(rtctrl::util::AsyncWriter& log,
+                        const ProbeOutcome& probe) {
+  const BreakawayProbe::Result& r = probe.result;
+  log.appendf("# probe_summary: state=%s sign=%+d",
+              x7::gravity::probeStateName(probe.state), probe.sign);
+  appendProbeTime(log, "t_start", r.t_start);
+  appendProbeTime(log, "t_ramp", r.t_ramp);
+  appendProbeTime(log, "t_end", r.t_end);
+  log.appendf(" steps_held=%d last_still_nm=%.6f onset_nm=%.6f", r.steps_held,
+              r.last_still_nm, r.onset_nm);
+  appendProbeTime(log, "t_onset", r.t_onset);
+  log.appendf(" other_joint=%d peak_after_rad=%.6f gravity_at_ramp_nm=%.6f "
+              "q_still=",
+              r.other_joint, r.peak_after_rad, probe.gravity_at_ramp_nm);
+  for (int j = 0; j < x7::gravity::kProbeJoints; ++j) {
+    log.appendf("%s%.6f", j > 0 ? "," : "", r.q_still[j]);
+  }
+  log.appendf("\n");
+  return log.commitRow();
+}
+
+// x7_pd --breakaway: the console's account of the probe after the run (in
+// place of the PD's, which would name a level). Statements only.
+void printProbeSummary(const ProbeOutcome& probe, const PdOutcome& pd,
+                       const PdRun& run) {
+  using State = BreakawayProbe::State;
+  const PdJointSpec& spec = *run.spec;
+  const BreakawayProbe::Result& r = probe.result;
+  std::printf("%s breakaway probe, %s direction: ", spec.name,
+              directionName(probe.sign));
+  const double peak_deg = std::fabs(r.peak_after_rad) * 180.0 / M_PI;
+  const char* peak_way = r.peak_after_rad < 0.0 ? "against" : "along";
+  switch (probe.state) {
+    case State::kOnset:
+      std::printf("first motion between %.3f and %.3f Nm of bias (gravity "
+                  "term %.3f Nm when the staircase began at t=%.2f s); the "
+                  "%s then moved at most %.2f degrees %s the bias\n",
+                  r.last_still_nm, r.onset_nm, probe.gravity_at_ramp_nm,
+                  r.t_ramp, spec.name, peak_deg, peak_way);
+      break;
+    case State::kCeiling:
+      std::printf("no motion up to %.3f Nm: a lower bound only (gravity "
+                  "term %.3f Nm when the staircase began at t=%.2f s); the "
+                  "%s then moved at most %.2f degrees %s the bias\n",
+                  r.last_still_nm, probe.gravity_at_ramp_nm, r.t_ramp,
+                  spec.name, peak_deg, peak_way);
+      break;
+    case State::kNotStill:
+      std::printf("not started: the arm was not still for %.0f s within "
+                  "%.0f s of the release marker; no bias was applied (not a "
+                  "measurement)\n",
+                  x7::gravity::kProbeStillWindowS,
+                  x7::gravity::kProbeStillDeadlineS);
+      break;
+    case State::kReverse:
+      std::printf("ended at t=%.2f s: the %s moved against the bias at %.3f "
+                  "Nm (not a measurement)\n",
+                  r.t_end, spec.name, probe.end_bias_nm);
+      break;
+    case State::kOtherMoved:
+      std::printf("ended at t=%.2f s: joint %d moved at %.3f Nm of bias (not "
+                  "a measurement)\n",
+                  r.t_end, r.other_joint, probe.end_bias_nm);
+      break;
+    case State::kAborted:
+      if (probe.ended_by_motion_stop) {
+        std::printf("ended at t=%.2f s by the motion stop, at %.3f Nm of "
+                    "bias (not a measurement)\n",
+                    r.t_end, probe.end_bias_nm);
+      } else {
+        std::printf("ended at t=%.2f s: the bias could not be applied "
+                    "(limiter or refused) at %.3f Nm (not a measurement)\n",
+                    r.t_end, probe.end_bias_nm);
+      }
+      break;
+    case State::kSettling:
+      std::printf("the probe was still running when the run ended (the arm "
+                  "not yet still for %.0f s; no bias applied) (not a "
+                  "measurement)\n",
+                  x7::gravity::kProbeStillWindowS);
+      break;
+    case State::kRamping:
+      std::printf("the probe was still running when the run ended (the "
+                  "staircase at %.3f Nm since t=%.2f s): the bias was "
+                  "removed by the shutdown (not a measurement)\n",
+                  probe.level * x7::gravity::kProbeStepNm, r.t_ramp);
+      break;
+    case State::kIdle:
+      std::printf("never started (no release marker): no bias was "
+                  "applied\n");
+      break;
+  }
+  if (pd.engaged) {
+    std::printf("  probe started at t=%.4f s (the sample after the release "
+                "marker)\n",
+                pd.engage_t);
+  } else {
+    std::printf("  probe never started (no release marker): the %s floated "
+                "throughout\n",
+                spec.name);
+  }
+  std::printf("  limiter on joint %d: command clamped on %llu rows, "
+              "soft-limit gate on %llu rows\n",
               spec.joint,
               static_cast<unsigned long long>(pd.limiter_clamped_rows),
               static_cast<unsigned long long>(pd.limiter_gated_rows));
@@ -1407,7 +1787,12 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                        double duration_s, double evaluation_window_s,
                        const PdRun* pd = nullptr) {
   const char* loop = reply ? " on the reply-paced loop" : "";
-  if (pd != nullptr) {
+  if (pd != nullptr && pd->breakaway()) {
+    std::printf("%s BREAKAWAY PROBE%s, %s direction (outer deadline %.0f "
+                "s).\n",
+                pd->spec->name, loop, directionName(pd->breakaway_sign),
+                duration_s);
+  } else if (pd != nullptr) {
     std::printf("%s PD DEMONSTRATION%s, level %d (outer deadline %.0f "
                 "s).\n",
                 pd->spec->name, loop, pd->level, duration_s);
@@ -1424,7 +1809,27 @@ void printInstructions(bool reply, bool feel, bool demonstration,
               "steady, press ENTER as you release it yourself: ENTER only "
               "marks the time, and it is accepted only while the run is "
               "live (keys pressed before READY are discarded).\n");
-  if (pd != nullptr) {
+  if (pd != nullptr && pd->breakaway()) {
+    // The breakaway probe (gravity/breakaway_probe.hpp), from its
+    // constants, and the motion stop with the joint's own, tighter limit.
+    const PdJointSpec& spec = *pd->spec;
+    std::printf("From your first ENTER on, %s keeps floating like every "
+                "other joint; once the whole arm has been still for %.0f s, "
+                "a bias torque is added to the %s in the %s direction of "
+                "joint %d, in steps of %.3f Nm every %.1f s up to %.1f Nm, "
+                "and removed at the first motion of the %s.\n",
+                pdJointTitle(spec).c_str(), x7::gravity::kProbeStillWindowS,
+                spec.name, directionName(pd->breakaway_sign), spec.joint,
+                x7::gravity::kProbeStepNm, x7::gravity::kProbeStepS,
+                x7::gravity::kProbeCeilingNm, spec.name);
+    std::printf("The run ends by itself, arm limp, if the %s moves more "
+                "than %.0f degrees or any other arm joint more than %.0f "
+                "degrees from where it is at your first ENTER, or any arm "
+                "joint faster than %g rad/s.\n",
+                spec.name, x7::gravity::kProbeExcursionRad * 180.0 / M_PI,
+                x7::gravity::kStopDisplacementRad * 180.0 / M_PI,
+                x7::gravity::kStopSpeedRadS);
+  } else if (pd != nullptr) {
     const PdJointSpec& spec = *pd->spec;
     std::printf("From your first ENTER on, %s is held where it is at that "
                 "moment by a PD controller (level %d: Kp %.2f Nm/rad, Kd "
@@ -1482,7 +1887,10 @@ std::FILE* openFloatLogFile(const std::string& path) {
 // reply (--loop reply only) adds the reply-mode lines after run_mode; null
 // leaves the grid header exactly as it was. pd (x7_pd only) makes the run
 // mode wrist-pd or elbow-pd and adds the "# pd:" and "# motion_stop:" lines
-// and the PD columns; null leaves the float's header exactly as it was.
+// and the PD columns; null leaves the float's header exactly as it was. A
+// breakaway probe run (--breakaway) makes it elbow-breakaway, ends the
+// "# motion_stop:" line with the probed joint's own limit, adds the
+// "# probe:" line after it and the probe's columns after the PD's.
 void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
                          const hw::Config& config, bool feel,
                          bool demonstration, double duration_s,
@@ -1496,7 +1904,11 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
   // a truncated feel session passed validation). A PD log (wrist-pd,
   // elbow-pd) is evidence of no float protocol: every checker mode but --pd
   // refuses it.
-  if (pd != nullptr) {
+  if (pd != nullptr && pd->breakaway()) {
+    // x7_pd --breakaway: a measurement of the joint's breakaway torque, no
+    // PD at all; evidence of no float protocol either.
+    log.appendf("# run_mode: %s-breakaway\n", pd->spec->name);
+  } else if (pd != nullptr) {
     log.appendf("# run_mode: %s-pd\n", pd->spec->name);
   } else {
     log.appendf("# run_mode: %s\n",
@@ -1537,9 +1949,27 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
     // presence marks this header generation (earlier logs carry no line).
     log.appendf(
         "# motion_stop: displacement_rad=%.6f speed_rad_s=%g "
-        "speed_window_s=%g joints=0-%d from=release\n",
+        "speed_window_s=%g joints=0-%d from=release",
         x7::gravity::kStopDisplacementRad, x7::gravity::kStopSpeedRadS,
         x7::gravity::kStopSpeedWindowS, x7::gravity::kStopJoints - 1);
+    if (pd->breakaway()) {
+      // x7_pd --breakaway: the probed joint's own displacement limit, and
+      // the probe's constants (gravity/breakaway_probe.hpp) on a line of
+      // their own.
+      log.appendf(" probe_joint=%d probe_displacement_rad=%.6f\n",
+                  spec.joint, x7::gravity::kProbeExcursionRad);
+      log.appendf(
+          "# probe: joint=%d sign=%+d step_nm=%g step_s=%g ceiling_nm=%g "
+          "still_window_s=%g still_counts=%d still_deadline_s=%g "
+          "onset_counts=%d onset_sustain_s=%g other_counts=%d\n",
+          spec.joint, pd->breakaway_sign, x7::gravity::kProbeStepNm,
+          x7::gravity::kProbeStepS, x7::gravity::kProbeCeilingNm,
+          x7::gravity::kProbeStillWindowS, x7::gravity::kProbeStillCounts,
+          x7::gravity::kProbeStillDeadlineS, x7::gravity::kProbeOnsetCounts,
+          x7::gravity::kProbeOnsetSustainS, x7::gravity::kProbeOtherCounts);
+    } else {
+      log.appendf("\n");
+    }
   }
   log.appendf(
       "# events per row: FEEDBACK (feedback_time/feedback_seq, "
@@ -1572,6 +2002,17 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
         "marker, whose position is the anchor) the reference is the row's "
         "own q%d and there is no feedback.",
         pd->spec->name, joint, joint, joint);
+    if (pd->breakaway()) {
+      log.appendf(
+          " Breakaway probe (zero gains: pd_tau is 0): probe_gravity is the "
+          "gravity term and probe_bias the bias in THIS CYCLE'S request for "
+          "joint %d (tau_request%d = probe_gravity + pd_tau + probe_bias; "
+          "the bias was decided on the previous row), probe_level and "
+          "probe_state the probe's level and state after this row's sample "
+          "(0 idle, 1 settling, 2 ramping, 3 onset, 4 ceiling, 5 not_still, "
+          "6 reverse, 7 other_moved, 8 aborted).",
+          joint, joint);
+    }
   }
   log.appendf("\n");
   log.appendf("# command_torque_scale:");
@@ -1592,6 +2033,9 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
   }
   if (pd != nullptr) {
     log.appendf(",pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped");
+    if (pd->breakaway()) {
+      log.appendf(",probe_gravity,probe_bias,probe_level,probe_state");
+    }
   }
   log.appendf("\n");
   (void)log.commitRow();  // the header block as one queued row
@@ -1625,6 +2069,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                                // known
   bool pd_joint_given = false;
   bool pd_feel_given = false;  // x7_pd refuses --feel once the joint is known
+  bool pd_breakaway_given = false;  // --breakaway (x7_pd's breakaway probe)
   const auto& rest = cli.rest;
   for (std::size_t i = 0; i < rest.size(); ++i) {
     if (std::strcmp(rest[i], "--feel") == 0) {
@@ -1667,6 +2112,29 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       }
       pd_level_token = rest[++i];
       pd_level_given = true;
+    } else if (wrist_pd_app && std::strcmp(rest[i], "--breakaway") == 0) {
+      if (i + 1 >= rest.size() ||
+          std::strncmp(rest[i + 1], "--", 2) == 0) {
+        std::fprintf(stderr,
+                     "--breakaway requires a value (positive or negative)\n");
+        return 1;
+      }
+      if (pd_breakaway_given) {
+        std::fprintf(stderr, "--breakaway given more than once\n");
+        return 1;
+      }
+      const std::string direction = rest[++i];
+      if (direction == "positive") {
+        pd_run.breakaway_sign = 1;
+      } else if (direction == "negative") {
+        pd_run.breakaway_sign = -1;
+      } else {
+        std::fprintf(stderr,
+                     "--breakaway must be positive or negative, not %s\n",
+                     direction.c_str());
+        return 1;
+      }
+      pd_breakaway_given = true;
     } else if (wrist_pd_app && std::strcmp(rest[i], "--move") == 0) {
       pd_run.move = true;
     } else if (wrist_pd_app &&
@@ -1745,7 +2213,13 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "[seconds] (--loop grid: the wrist at --level 1 "
                              "only, no --velocity-hysteresis; --joint elbow: "
                              "--loop reply only, no "
-                             "--velocity-hysteresis)\n");
+                             "--velocity-hysteresis)\n"
+                             "       x7_pd [--config path] [--port dev] "
+                             "[--log out.csv] --joint elbow --breakaway "
+                             "positive|negative [--evaluation-time seconds] "
+                             "--loop reply [--rt-priority N --rt-cpu C] "
+                             "[seconds] (the breakaway probe: no --level, "
+                             "--move or --velocity-hysteresis)\n");
       } else {
         std::fprintf(stderr, "usage: x7_float [--config path] [--port dev] "
                              "[--log out.csv] [--evaluation-time seconds] "
@@ -1764,6 +2238,57 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   // x7_pd: the joint is known now (--joint, wrist by default), and the
   // options that depend on it are checked against its table.
   const PdJointSpec& pd_spec = *pd_run.spec;
+  // x7_pd --breakaway: the breakaway probe (no PD: no level, no motion, no
+  // velocity estimate of its own) on the elbow, on the reply-paced loop.
+  // Each refusal names its own reason, before any bus contact and before
+  // the log is created; its defaults replace the PD runs' where not given.
+  if (wrist_pd_app && pd_run.breakaway()) {
+    if (!pd_spec.breakaway_offered) {
+      std::fprintf(stderr,
+                   "x7_pd --breakaway is offered on the elbow only (--joint "
+                   "elbow), not on the %s\n",
+                   pd_spec.name);
+      return 1;
+    }
+    if (!reply) {
+      std::fprintf(stderr,
+                   "x7_pd --breakaway requires --loop reply: the breakaway "
+                   "probe runs on the reply-paced loop only\n");
+      return 1;
+    }
+    if (pd_level_given) {
+      std::fprintf(stderr,
+                   "x7_pd --breakaway refuses --level: the breakaway probe "
+                   "has no gain level (the %s floats, with no feedback)\n",
+                   pd_spec.name);
+      return 1;
+    }
+    if (pd_run.move) {
+      std::fprintf(stderr,
+                   "x7_pd --breakaway refuses --move: the breakaway probe has "
+                   "no reference motion\n");
+      return 1;
+    }
+    if (pd_run.velocity_hysteresis) {
+      std::fprintf(stderr,
+                   "x7_pd --breakaway refuses --velocity-hysteresis: the "
+                   "breakaway probe has no feedback to estimate a velocity "
+                   "for\n");
+      return 1;
+    }
+    if (pd_feel_given) {
+      std::fprintf(stderr,
+                   "x7_pd --breakaway refuses --feel: x7_pd has no "
+                   "feel-check mode (--feel is x7_float's), and the "
+                   "breakaway probe is a measurement, never acceptance "
+                   "evidence\n");
+      return 1;
+    }
+    if (!duration_given) duration_s = kProbeDefaultDurationS;
+    if (!evaluation_window_given) {
+      evaluation_window_s = kProbeDefaultEvaluationWindowS;
+    }
+  }
   if (wrist_pd_app && pd_feel_given) {
     std::fprintf(stderr,
                  "x7_pd has no feel-check mode (--feel is x7_float's): "
@@ -1771,14 +2296,15 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                  pd_spec.article, pd_spec.name);
     return 1;
   }
-  if (wrist_pd_app && !pd_level_given) {
+  if (wrist_pd_app && !pd_run.breakaway() && !pd_level_given) {
     std::fprintf(stderr,
                  "x7_pd requires --level N, one of the %s PD's gain "
                  "levels 1..%d (softest first)\n",
                  pd_spec.name, pd_spec.level_count);
     return 1;
   }
-  if (wrist_pd_app) {
+  // A breakaway probe run keeps level 0 and zero gains (PdRun).
+  if (wrist_pd_app && !pd_run.breakaway()) {
     long value = 0;
     if (!x7::parseStrictLong(pd_level_token.c_str(), &value) || value < 1 ||
         value > pd_spec.level_count) {
@@ -2121,6 +2647,9 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         reply_observer->attachPd(&*reply_pd, pd_run.spec, pd_run.move,
                                  session.arm->softLimitLo()[pd_spec.joint],
                                  session.arm->softLimitHi()[pd_spec.joint]);
+        if (pd_run.breakaway()) {
+          reply_observer->attachProbe(pd_run.breakaway_sign);
+        }
         reply_control = &*reply_pd;
       } else {
         reply_controller.emplace(chain, map);
@@ -2184,6 +2713,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     arm::ReplyPacedArm::Stop loop_stop = arm::ReplyPacedArm::Stop::kNone;
     bool clean = false;
     PdOutcome pd_outcome;  // x7_pd only
+    ProbeOutcome probe_outcome;  // x7_pd --breakaway only
     if (reply) {
       // Already active: begins the inline cycles, with no bus traffic.
       if (!reply_arm->activate()) {
@@ -2201,12 +2731,18 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       if (wrist_pd_app) {
         pd_outcome = pdOutcome(*reply_pd, pd_run, *reply_observer);
       }
+      if (pd_run.breakaway()) {
+        probe_outcome = probeOutcome(*reply_observer, pd_run);
+      }
       // The outcome, after the release: queued in memory like the rows.
       if (log != nullptr) {
         (void)appendReplyFooter(*log, loop_stats, loop_stop, report, marker,
                                 *reply_observer);
         if (wrist_pd_app) {
           (void)appendPdSummary(*log, pd_outcome);
+          if (pd_run.breakaway()) {
+            (void)appendProbeSummary(*log, probe_outcome);
+          }
           (void)appendMotionStopSummary(*log,
                                         reply_observer->motionEnvelope());
         }
@@ -2276,7 +2812,11 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       // Ordinary stdio output again, now that the arm has been released.
       printReplySummary(loop_stats, loop_stop, report, loop.policy);
     }
-    if (wrist_pd_app) printPdSummary(pd_outcome, pd_run);
+    if (pd_run.breakaway()) {
+      printProbeSummary(probe_outcome, pd_outcome, pd_run);
+    } else if (wrist_pd_app) {
+      printPdSummary(pd_outcome, pd_run);
+    }
     if (!clean) {
       std::printf("SHUTDOWN FAULT (run %s)\n",
                   success_pending ? "done" : "ABORTED");

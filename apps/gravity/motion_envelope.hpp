@@ -63,10 +63,27 @@ class MotionEnvelope {
     double t = 0.0;
   };
 
-  MotionEnvelope() = default;
-  explicit MotionEnvelope(const Limits& limits) : limits_(limits) {}
+  MotionEnvelope() { displacement_limit_.fill(limits_.displacement_rad); }
+  explicit MotionEnvelope(const Limits& limits) : limits_(limits) {
+    displacement_limit_.fill(limits_.displacement_rad);
+  }
 
   const Limits& limits() const { return limits_; }
+
+  // A displacement limit of its own for joint j [rad], in place of the
+  // common one (x7_pd's breakaway probe: the joint under a bias torque gets
+  // a tighter limit than the floating joints). Before arm() only; a call
+  // after it, a joint outside the arm or a limit that is not positive and
+  // finite is ignored (false).
+  bool setJointDisplacementLimit(int j, double displacement_rad) {
+    if (armed_ || j < 0 || j >= kStopJoints ||
+        !(displacement_rad > 0.0) || !std::isfinite(displacement_rad)) {
+      return false;
+    }
+    displacement_limit_[j] = displacement_rad;
+    return true;
+  }
+  double displacementLimit(int j) const { return displacement_limit_[j]; }
 
   // Takes the release posture: q[0..kStopJoints) at run time t. Once; a
   // second call is ignored (the posture the limits are measured from never
@@ -91,8 +108,8 @@ class MotionEnvelope {
     if (stop_.kind != Kind::kNone) return true;
     for (int j = 0; j < kStopJoints; ++j) {
       const double d = q[j] - anchor_[j];
-      if (!std::isfinite(d) || std::fabs(d) > limits_.displacement_rad) {
-        stop_ = {Kind::kDisplacement, j, d, limits_.displacement_rad, t};
+      if (!std::isfinite(d) || std::fabs(d) > displacement_limit_[j]) {
+        stop_ = {Kind::kDisplacement, j, d, displacement_limit_[j], t};
         return true;
       }
       max_displacement_[j] = std::max(max_displacement_[j], std::fabs(d));
@@ -152,6 +169,7 @@ class MotionEnvelope {
   }
 
   Limits limits_;
+  std::array<double, kStopJoints> displacement_limit_{};
   bool armed_ = false;
   std::array<double, kStopJoints> anchor_{};
   std::array<double, kStopJoints> max_displacement_{};

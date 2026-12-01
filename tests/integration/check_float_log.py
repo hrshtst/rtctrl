@@ -132,7 +132,45 @@ exists only on the reply-paced loop and in the newest generation, and every
 mode but --pd refuses it as the wrist's is refused. Every PD check above
 reads the selected joint's columns (q3, clamped3 and gated3 on the elbow).
 The summary line says "anchor at release" or "anchor at start", and ends
-with "NEVER acceptance evidence"."""
+with "NEVER acceptance evidence".
+
+An elbow breakaway-probe log (x7_pd --joint elbow --breakaway: "# run_mode:
+elbow-breakaway"; the newest generation, reply-paced loop only) is an
+elbow-PD log of zero gains with the probe of apps/gravity/breakaway_probe.hpp
+on top, and every mode but --pd refuses it the same way. --pd checks
+everything above (against the elbow's table, with level=0 kp=0 kd=0 and
+motion=hold), and:
+  * the "# motion_stop:" line ends with probe_joint=3
+    probe_displacement_rad=0.087266 (5 degrees), and the motion stop is
+    recomputed with that limit on joint 3; a "# probe:" line follows it with
+    the probe's constants (joint 3, sign +1 or -1, 0.025 Nm every 0.5 s up to
+    1 Nm, still within 2 counts for 2 s by 8 s, onset 3 counts for 5 ms,
+    other joints 6 counts); four columns follow the PD's (probe_gravity,
+    probe_bias, probe_level, probe_state); a "# probe_summary:" line comes
+    between the "# pd_summary:" and "# motion_stop_summary:" lines;
+  * pd_tau and pd_clamped are 0 on every row; tau_request3 is probe_gravity
+    + pd_tau + probe_bias within print precision; probe_bias is 0 on every
+    row up to and including the engaging row, and on every row the bias the
+    probe decided on the row before (sign * probe_level * 0.025 Nm, 0 when
+    not ramping);
+  * the probe's rules, re-implemented here, run over the rows from the
+    engaging row (its start) with the run time from the feedback stamps and
+    q0..q6: their state and level equal probe_state and probe_level on every
+    row. A comparison the print rounding cannot decide (a margin within
+    1 us of a time limit or 2 urad of a position limit; positions are whole
+    encoder counts and a still position can sit at a half count, exactly on
+    a limit) is decided as the following rows require: the log is refused
+    only when no choice reproduces it. aborted is reproduced only where the
+    row's applied record has clamped3 or gated3 set or the motion stop
+    tripped on the row (the app ends the probe there), never from positions;
+  * the "# probe_summary:" line agrees with the recomputation: state, sign,
+    the start, staircase, end and onset times, the levels held, the interval
+    (last_still_nm, onset_nm), the other joint, the largest displacement
+    after the end, the gravity term of the row that began the staircase and
+    the still position.
+The summary line states the probe's outcome ("breakaway probe positive:
+first motion between 0.150 and 0.175 Nm", a ceiling's lower bound, or why
+there is no measurement), and ends with "NEVER acceptance evidence"."""
 import csv
 import hashlib
 import math
@@ -148,6 +186,8 @@ SHARED_V2 = SHARED + ("operator_event",)
 PER_JOINT_V2 = PER_JOINT + ("goal_cnt", "present_cnt")
 # x7_pd's columns, after every per-joint column (wrist PD telemetry).
 PD_COLUMNS = ("pd_q_ref", "pd_dq_ref", "pd_v", "pd_tau", "pd_clamped")
+# x7_pd --breakaway's, after the PD's.
+PROBE_COLUMNS = ("probe_gravity", "probe_bias", "probe_level", "probe_state")
 BOOLEAN = {"accepted", "applied_valid", "released"} | {
     f"{c}{i}" for i in range(DOF) for c in ("clamped", "gated")}
 INTEGER = {"feedback_seq", "submitted_seq", "applied_seq"}
@@ -216,18 +256,27 @@ reply_loop = "# loop: reply" in comments
 # in every other mode.
 declared_modes = [c.split(":", 1)[1].strip() for c in comments
                   if c.startswith("# run_mode:")]
-PD_RUN_MODES = ("wrist-pd", "elbow-pd")
+PD_RUN_MODES = ("wrist-pd", "elbow-pd", "elbow-breakaway")
 # The newest PD header generation (the motion stop) carries this line.
 pd_motion_stop_gen = any(c.startswith("# motion_stop:") for c in comments)
+pd_probe = False  # x7_pd --breakaway: the breakaway probe's log
 if pd:
     assert len(declared_modes) == 1 and declared_modes[0] in PD_RUN_MODES, (
         f"--pd: not an x7_pd log (run_mode {declared_modes})")
     pd_run_mode = declared_modes[0]
+    pd_probe = pd_run_mode == "elbow-breakaway"
     if pd_motion_stop_gen:
         # The motion stop's summary is the last line, after the PD's.
         assert footer and footer[-1].startswith("# motion_stop_summary:"), (
             "--pd: the '# motion_stop_summary:' line does not end the log")
         motion_stop_summary_line = footer.pop()
+    if pd_probe:
+        # The breakaway probe's summary, between the PD's and the motion
+        # stop's.
+        assert footer and footer[-1].startswith("# probe_summary:"), (
+            "--pd: the '# probe_summary:' line does not come right before "
+            "the '# motion_stop_summary:' line")
+        probe_summary_line = footer.pop()
     # Its last line (but the motion stop's), after the reply loop's footer
     # when there is one.
     assert footer and footer[-1].startswith("# pd_summary:"), (
@@ -245,6 +294,10 @@ else:
         "an elbow-PD log (x7_pd --joint elbow, run_mode: elbow-pd) is never "
         "float evidence (acceptance, demonstration, feel-check or "
         "reply-paced): validate it with --pd")
+    assert "elbow-breakaway" not in declared_modes, (
+        "an elbow breakaway-probe log (x7_pd --breakaway, run_mode: "
+        "elbow-breakaway) is never float evidence (acceptance, "
+        "demonstration, feel-check or reply-paced): validate it with --pd")
 if reply:
     assert reply_loop, "--reply: not a reply-paced log (no '# loop: reply')"
 else:
@@ -337,8 +390,10 @@ expected_v2 = list(SHARED_V2) + [
     f"{c}{i}" for i in range(DOF) for c in PER_JOINT_V2]
 header_row = list(rows[0].keys())
 if pd:
-    # x7_pd: the float's v2 columns, then the wrist PD's five.
-    expected = expected_v2 + list(PD_COLUMNS)
+    # x7_pd: the float's v2 columns, then the wrist PD's five (and the
+    # breakaway probe's four).
+    expected = expected_v2 + list(PD_COLUMNS) + (
+        list(PROBE_COLUMNS) if pd_probe else [])
     assert header_row == expected, "x7_pd column contract violated"
     v2 = True
 else:
@@ -349,7 +404,8 @@ booleans = BOOLEAN | ({"operator_event"} if v2 else set()) | (
     {"pd_clamped"} if pd else set())
 integers = INTEGER | (
     {f"{c}{i}" for i in range(DOF) for c in ("goal_cnt", "present_cnt")}
-    if v2 else set())
+    if v2 else set()) | (
+    {"probe_level", "probe_state"} if pd_probe else set())
 assert len(rows) >= 100, f"only {len(rows)} rows"
 
 STARTUP_ROWS = 2  # applied telemetry may lag activation briefly
@@ -514,6 +570,54 @@ PD_TABLES = {
         "amplitude": ELBOW_PD_AMPLITUDE_RAD,
         "peak_speed": ELBOW_PD_PEAK_SPEED},
 }
+# x7_pd --breakaway (run_mode elbow-breakaway): the elbow's table, run with
+# zero gains (level 0) and the breakaway probe on top.
+PD_TABLES["elbow-breakaway"] = dict(PD_TABLES["elbow-pd"], probe=True)
+# The summary line's first words, per run mode.
+PD_LABELS = {"wrist-pd": "wrist-PD", "elbow-pd": "elbow-PD",
+             "elbow-breakaway": "elbow breakaway-probe"}
+# The breakaway probe (x7_pd --breakaway), mirroring
+# apps/gravity/breakaway_probe.hpp: its constants, the motion stop's limit
+# on the probed joint, and its states by their log code (probe_state).
+PROBE_JOINT = 3
+PROBE_STEP_NM = 0.025
+PROBE_STEP_S = 0.5
+PROBE_CEILING_NM = 1.0
+PROBE_STILL_WINDOW_S = 2.0
+PROBE_STILL_COUNTS = 2
+PROBE_STILL_DEADLINE_S = 8.0
+PROBE_ONSET_COUNTS = 3
+PROBE_ONSET_SUSTAIN_S = 0.005
+PROBE_OTHER_COUNTS = 6
+PROBE_EXCURSION_RAD = math.radians(5.0)
+PROBE_JOINTS = 7
+ENCODER_COUNT_RAD = 2.0 * math.pi / 4096.0
+PROBE_LEVELS = math.floor(PROBE_CEILING_NM / PROBE_STEP_NM + 1e-9)
+PROBE_STATES = ("idle", "settling", "ramping", "onset", "ceiling",
+                "not_still", "reverse", "other_moved", "aborted")
+(P_IDLE, P_SETTLING, P_RAMPING, P_ONSET, P_CEILING, P_NOT_STILL, P_REVERSE,
+ P_OTHER_MOVED, P_ABORTED) = range(len(PROBE_STATES))
+PROBE_KEYS = ("joint", "sign", "step_nm", "step_s", "ceiling_nm",
+              "still_window_s", "still_counts", "still_deadline_s",
+              "onset_counts", "onset_sustain_s", "other_counts")
+PROBE_STOP_KEYS = ("probe_joint", "probe_displacement_rad")
+PROBE_SUMMARY_KEYS = ("state", "sign", "t_start", "t_ramp", "t_end",
+                      "steps_held", "last_still_nm", "onset_nm", "t_onset",
+                      "other_joint", "peak_after_rad", "gravity_at_ramp_nm",
+                      "q_still")
+# The probe's comparisons recomputed from printed values: positions (%.6f)
+# within two roundings, run times from two %.6f feedback stamps within
+# 1 us. A margin inside these is a comparison the log cannot decide.
+PROBE_Q_TOL = 2e-6
+PROBE_T_TOL = 1e-6
+PROBE_SUMMARY_TOL = 5e-7  # the summary's %.6f
+# tau_request3 (%.4f) against probe_gravity and probe_bias (%.6f each),
+# pd_tau being exactly 0.
+PROBE_TAU_TOL = 5e-5 + 2 * 5e-7
+PROBE_BIAS_TOL = 1e-6
+# Undecided comparisons can leave several consistent internal states at
+# once; far fewer than this in practice (the log prunes them each row).
+PROBE_MAX_HYPOTHESES = 256
 # x7_pd's motion stop (the newest header generation), mirroring
 # apps/gravity/motion_envelope.hpp: 30 degrees from the release posture, or
 # a mean speed above 2 rad/s over at least 50 ms, on joints 0..6.
@@ -561,6 +665,11 @@ pd_fields = {}
 pd_anchor_release = False
 pd_stop = None  # the motion stop's summary (the newest generation only)
 pd_motion_stopped = False  # ... and it says the motion stop ended the run
+# The motion stop's displacement limit per arm joint: the common one, but
+# the breakaway probe's own on the probed joint.
+stop_limits = [STOP_DISPLACEMENT_RAD] * STOP_JOINTS
+probe_sign = 0  # x7_pd --breakaway: the header's direction
+probe_fields = {}  # ... and its "# probe_summary:" line
 if pd:
     pd_table = PD_TABLES[pd_run_mode]
     pd_joint = pd_table["joint"]
@@ -596,13 +705,31 @@ if pd:
         assert reply_loop, (
             "--pd: an elbow-PD log of the grid loop (the elbow runs on the "
             "reply-paced loop only)")
+    if pd_probe:
+        assert pd_motion_stop_gen, (
+            "--pd: a breakaway-probe log without the '# motion_stop:' line "
+            "(probe logs exist only in the newest header generation)")
+        assert reply_loop, (
+            "--pd: a breakaway-probe log of the grid loop (the probe runs on "
+            "the reply-paced loop only)")
     assert pd_params["joint"] == str(pd_joint), (
         f"--pd: the PD is on joint {pd_params['joint']}, not "
         f"{pd_table['title']} {pd_joint} (run_mode {pd_run_mode})")
-    assert pd_params["level"] in ("1", "2", "3"), (
-        f"--pd: unknown gain level {pd_params['level']}")
-    pd_level = int(pd_params["level"])
-    level_kp, level_kd = pd_table["levels"][pd_level - 1]
+    if pd_probe:
+        # No PD: level 0, zero gains, a hold.
+        assert pd_params["level"] == "0", (
+            f"--pd: a breakaway-probe log of gain level {pd_params['level']} "
+            "(the probe runs with zero gains: level=0)")
+        pd_level = 0
+        level_kp, level_kd = 0.0, 0.0
+        assert pd_params["motion"] == "hold", (
+            f"--pd: a breakaway-probe log with motion={pd_params['motion']} "
+            "(the probe has no reference motion: hold)")
+    else:
+        assert pd_params["level"] in ("1", "2", "3"), (
+            f"--pd: unknown gain level {pd_params['level']}")
+        pd_level = int(pd_params["level"])
+        level_kp, level_kd = pd_table["levels"][pd_level - 1]
     declared = {k: float(pd_params[k]) for k in pd_expected_keys
                 if k not in ("joint", "level", "motion", "anchor")}
     for key, value in declared.items():
@@ -685,9 +812,10 @@ if pd:
             "--pd: the '# motion_stop:' line does not follow the '# pd:' "
             "line")
         ms_params = key_values(ms_lines[0])
-        assert tuple(sorted(ms_params)) == tuple(sorted(MOTION_STOP_KEYS)), (
+        ms_keys = MOTION_STOP_KEYS + (PROBE_STOP_KEYS if pd_probe else ())
+        assert tuple(sorted(ms_params)) == tuple(sorted(ms_keys)), (
             f"--pd: '# motion_stop:' keys {sorted(ms_params)}, expected "
-            f"{sorted(MOTION_STOP_KEYS)}")
+            f"{sorted(ms_keys)}")
         assert abs(float(ms_params["displacement_rad"])
                    - STOP_DISPLACEMENT_RAD) <= STOP_SUMMARY_D_TOL, (
             f"--pd: motion stop displacement_rad="
@@ -703,6 +831,82 @@ if pd:
             f"--pd: motion stop joints={ms_params['joints']}, not 0-6")
         assert ms_params["from"] == "release", (
             f"--pd: motion stop from={ms_params['from']}, not release")
+        probe_lines = [c for c in comments if c.startswith("# probe:")]
+        if pd_probe:
+            # The probed joint's own displacement limit, at the line's end,
+            # then the probe's constants on the next line.
+            assert ms_lines[0].endswith(
+                " probe_joint={} probe_displacement_rad={}".format(
+                    ms_params["probe_joint"],
+                    ms_params["probe_displacement_rad"])), (
+                "--pd: the motion stop's probe keys do not end its line")
+            assert ms_params["probe_joint"] == str(PROBE_JOINT), (
+                f"--pd: motion stop probe_joint={ms_params['probe_joint']}, "
+                f"the breakaway probe runs on joint {PROBE_JOINT}")
+            assert abs(float(ms_params["probe_displacement_rad"])
+                       - PROBE_EXCURSION_RAD) <= STOP_SUMMARY_D_TOL, (
+                f"--pd: motion stop probe_displacement_rad="
+                f"{ms_params['probe_displacement_rad']}, the constant is "
+                f"{PROBE_EXCURSION_RAD:.6f} (5 degrees)")
+            stop_limits[PROBE_JOINT] = PROBE_EXCURSION_RAD
+            assert len(probe_lines) == 1, "--pd: one '# probe:' line expected"
+            k_ms_line = comments.index(ms_lines[0])
+            assert comments[k_ms_line + 1:k_ms_line + 2] == probe_lines, (
+                "--pd: the '# probe:' line does not follow the "
+                "'# motion_stop:' line")
+            probe_params = key_values(probe_lines[0])
+            assert tuple(probe_params) == PROBE_KEYS, (
+                f"--pd: '# probe:' keys {list(probe_params)}, expected "
+                f"{list(PROBE_KEYS)} in that order")
+            assert probe_params["joint"] == str(PROBE_JOINT), (
+                f"--pd: the probe is on joint {probe_params['joint']}, not "
+                f"{PROBE_JOINT}")
+            assert probe_params["sign"] in ("+1", "-1"), (
+                f"--pd: probe sign={probe_params['sign']}, not +1 or -1")
+            probe_sign = int(probe_params["sign"])
+            for key, value in (("step_nm", PROBE_STEP_NM),
+                               ("step_s", PROBE_STEP_S),
+                               ("ceiling_nm", PROBE_CEILING_NM),
+                               ("still_window_s", PROBE_STILL_WINDOW_S),
+                               ("still_deadline_s", PROBE_STILL_DEADLINE_S),
+                               ("onset_sustain_s", PROBE_ONSET_SUSTAIN_S)):
+                assert float(probe_params[key]) == value, (
+                    f"--pd: probe {key}={probe_params[key]}, the constant "
+                    f"is {value:g}")
+            for key, value in (("still_counts", PROBE_STILL_COUNTS),
+                               ("onset_counts", PROBE_ONSET_COUNTS),
+                               ("other_counts", PROBE_OTHER_COUNTS)):
+                assert probe_params[key] == str(value), (
+                    f"--pd: probe {key}={probe_params[key]}, the constant "
+                    f"is {value}")
+            # Its summary: well formed here, against the rows below.
+            raw_probe = key_values(probe_summary_line)
+            assert tuple(raw_probe) == PROBE_SUMMARY_KEYS, (
+                f"--pd: '# probe_summary:' keys {list(raw_probe)}, expected "
+                f"{list(PROBE_SUMMARY_KEYS)} in that order")
+            assert raw_probe["state"] in PROBE_STATES, (
+                f"--pd: probe_summary state={raw_probe['state']}")
+            assert raw_probe["sign"] == probe_params["sign"], (
+                f"--pd: probe_summary sign={raw_probe['sign']}, the header's "
+                f"is {probe_params['sign']}")
+            probe_fields = {"state": PROBE_STATES.index(raw_probe["state"])}
+            for key in ("steps_held", "other_joint"):
+                probe_fields[key] = int(raw_probe[key])
+            for key in ("t_start", "t_ramp", "t_end", "last_still_nm",
+                        "onset_nm", "t_onset", "peak_after_rad",
+                        "gravity_at_ramp_nm"):
+                probe_fields[key] = float(raw_probe[key])
+                assert math.isfinite(probe_fields[key]), (
+                    f"--pd: probe_summary {key} is not finite")
+            probe_fields["q_still"] = [
+                float(v) for v in raw_probe["q_still"].split(",")]
+            assert len(probe_fields["q_still"]) == PROBE_JOINTS and all(
+                math.isfinite(v) for v in probe_fields["q_still"]), (
+                "--pd: probe_summary: seven finite q_still values expected")
+        else:
+            assert not probe_lines, (
+                "--pd: a '# probe:' line in a log that is no breakaway "
+                "probe's")
         # Its summary, the log's last line: self-consistent here, against
         # the rows below.
         ms_fields = key_values(motion_stop_summary_line)
@@ -744,7 +948,8 @@ if pd:
                 and 0 <= pd_stop["joint"] < STOP_JOINTS, (
                 f"--pd: motion_stop_summary stopped=1 with kind="
                 f"{pd_stop['kind']} joint={pd_stop['joint']}")
-            limit = (STOP_DISPLACEMENT_RAD if pd_stop["kind"] == "displacement"
+            limit = (stop_limits[pd_stop["joint"]]
+                     if pd_stop["kind"] == "displacement"
                      else STOP_SPEED_RAD_S)
             assert abs(pd_stop["limit"] - limit) <= STOP_SUMMARY_D_TOL, (
                 f"--pd: motion_stop_summary limit={ms_fields['limit']}, the "
@@ -818,10 +1023,12 @@ def check_motion_stop(rows, k_anchor, stop):
     last = n - 1
     for k in range(k_anchor + 1, n):
         disp = [q[k][j] - anchor[j] for j in joints]
-        d_certain = [abs(d) > STOP_DISPLACEMENT_RAD + STOP_D_TOL
-                     for d in disp]
-        d_possible = [abs(d) > STOP_DISPLACEMENT_RAD - STOP_D_TOL
-                      for d in disp]
+        # each joint against its own limit (the breakaway probe's joint has
+        # a tighter one)
+        d_certain = [abs(d) > stop_limits[j] + STOP_D_TOL
+                     for j, d in enumerate(disp)]
+        d_possible = [abs(d) > stop_limits[j] - STOP_D_TOL
+                      for j, d in enumerate(disp)]
         cands, lo = motion_stop_candidates(fb, history, lo, k)
         speeds = {c: [(q[k][j] - q[c][j]) / (fb[k] - fb[c]) for j in joints]
                   for c in cands if c is not None}
@@ -847,10 +1054,14 @@ def check_motion_stop(rows, k_anchor, stop):
         if k < last or not stop["stopped"]:
             fastest = max((abs(v) for vs in speeds.values() for v in vs),
                           default=0.0)
+            # the joint closest to (or furthest past) its own limit (with
+            # one common limit: the largest displacement, as ever)
+            jd = max(joints, key=lambda j: abs(disp[j]) - stop_limits[j])
             assert not certain, (
                 f"row {k} (t={t}): the motion stop trips here (displacement "
-                f"{max(abs(d) for d in disp):.6f} rad, limit "
-                f"{STOP_DISPLACEMENT_RAD:.6f}; speed over the window "
+                f"{abs(disp[jd]):.6f} rad"
+                + (f" on joint {jd}" if pd_probe else "")
+                + f", limit {stop_limits[jd]:.6f}; speed over the window "
                 f"{fastest:.4f} rad/s, limit {STOP_SPEED_RAD_S:g}), but "
                 + ("the run went on" if k < last
                    else "motion_stop_summary says stopped=0"))
@@ -907,6 +1118,417 @@ def check_motion_stop(rows, k_anchor, stop):
     return (f"motion stop armed, not tripped (largest displacement "
             f"{stop['max_d'][jd]:.4f} rad on joint {jd}, largest speed "
             f"{stop['max_v'][jv]:.4f} rad/s on joint {jv})")
+
+
+class ProbeDecisions:
+    """The comparisons of one pass of the probe's rules over one row. A
+    comparison whose margin is within its tolerance (the print rounding)
+    cannot be decided from the log: it takes the value `forced` gives it, or
+    False, and is listed in `open` so that the other value can be tried."""
+
+    def __init__(self, forced):
+        self.forced = forced
+        self.trace = []
+        self.open = []
+
+    def holds(self, margin, tol):
+        """True when the comparison holds (margin > 0)."""
+        if margin > tol:
+            value = True
+        elif margin < -tol:
+            value = False
+        else:
+            i = len(self.trace)
+            if i < len(self.forced):
+                value = self.forced[i]
+            else:
+                value = False
+                self.open.append(i)
+        self.trace.append(value)
+        return value
+
+
+class ProbeRules:
+    """apps/gravity/breakaway_probe.hpp's BreakawayProbe, rule for rule, on
+    logged values: run times from the feedback stamps, positions q0..q6.
+    The displacement after the end (peak_after_rad) is checked separately,
+    from the rows."""
+
+    def __init__(self, joint, sign):
+        self.joint = joint
+        self.sign = sign
+        self.state = P_IDLE
+        self.level = 0
+        self.onset_level = 0
+        self.onset_since = -1.0
+        self.reverse_since = -1.0
+        self.window_start = 0.0
+        self.lo = [0.0] * PROBE_JOINTS
+        self.hi = [0.0] * PROBE_JOINTS
+        self.t_start = -1.0
+        self.t_ramp = -1.0
+        self.t_end = -1.0
+        self.q_still = [0.0] * PROBE_JOINTS
+        self.steps_held = 0
+        self.last_still_nm = 0.0
+        self.onset_nm = 0.0
+        self.t_onset = -1.0
+        self.other_joint = -1
+
+    def copy(self):
+        other = ProbeRules.__new__(ProbeRules)
+        other.__dict__.update(self.__dict__)
+        other.lo = list(self.lo)
+        other.hi = list(self.hi)
+        other.q_still = list(self.q_still)
+        return other
+
+    def key(self):
+        return (self.state, self.level, self.onset_level, self.onset_since,
+                self.reverse_since, self.window_start, tuple(self.lo),
+                tuple(self.hi), self.t_ramp, self.t_end, tuple(self.q_still),
+                self.steps_held, self.onset_nm, self.t_onset,
+                self.other_joint)
+
+    def running(self):
+        return self.state in (P_SETTLING, P_RAMPING)
+
+    def start(self, t, q):
+        self.state = P_SETTLING
+        self.t_start = t
+        self.window_start = t
+        self.lo = list(q)
+        self.hi = list(q)
+
+    def abort(self, t):
+        if not self.running():
+            return
+        self.steps_held = max(self.level - 1, 0)
+        self.end(P_ABORTED, t)
+
+    def end(self, state, t):
+        self.state = state
+        self.t_end = t
+        self.last_still_nm = self.steps_held * PROBE_STEP_NM
+        self.level = 0
+
+    def update(self, t, q, d):
+        if self.state == P_SETTLING:
+            self.settle(t, q, d)
+        elif self.state == P_RAMPING:
+            self.ramp(t, q, d)
+
+    def settle(self, t, q, d):
+        still = True
+        band = (PROBE_STILL_COUNTS + 0.5) * ENCODER_COUNT_RAD
+        for j in range(PROBE_JOINTS):
+            self.lo[j] = min(self.lo[j], q[j])
+            self.hi[j] = max(self.hi[j], q[j])
+            if d.holds(self.hi[j] - self.lo[j] - band, PROBE_Q_TOL):
+                still = False
+        if not still:
+            # the window starts again from this sample
+            self.window_start = t
+            self.lo = list(q)
+            self.hi = list(q)
+            if d.holds(t - self.t_start - PROBE_STILL_DEADLINE_S,
+                       PROBE_T_TOL):
+                self.end(P_NOT_STILL, t)
+            return
+        if d.holds(t - self.window_start - PROBE_STILL_WINDOW_S,
+                   PROBE_T_TOL):
+            self.q_still = [0.5 * (a + b) for a, b in zip(self.lo, self.hi)]
+            self.state = P_RAMPING
+            self.t_ramp = t
+            self.level = 1
+            self.onset_since = self.reverse_since = -1.0
+            return
+        if d.holds(t - self.t_start - PROBE_STILL_DEADLINE_S, PROBE_T_TOL):
+            self.end(P_NOT_STILL, t)
+
+    def ramp(self, t, q, d):
+        other_band = (PROBE_OTHER_COUNTS + 0.5) * ENCODER_COUNT_RAD
+        for j in range(PROBE_JOINTS):
+            if j == self.joint:
+                continue
+            if d.holds(abs(q[j] - self.q_still[j]) - other_band,
+                       PROBE_Q_TOL):
+                self.other_joint = j
+                self.steps_held = self.level - 1
+                self.end(P_OTHER_MOVED, t)
+                return
+        disp = self.sign * (q[self.joint] - self.q_still[self.joint])
+        threshold = (PROBE_ONSET_COUNTS - 0.5) * ENCODER_COUNT_RAD
+        if d.holds(disp - threshold, PROBE_Q_TOL):
+            if self.onset_since < 0.0:
+                self.onset_since = t
+                self.onset_level = self.level
+            if d.holds(t - self.onset_since - PROBE_ONSET_SUSTAIN_S,
+                       PROBE_T_TOL):
+                self.steps_held = self.onset_level - 1
+                self.onset_nm = self.onset_level * PROBE_STEP_NM
+                self.t_onset = self.onset_since
+                self.end(P_ONSET, t)
+                return
+        else:
+            self.onset_since = -1.0
+        if d.holds(-threshold - disp, PROBE_Q_TOL):
+            if self.reverse_since < 0.0:
+                self.reverse_since = t
+            if d.holds(t - self.reverse_since - PROBE_ONSET_SUSTAIN_S,
+                       PROBE_T_TOL):
+                self.steps_held = self.level - 1
+                self.end(P_REVERSE, t)
+                return
+        else:
+            self.reverse_since = -1.0
+        # The level of this sample's time: level k from (k-1) to k steps
+        # after the staircase began (a step boundary within the stamps'
+        # rounding is undecided).
+        x = (t - self.t_ramp) / PROBE_STEP_S + 1e-9
+        m = round(x)
+        if abs(x - m) <= PROBE_T_TOL / PROBE_STEP_S:
+            whole = m if d.holds(x - m, PROBE_T_TOL / PROBE_STEP_S) else m - 1
+        else:
+            whole = math.floor(x)
+        k = 1 + whole
+        if k > PROBE_LEVELS:
+            self.steps_held = PROBE_LEVELS
+            self.end(P_CEILING, t)
+            return
+        self.level = k
+
+
+def probe_successors(h, t, q, limiter_abort, stop_row):
+    """Every state the probe can be in after one row, from state h: the
+    app's order (a trip of the motion stop ends the probe instead of its
+    sample; otherwise the limiter's abort, then the sample), one per
+    combination of the comparisons the log cannot decide."""
+    if stop_row:
+        h2 = h.copy()
+        h2.abort(t)
+        return [h2], False
+    out = []
+    pending = [[]]
+    while pending:
+        forced = pending.pop()
+        d = ProbeDecisions(forced)
+        h2 = h.copy()
+        if limiter_abort:
+            h2.abort(t)
+        h2.update(t, q, d)
+        out.append(h2)
+        pending.extend(d.trace[:i] + [True] for i in d.open)
+    return out, len(out) > 1
+
+
+def check_probe(rows, k_engage, stopped):
+    """x7_pd --breakaway: the probe's columns and summary against its
+    rules, recomputed from the rows (see the module's docstring); a phrase
+    for the summary line."""
+    n = len(rows)
+    joint = PROBE_JOINT
+    sign = probe_sign
+    state = [int(r["probe_state"]) for r in rows]
+    level = [int(r["probe_level"]) for r in rows]
+    bias = [float(r["probe_bias"]) for r in rows]
+    for k, r in enumerate(rows):
+        assert 0 <= state[k] < len(PROBE_STATES), (
+            f"row {k} (t={r['t']}): probe_state {state[k]} is no state")
+        if state[k] == P_RAMPING:
+            assert 1 <= level[k] <= PROBE_LEVELS, (
+                f"row {k} (t={r['t']}): ramping at probe_level {level[k]}")
+        else:
+            assert level[k] == 0, (
+                f"row {k} (t={r['t']}): probe_level {level[k]} while "
+                f"{PROBE_STATES[state[k]]}")
+        # No PD at all, and the joint's request is its gravity term plus
+        # the bias.
+        assert float(r["pd_tau"]) == 0.0 and r["pd_clamped"] == "0", (
+            f"row {k} (t={r['t']}): pd_tau {r['pd_tau']} (pd_clamped "
+            f"{r['pd_clamped']}) in a breakaway-probe log (zero gains)")
+        request = float(r[f"tau_request{joint}"])
+        parts = float(r["probe_gravity"]) + bias[k]
+        assert abs(request - parts) <= PROBE_TAU_TOL, (
+            f"row {k} (t={r['t']}): tau_request{joint} {request} is not "
+            f"probe_gravity + pd_tau + probe_bias ({parts:.6f})")
+        # The bias in this row's command is the one the probe decided on
+        # the row before (applied one cycle later), and none before that.
+        decided = sign * level[k - 1] * PROBE_STEP_NM if k > 0 else 0.0
+        if k_engage is None or k <= k_engage:
+            assert bias[k] == 0.0, (
+                f"row {k} (t={r['t']}): probe_bias {r['probe_bias']} up to "
+                "the engaging row (the bias starts after it)")
+        assert abs(bias[k] - decided) <= PROBE_BIAS_TOL, (
+            f"row {k} (t={r['t']}): probe_bias {r['probe_bias']}, the "
+            f"probe decided {decided:.6f} on the row before")
+    f = probe_fields
+    direction = "positive" if sign > 0 else "negative"
+    if k_engage is None:
+        # Never engaged: never started.
+        bad = [k for k in range(n) if state[k] != P_IDLE]
+        assert not bad, (
+            f"row {bad[0]}: probe_state {state[bad[0]]} without an engaging "
+            "row (the probe starts there)")
+        assert f["state"] == P_IDLE and f["t_start"] == -1.0 \
+            and f["t_ramp"] == -1.0 and f["t_end"] == -1.0 \
+            and f["t_onset"] == -1.0 and f["steps_held"] == 0 \
+            and f["last_still_nm"] == 0.0 and f["onset_nm"] == 0.0 \
+            and f["other_joint"] == -1 and f["peak_after_rad"] == 0.0 \
+            and f["gravity_at_ramp_nm"] == 0.0 \
+            and not any(f["q_still"]), (
+            "probe_summary: a probe that never started reports a result")
+        return (f"breakaway probe {direction}: never started (no engaging "
+                "row)")
+    for k in range(k_engage):
+        assert state[k] == P_IDLE, (
+            f"row {k} (t={rows[k]['t']}): probe_state {state[k]} before the "
+            "engaging row (the probe starts there)")
+    assert state[k_engage] == P_SETTLING, (
+        f"row {k_engage} (t={rows[k_engage]['t']}), the engaging row: "
+        f"probe_state {state[k_engage]}, the probe starts settling there")
+    # The run time t of a row is its feedback stamp less row 1's (the
+    # runner's origin); the probe compares differences of it.
+    fb = [float(r["feedback_time"]) for r in rows]
+    times = [0.0] + [fb[k] - fb[1] for k in range(1, n)]
+    qs = [[float(r[f"q{j}"]) for j in range(PROBE_JOINTS)] for r in rows]
+    h0 = ProbeRules(joint, sign)
+    h0.start(times[k_engage], qs[k_engage])
+    hyps = [h0]
+    undecided_rows = 0
+    for k in range(k_engage + 1, n):
+        r = rows[k]
+        stop_row = stopped and k == n - 1
+        limiter_abort = r["applied_valid"] == "1" and (
+            r[f"clamped{joint}"] == "1" or r[f"gated{joint}"] == "1")
+        logged = (state[k], level[k])
+        kept = {}
+        first = None
+        undecided = False
+        for h in hyps:
+            succ, branched = probe_successors(h, times[k], qs[k],
+                                              limiter_abort, stop_row)
+            undecided = undecided or branched
+            for h2 in succ:
+                if first is None:
+                    first = h2
+                if (h2.state, h2.level) == logged:
+                    kept[h2.key()] = h2
+        undecided_rows += undecided
+        assert kept, (
+            f"row {k} (t={r['t']}): the probe's rules give "
+            f"{PROBE_STATES[first.state]} at level {first.level}, the log "
+            f"says {PROBE_STATES[state[k]]} at level {level[k]}"
+            + (" (aborted only where the limiter clamped or gated joint "
+               f"{joint}'s applied command, or the motion stop tripped)"
+               if state[k] == P_ABORTED else ""))
+        assert len(kept) <= PROBE_MAX_HYPOTHESES, (
+            f"row {k}: {len(kept)} probe states consistent with the log "
+            "(too many undecided comparisons)")
+        hyps = list(kept.values())
+    # The summary against the recomputation: some consistent state matches
+    # it in every field.
+    k_ramp = next((k for k in range(n) if state[k] == P_RAMPING), None)
+    k_end = next((k for k in range(n) if state[k] > P_RAMPING), None)
+    gravity_at_ramp = (float(rows[k_ramp]["probe_gravity"])
+                       if k_ramp is not None else 0.0)
+    # The displacement after the end, signed along the bias: from the
+    # sample after the end on (from the end's own when the limiter ended
+    # it: the sample follows the abort), never the motion stop's (it has no
+    # sample).
+    peak_rows = []
+    if k_end is not None:
+        limiter_end = (state[k_end] == P_ABORTED
+                       and not (stopped and k_end == n - 1))
+        peak_rows = range(k_end if limiter_end else k_end + 1,
+                          n - 1 if stopped else n)
+
+    def time_ok(summary, recomputed):
+        if recomputed < 0.0:
+            return summary == -1.0
+        return abs(summary - recomputed) <= PROBE_T_TOL + PROBE_SUMMARY_TOL
+
+    def mismatch(h):
+        """The first summary field the state h disagrees with, or None."""
+        if f["state"] != h.state:
+            return "state"
+        for key in ("t_start", "t_ramp", "t_end", "t_onset"):
+            if not time_ok(f[key], getattr(h, key)):
+                return key
+        if f["steps_held"] != h.steps_held:
+            return "steps_held"
+        for key in ("last_still_nm", "onset_nm"):
+            if abs(f[key] - getattr(h, key)) > PROBE_SUMMARY_TOL + 1e-12:
+                return key
+        if f["other_joint"] != h.other_joint:
+            return "other_joint"
+        if any(abs(a - b) > PROBE_Q_TOL
+               for a, b in zip(f["q_still"], h.q_still)):
+            return "q_still"
+        # no still position, no aftermath: a staircase that never began
+        ds = ([] if h.t_ramp < 0.0 else
+              [sign * (qs[k][joint] - h.q_still[joint]) for k in peak_rows])
+        largest = max((abs(x) for x in ds), default=0.0)
+        peak = f["peak_after_rad"]
+        tol = PROBE_Q_TOL + PROBE_SUMMARY_TOL
+        if abs(abs(peak) - largest) > tol or (
+                largest > tol and not any(abs(x - peak) <= tol for x in ds)):
+            return "peak_after_rad"
+        return None
+
+    misses = [mismatch(h) for h in hyps]
+    assert None in misses, (
+        f"probe_summary {misses[0]}={probe_summary_value(misses[0])}, the "
+        f"rows give {probe_recomputed(hyps[0], misses[0])}")
+    assert abs(f["gravity_at_ramp_nm"] - gravity_at_ramp) <= 1e-9, (
+        f"probe_summary gravity_at_ramp_nm={f['gravity_at_ramp_nm']}, the "
+        f"row that began the staircase has probe_gravity {gravity_at_ramp}")
+    h = hyps[misses.index(None)]
+    # Its outcome, in the words of the app's closing block.
+    bias_at_end = (level[k_end - 1] * PROBE_STEP_NM if k_end is not None
+                   else 0.0)
+    if h.state == P_ONSET:
+        outcome = (f"first motion between {h.last_still_nm:.3f} and "
+                   f"{h.onset_nm:.3f} Nm (staircase from t={h.t_ramp:.4f} s "
+                   f"at a gravity term of {gravity_at_ramp:.3f} Nm, onset at "
+                   f"t={h.t_onset:.4f} s)")
+    elif h.state == P_CEILING:
+        outcome = (f"no motion up to {h.last_still_nm:.3f} Nm (a lower bound "
+                   "only)")
+    elif h.state == P_NOT_STILL:
+        outcome = (f"not started (the arm was not still for "
+                   f"{PROBE_STILL_WINDOW_S:g} s within "
+                   f"{PROBE_STILL_DEADLINE_S:g} s); not a measurement")
+    elif h.state == P_REVERSE:
+        outcome = (f"ended at t={h.t_end:.4f} s, the joint moved against the "
+                   f"bias at {bias_at_end:.3f} Nm; not a measurement")
+    elif h.state == P_OTHER_MOVED:
+        outcome = (f"ended at t={h.t_end:.4f} s, joint {h.other_joint} moved "
+                   f"at {bias_at_end:.3f} Nm of bias; not a measurement")
+    elif h.state == P_ABORTED:
+        why = ("the motion stop" if stopped and k_end == n - 1
+               else "the limiter")
+        outcome = (f"ended at t={h.t_end:.4f} s by {why} at "
+                   f"{bias_at_end:.3f} Nm of bias; not a measurement")
+    else:
+        outcome = (f"still {PROBE_STATES[h.state]} when the run ended; not a "
+                   "measurement")
+    return (f"breakaway probe {direction}: {outcome}; probe recomputed on "
+            f"{n - k_engage} rows ({undecided_rows} with a comparison the "
+            "print cannot decide)")
+
+
+def probe_summary_value(key):
+    value = probe_fields[key]
+    return PROBE_STATES[value] if key == "state" else value
+
+
+def probe_recomputed(h, key):
+    if key == "state":
+        return PROBE_STATES[h.state]
+    if key == "peak_after_rad":
+        return "another largest displacement after the end"
+    return getattr(h, key)
 
 
 reply_summary = ""
@@ -1104,12 +1726,23 @@ if reply:
     # x7_pd --move adds one: the PD motion's start (at the marker, or with
     # anchor=release at the engaging row), or its refusal; the motion stop
     # adds its line.
+    # x7_pd --breakaway adds one line when the staircase began and one when
+    # the probe ended by its own rules (the motion stop's end has none).
+    probe_written = 0
+    if pd_probe:
+        logged = [int(r["probe_state"]) for r in rows]
+        probe_written += P_RAMPING in logged
+        k_end = next((k for k, s in enumerate(logged) if s > P_RAMPING), None)
+        if k_end is not None and not (
+                pd_motion_stopped and k_end == n - 1
+                and logged[k_end] == P_ABORTED):
+            probe_written += 1
     written = (1 + (0 if t_marker is None else 1) + count["ignored_presses"]
                + (event_rows if is_feel else 0)
                + (pd_fields["move_started"] if pd else 0)
                + (pd_fields["move_refused"] if pd and pd_anchor_release
                   else 0)
-               + (1 if pd_motion_stopped else 0))
+               + (1 if pd_motion_stopped else 0) + probe_written)
     assert dropped <= written, (
         f"{dropped} console lines dropped, {written} written")
     if is_feel and t_marker is not None and end == "completed":
@@ -1553,13 +2186,22 @@ if pd:
     motion_stop = ""
     if pd_stop is not None:
         motion_stop = "; " + check_motion_stop(rows, k_engage, pd_stop)
-    pd_summary = (
-        f", {pd_table['name']} PD level {pd_level} verified ({engagement}; "
-        f"{motion}; velocity estimate "
-        f"{'with hysteresis' if pd_hysteresis else 'default'}; "
-        f"max |pd_tau| "
-        f"{max_tau:.4f} Nm, cap {cap:g} Nm acted on {clamped_rows} rows"
-        f"{limiter}{motion_stop}); NEVER acceptance evidence")
+    if pd_probe:
+        # x7_pd --breakaway: zero gains, and the probe recomputed.
+        probe = check_probe(rows, k_engage, pd_motion_stopped)
+        pd_summary = (
+            f", {pd_table['name']} breakaway probe verified ({engagement}; "
+            f"{probe}; zero gains: pd_tau 0 on every row"
+            f"{limiter}{motion_stop}); NEVER acceptance evidence")
+    else:
+        pd_summary = (
+            f", {pd_table['name']} PD level {pd_level} verified "
+            f"({engagement}; "
+            f"{motion}; velocity estimate "
+            f"{'with hysteresis' if pd_hysteresis else 'default'}; "
+            f"max |pd_tau| "
+            f"{max_tau:.4f} Nm, cap {cap:g} Nm acted on {clamped_rows} rows"
+            f"{limiter}{motion_stop}); NEVER acceptance evidence")
 
 event_summary = f", {event_rows} operator events" if v2 else ""
 mode_summary = (
@@ -1577,7 +2219,7 @@ if operator_end:
         f"{float(rows[-1]['t']) - t_marker:.2f} s after the marker; NEVER "
         "acceptance evidence)")
 print(
-    f"{pd_table['name'] + '-PD' if pd else 'float'} log ok: {len(rows)} rows, "
+    f"{PD_LABELS[pd_run_mode] if pd else 'float'} log ok: {len(rows)} rows, "
     f"{len(expected)} columns, "
     f"{valid_seen} applied-valid{event_summary}{mode_summary}"
     f"{reply_summary}{pd_summary}"

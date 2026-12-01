@@ -52,6 +52,7 @@ add_executable(unit_tests
   unit/gravity_support_test.cpp
   unit/wrist_pd_support_test.cpp
   unit/motion_envelope_test.cpp
+  unit/breakaway_probe_test.cpp
   unit/teach_config_test.cpp
   unit/teach_recording_test.cpp
   unit/bringup_test.cpp
@@ -255,6 +256,7 @@ add_executable(integration_tests
   integration/gravity_1khz_sim_test.cpp
   integration/joint_pd_1khz_sim_test.cpp
   integration/joint_pd_elbow_sim_test.cpp
+  integration/breakaway_probe_sim_test.cpp
   integration/tracking_sim_test.cpp
   integration/ident_sim_test.cpp
   integration/quiesce_pty_test.cpp
@@ -332,6 +334,17 @@ add_test(NAME pd_phases_regressions
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(pd_phases_regressions PROPERTIES
   PASS_REGULAR_EXPRESSION "pd phases regressions OK"
+  LABELS unit)
+
+# x7_pd --breakaway logs read back (interval, still position, approach,
+# current medians, repeatability) on synthetic logs.
+add_test(NAME breakaway_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_breakaway.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(breakaway_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "breakaway regressions OK"
   LABELS unit)
 
 # SI profile flags: strict nonnegative doubles; raw and SI forms of
@@ -770,6 +783,24 @@ add_test(NAME x7_pd_reply_smoke
 set_tests_properties(x7_pd_reply_smoke PROPERTIES
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PASS_REGULAR_EXPRESSION "pd smoke OK \\(reply\\)"
+  RUN_SERIAL TRUE
+  LABELS integration)
+# x7_pd --joint elbow --breakaway (the breakaway probe) over the pty
+# emulator, reply loop only: ceiling, onset both ways, reverse, another
+# joint, not still, the elbow's own 5-degree motion stop, the limiter's
+# clamp ending the probe (a lowered Current Limit register), tampered logs
+# check_float_log.py --pd refuses, the option refusals, and rate_limits.py
+# and pd_phases.py reading probe logs (through uv). RUN_SERIAL for the
+# reason x7_float_reply_smoke's is.
+add_test(NAME x7_pd_breakaway_smoke
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    bash ${CMAKE_SOURCE_DIR}/tests/integration/breakaway_smoke.sh reply
+      $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
+      $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/breakaway_smoke)
+set_tests_properties(x7_pd_breakaway_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "breakaway smoke OK \\(reply\\)"
   RUN_SERIAL TRUE
   LABELS integration)
 

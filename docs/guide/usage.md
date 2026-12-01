@@ -1224,6 +1224,37 @@ validate only with `check_float_log.py --pd`. The design, the gain levels
 and the simulation results are on the
 [near-1 kHz page](../hardware/near-1khz.md).
 
+`--breakaway positive|negative` (with `--joint elbow --loop reply` only)
+measures the elbow's breakaway torque instead of running a PD. The elbow
+floats like every other joint (no feedback at all). Once the whole arm has
+stayed within 2 encoder counts for 2 s after the first ENTER, a bias torque
+is added to the elbow in the chosen direction of joint 3, 0.025 Nm every
+0.5 s up to 1 Nm, and removed at the first sustained motion of the elbow (3
+counts in the bias direction for 5 ms). The result is an interval: the last
+bias held for a full step without motion and the bias at which the motion
+began; without motion up to 1 Nm it is a lower bound only. There is no
+measurement when the arm is not still within 8 s of the release marker, when
+the elbow moves against the bias, when another arm joint moves more than 6
+counts, or when the current limiter clamps or gates the elbow's command.
+The option refuses `--level`, `--move`, `--velocity-hysteresis` and
+`--feel`; its defaults are a 40 s window and a 55 s outer duration. During
+the probe the motion stop allows the elbow 5 degrees from where it was at
+the first ENTER (the other joints keep 30 degrees and every joint 2 rad/s).
+The console states each step of the probe (never an instruction). The log
+says `# run_mode: elbow-breakaway`, adds a `# probe:` line, four columns
+and a `# probe_summary:` line, and validates with
+`check_float_log.py --pd`, which recomputes the probe from the rows.
+`tools/breakaway.py` reports one or more such logs: the interval, the
+posture the staircase started from, the direction the elbow approached it
+from, the elbow's current counts, and the spread per direction.
+
+```sh
+./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \
+  --loop reply --rt-priority 80 --rt-cpu 3 --joint elbow \
+  --breakaway positive --log <unique name>.csv
+uv run --project tools python tools/breakaway.py <unique name>.csv
+```
+
 A start that fails before the control loop (in activation or in the switch
 to current mode) names the step, the servo and what the servo did:
 
