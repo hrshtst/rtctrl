@@ -101,9 +101,11 @@ anchor is depends on the header's generation:
     motion). amplitude_rad is the motion's magnitude: the direction is
     chosen at the engaging row from the anchor and the soft limits, the
     signed amplitude started is the summary's move_amplitude, and a motion
-    with too little room either way is refused (move_refused=1, the
-    reference stays at the anchor); a move run whose PD engaged on a logged
-    row either started or refused its motion, never both. The summary's
+    with too little room either way, or from an anchor outside the soft
+    limits, is refused (move_refused=1, the reference stays at the anchor;
+    the log does not say which of the two it was); a move run whose PD
+    engaged on a logged row either started or refused its motion, never
+    both. The summary's
     limiter_clamped_rows and limiter_gated_rows count the rows on which
     clamped6 and gated6 are set;
   * motion stop (anchor=release and a "# motion_stop:" line right after
@@ -1541,7 +1543,9 @@ if pd:
     elif pd_motion == "hold":
         motion = "hold"
     elif pd_anchor_release and move_refused:
-        motion = "move refused (no room either way at the anchor)"
+        # Why is not in the log (the limits are not logged): too little
+        # room either way, or the anchor outside the soft limits.
+        motion = "move refused"
     else:
         motion = "move never started"
     # The motion stop (the newest generation), against the rows: armed at

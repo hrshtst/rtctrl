@@ -378,7 +378,7 @@ echo "$RUN" | grep -q "^wrist PD level 1: .*; reference motion REFUSED (less tha
 no_let_go "$RUN"
 python3 "$CHECK" --pd "$OUT/pd_refused.csv" >"$OUT/pd_refused.check"
 cat "$OUT/pd_refused.check"
-grep -q '(anchor at release, engaged at t=[0-9.]* s; move refused (no room either way at the anchor);' \
+grep -q '(anchor at release, engaged at t=[0-9.]* s; move refused;' \
   "$OUT/pd_refused.check"
 pd_summary_of "$OUT/pd_refused.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=1 $SUMMARY_TAIL"
 stop_summary_of "$OUT/pd_refused.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
@@ -649,7 +649,7 @@ echo "$RUN" | grep -q "^wrist PD level 1: .*; reference motion REFUSED " || {
 no_let_go "$RUN"
 python3 "$CHECK" --pd "$OUT/pd_crossed.csv" >"$OUT/pd_crossed.check"
 cat "$OUT/pd_crossed.check"
-grep -q '(anchor at release, engaged at t=[0-9.]* s; move refused (no room either way at the anchor);' \
+grep -q '(anchor at release, engaged at t=[0-9.]* s; move refused;' \
   "$OUT/pd_crossed.check"
 pd_summary_of "$OUT/pd_crossed.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=1 $SUMMARY_TAIL"
 # From the log: the wrist was inside the limit on row 0 and outside it at
