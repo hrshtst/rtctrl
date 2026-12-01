@@ -1198,7 +1198,8 @@ float's options except `--feel`, plus:
 - `--move`: one reference motion out and back, slowly (wrist 0.3 rad,
   elbow 0.2 rad), starting 2 s after the release marker. The direction is
   chosen at the marker from the room to the joint's limits; with too
-  little room the motion is refused and the joint holds. Without `--move`
+  little room, or with the joint outside its limits at the marker, the
+  motion is refused and the joint holds. Without `--move`
   the joint holds its position.
 - `--velocity-hysteresis` (wrist only): the velocity estimate that keeps
   encoder flicker out of the damping torque. It costs stability margin in

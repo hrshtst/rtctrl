@@ -326,6 +326,9 @@ The control law on the wrist:
   the anchor's room to the soft limits, so the whole excursion is checked
   against the limits with the posture the reference really uses; with too
   little room either way the motion is refused and the wrist just holds.
+  An anchor outside the soft limits refuses it too, whatever the room on
+  the other side (the joint can be carried there after the startup posture
+  check, and the motion's return leg would end outside the limit).
 - **The cap** of 0.5 Nm on the feedback torque is the only new limit
   (owner decision 2026-11-30). Nothing stops a run on tracking error or
   speed: the operator cuts the power on any undesirable motion. The log
@@ -600,8 +603,23 @@ floating, the gripper excepted)
 
 The stop is the run's ordinary verified shutdown: the PD and the gravity
 support end and the arm goes limp, so the operator stays positioned to take
-it. The console prints one `MOTION STOP` line with the joint and the value,
-the run counts as unsuccessful, and the log keeps the row that tripped.
+it. After the shutdown the console prints a closing `MOTION STOP` block
+with the joint and the value, the run counts as unsuccessful, and the log
+keeps the row that tripped.
+
+The stop does not wait for the console. The reply-paced loop also writes
+one `MOTION STOP` line in the cycle that trips, through its non-blocking
+console (a line the console refuses is dropped and counted). The 100 Hz
+loop writes nothing in that cycle: its lines are ordinary buffered output,
+and a write to a console nobody reads (a full pipe behind a stalled reader)
+would hold back the stop and the shutdown with it. An emulator case stalls
+the reader, fills the pipe and checks, on both loops, that the log's closing
+summary (written after the verified shutdown) appears while the console is
+still unread. The 100 Hz loop's other lines (`READY`, the marker's
+acknowledgement, the motion's start, the once-a-second torque comparison)
+are still ordinary output: if one of them blocks, the run ends by the host
+deadman (250 ms without a command) and the servos' bus watchdog, not by
+the verified shutdown.
 
 The limits are wide on purpose (owner's decision): they are a backstop
 behind the operator's power cutoff, far outside the planned motions (the
@@ -711,7 +729,8 @@ Two things in that table are recorded as they are:
   0.5 Nm cap does not keep the result small: the simulated link ends up
   swinging by 29 to 41 degrees peak to peak. The motion stop ends it by
   its speed limit within about two seconds, with the link still about
-  5 degrees from where it started. Such a mode would mean a transmission of
+  5 degrees from where it started at the moment of detection (how far a
+  real link travels after the torque is off is not measured). Such a mode would mean a transmission of
   3 to 15 Nm/rad between the motor and the encoder, which the elbow's
   1.3 Nm of gravity load would wind up by 5 to 22 degrees; and by the same
   bound (at most 0.085 Nm s/rad at the wrist's inertia) all three wrist
