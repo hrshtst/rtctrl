@@ -93,7 +93,10 @@ abnormal end here (only check_float_log.py reads the motion stop). An
 x7_pd --breakaway log (the breakaway probe) adds four columns after the
 PD's (probe_gravity, probe_bias, probe_level, probe_state) and one
 "# probe_summary:" line between the PD's summary and the motion stop's;
-it reads the same way (none of it judged here).
+it reads the same way (none of it judged here). Since the two-direction
+probe a fifth column follows (probe_leg), and a two-direction log (legs=2)
+adds a "# probe_summary2:" line right after its "# probe_summary:" line;
+both read the same way too.
 For a reply-paced log the verdict line, the comparison table and --json
 also label a short run (no full rate window after the first second): its
 rate is a short-run measurement, judged against the same limit, so a
@@ -111,7 +114,9 @@ app's (x7_float's or x7_pd's), a row with another field count or a
 feedback_time that is not a finite decimal number, a missing or malformed
 footer, or an x7_pd log whose last line is not its "# pd_summary:" line
 (any line after the footer of an x7_float log is malformed), or a
-breakaway-probe log without its "# probe_summary:" line there. The footer must
+breakaway-probe log without its "# probe_summary:" line there (or with a
+"# probe_summary2:" line in a log without the probe_leg column). The
+footer must
 carry read_failures, write_failures, max_consecutive_read_failures,
 last_feedback_time_s, max_feedback_interval_s, end, window_complete,
 marker_timeout and operator_end (x7_float writes every one: a log
@@ -174,8 +179,12 @@ PD_HEADER = FLOAT_HEADER + ["pd_q_ref", "pd_dq_ref", "pd_v", "pd_tau",
 # "# probe_summary:" line between the PD's summary and the motion stop's.
 PROBE_HEADER = PD_HEADER + ["probe_gravity", "probe_bias", "probe_level",
                             "probe_state"]
+# Since the two-direction probe: probe_leg after them, and a two-direction
+# log's "# probe_summary2:" line right after its "# probe_summary:" line.
+PROBE_LEG_HEADER = PROBE_HEADER + ["probe_leg"]
 PD_SUMMARY_PREFIX = "# pd_summary:"
 PROBE_SUMMARY_PREFIX = "# probe_summary:"
+PROBE_SUMMARY2_PREFIX = "# probe_summary2:"
 MOTION_STOP_SUMMARY_PREFIX = "# motion_stop_summary:"
 REPLY_MARK = "# loop: reply"
 FOOTER_PREFIX = "# reply_paced:"
@@ -414,7 +423,8 @@ def load_float(path: pathlib.Path) -> dict:
         rows = list(csv.reader(lines[head:tail]))
     except csv.Error as e:
         raise LogError(f"not a CSV text file: {e}") from None
-    if not rows or rows[0] not in (FLOAT_HEADER, PD_HEADER, PROBE_HEADER):
+    if not rows or rows[0] not in (FLOAT_HEADER, PD_HEADER, PROBE_HEADER,
+                                   PROBE_LEG_HEADER):
         raise LogError("not a reply-paced x7_float log: the column header "
                        "is not x7_float's (nor x7_pd's)")
     header = rows[0]
@@ -432,12 +442,17 @@ def load_float(path: pathlib.Path) -> dict:
     if not times:
         raise LogError("no rows")
     trailing = lines[tail:]
-    if header in (PD_HEADER, PROBE_HEADER):
+    if header in (PD_HEADER, PROBE_HEADER, PROBE_LEG_HEADER):
         # x7_pd: its summary is the last line, after the footer, or the last
         # but its motion stop's summary (since the motion stop).
         if trailing and trailing[-1].startswith(MOTION_STOP_SUMMARY_PREFIX):
             trailing = trailing[:-1]
-        if header == PROBE_HEADER:
+        if header == PROBE_LEG_HEADER and trailing and trailing[-1].startswith(
+                PROBE_SUMMARY2_PREFIX):
+            # A two-direction probe: its second leg's summary right after
+            # the first's.
+            trailing = trailing[:-1]
+        if header in (PROBE_HEADER, PROBE_LEG_HEADER):
             # x7_pd --breakaway: the probe's summary comes before the motion
             # stop's, after the PD's.
             if not trailing or not trailing[-1].startswith(

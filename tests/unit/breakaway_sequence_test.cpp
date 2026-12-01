@@ -535,6 +535,65 @@ TEST_CASE("abort() ends the running leg, and the sequence with it",
   }
 }
 
+TEST_CASE("leg 1's travel after its end is recorded until leg 2's staircase "
+          "begins, and to the end when it never does",
+          "[breakaway_sequence]") {
+  BreakawaySequence seq(shortCeiling(), 2);
+  seq.start(0.0, kElbow, 1, kStart.data());
+  const double t_end1 = kProbeStillWindowS + 4 * kProbeStepS;
+  feed(seq, 0.0, t_end1 + 1.0, still);
+  REQUIRE(seq.first().state() == State::kCeiling);
+  REQUIRE(seq.second().state() == State::kSettling);
+  const auto moved = [](double counts) {
+    Posture q = kStart;
+    q[kElbow] += counts * kCount;
+    return q;
+  };
+  SECTION("the sample of an abort while leg 2 settles (the motion stop's "
+          "tripping sample), and the samples after it") {
+    // the app's order on a trip: abort, then update with that sample
+    const double t = t_end1 + 1.0 + kDt;
+    seq.abort(t);
+    (void)seq.update(t, moved(40).data(), kGravity);
+    CHECK(seq.second().state() == State::kAborted);
+    CHECK_THAT(seq.first().result().peak_after_rad,
+               WithinAbs(40 * kCount, 1e-12));
+    CHECK(seq.second().result().peak_after_rad == 0.0);
+    (void)seq.update(t + kDt, moved(-55).data(), kGravity);
+    CHECK_THAT(seq.first().result().peak_after_rad,
+               WithinAbs(-55 * kCount, 1e-12));
+    CHECK(seq.bias() == 0.0);
+  }
+  SECTION("after a leg 2 that was never still") {
+    // the elbow keeps moving: no still window, then travel after not_still
+    const auto drift = [&](double t) { return moved(20.0 * (t - t_end1)); };
+    feed(seq, t_end1 + 1.0, t_end1 + kProbeStillDeadlineS + 2.0, drift);
+    CHECK(seq.second().state() == State::kNotStill);
+    CHECK_THAT(seq.first().result().peak_after_rad,
+               WithinAbs(20.0 * (kProbeStillDeadlineS + 2.0) * kCount,
+                         0.5 * kCount));
+    CHECK(seq.second().result().peak_after_rad == 0.0);
+  }
+  SECTION("not once leg 2's staircase has begun: the sample that begins it "
+          "is the last") {
+    feed(seq, t_end1 + 1.0, t_end1 + kProbeStillWindowS + 0.2, still);
+    REQUIRE(seq.second().state() == State::kRamping);
+    CHECK(seq.first().result().peak_after_rad == 0.0);
+    // leg 2's own detection: the elbow follows its bias (negative)
+    feed(seq, t_end1 + kProbeStillWindowS + 0.2,
+         t_end1 + kProbeStillWindowS + 0.3,
+         [&](double) { return moved(-10); });
+    CHECK(seq.second().state() == State::kOnset);
+    CHECK(seq.first().result().peak_after_rad == 0.0);
+    feed(seq, t_end1 + kProbeStillWindowS + 0.3,
+         t_end1 + kProbeStillWindowS + 0.5,
+         [&](double) { return moved(-25); });
+    CHECK(seq.first().result().peak_after_rad == 0.0);
+    CHECK_THAT(seq.second().result().peak_after_rad,
+               WithinAbs(25 * kCount, 1e-12));
+  }
+}
+
 TEST_CASE("in leg 2 a further move along leg 1's direction is a move "
           "against the bias",
           "[breakaway_sequence]") {

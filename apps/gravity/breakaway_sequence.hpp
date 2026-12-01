@@ -85,8 +85,13 @@ class BreakawaySequence {
       return bias;
     }
     // Leg 1's aftermath (its travel after the end) is leg 1's until leg 2
-    // applies a bias of its own.
-    if (second_.state() == State::kSettling) {
+    // applies a bias of its own: as long as leg 2's staircase has not
+    // begun, also after a leg 2 that ended without one (not still, another
+    // posture, or the caller's abort while it settled: the motion stop's
+    // tripping sample is then leg 1's travel, review finding 3 again). The
+    // sample that begins leg 2's staircase is still taken (leg 2's first
+    // bias goes out with the next command).
+    if (second_.result().t_ramp < 0.0) {
       (void)first_.update(t, q, gravity_nm);
     }
     return second_.update(t, q, gravity_nm);

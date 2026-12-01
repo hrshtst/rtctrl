@@ -23,6 +23,10 @@ is an x7_float log that carries one. A synthetic x7_pd --breakaway log
 (four more columns, a "# probe_summary:" line between the PD's summary and
 the motion stop's) reads the same; without that line, with it elsewhere,
 with x7_pd's columns under its header, or in a PD log, it is malformed.
+Its newer forms (a fifth column, probe_leg, and for two directions a
+"# probe_summary2:" line right after the first summary) read the same; the
+second summary before the first, alone, or in a log without probe_leg,
+and four probe columns under the five-column header, are malformed.
 """
 
 import importlib.util
@@ -120,6 +124,9 @@ assert rl.PD_HEADER == PD_HEADER.split(",")
 # x7_pd --breakaway's: the PD's, then the breakaway probe's four columns.
 PROBE_HEADER = PD_HEADER + ",probe_gravity,probe_bias,probe_level,probe_state"
 assert rl.PROBE_HEADER == PROBE_HEADER.split(",")
+# ... and since the two-direction probe, probe_leg after them.
+PROBE_LEG_HEADER = PROBE_HEADER + ",probe_leg"
+assert rl.PROBE_LEG_HEADER == PROBE_LEG_HEADER.split(",")
 FLOAT_HEAD = ["# run_mode: demonstration", "# loop: reply",
               "# reply_loop: nominal_period_s=0.001 rt_priority=80 rt_cpu=3",
               "# duration_s: 20.0", "# evaluation_window_s: 5",
@@ -1022,6 +1029,55 @@ with tempfile.TemporaryDirectory() as tmp:
                           footer=float_footer(pd_body) + pd_release_summary
                           + probe_summary + motion_stop_summary),
               "line 9: 89 fields, expected 93")
+    # Since the two-direction probe: a fifth column (probe_leg), and a
+    # two-direction log's "# probe_summary2:" line right after its
+    # "# probe_summary:" line. Both forms read as the four-column log, with
+    # the same verdicts; the second summary anywhere else, or in a log
+    # without the probe_leg column, is malformed.
+    leg_body = [r + ["1"] for r in probe_body]
+    probe_summary2 = [
+        "# probe_summary2: state=ceiling sign=-1 t_start=9.270828 "
+        "t_ramp=11.271000 t_end=13.271000 steps_held=4 "
+        "undetected_nm=0.100000 detected_nm=0.000000 t_onset=-1 pending=0 "
+        "t_pending=-1 other_joint=-1 peak_after_rad=0.000000 "
+        "gravity_at_ramp_nm=-0.012334 q_still=0,0,0,0,0,0,0 "
+        "q_release=0,0,0,0,0,0,0 excursion_rad=0.000000 gate_joint=-1 "
+        "gate_diff=0.000000"]
+    for name, footer in (
+            ("probe_leg1.csv", probe_summary),
+            ("probe_leg2.csv", probe_summary + probe_summary2)):
+        fleg = write_float(d, name, leg_body, header=PROBE_LEG_HEADER,
+                           footer=float_footer(leg_body) + pd_release_summary
+                           + footer + motion_stop_summary)
+        rleg = analyze(fleg)
+        for key in ("source", "verdict", "rows", "t0_ns", "gaps", "rate",
+                    "outcome", "verdict_label"):
+            assert rleg[key] == rpd[key], (name, key, rleg[key], rpd[key])
+        assert cli("--check", fleg).returncode == 0, name
+    malformed(write_float(d, "probe_summary2_first.csv", leg_body,
+                          header=PROBE_LEG_HEADER,
+                          footer=float_footer(leg_body) + pd_release_summary
+                          + probe_summary2 + probe_summary
+                          + motion_stop_summary),
+              "an x7_pd log whose last line is not its '# pd_summary:' line")
+    malformed(write_float(d, "probe_summary2_alone.csv", leg_body,
+                          header=PROBE_LEG_HEADER,
+                          footer=float_footer(leg_body) + pd_release_summary
+                          + probe_summary2 + motion_stop_summary),
+              "an x7_pd breakaway-probe log without its '# probe_summary:' "
+              "line after its '# pd_summary:' line")
+    malformed(write_float(d, "probe_summary2_no_leg.csv", probe_body,
+                          header=PROBE_HEADER,
+                          footer=float_footer(probe_body) + pd_release_summary
+                          + probe_summary + probe_summary2
+                          + motion_stop_summary),
+              "an x7_pd breakaway-probe log without its '# probe_summary:' "
+              "line after its '# pd_summary:' line")
+    malformed(write_float(d, "probe_leg_narrow.csv", probe_body,
+                          header=PROBE_LEG_HEADER,
+                          footer=float_footer(probe_body) + pd_release_summary
+                          + probe_summary + motion_stop_summary),
+              "line 9: 93 fields, expected 94")
     malformed(write_float(d, "float_brief.csv",
                           float_rows(float_times(0.9))),
               "0 successful feedback samples after")

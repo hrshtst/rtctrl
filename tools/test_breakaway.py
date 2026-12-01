@@ -32,6 +32,19 @@ the current counts follow the level. Checked:
     matched;
   * the summary per direction and the pair line (mean and half-difference
     of the directions' median detected biases), and the JSON;
+  * both directions in one launch (synthetic legs=2 logs, write_log2): two
+    entries labelled "[leg 1]" and "[leg 2]" with leg and legs in the JSON,
+    each from its own summary and its own rows (the currents: both legs
+    hold a level of the same size), leg 1's travel only up to the row where
+    leg 2's staircase began (through the last row when it never began),
+    leg 2's excursion and approach, the within-launch pair line (both
+    first directions) and every "no pair" in the outcome's own words (a
+    ceiling, posture_changed with the gate's finding, not_still, a leg 2
+    never run, a motion stop and a loop stop: their banner once per log,
+    both entries excluded), the cross-launch matching over entries, no
+    within-launch section without a two-direction log, a one-direction log
+    of the newest form read exactly as the earlier form, and the refusal of
+    a log whose legs, second summary and probe_leg column disagree;
   * the refusals (an x7_pd PD log, a summary of the earlier format, no
     rows, wrong arguments).
 """
@@ -174,6 +187,190 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
                      f"stop={loop_stop}")
         lines.append(f"# reply_paced: end={loop_end} end_cycle=1201 "
                      "window_complete=0 marker_timeout=0 operator_end=1")
+    path = pathlib.Path(d) / name
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+def summary_fields(state, sign, t_start, t_ramp, t_end, steps_held,
+                   undetected, detected, t_onset, peak, gravity, q_still,
+                   q_release):
+    """A "# probe_summary:" line's keys as the app writes them."""
+    def time(x):
+        return "-1" if x < 0.0 else f"{x:.6f}"
+    return (f"state={state} sign={sign:+d} t_start={time(t_start)} "
+            f"t_ramp={time(t_ramp)} t_end={time(t_end)} "
+            f"steps_held={steps_held} undetected_nm={undetected:.6f} "
+            f"detected_nm={detected:.6f} t_onset={time(t_onset)} pending=0 "
+            f"t_pending=-1 other_joint=-1 peak_after_rad={peak:.6f} "
+            f"gravity_at_ramp_nm={gravity:.6f} "
+            f"q_still={','.join(f'{x:.6f}' for x in q_still)} "
+            f"q_release={','.join(f'{x:.6f}' for x in q_release)}")
+
+
+def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
+               level1=5, level2=3, ceiling="0.6", gravity=0.837,
+               gravity2=0.847, loop_end="observer_veto", loop_stop="none",
+               legs_key="2", leg_column=True, summary2=True):
+    """One synthetic two-direction probe log (legs=2) at 100 Hz from t = 0
+    to 20 s, the release marker at 3.0 s. Leg 1 (direction sign): the
+    staircase from 5.0 s; onset in level1 (the elbow 6 counts along the
+    bias, then 9 counts 0.2 s after the end, where it rests), ceiling, or
+    reverse (6 counts against the bias: no leg 2). Leg 2 (the other
+    direction) settles from the row after leg 1's end, its staircase 2 s
+    after the elbow rests; onset in level2 (the elbow 20 counts along its
+    bias, far beyond leg 1's travel), ceiling, posture_changed (the forearm
+    twist rolls 4.02 degrees 0.5 s after leg 1's end), not_still (the
+    forearm twist keeps turning) or aborted (the motion stop ends the run
+    on the last row, leg 2 settling, the elbow carried from 0.5 s after leg
+    1's end to 5.01 degrees from the release posture there). The goal counts
+    follow the level:
+    100 + 10 level in leg 1, -(200 + 10 level) in leg 2, so a leg's
+    medians come from its own rows only."""
+    levels = round(float(ceiling) / STEP)
+    t_onset1 = T_RAMP + (level1 - 1) * 0.5 + 0.2
+    t_end1 = (t_onset1 + 0.005 if outcome1 in ("onset", "reverse")
+              else T_RAMP + levels * 0.5)
+    rest1 = t_end1 + 0.2 if outcome1 == "onset" else t_end1
+    second = outcome1 in ("onset", "ceiling")
+    stop = outcome2 == "aborted"
+    t_ramp2 = rest1 + 2.0 if outcome2 in ("onset", "ceiling") else -1.0
+    t_onset2 = t_ramp2 + (level2 - 1) * 0.5 + 0.2
+    t_end2 = {"onset": t_onset2 + 0.005, "ceiling": t_ramp2 + levels * 0.5,
+              "posture_changed": t_end1 + 0.5 + 2.0,
+              "not_still": t_end1 + 8.0}.get(outcome2, -1.0)
+    lines = ["# run_mode: elbow-breakaway",
+             "# pd: joint=3 level=0 kp=0 kd=0 cap_nm=0.5",
+             f"# probe: joint=3 sign={sign:+d} step_nm=0.025 step_s=0.5 "
+             f"ceiling_nm={ceiling} ceiling_requested_nm={ceiling} "
+             "still_window_s=2 still_counts=2 still_deadline_s=8 "
+             "onset_counts=3 onset_sustain_s=0.005 other_counts=6"
+             + (f" legs={legs_key}" if legs_key else "")
+             + (" match_posture_rad=0.052360 match_gravity_nm=0.05 "
+                "match_joints=1-5" if legs_key == "2" else "")]
+    cols = (["t", "released"] + [f"q{j}" for j in range(8)]
+            + ["goal_cnt3", "present_cnt3", "pd_q_ref", "pd_tau",
+               "probe_gravity", "probe_bias", "probe_level", "probe_state"]
+            + (["probe_leg"] if leg_column else []))
+    lines.append(",".join(cols))
+    n = int(round(20.0 / DT)) + 1
+    k_end1 = None
+    last_q = None
+    for i in range(n):
+        t = i * DT
+        q = list(REST) + [0.0]
+        if t < 2.0:
+            q[3] -= 20 * COUNT
+        elif t < 2.5:
+            q[3] -= 20 * COUNT * (2.5 - t) / 0.5
+        leg, state, level, bias, goal = 0, 0, 0, 0.0, 100
+        g = gravity
+        if t >= 3.0:
+            leg, state = 1, 1
+        if t >= T_RAMP - 1e-9:
+            state, level = 2, 1 + int((t - T_RAMP) / 0.5 + 1e-9)
+        if outcome1 in ("onset", "reverse") and t >= t_onset1 - 1e-9:
+            along = 1 if outcome1 == "onset" else -1
+            q[3] += along * sign * (9 if t >= rest1 - 1e-9 else 6) * COUNT
+        if t >= t_end1 - 1e-9:
+            state, level = {"onset": 3, "ceiling": 4,
+                            "reverse": 6}[outcome1], 0
+            if k_end1 is None:
+                k_end1 = i
+        if leg == 1 and state == 2:
+            bias, goal = sign * level * STEP, 100 + 10 * level
+        if second and k_end1 is not None and i > k_end1:
+            leg, state, level = 2, 1, 0
+            if outcome2 == "posture_changed" and t >= t_end1 + 0.5 - 1e-9:
+                q[4] += math.radians(4.02)
+            if outcome2 == "not_still":
+                q[4] += 0.01 * (t - t_end1)
+            if stop and t >= t_end1 + 0.5:
+                u = (t - t_end1 - 0.5) / (20.0 - t_end1 - 0.5)
+                q[3] = q[3] + u * (REST[3] + math.radians(5.01) * sign
+                                   - q[3])
+            if t_ramp2 >= 0.0 and t >= t_ramp2 - 1e-9:
+                g = gravity2
+                state, level = 2, 1 + int((t - t_ramp2) / 0.5 + 1e-9)
+                if outcome2 == "onset" and t >= t_onset2 - 1e-9:
+                    q[3] -= sign * 20 * COUNT
+            if t_end2 >= 0.0 and t >= t_end2 - 1e-9:
+                state, level = {"onset": 3, "ceiling": 4,
+                                "posture_changed": 10,
+                                "not_still": 5}[outcome2], 0
+            if state == 2:
+                bias, goal = -sign * level * STEP, -(200 + 10 * level)
+            if stop and i == n - 1:
+                state = 8
+        cells = [f"{t:.4f}", str(int(t >= 3.0))]
+        cells += [f"{x:.6f}" for x in q]
+        cells += [str(goal), str(goal - 2), f"{q[3]:.6f}", "0.0000",
+                  f"{g:.6f}", f"{bias:.6f}", str(level), str(state)]
+        if leg_column:
+            cells.append(str(leg))
+        lines.append(",".join(cells))
+        last_q = q
+    zeros = [0.0] * 7
+    still1 = list(REST)
+    still2 = list(REST)
+    if outcome1 == "onset":
+        still2[3] += sign * 9 * COUNT
+    if outcome2 == "posture_changed":
+        still2[4] += math.radians(4.02)
+    peak1 = {"onset": 9 * COUNT, "reverse": -6 * COUNT}.get(outcome1, 0.0)
+    if outcome1 == "onset":
+        s1 = summary_fields("onset", sign, 3.01, T_RAMP, t_end1, level1 - 1,
+                            (level1 - 1) * STEP, level1 * STEP, t_onset1,
+                            peak1, gravity, still1, REST)
+    elif outcome1 == "ceiling":
+        s1 = summary_fields("ceiling", sign, 3.01, T_RAMP, t_end1, levels,
+                            levels * STEP, 0.0, -1.0, 0.0, gravity, still1,
+                            REST)
+    else:
+        s1 = summary_fields("reverse", sign, 3.01, T_RAMP, t_end1,
+                            level1 - 1, (level1 - 1) * STEP, 0.0, -1.0,
+                            peak1, gravity, still1, REST)
+    if not second:
+        s2 = summary_fields("idle", -sign, -1.0, -1.0, -1.0, 0, 0.0, 0.0,
+                            -1.0, 0.0, 0.0, zeros, zeros)
+        extra = "excursion_rad=nan gate_joint=-1 gate_diff=0.000000"
+    elif outcome2 in ("onset", "ceiling"):
+        s2 = summary_fields(
+            outcome2, -sign, t_end1, t_ramp2, t_end2,
+            level2 - 1 if outcome2 == "onset" else levels,
+            (level2 - 1 if outcome2 == "onset" else levels) * STEP,
+            level2 * STEP if outcome2 == "onset" else 0.0,
+            t_onset2 if outcome2 == "onset" else -1.0,
+            20 * COUNT if outcome2 == "onset" else 0.0, gravity2, still2,
+            REST)
+        extra = (f"excursion_rad={still2[3] - still1[3]:.6f} gate_joint=-1 "
+                 "gate_diff=0.000000")
+    elif outcome2 == "posture_changed":
+        s2 = summary_fields("posture_changed", -sign, t_end1, -1.0, t_end2,
+                            0, 0.0, 0.0, -1.0, 0.0, 0.0, still2, REST)
+        extra = (f"excursion_rad={still2[3] - still1[3]:.6f} gate_joint=4 "
+                 f"gate_diff={math.radians(4.02):.6f}")
+    else:
+        s2 = summary_fields(outcome2, -sign, t_end1, -1.0,
+                            20.0 if stop else t_end2, 0, 0.0, 0.0, -1.0,
+                            0.0, 0.0, zeros, REST)
+        extra = "excursion_rad=nan gate_joint=-1 gate_diff=0.000000"
+    lines.append("# pd_summary: clamped_updates=0 move_started=0 move_t0=-1")
+    lines.append(f"# probe_summary: {s1}")
+    if summary2:
+        lines.append(f"# probe_summary2: {s2} {extra}")
+    if stop:
+        lines.append(f"# motion_stop_summary: stopped=1 kind=displacement "
+                     f"joint=3 value={last_q[3] - REST[3]:.6f} "
+                     f"limit={STOP_LIMIT:.6f} t=20.0000 armed=1")
+    else:
+        lines.append("# motion_stop_summary: stopped=0 kind=none joint=-1 "
+                     "value=0.000000 limit=0.000000 t=-1 armed=1")
+    lines.append(f"# reply_paced: cycles=2001 read_failures=0 "
+                 f"write_failures=0 max_write_to_read_s=0.000100 "
+                 f"stop={loop_stop}")
+    lines.append(f"# reply_paced: end={loop_end} end_cycle=2001 "
+                 "window_complete=0 marker_timeout=0 operator_end=1")
     path = pathlib.Path(d) / name
     path.write_text("\n".join(lines) + "\n")
     return str(path)
@@ -434,6 +631,169 @@ with tempfile.TemporaryDirectory() as d:
             "detected_nm 0.125..0.175 Nm") in t, t
     # no pair line with one direction only
     assert result(up, close)["summary"]["pair"] is None
+
+    # Both directions in one launch (legs=2): two entries, labelled by leg,
+    # each from its own summary and its own rows.
+    both = write_log2(d, "both.csv")
+    out = result(both)
+    assert out["reference"] == both + " [leg 1]", out["reference"]
+    r1, r2 = out["runs"]
+    assert (r1["log"], r1["leg"], r1["legs"]) == (both + " [leg 1]", 1, 2)
+    assert (r2["log"], r2["leg"], r2["legs"]) == (both + " [leg 2]", 2, 2)
+    assert (r1["direction"], r2["direction"]) == ("positive", "negative")
+    assert (r1["undetected_nm"], r1["detected_nm"]) == (0.1, 0.125), r1
+    assert (r2["undetected_nm"], r2["detected_nm"]) == (0.05, 0.075), r2
+    near(r2["gravity_at_ramp_nm"], 0.847)
+    # the currents from each leg's own rows (both legs held level 2)
+    assert (r1["held"]["goal_cnt"], r1["detected_level"]["goal_cnt"]) == (
+        140, 150), (r1["held"], r1["detected_level"])
+    assert (r2["held"]["goal_cnt"], r2["detected_level"]["goal_cnt"]) == (
+        -220, -230), (r2["held"], r2["detected_level"])
+    assert r2["held"]["rows"] == 50, r2["held"]
+    # leg 1's travel: up to the row where leg 2's staircase began (9 counts
+    # along its bias), never leg 2's own 20 counts back; leg 2's through the
+    # last row, along its bias from its own still position
+    near(r1["travel"]["from_still_deg_along_bias"], math.degrees(9 * COUNT),
+         1e-3)
+    assert not r1["travel"]["through_last_row"], r1["travel"]
+    near(r2["travel"]["from_still_deg_along_bias"], math.degrees(20 * COUNT),
+         1e-3)
+    assert r2["travel"]["through_last_row"], r2["travel"]
+    # the excursion: leg 2's still position 9 counts from leg 1's
+    near(r2["excursion_deg"], math.degrees(9 * COUNT), 1e-3)
+    assert "excursion_deg" not in r1 and r2["gate"] is None, (r1, r2)
+    assert r2["approach"] == "from below", r2["approach"]
+    # leg 2 matches leg 1 (the reference): both detections are combined
+    assert r2["match"]["matched"] and r1["included"] and r2["included"]
+    # the within-launch pair
+    (p,) = out["pairs"]
+    assert p["log"] == both and p["first"] == "positive" and p["paired"], p
+    near(p["mean_nm"], 0.1)
+    near(p["half_difference_nm"], 0.025)
+    near(p["gravity_diff_nm"], 0.01)
+    t = run(both).stdout
+    for words in (
+            both + " [leg 1]: joint 3, positive direction, ceiling 0.600 "
+            "Nm: sustained displacement first detected at 0.125 Nm",
+            both + " [leg 2]: joint 3, negative direction, ceiling 0.600 "
+            "Nm: sustained displacement first detected at 0.075 Nm",
+            "  leg 2 took its still position +0.79 deg from leg 1's (the "
+            "excursion)",
+            "rows up to the second leg's staircase): +0.79 deg along the "
+            "bias",
+            "within-launch pairs (both directions in one launch):\n  " + both
+            + ": positive first: positive detected at 0.125 Nm, negative "
+            "detected at 0.075 Nm; mean 0.1000 Nm, half-difference +0.0250 Nm "
+            "(not a friction or gravity-error measurement by themselves); leg "
+            "2 started +0.79 deg from leg 1's still position, gravity term "
+            "+0.010 Nm\ndetections combined"):
+        assert words in t, (words, t)
+    # negative first: the pair still names positive, then negative
+    p = result(write_log2(d, "both_neg.csv", sign=-1))["pairs"][0]
+    assert p["first"] == "negative" and p["paired"], p
+    near(p["positive_detected_nm"], 0.075)
+    near(p["negative_detected_nm"], 0.125)
+    assert ": negative first: positive detected at 0.075 Nm, negative " \
+        "detected at 0.125 Nm; mean 0.1000 Nm, half-difference -0.0250 Nm" \
+        in run(str(pathlib.Path(d) / "both_neg.csv")).stdout
+    # no pair: a ceiling in one leg, in the outcome's own words
+    path = write_log2(d, "ceil_onset.csv", outcome1="ceiling",
+                      ceiling="0.1")
+    out = result(path)
+    assert not out["pairs"][0]["paired"], out["pairs"]
+    assert out["pairs"][0]["line"] == (
+        path + ": positive first: positive none detected through 0.100 Nm "
+        "(not a lower bound), negative detected at 0.075 Nm: no pair")
+    assert out["runs"][0]["outcome"] == "ceiling", out["runs"][0]
+    # leg 1's travel through the last row when leg 2's staircase never
+    # began; posture_changed in its own words, in the entry and the pair
+    path = write_log2(d, "rolled.csv", outcome2="posture_changed")
+    out = result(path)
+    r1, r2 = out["runs"]
+    assert r1["travel"]["through_last_row"], r1["travel"]
+    assert r2["outcome"] == "posture_changed", r2
+    assert r2["gate"] == "forearm twist +4.02 deg", r2["gate"]
+    assert not r2["included"], r2
+    assert out["pairs"][0]["line"] == (
+        path + ": positive first: positive detected at 0.125 Nm; second "
+        "direction: posture_changed (forearm twist +4.02 deg): no pair")
+    t = run(path).stdout
+    assert ("[leg 2]: joint 3, negative direction, ceiling 0.600 Nm: "
+            "posture_changed (forearm twist +4.02 deg): no result") in t, t
+    assert "  no staircase: the posture changed between the two " \
+        "directions" in t, t
+    # leg 2 never still: no excursion
+    out = result(write_log2(d, "turning.csv", outcome2="not_still"))
+    assert out["runs"][1]["excursion_deg"] is None, out["runs"][1]
+    assert out["pairs"][0]["reason"] == (
+        "positive detected at 0.125 Nm, negative not_still: no result: "
+        "no pair"), out["pairs"]
+    # leg 1 without a completed observation: leg 2 idle, not run
+    path = write_log2(d, "reversed.csv", outcome1="reverse")
+    out = result(path)
+    assert out["runs"][1]["outcome"] == "idle", out["runs"][1]
+    assert out["pairs"][0]["line"] == (
+        path + ": positive first: positive reverse: no result; second "
+        "direction not run (the first ended without a completed "
+        "observation): no pair")
+    assert "  second direction not run" in run(path).stdout
+    # the motion stop while leg 2 settled: the banner once, both entries
+    # excluded pending review, no pair; leg 1's travel through the stop
+    path = write_log2(d, "stopped2.csv", outcome2="aborted")
+    out = result(path)
+    r1, r2 = out["runs"]
+    assert r1["motion_stop"] is not None and r2["motion_stop"] is not None
+    assert not r1["included"] and not r2["included"], (r1, r2)
+    assert "ended by the motion stop" in r1["excluded"]["reason"], r1
+    assert "ended by the motion stop" in r2["excluded"]["reason"], r2
+    near(r1["travel"]["from_release_deg"], 5.01, 1e-3)
+    assert out["pairs"][0]["line"] == (
+        path + ": ended by a stop: excluded pending review")
+    t = run(path).stdout.splitlines()
+    banners = [k for k, ln in enumerate(t) if ln.startswith("*** MOTION STOP")]
+    assert len(banners) == 1, t
+    assert t[banners[0] + 1].startswith(path + " [leg 1]: "), t
+    # a loop stop: its banner once, both entries excluded, no pair
+    path = write_log2(d, "loop2.csv", loop_end="read_failed",
+                      loop_stop="feedback_gap")
+    out = result(path)
+    assert all(not r["included"] for r in out["runs"]), out["runs"]
+    assert out["pairs"][0]["reason"] == \
+        "ended by a stop: excluded pending review", out["pairs"]
+    t = run(path).stdout.splitlines()
+    assert sum(ln.startswith("*** LOOP STOP") for ln in t) == 1, t
+    # a one-direction log among them: one entry as ever, no pair; the
+    # cross-launch matching runs over the entries (the first log's first
+    # entry is the reference)
+    out = result(up, both)
+    assert [r["log"] for r in out["runs"]] == [
+        up, both + " [leg 1]", both + " [leg 2]"], out["runs"]
+    assert (out["runs"][0]["leg"], out["runs"][0]["legs"]) == (1, 1)
+    assert len(out["pairs"]) == 1, out["pairs"]
+    near(out["runs"][2]["match"]["posture_diff_deg"]["elbow"],
+         out["runs"][2]["excursion_deg"], 1e-9)
+    # one-direction logs only: no within-launch section, an empty pairs list
+    assert result(up, close)["pairs"] == []
+    assert "within-launch pairs" not in run(up, close).stdout
+    # a one-direction log of the newest form (legs=1, the probe_leg column)
+    # reads exactly as the earlier form
+    one = write_log2(d, "one.csv", outcome1="reverse", legs_key="1",
+                     summary2=False)
+    old = write_log2(d, "one_old.csv", outcome1="reverse", legs_key=None,
+                     leg_column=False, summary2=False)
+    a, b = result(one), result(old)
+    for x in a["runs"] + b["runs"]:
+        x["log"] = "LOG"
+    assert a["runs"] == b["runs"] and a["pairs"] == b["pairs"] == [], (a, b)
+    # refusals: legs, the second summary and probe_leg must agree
+    for name, kwargs in (
+            ("no_summary2.csv", {"summary2": False}),
+            ("summary2_legs1.csv", {"legs_key": "1"}),
+            ("summary2_no_legs.csv", {"legs_key": None}),
+            ("no_leg_column.csv", {"leg_column": False}),
+            ("legs3.csv", {"legs_key": "3"})):
+        r = run(write_log2(d, name, **kwargs))
+        assert r.returncode == 1 and "do not agree" in r.stderr, (name, r)
 
     # Refusals.
     r = run(write_log(d, "pd.csv", run_mode="elbow-pd"))

@@ -11,8 +11,10 @@ joint's largest error and the limiter counts per phase, a hold log (two
 phases), a log without a marker (one phase), the signed amplitude taken
 from the summary when it is there, the JSON output, an elbow log whose
 motion stop ended the run (its line and JSON key, absent when the summary
-says stopped=0), and the refusals (no rows, not an x7_pd log, wrong
-arguments).
+says stopped=0), x7_pd --breakaway logs of the newest form (one direction
+and both in one launch: the probe's columns with probe_leg, a second
+summary line) read as the hold log of the same rows, and the refusals (no
+rows, not an x7_pd log, wrong arguments).
 """
 
 import json
@@ -38,8 +40,13 @@ def blend(u):
 def write_log(d, name, *, marker: float | None = 3.0,
               move_t0: float | None = 5.0, t_end=10.0,
               summary_amplitude=None, pd_line=True, rows=True,
-              elbow=False, motion_stop=None):
-    lines = [f"# run_mode: {'elbow' if elbow else 'wrist'}-pd"]
+              elbow=False, motion_stop=None, probe_legs=None):
+    """probe_legs 1 or 2: an x7_pd --breakaway log of the newest form (the
+    probe's five columns, probe_leg last, and its summary lines between the
+    PD's and the motion stop's: two with probe_legs 2)."""
+    mode = "elbow-breakaway" if probe_legs else (
+        f"{'elbow' if elbow else 'wrist'}-pd")
+    lines = [f"# run_mode: {mode}"]
     if pd_line:
         lines.append(f"# pd: joint={3 if elbow else 6} level=1 kp=1.2 "
                      "kd=0.1 cap_nm=0.5 "
@@ -47,7 +54,12 @@ def write_log(d, name, *, marker: float | None = 3.0,
                      f"{'move' if move_t0 is not None else 'hold'} "
                      f"amplitude_rad={0.3 if move_t0 is not None else 0} "
                      "peak_speed_rad_s=0.5 move_delay_s=2")
-    lines.append(",".join(COLUMNS))
+    if probe_legs:
+        lines.append(f"# probe: joint=3 sign=+1 ceiling_nm=0.1 "
+                     f"legs={probe_legs}")
+    probe_columns = ["probe_gravity", "probe_bias", "probe_level",
+                     "probe_state", "probe_leg"] if probe_legs else []
+    lines.append(",".join(list(COLUMNS) + probe_columns))
     n = int(round(t_end / DT)) + 1
     for i in range(n if rows else 0):
         t = i * DT
@@ -81,6 +93,12 @@ def write_log(d, name, *, marker: float | None = 3.0,
         pd_clamped = int(4.0 <= t < 4.03)               # 3 rows, released
         cells += [f"{q_ref:.6f}", "0.000000", "0.000000", "0.0000",
                   str(pd_clamped)]
+        if probe_legs:
+            # leg 2 reported from 6 s on in a two-direction log
+            leg = 0 if not released else (
+                2 if probe_legs == 2 and t >= 6.0 else 1)
+            cells += ["-0.012334", "0.000000", "0", "1" if leg else "0",
+                      str(leg)]
         lines.append(",".join(cells))
     started = int(move_t0 is not None and marker is not None)
     summary = (f"# pd_summary: clamped_updates=3 move_started={started} "
@@ -88,6 +106,12 @@ def write_log(d, name, *, marker: float | None = 3.0,
     if summary_amplitude is not None:
         summary += f" move_amplitude={summary_amplitude}"
     lines.append(summary)
+    if probe_legs:
+        lines.append("# probe_summary: state=ceiling sign=+1 t_start=3.01")
+        if probe_legs == 2:
+            lines.append("# probe_summary2: state=ceiling sign=-1 "
+                         "t_start=6.0 excursion_rad=0.000000 gate_joint=-1 "
+                         "gate_diff=0.000000")
     if motion_stop is not None:
         lines.append(f"# motion_stop_summary: {motion_stop} armed=1 "
                      "max_displacement_rad=0,0,0,0,0,0,0 "
@@ -191,6 +215,19 @@ with tempfile.TemporaryDirectory() as d:
     r = run(clean, "--json")
     assert r.returncode == 0 and "motion_stop" not in json.loads(r.stdout)
     assert "MOTION STOP" not in run(clean).stdout
+
+    # x7_pd --breakaway logs of the newest form, one direction and both in
+    # one launch (the probe's columns with probe_leg, one or two summary
+    # lines): the phases of the same rows, the PD joint the header's
+    hold = phases(write_log(d, "hold_elbow.csv", move_t0=None, elbow=True))
+    for legs in (1, 2):
+        path = write_log(d, f"probe_legs{legs}.csv", move_t0=None,
+                         elbow=True, probe_legs=legs, motion_stop=(
+                             "stopped=0 kind=none joint=-1 value=0.000000 "
+                             "limit=0.000000 t=-1"))
+        assert phases(path) == hold, legs
+        r = run(path)
+        assert r.returncode == 0 and "PD on joint 3" in r.stdout, r
 
     # refusals
     r = run(write_log(d, "empty.csv", rows=False))

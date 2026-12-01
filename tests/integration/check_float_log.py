@@ -183,12 +183,55 @@ motion=hold), and:
     gravity term of the row that began the staircase, the still position,
     and the release posture q_release (the engaging row's q0..q6, zeros
     without one).
+Since the two-direction probe every probe log's "# probe:" line ends with
+legs=1 or legs=2 and its rows carry probe_leg after probe_state (a log
+without the legs key, the earlier format, is checked exactly as above). A
+one-direction log (legs=1) is checked as above, and its probe_leg is 0
+before the engaging row and 1 from it on. A two-direction log
+(x7_pd --breakaway positive-negative|negative-positive, legs=2) declares
+the posture gate after legs: match_posture_rad=0.052360
+match_gravity_nm=0.05 match_joints=1-5, which must be the constants of
+apps/gravity/breakaway_probe.hpp (kProbeMatchPostureRad,
+kProbeMatchGravityNm, kProbeMatchJointFirst to kProbeMatchJointLast), and
+is checked against apps/gravity/breakaway_sequence.hpp, recomputed from the
+rows: leg 1 as above in the header's direction (sign); when it ends as
+onset or ceiling, leg 2 starts on that row in the other direction, with a
+still window of its own and a deadline counted from leg 1's end, and when
+that window completes, the gate decides: the still positions of joints 1..5
+each within match_posture_rad of leg 1's, and probe_gravity on that row
+within match_gravity_nm of probe_gravity on the row that completed leg 1's
+window, start its staircase, anything else ends it as posture_changed
+(state 10: no staircase, no bias); every other end of leg 1 ends the probe
+(no leg 2). The gate's comparisons follow the same convention for what the
+print cannot decide (positions within 2 urad, gravity terms within 1 uNm).
+probe_leg, probe_state and probe_level equal the recomputed leg (0 before
+the engaging row, 1, and 2 from the row after the one that ended leg 1),
+its state and level on every row; the bias on each row is the one decided
+on the row before, in the direction of the leg that row reported (none
+between the legs, none in a posture_changed leg 2); aborted is reproduced
+only where the limiter or the motion stop ended the running leg. Leg 1's
+largest displacement after its end is taken over the rows up to the one
+that began leg 2's staircase, and through the last row when it never began
+(BreakawaySequence feeds leg 1 until then: the row of an abort of a
+settling leg 2, the motion stop's tripping row, is leg 1's travel), leg 2's
+as one leg's. The "# probe_summary:" line
+is leg 1's; a "# probe_summary2:" line right after it is leg 2's, with the
+same keys (sign the other direction; state=idle with every key at its
+default, q_release zeros, when leg 2 never started; q_release the engaging
+row's once it did) and three more, each against the recomputation:
+excursion_rad (leg 2's still position of the probed joint less leg 1's;
+nan when leg 2 took none: its staircase never began and its gate never
+decided), gate_joint and gate_diff (the gate's finding, rad or Nm; -1 and
+0 unless posture_changed). The console lines are counted per leg (its
+staircase's start and its own end).
 The summary line states the probe's outcome in the review's words
 ("breakaway probe positive: sustained displacement first detected at 0.150
 Nm (none through 0.125 Nm)", "none detected through 0.600 Nm, the ceiling
 (not a lower bound)", "INCONCLUSIVE at the ceiling 0.600 Nm (a displacement
 pending)", or why there is no result: a detection is no bracket of the
-friction), and ends with "NEVER acceptance evidence"."""
+friction; for two legs "breakaway probe positive then negative: leg 1 ...;
+leg 2 ...", with leg 2's still position from leg 1's when it took one),
+and ends with "NEVER acceptance evidence"."""
 import csv
 import hashlib
 import math
@@ -278,11 +321,25 @@ PD_RUN_MODES = ("wrist-pd", "elbow-pd", "elbow-breakaway")
 # The newest PD header generation (the motion stop) carries this line.
 pd_motion_stop_gen = any(c.startswith("# motion_stop:") for c in comments)
 pd_probe = False  # x7_pd --breakaway: the breakaway probe's log
+# x7_pd --breakaway: the "# probe:" line's legs key (None in the logs from
+# before it: one direction, no probe_leg column, one summary line).
+probe_legs_key = None
 if pd:
     assert len(declared_modes) == 1 and declared_modes[0] in PD_RUN_MODES, (
         f"--pd: not an x7_pd log (run_mode {declared_modes})")
     pd_run_mode = declared_modes[0]
     pd_probe = pd_run_mode == "elbow-breakaway"
+    if pd_probe:
+        # Read here for the footer's shape; the line is checked in full
+        # below.
+        for c in comments:
+            if c.startswith("# probe:"):
+                legs_tokens = [tok.partition("=")[2]
+                               for tok in c.split(":", 1)[1].split()
+                               if tok.startswith("legs=")]
+                if legs_tokens:
+                    probe_legs_key = legs_tokens[0]
+                break
     if pd_motion_stop_gen:
         # The motion stop's summary is the last line, after the PD's.
         assert footer and footer[-1].startswith("# motion_stop_summary:"), (
@@ -290,10 +347,17 @@ if pd:
         motion_stop_summary_line = footer.pop()
     if pd_probe:
         # The breakaway probe's summary, between the PD's and the motion
-        # stop's.
+        # stop's; with both directions in one launch (legs=2) the second
+        # leg's summary right after the first's.
+        if probe_legs_key == "2":
+            assert footer and footer[-1].startswith("# probe_summary2:"), (
+                "--pd: the '# probe_summary2:' line (legs=2) does not come "
+                "right before the '# motion_stop_summary:' line")
+            probe_summary2_line = footer.pop()
         assert footer and footer[-1].startswith("# probe_summary:"), (
             "--pd: the '# probe_summary:' line does not come right before "
-            "the '# motion_stop_summary:' line")
+            + ("the '# probe_summary2:' line" if probe_legs_key == "2"
+               else "the '# motion_stop_summary:' line"))
         probe_summary_line = footer.pop()
     # Its last line (but the motion stop's), after the reply loop's footer
     # when there is one.
@@ -409,9 +473,10 @@ expected_v2 = list(SHARED_V2) + [
 header_row = list(rows[0].keys())
 if pd:
     # x7_pd: the float's v2 columns, then the wrist PD's five (and the
-    # breakaway probe's four).
+    # breakaway probe's four, and since the legs key probe_leg).
     expected = expected_v2 + list(PD_COLUMNS) + (
-        list(PROBE_COLUMNS) if pd_probe else [])
+        list(PROBE_COLUMNS) if pd_probe else []) + (
+        ["probe_leg"] if pd_probe and probe_legs_key is not None else [])
     assert header_row == expected, "x7_pd column contract violated"
     v2 = True
 else:
@@ -423,7 +488,8 @@ booleans = BOOLEAN | ({"operator_event"} if v2 else set()) | (
 integers = INTEGER | (
     {f"{c}{i}" for i in range(DOF) for c in ("goal_cnt", "present_cnt")}
     if v2 else set()) | (
-    {"probe_level", "probe_state"} if pd_probe else set())
+    {"probe_level", "probe_state"} if pd_probe else set()) | (
+    {"probe_leg"} if pd_probe and probe_legs_key is not None else set())
 assert len(rows) >= 100, f"only {len(rows)} rows"
 
 STARTUP_ROWS = 2  # applied telemetry may lag activation briefly
@@ -613,6 +679,18 @@ PROBE_OTHER_COUNTS = 6
 PROBE_EXCURSION_RAD = math.radians(5.0)
 PROBE_JOINTS = 7
 ENCODER_COUNT_RAD = 2.0 * math.pi / 4096.0
+# Both directions in one launch (legs=2, apps/gravity/breakaway_sequence.hpp):
+# the second leg's posture gate, mirroring kProbeMatchPostureRad,
+# kProbeMatchGravityNm, kProbeMatchJointFirst and kProbeMatchJointLast (the
+# "# probe:" line declares them: match_posture_rad, match_gravity_nm,
+# match_joints).
+PROBE_MATCH_POSTURE_RAD = math.radians(3.0)
+PROBE_MATCH_GRAVITY_NM = 0.05
+PROBE_MATCH_JOINT_FIRST = 1
+PROBE_MATCH_JOINT_LAST = 5
+# The joints' names in the summary line (canonical order).
+PROBE_JOINT_NAMES = ("base", "shoulder tilt", "upper-arm twist", "elbow",
+                     "forearm twist", "wrist bend", "wrist rotation")
 
 
 def probe_ceiling_well_formed(ceiling_nm):
@@ -634,22 +712,31 @@ def probe_ceiling_valid(ceiling_nm):
 
 PROBE_STATES = ("idle", "settling", "ramping", "onset", "ceiling",
                 "not_still", "reverse", "other_moved", "aborted",
-                "inconclusive")
+                "inconclusive", "posture_changed")
 (P_IDLE, P_SETTLING, P_RAMPING, P_ONSET, P_CEILING, P_NOT_STILL, P_REVERSE,
- P_OTHER_MOVED, P_ABORTED, P_INCONCLUSIVE) = range(len(PROBE_STATES))
+ P_OTHER_MOVED, P_ABORTED, P_INCONCLUSIVE,
+ P_POSTURE_CHANGED) = range(len(PROBE_STATES))
 PROBE_KEYS = ("joint", "sign", "step_nm", "step_s", "ceiling_nm",
               "ceiling_requested_nm", "still_window_s", "still_counts", "still_deadline_s",
               "onset_counts", "onset_sustain_s", "other_counts")
+# Since the two-direction run: legs, and with legs=2 the posture gate.
+PROBE_LEGS_KEYS = ("legs",)
+PROBE_MATCH_KEYS = ("match_posture_rad", "match_gravity_nm", "match_joints")
 PROBE_STOP_KEYS = ("probe_joint", "probe_displacement_rad")
 PROBE_SUMMARY_KEYS = ("state", "sign", "t_start", "t_ramp", "t_end",
                       "steps_held", "undetected_nm", "detected_nm", "t_onset",
                       "pending", "t_pending", "other_joint", "peak_after_rad",
                       "gravity_at_ramp_nm", "q_still", "q_release")
+# The second leg's "# probe_summary2:" line: the same keys, then these.
+PROBE_SUMMARY2_KEYS = PROBE_SUMMARY_KEYS + ("excursion_rad", "gate_joint",
+                                            "gate_diff")
 # The probe's comparisons recomputed from printed values: positions (%.6f)
 # within two roundings, run times from two %.6f feedback stamps within
-# 1 us. A margin inside these is a comparison the log cannot decide.
+# 1 us, gravity terms (%.6f) within two roundings. A margin inside these is
+# a comparison the log cannot decide.
 PROBE_Q_TOL = 2e-6
 PROBE_T_TOL = 1e-6
+PROBE_G_TOL = 1e-6
 PROBE_SUMMARY_TOL = 5e-7  # the summary's %.6f
 # tau_request3 (%.4f) against probe_gravity and probe_bias (%.6f each),
 # pd_tau being exactly 0.
@@ -714,6 +801,12 @@ probe_levels = 0  # ... and the staircase's number of levels
 probe_requested = 0.0  # ... the ceiling asked for [Nm]
 probe_capped = False  # ... and capped at the maximum
 probe_fields = {}  # ... and its "# probe_summary:" line
+# ... its legs (1, or 2: both directions in one launch), whether its rows
+# carry probe_leg (the logs with the legs key), and with legs=2 its
+# "# probe_summary2:" line
+probe_legs = 1
+probe_leg_column = False
+probe_fields2 = {}
 if pd:
     pd_table = PD_TABLES[pd_run_mode]
     pd_joint = pd_table["joint"]
@@ -899,9 +992,36 @@ if pd:
                 "--pd: the '# probe:' line does not follow the "
                 "'# motion_stop:' line")
             probe_params = key_values(probe_lines[0])
-            assert tuple(probe_params) == PROBE_KEYS, (
+            # The legs key (since the two-direction run; the logs from
+            # before it have none, and are one direction): 1, or 2 with the
+            # second leg's posture gate, whose tolerances are the constants.
+            probe_keys = PROBE_KEYS
+            if "legs" in probe_params:
+                assert probe_params["legs"] in ("1", "2"), (
+                    f"--pd: probe legs={probe_params['legs']}, not 1 or 2")
+                probe_legs = int(probe_params["legs"])
+                probe_leg_column = True
+                probe_keys = PROBE_KEYS + PROBE_LEGS_KEYS + (
+                    PROBE_MATCH_KEYS if probe_legs == 2 else ())
+            assert tuple(probe_params) == probe_keys, (
                 f"--pd: '# probe:' keys {list(probe_params)}, expected "
-                f"{list(PROBE_KEYS)} in that order")
+                f"{list(probe_keys)} in that order")
+            if probe_legs == 2:
+                assert abs(float(probe_params["match_posture_rad"])
+                           - PROBE_MATCH_POSTURE_RAD) <= PROBE_SUMMARY_TOL, (
+                    f"--pd: probe match_posture_rad="
+                    f"{probe_params['match_posture_rad']}, the constant is "
+                    f"{PROBE_MATCH_POSTURE_RAD:.6f} (3 degrees)")
+                assert float(probe_params["match_gravity_nm"]) \
+                    == PROBE_MATCH_GRAVITY_NM, (
+                    f"--pd: probe match_gravity_nm="
+                    f"{probe_params['match_gravity_nm']}, the constant is "
+                    f"{PROBE_MATCH_GRAVITY_NM:g}")
+                assert probe_params["match_joints"] == (
+                    f"{PROBE_MATCH_JOINT_FIRST}-{PROBE_MATCH_JOINT_LAST}"), (
+                    f"--pd: probe match_joints="
+                    f"{probe_params['match_joints']}, the constants are "
+                    f"{PROBE_MATCH_JOINT_FIRST}-{PROBE_MATCH_JOINT_LAST}")
             assert probe_params["joint"] == str(PROBE_JOINT), (
                 f"--pd: the probe is on joint {probe_params['joint']}, not "
                 f"{PROBE_JOINT}")
@@ -956,36 +1076,68 @@ if pd:
                 assert probe_params[key] == str(value), (
                     f"--pd: probe {key}={probe_params[key]}, the constant "
                     f"is {value}")
-            # Its summary: well formed here, against the rows below.
-            raw_probe = key_values(probe_summary_line)
-            assert tuple(raw_probe) == PROBE_SUMMARY_KEYS, (
-                f"--pd: '# probe_summary:' keys {list(raw_probe)}, expected "
-                f"{list(PROBE_SUMMARY_KEYS)} in that order")
-            assert raw_probe["state"] in PROBE_STATES, (
-                f"--pd: probe_summary state={raw_probe['state']}")
-            assert raw_probe["sign"] == probe_params["sign"], (
-                f"--pd: probe_summary sign={raw_probe['sign']}, the header's "
-                f"is {probe_params['sign']}")
-            probe_fields = {"state": PROBE_STATES.index(raw_probe["state"])}
-            for key in ("steps_held", "other_joint"):
-                probe_fields[key] = int(raw_probe[key])
-            assert raw_probe["pending"] in ("-1", "0", "1"), (
-                f"--pd: probe_summary pending={raw_probe['pending']}, not -1, "
-                "0 or 1")
-            probe_fields["pending"] = int(raw_probe["pending"])
-            for key in ("t_start", "t_ramp", "t_end", "undetected_nm",
-                        "detected_nm", "t_onset", "t_pending",
-                        "peak_after_rad", "gravity_at_ramp_nm"):
-                probe_fields[key] = float(raw_probe[key])
-                assert math.isfinite(probe_fields[key]), (
-                    f"--pd: probe_summary {key} is not finite")
-            for key in ("q_still", "q_release"):
-                probe_fields[key] = [
-                    float(v) for v in raw_probe[key].split(",")]
-                assert len(probe_fields[key]) == PROBE_JOINTS and all(
-                    math.isfinite(v) for v in probe_fields[key]), (
-                    f"--pd: probe_summary: seven finite {key} values "
-                    "expected")
+            # Its summary: well formed here, against the rows below. With
+            # legs=2 the second leg's line too, whose sign is the other
+            # direction.
+
+            def probe_summary_fields(line, tag, keys, sign):
+                raw_probe = key_values(line)
+                assert tuple(raw_probe) == keys, (
+                    f"--pd: '# {tag}:' keys {list(raw_probe)}, expected "
+                    f"{list(keys)} in that order")
+                assert raw_probe["state"] in PROBE_STATES, (
+                    f"--pd: {tag} state={raw_probe['state']}")
+                assert raw_probe["sign"] == sign, (
+                    f"--pd: {tag} sign={raw_probe['sign']}, the header's "
+                    f"is {probe_params['sign']}"
+                    if tag == "probe_summary" else
+                    f"--pd: {tag} sign={raw_probe['sign']}, the second "
+                    f"leg's is {sign} (the header's is "
+                    f"{probe_params['sign']})")
+                fields = {"state": PROBE_STATES.index(raw_probe["state"])}
+                for key in ("steps_held", "other_joint"):
+                    fields[key] = int(raw_probe[key])
+                assert raw_probe["pending"] in ("-1", "0", "1"), (
+                    f"--pd: {tag} pending={raw_probe['pending']}, not -1, "
+                    "0 or 1")
+                fields["pending"] = int(raw_probe["pending"])
+                for key in ("t_start", "t_ramp", "t_end", "undetected_nm",
+                            "detected_nm", "t_onset", "t_pending",
+                            "peak_after_rad", "gravity_at_ramp_nm"):
+                    fields[key] = float(raw_probe[key])
+                    assert math.isfinite(fields[key]), (
+                        f"--pd: {tag} {key} is not finite")
+                for key in ("q_still", "q_release"):
+                    fields[key] = [
+                        float(v) for v in raw_probe[key].split(",")]
+                    assert len(fields[key]) == PROBE_JOINTS and all(
+                        math.isfinite(v) for v in fields[key]), (
+                        f"--pd: {tag}: seven finite {key} values "
+                        "expected")
+                if tag == "probe_summary2":
+                    # The excursion: nan when the second leg took no still
+                    # position (None here).
+                    if raw_probe["excursion_rad"] == "nan":
+                        fields["excursion_rad"] = None
+                    else:
+                        fields["excursion_rad"] = float(
+                            raw_probe["excursion_rad"])
+                        assert math.isfinite(fields["excursion_rad"]), (
+                            f"--pd: {tag} excursion_rad is not finite")
+                    fields["gate_joint"] = int(raw_probe["gate_joint"])
+                    fields["gate_diff"] = float(raw_probe["gate_diff"])
+                    assert math.isfinite(fields["gate_diff"]), (
+                        f"--pd: {tag} gate_diff is not finite")
+                return fields
+
+            probe_fields = probe_summary_fields(
+                probe_summary_line, "probe_summary", PROBE_SUMMARY_KEYS,
+                probe_params["sign"])
+            if probe_legs == 2:
+                probe_fields2 = probe_summary_fields(
+                    probe_summary2_line, "probe_summary2",
+                    PROBE_SUMMARY2_KEYS,
+                    "-1" if probe_params["sign"] == "+1" else "+1")
         else:
             assert not probe_lines, (
                 "--pd: a '# probe:' line in a log that is no breakaway "
@@ -1233,9 +1385,13 @@ class ProbeDecisions:
 
 class ProbeRules:
     """apps/gravity/breakaway_probe.hpp's BreakawayProbe, rule for rule, on
-    logged values: run times from the feedback stamps, positions q0..q6.
-    The displacement after the end (peak_after_rad) is checked separately,
-    from the rows."""
+    logged values: run times from the feedback stamps, positions q0..q6,
+    and (a two-direction run's) the joint's gravity term probe_gravity. The
+    displacement after the end (peak_after_rad) is checked separately, from
+    the rows. A probe given a gate (the second leg of a two-direction run:
+    the first leg's still posture and gravity term) starts its staircase
+    only within the tolerances of both, and ends as posture_changed
+    otherwise."""
 
     def __init__(self, joint, sign):
         self.joint = joint
@@ -1259,6 +1415,14 @@ class ProbeRules:
         self.t_pending = -1.0
         self.t_onset = -1.0
         self.other_joint = -1
+        # The gate (None, or the reference's still posture as a tuple and
+        # gravity term), the gravity term of the row that completed the
+        # still window (None while not taken, or when not given), and what
+        # the gate found.
+        self.gate = None
+        self.gravity_still = None
+        self.gate_joint = -1
+        self.gate_diff = 0.0
 
     def copy(self):
         other = ProbeRules.__new__(ProbeRules)
@@ -1274,7 +1438,8 @@ class ProbeRules:
                 tuple(self.hi), self.t_ramp, self.t_end, tuple(self.q_still),
                 self.steps_held, self.detected_nm, self.t_onset,
                 self.pending, self.t_pending,
-                self.other_joint)
+                self.other_joint, self.gravity_still, self.gate_joint,
+                self.gate_diff)
 
     def running(self):
         return self.state in (P_SETTLING, P_RAMPING)
@@ -1298,13 +1463,28 @@ class ProbeRules:
         self.undetected_nm = self.steps_held * PROBE_STEP_NM
         self.level = 0
 
-    def update(self, t, q, d):
+    def update(self, t, q, d, g=None):
         if self.state == P_SETTLING:
-            self.settle(t, q, d)
+            self.settle(t, q, d, g)
         elif self.state == P_RAMPING:
             self.ramp(t, q, d)
 
-    def settle(self, t, q, d):
+    def gate_open(self, d):
+        """The still posture just taken against the gate's reference
+        (BreakawayProbe::gateOpen): joints 1..5, then the gravity term."""
+        q_ref, g_ref = self.gate
+        for j in range(PROBE_MATCH_JOINT_FIRST, PROBE_MATCH_JOINT_LAST + 1):
+            diff = self.q_still[j] - q_ref[j]
+            if d.holds(abs(diff) - PROBE_MATCH_POSTURE_RAD, PROBE_Q_TOL):
+                self.gate_joint, self.gate_diff = j, diff
+                return False
+        diff = self.gravity_still - g_ref
+        if d.holds(abs(diff) - PROBE_MATCH_GRAVITY_NM, PROBE_G_TOL):
+            self.gate_joint, self.gate_diff = -1, diff
+            return False
+        return True
+
+    def settle(self, t, q, d, g=None):
         still = True
         band = (PROBE_STILL_COUNTS + 0.5) * ENCODER_COUNT_RAD
         for j in range(PROBE_JOINTS):
@@ -1324,6 +1504,11 @@ class ProbeRules:
         if d.holds(t - self.window_start - PROBE_STILL_WINDOW_S,
                    PROBE_T_TOL):
             self.q_still = [0.5 * (a + b) for a, b in zip(self.lo, self.hi)]
+            self.gravity_still = g
+            if self.gate is not None and not self.gate_open(d):
+                # Not the reference posture: no staircase, no bias.
+                self.end(P_POSTURE_CHANGED, t)
+                return
             self.state = P_RAMPING
             self.t_ramp = t
             self.level = 1
@@ -1459,6 +1644,13 @@ def check_probe(rows, k_engage, stopped):
         assert abs(bias[k] - decided) <= PROBE_BIAS_TOL, (
             f"row {k} (t={r['t']}): probe_bias {r['probe_bias']}, the "
             f"probe decided {decided:.6f} on the row before")
+        # Since the legs key: probe_leg 0 before the engaging row, 1 from
+        # it on (one direction: the only leg).
+        if probe_leg_column:
+            expected_leg = 0 if k_engage is None or k < k_engage else 1
+            assert r["probe_leg"] == str(expected_leg), (
+                f"row {k} (t={r['t']}): probe_leg {r['probe_leg']}, a "
+                f"one-direction probe reports leg {expected_leg} there")
     f = probe_fields
     direction = "positive" if sign > 0 else "negative"
     if k_engage is None:
@@ -1547,40 +1739,9 @@ def check_probe(rows, k_engage, stopped):
         peak_rows = range(k_end if state[k_end] == P_ABORTED else k_end + 1,
                           n)
 
-    def time_ok(summary, recomputed):
-        if recomputed < 0.0:
-            return summary == -1.0
-        return abs(summary - recomputed) <= PROBE_T_TOL + PROBE_SUMMARY_TOL
-
     def mismatch(h):
         """The first summary field the state h disagrees with, or None."""
-        if f["state"] != h.state:
-            return "state"
-        for key in ("t_start", "t_ramp", "t_end", "t_onset", "t_pending"):
-            if not time_ok(f[key], getattr(h, key)):
-                return key
-        if f["steps_held"] != h.steps_held:
-            return "steps_held"
-        if f["pending"] != h.pending:
-            return "pending"
-        for key in ("undetected_nm", "detected_nm"):
-            if abs(f[key] - getattr(h, key)) > PROBE_SUMMARY_TOL + 1e-12:
-                return key
-        if f["other_joint"] != h.other_joint:
-            return "other_joint"
-        if any(abs(a - b) > PROBE_Q_TOL
-               for a, b in zip(f["q_still"], h.q_still)):
-            return "q_still"
-        # no still position, no aftermath: a staircase that never began
-        ds = ([] if h.t_ramp < 0.0 else
-              [sign * (qs[k][joint] - h.q_still[joint]) for k in peak_rows])
-        largest = max((abs(x) for x in ds), default=0.0)
-        peak = f["peak_after_rad"]
-        tol = PROBE_Q_TOL + PROBE_SUMMARY_TOL
-        if abs(abs(peak) - largest) > tol or (
-                largest > tol and not any(abs(x - peak) <= tol for x in ds)):
-            return "peak_after_rad"
-        return None
+        return probe_leg_mismatch(f, h, sign, qs, peak_rows)
 
     misses = [mismatch(h) for h in hyps]
     assert None in misses, (
@@ -1593,42 +1754,8 @@ def check_probe(rows, k_engage, stopped):
     # Its outcome, in the words of the app's closing block.
     bias_at_end = (level[k_end - 1] * PROBE_STEP_NM if k_end is not None
                    else 0.0)
-    # (review finding 1: the first commanded bias with a sustained
-    # displacement detected, never a bracket of the friction; a ceiling is
-    # no lower bound; inconclusive is neither)
-    if h.state == P_ONSET:
-        outcome = (f"sustained displacement first detected at "
-                   f"{h.detected_nm:.3f} Nm (none through "
-                   f"{h.undetected_nm:.3f} Nm); staircase from "
-                   f"t={h.t_ramp:.4f} s at a gravity term of "
-                   f"{gravity_at_ramp:.3f} Nm, displacement first seen at "
-                   f"t={h.t_onset:.4f} s")
-    elif h.state == P_CEILING:
-        outcome = (f"none detected through {h.undetected_nm:.3f} Nm, the "
-                   "ceiling (not a lower bound)")
-    elif h.state == P_INCONCLUSIVE:
-        outcome = (f"INCONCLUSIVE at the ceiling {probe_ceiling:.3f} Nm (a "
-                   f"displacement pending, "
-                   f"{'along' if h.pending > 0 else 'against'} the bias, "
-                   f"first seen at t={h.t_pending:.4f} s); no result")
-    elif h.state == P_NOT_STILL:
-        outcome = (f"not started (the arm was not still for "
-                   f"{PROBE_STILL_WINDOW_S:g} s within "
-                   f"{PROBE_STILL_DEADLINE_S:g} s); no result")
-    elif h.state == P_REVERSE:
-        outcome = (f"ended at t={h.t_end:.4f} s, the joint moved against the "
-                   f"bias at {bias_at_end:.3f} Nm; no result")
-    elif h.state == P_OTHER_MOVED:
-        outcome = (f"ended at t={h.t_end:.4f} s, joint {h.other_joint} moved "
-                   f"at {bias_at_end:.3f} Nm of bias; no result")
-    elif h.state == P_ABORTED:
-        why = ("the motion stop" if stopped and k_end == n - 1
-               else "the limiter")
-        outcome = (f"ended at t={h.t_end:.4f} s by {why} at "
-                   f"{bias_at_end:.3f} Nm of bias; no result")
-    else:
-        outcome = (f"still {PROBE_STATES[h.state]} when the run ended; no "
-                   "result")
+    outcome = probe_outcome(h, gravity_at_ramp, bias_at_end,
+                            stopped and k_end == n - 1)
     capped = (f"; capped at the maximum from the {probe_requested:.3f} Nm "
               "asked for" if probe_capped else "")
     return (f"breakaway probe {direction}: {outcome}; ceiling "
@@ -1637,8 +1764,438 @@ def check_probe(rows, k_engage, stopped):
             "comparison the print cannot decide)")
 
 
-def probe_summary_value(key):
-    value = probe_fields[key]
+def probe_time_ok(summary, recomputed):
+    """A summary time (-1 when not reached) against the recomputed one."""
+    if recomputed < 0.0:
+        return summary == -1.0
+    return abs(summary - recomputed) <= PROBE_T_TOL + PROBE_SUMMARY_TOL
+
+
+def probe_leg_mismatch(f, h, sign, qs, peak_rows):
+    """The first field of one probe summary (f) the probe state h
+    disagrees with, or None. The largest displacement after the end is
+    taken over peak_rows, signed along the bias (sign)."""
+    joint = PROBE_JOINT
+    if f["state"] != h.state:
+        return "state"
+    for key in ("t_start", "t_ramp", "t_end", "t_onset", "t_pending"):
+        if not probe_time_ok(f[key], getattr(h, key)):
+            return key
+    if f["steps_held"] != h.steps_held:
+        return "steps_held"
+    if f["pending"] != h.pending:
+        return "pending"
+    for key in ("undetected_nm", "detected_nm"):
+        if abs(f[key] - getattr(h, key)) > PROBE_SUMMARY_TOL + 1e-12:
+            return key
+    if f["other_joint"] != h.other_joint:
+        return "other_joint"
+    if any(abs(a - b) > PROBE_Q_TOL
+           for a, b in zip(f["q_still"], h.q_still)):
+        return "q_still"
+    # no still position, no aftermath: a staircase that never began
+    ds = ([] if h.t_ramp < 0.0 else
+          [sign * (qs[k][joint] - h.q_still[joint]) for k in peak_rows])
+    largest = max((abs(x) for x in ds), default=0.0)
+    peak = f["peak_after_rad"]
+    tol = PROBE_Q_TOL + PROBE_SUMMARY_TOL
+    if abs(abs(peak) - largest) > tol or (
+            largest > tol and not any(abs(x - peak) <= tol for x in ds)):
+        return "peak_after_rad"
+    return None
+
+
+def probe_outcome(h, gravity_at_ramp, bias_at_end, by_stop, leg=0):
+    """A probe's outcome in the words of the app's closing block (review
+    finding 1: the first commanded bias with a sustained displacement
+    detected, never a bracket of the friction; a ceiling is no lower bound;
+    inconclusive is neither). leg 2: the second leg of a two-direction run,
+    whose own ends are worded as such."""
+    if h.state == P_ONSET:
+        return (f"sustained displacement first detected at "
+                f"{h.detected_nm:.3f} Nm (none through "
+                f"{h.undetected_nm:.3f} Nm); staircase from "
+                f"t={h.t_ramp:.4f} s at a gravity term of "
+                f"{gravity_at_ramp:.3f} Nm, displacement first seen at "
+                f"t={h.t_onset:.4f} s")
+    if h.state == P_CEILING:
+        return (f"none detected through {h.undetected_nm:.3f} Nm, the "
+                "ceiling (not a lower bound)")
+    if h.state == P_INCONCLUSIVE:
+        return (f"INCONCLUSIVE at the ceiling {probe_ceiling:.3f} Nm (a "
+                f"displacement pending, "
+                f"{'along' if h.pending > 0 else 'against'} the bias, "
+                f"first seen at t={h.t_pending:.4f} s); no result")
+    if h.state == P_NOT_STILL:
+        return (f"not started (the arm was not still for "
+                f"{PROBE_STILL_WINDOW_S:g} s within "
+                f"{PROBE_STILL_DEADLINE_S:g} s"
+                + (" of the first leg's end" if leg == 2 else "")
+                + "); no result")
+    if h.state == P_REVERSE:
+        return (f"ended at t={h.t_end:.4f} s, the joint moved against the "
+                f"bias at {bias_at_end:.3f} Nm; no result")
+    if h.state == P_OTHER_MOVED:
+        return (f"ended at t={h.t_end:.4f} s, joint {h.other_joint} moved "
+                f"at {bias_at_end:.3f} Nm of bias; no result")
+    if h.state == P_ABORTED:
+        why = "the motion stop" if by_stop else "the limiter"
+        return (f"ended at t={h.t_end:.4f} s by {why} at "
+                f"{bias_at_end:.3f} Nm of bias; no result")
+    if h.state == P_POSTURE_CHANGED:
+        if h.gate_joint >= 0:
+            what = (f"{PROBE_JOINT_NAMES[h.gate_joint]} "
+                    f"{math.degrees(h.gate_diff):+.2f} degrees")
+        else:
+            what = f"gravity term {h.gate_diff:+.3f} Nm"
+        return (f"posture_changed at t={h.t_end:.4f} s, not started (the "
+                f"posture changed between the two directions: {what}); no "
+                "result")
+    return (f"still {PROBE_STATES[h.state]} when the run ended; no "
+            "result")
+
+
+class SequenceRules:
+    """apps/gravity/breakaway_sequence.hpp's BreakawaySequence of two legs,
+    over ProbeRules: leg 1 in the first direction; when it ends as onset or
+    ceiling, leg 2 starts in the same row in the other direction, settling
+    afresh (its deadline from that row), with leg 1's still posture and
+    gravity term as its gate. Every other end of leg 1 ends the sequence.
+    What a row reports (probe_leg, probe_state, probe_level) is leg(): 2
+    from the row after the one that ended leg 1. Leg 1 takes the rows after
+    its end (its travel, peak_after_rad) until leg 2's staircase begins,
+    through the last row when it never does. Per leg, the
+    rows that began the staircase (k_ramp) and ended the leg (k_end), and
+    the last row leg 1 took after its end (aft1_last), are recorded."""
+
+    def __init__(self, joint, sign):
+        self.first = ProbeRules(joint, sign)
+        self.second = ProbeRules(joint, -sign)  # idle until started
+        self.second_started = False
+        self.reported = 1
+        self.k_ramp = [None, None]
+        self.k_end = [None, None]
+        self.aft1_last = None
+
+    def copy(self):
+        other = SequenceRules.__new__(SequenceRules)
+        other.first = self.first.copy()
+        other.second = self.second.copy()
+        other.second_started = self.second_started
+        other.reported = self.reported
+        other.k_ramp = list(self.k_ramp)
+        other.k_end = list(self.k_end)
+        other.aft1_last = self.aft1_last
+        return other
+
+    def key(self):
+        return (self.first.key(), self.second.key(), self.second_started,
+                self.reported, tuple(self.k_ramp), tuple(self.k_end),
+                self.aft1_last)
+
+    def leg(self):
+        return 0 if self.first.state == P_IDLE else self.reported
+
+    def current(self):
+        return self.second if self.reported == 2 else self.first
+
+    def _note(self, i, probe, before, k):
+        if before != P_RAMPING and probe.state == P_RAMPING:
+            self.k_ramp[i] = k
+        if before in (P_SETTLING, P_RAMPING) and probe.state > P_RAMPING:
+            self.k_end[i] = k
+
+    def abort(self, k, t):
+        """The running leg ends (a no-op when none is running)."""
+        i = 1 if self.second_started else 0
+        probe = self.second if self.second_started else self.first
+        before = probe.state
+        probe.abort(t)
+        self._note(i, probe, before, k)
+
+    def update(self, k, t, q, g, d):
+        if self.second_started:
+            self.reported = 2
+            if self.second.t_ramp < 0.0:
+                # leg 1's travel after its end: until leg 2's staircase
+                # begins (this row included when it begins here)
+                self.aft1_last = k
+            before = self.second.state
+            self.second.update(t, q, d, g)
+            self._note(1, self.second, before, k)
+            return
+        before = self.first.state
+        was_running = self.first.running()
+        self.first.update(t, q, d, g)
+        self._note(0, self.first, before, k)
+        if was_running and self.first.state in (P_ONSET, P_CEILING):
+            self.second.gate = (tuple(self.first.q_still),
+                                self.first.gravity_still)
+            self.second.start(t, q)
+            self.second_started = True
+
+
+def sequence_successors(h, k, t, q, g, limiter_abort, stop_row):
+    """Every state the two-leg sequence can be in after row k, from state h,
+    in the app's order: on the motion stop's row (or one whose applied
+    record the limiter clamped or gated) the running leg ends first; then
+    the sequence takes the row with its gravity term. One per combination
+    of the comparisons the log cannot decide."""
+    out = []
+    pending = [[]]
+    while pending:
+        forced = pending.pop()
+        d = ProbeDecisions(forced)
+        h2 = h.copy()
+        if stop_row or limiter_abort:
+            h2.abort(k, t)
+        h2.update(k, t, q, g, d)
+        out.append(h2)
+        pending.extend(d.trace[:i] + [True] for i in d.open)
+    return out, len(out) > 1
+
+
+def check_probe_sequence(rows, k_engage, stopped):
+    """x7_pd --breakaway positive-negative|negative-positive (legs=2): the
+    probe's columns and both summaries against the rules of
+    BreakawaySequence, recomputed from the rows (see the module's
+    docstring); a phrase for the summary line."""
+    n = len(rows)
+    joint = PROBE_JOINT
+    sign = probe_sign
+    leg_sign = (0, sign, -sign)
+    state = [int(r["probe_state"]) for r in rows]
+    level = [int(r["probe_level"]) for r in rows]
+    bias = [float(r["probe_bias"]) for r in rows]
+    leg = [int(r["probe_leg"]) for r in rows]
+    for k, r in enumerate(rows):
+        assert leg[k] in (0, 1, 2), (
+            f"row {k} (t={r['t']}): probe_leg {leg[k]}, not 0, 1 or 2")
+        assert 0 <= state[k] < len(PROBE_STATES), (
+            f"row {k} (t={r['t']}): probe_state {state[k]} is no state")
+        if state[k] == P_RAMPING:
+            assert 1 <= level[k] <= probe_levels, (
+                f"row {k} (t={r['t']}): ramping at probe_level {level[k]}")
+        else:
+            assert level[k] == 0, (
+                f"row {k} (t={r['t']}): probe_level {level[k]} while "
+                f"{PROBE_STATES[state[k]]}")
+        # No PD at all, and the joint's request is its gravity term plus
+        # the bias.
+        assert float(r["pd_tau"]) == 0.0 and r["pd_clamped"] == "0", (
+            f"row {k} (t={r['t']}): pd_tau {r['pd_tau']} (pd_clamped "
+            f"{r['pd_clamped']}) in a breakaway-probe log (zero gains)")
+        request = float(r[f"tau_request{joint}"])
+        parts = float(r["probe_gravity"]) + bias[k]
+        assert abs(request - parts) <= PROBE_TAU_TOL, (
+            f"row {k} (t={r['t']}): tau_request{joint} {request} is not "
+            f"probe_gravity + pd_tau + probe_bias ({parts:.6f})")
+        # The bias in this row's command is the one the probe decided on
+        # the row before (applied one cycle later), in the direction of the
+        # leg that row reported, and none before the engaging row.
+        decided = (leg_sign[leg[k - 1]] * level[k - 1] * PROBE_STEP_NM
+                   if k > 0 else 0.0)
+        if k_engage is None or k <= k_engage:
+            assert bias[k] == 0.0, (
+                f"row {k} (t={r['t']}): probe_bias {r['probe_bias']} up to "
+                "the engaging row (the bias starts after it)")
+        assert abs(bias[k] - decided) <= PROBE_BIAS_TOL, (
+            f"row {k} (t={r['t']}): probe_bias {r['probe_bias']}, the "
+            f"probe decided {decided:.6f} on the row before (leg "
+            f"{leg[k - 1] if k > 0 else 0})")
+    f1, f2 = probe_fields, probe_fields2
+    head = (f"breakaway probe {'positive' if sign > 0 else 'negative'} then "
+            f"{'negative' if sign > 0 else 'positive'}")
+    if k_engage is None:
+        # Never engaged: neither leg started.
+        bad = [k for k in range(n) if state[k] != P_IDLE or leg[k] != 0]
+        assert not bad, (
+            f"row {bad[0]}: probe_state {state[bad[0]]}, probe_leg "
+            f"{leg[bad[0]]} without an engaging row (the probe starts "
+            "there)")
+        for tag, f in (("probe_summary", f1), ("probe_summary2", f2)):
+            assert f["state"] == P_IDLE and f["t_start"] == -1.0 \
+                and f["t_ramp"] == -1.0 and f["t_end"] == -1.0 \
+                and f["t_onset"] == -1.0 and f["steps_held"] == 0 \
+                and f["undetected_nm"] == 0.0 and f["detected_nm"] == 0.0 \
+                and f["pending"] == 0 and f["t_pending"] == -1.0 \
+                and f["other_joint"] == -1 and f["peak_after_rad"] == 0.0 \
+                and f["gravity_at_ramp_nm"] == 0.0 \
+                and not any(f["q_still"]) and not any(f["q_release"]), (
+                f"{tag}: a probe that never started reports a result")
+        assert f2["excursion_rad"] is None and f2["gate_joint"] == -1 \
+            and f2["gate_diff"] == 0.0, (
+            "probe_summary2: a probe that never started reports an "
+            "excursion or a gate finding")
+        return f"{head}: never started (no engaging row)"
+    for k in range(k_engage):
+        assert state[k] == P_IDLE and leg[k] == 0, (
+            f"row {k} (t={rows[k]['t']}): probe_state {state[k]}, probe_leg "
+            f"{leg[k]} before the engaging row (the probe starts there)")
+    assert state[k_engage] == P_SETTLING and leg[k_engage] == 1, (
+        f"row {k_engage} (t={rows[k_engage]['t']}), the engaging row: "
+        f"probe_state {state[k_engage]}, probe_leg {leg[k_engage]}; the "
+        "first leg starts settling there")
+    # The release posture the first summary records is the motion stop's
+    # anchor: the engaging row's positions, printed alike.
+    q_engage = [float(rows[k_engage][f"q{j}"]) for j in range(PROBE_JOINTS)]
+    assert all(abs(a - b) <= 1e-9
+               for a, b in zip(f1["q_release"], q_engage)), (
+        f"probe_summary q_release={f1['q_release']}, the engaging row "
+        f"(t={rows[k_engage]['t']}) has {q_engage}")
+    # The run time t of a row is its feedback stamp less row 1's (the
+    # runner's origin); the probe compares differences of it.
+    fb = [float(r["feedback_time"]) for r in rows]
+    times = [0.0] + [fb[k] - fb[1] for k in range(1, n)]
+    qs = [[float(r[f"q{j}"]) for j in range(PROBE_JOINTS)] for r in rows]
+    gs = [float(r["probe_gravity"]) for r in rows]
+    h0 = SequenceRules(joint, sign)
+    h0.first.start(times[k_engage], qs[k_engage])
+    hyps = [h0]
+    undecided_rows = 0
+    for k in range(k_engage + 1, n):
+        r = rows[k]
+        stop_row = stopped and k == n - 1
+        limiter_abort = r["applied_valid"] == "1" and (
+            r[f"clamped{joint}"] == "1" or r[f"gated{joint}"] == "1")
+        logged = (leg[k], state[k], level[k])
+        kept = {}
+        first = None
+        undecided = False
+        for h in hyps:
+            succ, branched = sequence_successors(h, k, times[k], qs[k], gs[k],
+                                                 limiter_abort, stop_row)
+            undecided = undecided or branched
+            for h2 in succ:
+                if first is None:
+                    first = h2
+                if (h2.leg(), h2.current().state,
+                        h2.current().level) == logged:
+                    kept[h2.key()] = h2
+        undecided_rows += undecided
+        assert kept, (
+            f"row {k} (t={r['t']}): the probe's rules give leg "
+            f"{first.leg()} {PROBE_STATES[first.current().state]} at level "
+            f"{first.current().level}, the log says leg {leg[k]} "
+            f"{PROBE_STATES[state[k]]} at level {level[k]}"
+            + (" (aborted only where the limiter clamped or gated joint "
+               f"{joint}'s applied command, or the motion stop tripped)"
+               if state[k] == P_ABORTED else ""))
+        assert len(kept) <= PROBE_MAX_HYPOTHESES, (
+            f"row {k}: {len(kept)} probe states consistent with the log "
+            "(too many undecided comparisons)")
+        hyps = list(kept.values())
+
+    def after_rows(probe, k_end):
+        """An ended leg's travel after its end: from the row after the end
+        (the end's own when an abort ended it), through the last row."""
+        if k_end is None:
+            return []
+        return range(k_end if probe.state == P_ABORTED else k_end + 1, n)
+
+    def gravity_at(k_ramp):
+        return gs[k_ramp] if k_ramp is not None else 0.0
+
+    def has_still(h):
+        """Leg 2 took a still position (BreakawaySequence::excursion)."""
+        return h.second_started and (h.second.t_ramp >= 0.0
+                                     or h.second.state == P_POSTURE_CHANGED)
+
+    def mismatch(h):
+        """The first summary field (line, key) the state h disagrees with,
+        or None."""
+        # Leg 1's travel after its end: up to the row that began leg 2's
+        # staircase; through the last row when it never began, or when
+        # there is no leg 2.
+        if h.second_started:
+            rows1 = range(h.k_end[0] + 1,
+                          (h.aft1_last if h.aft1_last is not None
+                           else h.k_end[0]) + 1)
+        else:
+            rows1 = after_rows(h.first, h.k_end[0])
+        miss = probe_leg_mismatch(f1, h.first, sign, qs, rows1)
+        if miss is not None:
+            return "probe_summary", miss
+        if abs(f1["gravity_at_ramp_nm"] - gravity_at(h.k_ramp[0])) > 1e-9:
+            return "probe_summary", "gravity_at_ramp_nm"
+        miss = probe_leg_mismatch(f2, h.second, -sign, qs,
+                                  after_rows(h.second, h.k_end[1]))
+        if miss is not None:
+            return "probe_summary2", miss
+        if abs(f2["gravity_at_ramp_nm"] - gravity_at(h.k_ramp[1])) > 1e-9:
+            return "probe_summary2", "gravity_at_ramp_nm"
+        # The release posture once leg 2 started, zeros (its default)
+        # otherwise.
+        q_release2 = q_engage if h.second_started else [0.0] * PROBE_JOINTS
+        if any(abs(a - b) > 1e-9 for a, b in zip(f2["q_release"],
+                                                 q_release2)):
+            return "probe_summary2", "q_release"
+        if has_still(h):
+            excursion = h.second.q_still[joint] - h.first.q_still[joint]
+            if f2["excursion_rad"] is None or abs(
+                    f2["excursion_rad"] - excursion) > (PROBE_Q_TOL
+                                                        + PROBE_SUMMARY_TOL):
+                return "probe_summary2", "excursion_rad"
+        elif f2["excursion_rad"] is not None:
+            return "probe_summary2", "excursion_rad"
+        if f2["gate_joint"] != h.second.gate_joint:
+            return "probe_summary2", "gate_joint"
+        tol = (PROBE_Q_TOL if h.second.gate_joint >= 0 else PROBE_G_TOL) \
+            + PROBE_SUMMARY_TOL
+        if abs(f2["gate_diff"] - h.second.gate_diff) > tol:
+            return "probe_summary2", "gate_diff"
+        return None
+
+    misses = [mismatch(h) for h in hyps]
+    if None not in misses:
+        tag, key = misses[0]
+        h = hyps[0]
+        probe = h.first if tag == "probe_summary" else h.second
+        if key == "excursion_rad":
+            recomputed = (h.second.q_still[joint] - h.first.q_still[joint]
+                          if has_still(h) else "nan (no still position)")
+        elif key in ("gate_joint", "gate_diff", "state", "peak_after_rad") \
+                or hasattr(probe, key):
+            recomputed = probe_recomputed(probe, key)
+        else:
+            recomputed = "another value"
+        value = probe_summary_value(
+            key, f1 if tag == "probe_summary" else f2)
+        if value is None:
+            value = "nan"  # an excursion the log leaves undefined
+        raise AssertionError(f"{tag} {key}={value}, the rows give "
+                             f"{recomputed}")
+    h = hyps[misses.index(None)]
+
+    def bias_at(k_end):
+        return level[k_end - 1] * PROBE_STEP_NM if k_end is not None else 0.0
+
+    outcome1 = probe_outcome(h.first, gravity_at(h.k_ramp[0]),
+                             bias_at(h.k_end[0]),
+                             stopped and h.k_end[0] == n - 1)
+    if h.second_started:
+        outcome2 = probe_outcome(h.second, gravity_at(h.k_ramp[1]),
+                                 bias_at(h.k_end[1]),
+                                 stopped and h.k_end[1] == n - 1, leg=2)
+    elif h.first.running():
+        outcome2 = "not run (leg 1 was still running when the run ended)"
+    else:
+        outcome2 = ("not run (leg 1 ended without a completed "
+                    "observation)")
+    excursion = ""
+    if has_still(h):
+        deg = math.degrees(h.second.q_still[joint] - h.first.q_still[joint])
+        excursion = f"; leg 2's still position {deg:+.2f} degrees from leg 1's"
+    capped = (f"; capped at the maximum from the {probe_requested:.3f} Nm "
+              "asked for" if probe_capped else "")
+    return (f"{head}: leg 1 {outcome1}; leg 2 {outcome2}{excursion}; ceiling "
+            f"{probe_ceiling:.3f} Nm ({probe_levels} levels{capped}); probe "
+            f"recomputed on {n - k_engage} rows ({undecided_rows} with a "
+            "comparison the print cannot decide)")
+
+
+def probe_summary_value(key, fields=None):
+    value = (probe_fields if fields is None else fields)[key]
     return PROBE_STATES[value] if key == "state" else value
 
 
@@ -1854,16 +2411,22 @@ if reply:
     # anchor=release at the engaging row), or its refusal; the motion stop
     # adds its line.
     # x7_pd --breakaway adds one line when the staircase began and one when
-    # the probe ended by its own rules (the motion stop's end has none).
+    # the probe ended by its own rules (the motion stop's end has none); a
+    # two-direction run (legs=2) as many for each leg, by the rows that
+    # report it (probe_leg; checked against the rules below).
     probe_written = 0
     if pd_probe:
         logged = [int(r["probe_state"]) for r in rows]
-        probe_written += P_RAMPING in logged
-        k_end = next((k for k, s in enumerate(logged) if s > P_RAMPING), None)
-        if k_end is not None and not (
-                pd_motion_stopped and k_end == n - 1
-                and logged[k_end] == P_ABORTED):
-            probe_written += 1
+        for leg_rows in ([[k for k in range(n) if rows[k]["probe_leg"] == L]
+                          for L in ("1", "2")] if probe_legs == 2
+                         else [range(n)]):
+            probe_written += any(logged[k] == P_RAMPING for k in leg_rows)
+            k_end = next((k for k in leg_rows if logged[k] > P_RAMPING),
+                         None)
+            if k_end is not None and not (
+                    pd_motion_stopped and k_end == n - 1
+                    and logged[k_end] == P_ABORTED):
+                probe_written += 1
     written = (1 + (0 if t_marker is None else 1) + count["ignored_presses"]
                + (event_rows if is_feel else 0)
                + (pd_fields["move_started"] if pd else 0)
@@ -2336,8 +2899,10 @@ if pd:
     if pd_stop is not None:
         motion_stop = "; " + check_motion_stop(rows, k_engage, pd_stop)
     if pd_probe:
-        # x7_pd --breakaway: zero gains, and the probe recomputed.
-        probe = check_probe(rows, k_engage, pd_motion_stopped)
+        # x7_pd --breakaway: zero gains, and the probe recomputed (both
+        # legs of a two-direction run).
+        probe = (check_probe_sequence if probe_legs == 2 else check_probe)(
+            rows, k_engage, pd_motion_stopped)
         pd_summary = (
             f", {pd_table['name']} breakaway probe verified ({engagement}; "
             f"{probe}; zero gains: pd_tau 0 on every row"

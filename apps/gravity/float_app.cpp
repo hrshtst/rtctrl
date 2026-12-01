@@ -81,7 +81,9 @@
 //                 --loop grid|reply [--rt-priority N --rt-cpu C]
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
-//                 --joint elbow --breakaway positive|negative
+//                 --joint elbow --breakaway positive|negative|
+//                                           positive-negative|
+//                                           negative-positive
 //                 [--breakaway-ceiling Nm] [--evaluation-time seconds]
 //                 --loop reply [--rt-priority N --rt-cpu C] [seconds]
 //   --config MUST carry the approved vendor scales in every mode
@@ -341,6 +343,39 @@
 //      "# motion_stop_summary:" lines. The exit status
 //      follows the rules above, whatever the probe's outcome.
 //      tools/breakaway.py reads such logs.
+//    * --breakaway positive-negative or negative-positive runs the probe in
+//      BOTH directions within one launch, the first word's first
+//      (gravity/breakaway_sequence.hpp: BreakawaySequence, 2 legs; plain
+//      positive or negative is that sequence with 1 leg, exactly the probe
+//      above). The arm keeps floating between the two staircases. When the
+//      first leg ends with a completed observation (onset or ceiling), the
+//      second starts in the same sample in the other direction, with a still
+//      window of its own (its deadline counted from the first leg's end),
+//      and only at the first leg's still posture and gravity term
+//      (BreakawayProbe::Gate, kProbeMatchPostureRad on joints
+//      kProbeMatchJointFirst to kProbeMatchJointLast, kProbeMatchGravityNm):
+//      otherwise it ends as posture_changed, with no bias. Every other end of
+//      the first leg ends the probe. --breakaway-ceiling applies to each leg,
+//      and every refusal above applies unchanged. The default window is long
+//      enough for both legs (two settling deadlines, two staircases and the
+//      margin, at least 40 s; refused when that is above the reviewed
+//      maximum), the outer duration the window plus 10 s; an explicit
+//      shorter --evaluation-time is kept with a WARNING, as above. The
+//      cycle's order is the probe's: on a motion-stop trip the bias goes, the
+//      running leg ends, and the sequence takes the tripping sample; the
+//      limiter's and a refused bias's ends act on the running leg. The
+//      console lines carry the leg ("breakaway probe 1/2", "2/2"), the
+//      instructions describe both staircases, and the closing block has one
+//      part per leg and a line on the second leg's start (the excursion).
+//      The log: the "# probe:" line adds legs=2 and the posture tolerances
+//      (match_posture_rad, match_gravity_nm, match_joints; a one-direction
+//      log says legs=1), the rows add probe_leg after probe_state (0 before
+//      the probe starts, then the leg the probe columns report: 2 from the
+//      sample after the one that ended the first leg), state 10 is
+//      posture_changed, and a "# probe_summary2:" line (the second leg's
+//      result with the excursion and the gate's finding; state=idle when it
+//      never started) follows the "# probe_summary:" line, which stays the
+//      first leg's.
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -354,6 +389,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -377,6 +413,7 @@
 #include "common/timing_log.hpp"
 #include "common/x7_common.hpp"
 #include "gravity/breakaway_probe.hpp"
+#include "gravity/breakaway_sequence.hpp"
 #include "gravity/float_app.hpp"
 #include "gravity/gravity_support.hpp"
 #include "gravity/motion_envelope.hpp"
@@ -388,6 +425,7 @@ namespace model = rtctrl::model;
 namespace wrist_pd = rtctrl::arm::tuning::wrist_pd;
 namespace elbow_pd = rtctrl::arm::tuning::elbow_pd;
 using x7::gravity::BreakawayProbe;
+using x7::gravity::BreakawaySequence;
 using x7::gravity::MotionEnvelope;
 
 namespace {
@@ -533,10 +571,14 @@ struct PdRun {
   double kd = 0.0;
   bool move = false;
   bool velocity_hysteresis = false;  // --velocity-hysteresis (wrist only)
-  // --breakaway: the bias direction on the joint, +1 or -1; 0 for a PD run.
-  // A probe run has no level and zero gains (level, kp and kd stay 0).
+  // --breakaway: the bias direction on the joint, +1 or -1 (the first
+  // leg's, with two legs); 0 for a PD run. A probe run has no level and zero
+  // gains (level, kp and kd stay 0).
   int breakaway_sign = 0;
   bool breakaway() const { return breakaway_sign != 0; }
+  // --breakaway positive-negative|negative-positive: 2 (both directions in
+  // one launch, BreakawaySequence); 1 for positive or negative.
+  int breakaway_legs = 1;
   // --breakaway-ceiling: the largest bias of the staircase [Nm] as asked
   // for (probeCeilingWellFormed), and as the run uses it (the request, or
   // kProbeMaxCeilingNm when the request is above it: capped);
@@ -782,12 +824,50 @@ std::size_t formatMotionStop(char* buf, std::size_t size,
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
+// The console's name of arm joint j (canonical order), for the posture
+// gate's account and the instructions of a two-direction probe.
+const char* armJointName(int j) {
+  static const char* const kNames[] = {
+      "base", "shoulder tilt", "upper-arm twist", "elbow",
+      "forearm twist", "wrist bend", "wrist rotation"};
+  return j >= 0 && j < x7::gravity::kProbeJoints ? kNames[j] : "joint";
+}
+
+// x7_pd --breakaway two-direction runs: what the posture gate found
+// (BreakawayProbe::Result::gate_joint, gate_diff), "forearm twist by 4.02
+// degrees" or "the elbow's gravity term by 0.060 Nm", then the tolerances
+// from their constants.
+std::size_t formatGateFinding(char* buf, std::size_t size,
+                              const PdJointSpec& spec,
+                              const BreakawayProbe::Result& result) {
+  const int n =
+      result.gate_joint >= 0
+          ? std::snprintf(buf, size, "%s by %.2f degrees",
+                          armJointName(result.gate_joint),
+                          std::fabs(result.gate_diff) * 180.0 / M_PI)
+          : std::snprintf(buf, size, "the %s's gravity term by %.3f Nm",
+                          spec.name, std::fabs(result.gate_diff));
+  if (n < 0) return 0;
+  std::size_t used = std::min(static_cast<std::size_t>(n), size - 1);
+  const int m = std::snprintf(
+      buf + used, size - used, "; tolerance %.0f degrees, %g Nm",
+      x7::gravity::kProbeMatchPostureRad * 180.0 / M_PI,
+      x7::gravity::kProbeMatchGravityNm);
+  if (m > 0) used = std::min(used + static_cast<std::size_t>(m), size - 1);
+  return used;
+}
+
 // x7_pd --breakaway: one line per probe transition, written in the cycle
 // that made it, through the non-blocking console (droppable). `state` is
 // the probe's state after that cycle, `t` its time, `bias_nm` the
 // magnitude of the bias in force in that cycle's command (the level before
-// the transition), `ceiling_nm` the run's ceiling. Statements only: read
-// late, none of them asks the
+// the transition), `ceiling_nm` the run's ceiling, `sign` the direction of
+// the probe that made the transition. `leg` is 0 on a one-direction run
+// (the texts as they were) and 1 or 2 on a two-direction run, whose lines
+// start "breakaway probe 1/2" or "2/2"; there the first leg's end says
+// whether the second follows (second_follows: it was started in this
+// sample) or is not run, and the second's settling deadline counts from
+// the first's end. Statements only: read late, none of them asks the
 // operator to do anything. The motion stop's own end of the probe has no
 // line (the MOTION STOP line says it); nor has a state with no transition.
 std::size_t formatProbeTransition(char* buf, std::size_t size,
@@ -795,79 +875,116 @@ std::size_t formatProbeTransition(char* buf, std::size_t size,
                                   double ceiling_nm,
                                   BreakawayProbe::State state,
                                   const BreakawayProbe::Result& result,
-                                  double t, double bias_nm) {
+                                  double t, double bias_nm, int leg = 0,
+                                  bool second_follows = false) {
   using State = BreakawayProbe::State;
+  char who[32];
+  if (leg == 0) {
+    std::snprintf(who, sizeof who, "breakaway probe");
+  } else {
+    std::snprintf(who, sizeof who, "breakaway probe %d/2", leg);
+  }
   int n = 0;
   switch (state) {
     case State::kRamping:
       n = std::snprintf(
           buf, size,
-          "breakaway probe (t=%.2f s): the arm has been still for %.0f s; a "
+          "%s (t=%.2f s): the arm has been still for %.0f s; a "
           "bias on the %s starts in the %s direction of joint %d, %.3f Nm "
-          "every %.1f s, up to %.3f Nm\n",
-          t, x7::gravity::kProbeStillWindowS, spec.name, directionName(sign),
-          spec.joint, x7::gravity::kProbeStepNm, x7::gravity::kProbeStepS,
-          ceiling_nm);
+          "every %.1f s, up to %.3f Nm",
+          who, t, x7::gravity::kProbeStillWindowS, spec.name,
+          directionName(sign), spec.joint, x7::gravity::kProbeStepNm,
+          x7::gravity::kProbeStepS, ceiling_nm);
       break;
     case State::kOnset:
       n = std::snprintf(
           buf, size,
-          "breakaway probe (t=%.2f s): a sustained displacement of the %s "
+          "%s (t=%.2f s): a sustained displacement of the %s "
           "was detected at %.3f Nm of bias (none detected through %.3f Nm); "
-          "the bias is removed and the %s floats\n",
-          t, spec.name, result.detected_nm, result.undetected_nm, spec.name);
+          "the bias is removed and the %s floats",
+          who, t, spec.name, result.detected_nm, result.undetected_nm,
+          spec.name);
       break;
     case State::kCeiling:
       n = std::snprintf(
           buf, size,
-          "breakaway probe (t=%.2f s): no sustained displacement detected "
+          "%s (t=%.2f s): no sustained displacement detected "
           "through %.3f Nm of bias, the ceiling; the bias is removed and the "
-          "%s floats\n",
-          t, result.undetected_nm, spec.name);
+          "%s floats",
+          who, t, result.undetected_nm, spec.name);
       break;
     case State::kInconclusive:
       n = std::snprintf(
           buf, size,
-          "breakaway probe (t=%.2f s): the staircase ended at its ceiling, "
+          "%s (t=%.2f s): the staircase ended at its ceiling, "
           "%.3f Nm, with a displacement of the %s not yet confirmed; the "
-          "bias is removed; inconclusive (not a \"none detected\" result)\n",
-          t, ceiling_nm, spec.name);
+          "bias is removed; inconclusive (not a \"none detected\" result)",
+          who, t, ceiling_nm, spec.name);
       break;
     case State::kNotStill:
       n = std::snprintf(
           buf, size,
-          "breakaway probe not started (t=%.2f s): the arm was not still for "
-          "%.0f s within %.0f s of the release marker; no bias was applied\n",
-          t, x7::gravity::kProbeStillWindowS,
-          x7::gravity::kProbeStillDeadlineS);
+          "%s not started (t=%.2f s): the arm was not still for "
+          "%.0f s within %.0f s of %s; no bias was applied",
+          who, t, x7::gravity::kProbeStillWindowS,
+          x7::gravity::kProbeStillDeadlineS,
+          leg == 2 ? "the end of the first direction" : "the release marker");
       break;
     case State::kReverse:
       n = std::snprintf(
           buf, size,
-          "breakaway probe ended (t=%.2f s): the %s moved against the bias at "
-          "%.3f Nm; the bias is removed; no result\n",
-          t, spec.name, bias_nm);
+          "%s ended (t=%.2f s): the %s moved against the bias at "
+          "%.3f Nm; the bias is removed; no result",
+          who, t, spec.name, bias_nm);
       break;
     case State::kOtherMoved:
       n = std::snprintf(
           buf, size,
-          "breakaway probe ended (t=%.2f s): joint %d moved at %.3f Nm of "
-          "bias; the bias is removed; no result\n",
-          t, result.other_joint, bias_nm);
+          "%s ended (t=%.2f s): joint %d moved at %.3f Nm of "
+          "bias; the bias is removed; no result",
+          who, t, result.other_joint, bias_nm);
       break;
     case State::kAborted:
       n = std::snprintf(
           buf, size,
-          "breakaway probe ended (t=%.2f s): the bias could not be applied "
+          "%s ended (t=%.2f s): the bias could not be applied "
           "(limiter or refused) at %.3f Nm; the bias is removed; no "
-          "result\n",
-          t, bias_nm);
+          "result",
+          who, t, bias_nm);
       break;
+    case State::kPostureChanged: {
+      char finding[160];
+      (void)formatGateFinding(finding, sizeof finding, spec, result);
+      n = std::snprintf(
+          buf, size,
+          "%s not started (t=%.2f s): the posture changed between the two "
+          "directions (%s); no bias was applied",
+          who, t, finding);
+      break;
+    }
     case State::kIdle:
     case State::kSettling:
       return 0;
   }
-  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+  if (n < 0) return 0;
+  std::size_t used = std::min(static_cast<std::size_t>(n), size - 1);
+  // The first leg's end: what comes next.
+  const char* next = "";
+  char follows[128];
+  if (leg == 1 && state != State::kRamping) {
+    if (second_follows) {
+      std::snprintf(follows, sizeof follows,
+                    "; the second direction follows once the arm has been "
+                    "still for %.0f s again",
+                    x7::gravity::kProbeStillWindowS);
+      next = follows;
+    } else {
+      next = "; the second direction is not run";
+    }
+  }
+  const int m = std::snprintf(buf + used, size - used, "%s\n", next);
+  if (m > 0) used = std::min(used + static_cast<std::size_t>(m), size - 1);
+  return used;
 }
 
 constexpr double kDefaultEvaluationWindowS = 10.0;  // after the marker
@@ -883,7 +1000,10 @@ constexpr double kPdDefaultDurationS = 45.0;
 // the margin (8 + window + 2 s). At the default ceiling (0.6 Nm, a 12 s
 // staircase) that is 40 s and 50 s; at the maximum (2.0 Nm, 40 s) 50 s and
 // 60 s, exactly the reviewed bounds (kMaxEvaluationWindowS,
-// kMaxDurationS).
+// kMaxDurationS). Both directions in one launch need the settling deadline
+// and the staircase twice: 40 s and 50 s up to 0.55 Nm, 42 s and 52 s at
+// 0.6 Nm, 50 s and 60 s at 0.8 Nm, and above that more than the reviewed
+// bounds (refused).
 constexpr double kProbeMinDefaultEvaluationWindowS = 40.0;
 constexpr double kProbeWindowMarginS = 2.0;
 constexpr double kProbeDurationOverWindowS = 10.0;
@@ -893,13 +1013,16 @@ double probeStaircaseS(double ceiling_nm) {
          x7::gravity::kProbeStepS;
 }
 // How long after the marker a run may need to reach its ceiling: the still
-// deadline, then the whole staircase [s].
-double probeNeededWindowS(double ceiling_nm) {
-  return x7::gravity::kProbeStillDeadlineS + probeStaircaseS(ceiling_nm);
+// deadline, then the whole staircase [s]; with two legs (both directions in
+// one launch) that twice, the second leg's deadline counting from the
+// first's end.
+double probeNeededWindowS(double ceiling_nm, int legs = 1) {
+  return (legs == 2 ? 2.0 : 1.0) *
+         (x7::gravity::kProbeStillDeadlineS + probeStaircaseS(ceiling_nm));
 }
-double probeDefaultWindowS(double ceiling_nm) {
+double probeDefaultWindowS(double ceiling_nm, int legs = 1) {
   return std::max(kProbeMinDefaultEvaluationWindowS,
-                  probeNeededWindowS(ceiling_nm) + kProbeWindowMarginS);
+                  probeNeededWindowS(ceiling_nm, legs) + kProbeWindowMarginS);
 }
 constexpr double kMarkerDeadlineS = 8.0;             // after the mode switch
 // Outside feel-check an ENTER after the marker ends the run, but only
@@ -1029,21 +1152,24 @@ struct FloatLogObserver : arm::CycleObserver {
           }
         }
         // x7_pd --breakaway, after the motion stop's check: a trip removes
-        // the bias and ends the probe (no result) before the veto below
-        // ends the run, and the ended probe still takes the tripping sample
-        // into its record of the travel after the end (peak_after_rad;
-        // review finding 3: that sample is the largest displacement of all,
-        // and without it the record stopped short of the stop); otherwise
-        // the probe takes this sample.
+        // the bias and ends the running leg of the probe (no result) before
+        // the veto below ends the run, and the ended probe still takes the
+        // tripping sample into its record of the travel after the end
+        // (peak_after_rad; review finding 3: that sample is the largest
+        // displacement of all, and without it the record stopped short of
+        // the stop); otherwise the probe takes this sample.
         if (probe_attached_) {
           if (tripped) {
-            if (probe_.running()) {
-              probe_ended_by_stop_ = true;
-              probe_end_bias_nm_ = probe_.level() * x7::gravity::kProbeStepNm;
+            if (seq_.running()) {
+              const int leg = seq_.secondStarted() ? 1 : 0;
+              probe_ended_by_stop_[leg] = true;
+              probe_end_bias_nm_[leg] =
+                  probeLeg(leg).level() * x7::gravity::kProbeStepNm;
             }
             (void)pd_->setBias(probe_joint_, 0.0);
-            probe_.abort(t);
-            (void)probe_.update(t, q);  // ended: records the sample, bias 0
+            seq_.abort(t);
+            // ended: records the sample, bias 0
+            (void)seq_.update(t, q, pd_->telemetry(probe_joint_).tau_g);
           } else {
             stepProbe(t, q, cmds);
           }
@@ -1053,7 +1179,7 @@ struct FloatLogObserver : arm::CycleObserver {
         envelope_.arm(t, q);
         if (pd_move_) startPdMotion(t);
         // x7_pd --breakaway: the probe starts with the release posture.
-        if (probe_attached_) probe_.start(t, probe_joint_, probe_sign_, q);
+        if (probe_attached_) seq_.start(t, probe_joint_, probe_sign_, q);
       }
     }
     if (log_ != nullptr) {
@@ -1103,9 +1229,12 @@ struct FloatLogObserver : arm::CycleObserver {
                       pd.tau_pd, pd.clamped ? 1 : 0);
         if (probe_attached_) {
           // x7_pd --breakaway: the gravity term and the bias in this
-          // cycle's command, and the probe after this cycle's sample.
-          log_->appendf(",%.6f,%.6f,%d,%d", pd.tau_g, pd.tau_bias,
-                        probe_.level(), static_cast<int>(probe_.state()));
+          // cycle's command, and the probe after this cycle's sample (the
+          // level and state of the leg it reports, and that leg: 0 before
+          // the probe starts).
+          log_->appendf(",%.6f,%.6f,%d,%d,%d", pd.tau_g, pd.tau_bias,
+                        seq_.level(), static_cast<int>(seq_.state()),
+                        seq_.leg());
         }
       }
       log_->appendf("\n");
@@ -1169,17 +1298,18 @@ struct FloatLogObserver : arm::CycleObserver {
 
   // x7_pd --breakaway: the breakaway probe on the PD's joint (attachPd
   // first; its controller runs with zero gains and a bias limit), in the
-  // direction sign (+1 or -1), up to the run's ceiling. The motion stop's displacement limit on that
-  // joint becomes the probe's own (kProbeExcursionRad). The probe starts in
-  // the engaging cycle; each later cycle's row appends its columns. Before
-  // the run only.
-  void attachProbe(int sign, double ceiling_nm) {
+  // direction sign (+1 or -1; the first leg's), up to the run's ceiling, in
+  // one direction (legs 1) or both (legs 2: BreakawaySequence). The motion
+  // stop's displacement limit on that joint becomes the probe's own
+  // (kProbeExcursionRad). The probe starts in the engaging cycle; each later
+  // cycle's row appends its columns. Before the run only.
+  void attachProbe(int sign, double ceiling_nm, int legs) {
     probe_attached_ = true;
     probe_joint_ = pd_spec_->joint;
     probe_sign_ = sign;
     BreakawayProbe::Params params;
     params.ceiling_nm = ceiling_nm;  // validated before the run
-    probe_ = BreakawayProbe(params);
+    seq_ = BreakawaySequence(params, legs);
     (void)envelope_.setJointDisplacementLimit(
         probe_joint_, x7::gravity::kProbeExcursionRad);
   }
@@ -1188,13 +1318,18 @@ struct FloatLogObserver : arm::CycleObserver {
   // engagement on a logged cycle).
   const MotionEnvelope& motionEnvelope() const { return envelope_; }
 
-  // x7_pd --breakaway: the probe after the run, and the gravity term of the
-  // joint in the cycle whose sample began the staircase (0 when it never
-  // began).
-  const BreakawayProbe& probe() const { return probe_; }
-  double probeGravityAtRamp() const { return probe_gravity_at_ramp_; }
-  double probeEndBiasNm() const { return probe_end_bias_nm_; }
-  bool probeEndedByMotionStop() const { return probe_ended_by_stop_; }
+  // x7_pd --breakaway: the probe after the run, and per leg (0: the first,
+  // 1: the second) the gravity term of the joint in the cycle whose sample
+  // began its staircase (0 when it never began), the bias in force when it
+  // ended, and whether the motion stop ended it.
+  const BreakawaySequence& probe() const { return seq_; }
+  double probeGravityAtRamp(int leg) const {
+    return probe_gravity_at_ramp_[leg];
+  }
+  double probeEndBiasNm(int leg) const { return probe_end_bias_nm_[leg]; }
+  bool probeEndedByMotionStop(int leg) const {
+    return probe_ended_by_stop_[leg];
+  }
 
   rtctrl::util::AsyncWriter* log_;  // rows are queued, never written here
   ReleaseMarker* marker_;
@@ -1248,42 +1383,55 @@ struct FloatLogObserver : arm::CycleObserver {
     }
   }
 
+  // The probe of leg 0 (the first) or 1 (the second; idle until started).
+  const BreakawayProbe& probeLeg(int leg) const {
+    return leg == 0 ? seq_.first() : seq_.second();
+  }
+
   // x7_pd --breakaway, in a cycle after the engaging one whose sample the
   // motion stop let through: (a) a limiter that clamped or gated the joint's
   // applied command (the latest applied record) means the bias was not
-  // delivered, and ends a running probe; (b) the probe takes the sample;
-  // (c) its bias goes to JointPd, which applies it from the NEXT cycle's
-  // command on (this observer runs after the controller); a refused bias
-  // ends the probe and leaves the bias at 0. A transition writes its line.
+  // delivered, and ends the running leg of the probe; (b) the probe takes
+  // the sample with the joint's gravity term of this cycle (JointPd's
+  // telemetry: a second leg's posture gate compares it); (c) its bias goes
+  // to JointPd, which applies it from the NEXT cycle's command on (this
+  // observer runs after the controller); a refused bias ends the running leg
+  // and leaves the bias at 0. A transition of either leg writes its line.
   void stepProbe(double t, const double* q, const arm::CommandSnapshot& cmds) {
     const int j = probe_joint_;
-    const BreakawayProbe::State before = probe_.state();
-    const int level_before = probe_.level();
-    if (probe_.running() && cmds.applied.valid &&
+    const BreakawayProbe::State before[2] = {seq_.first().state(),
+                                             seq_.second().state()};
+    const int level_before[2] = {seq_.first().level(),
+                                 seq_.second().level()};
+    if (seq_.running() && cmds.applied.valid &&
         (cmds.applied.flags[j] & (arm::kCmdClamped | arm::kCmdGated)) != 0) {
-      probe_.abort(t);
+      seq_.abort(t);
     }
-    const double bias = probe_.update(t, q);
+    const double bias = seq_.update(t, q, pd_->telemetry(j).tau_g);
     if (!pd_->setBias(j, bias)) {
-      probe_.abort(t);
+      seq_.abort(t);
       (void)pd_->setBias(j, 0.0);  // refused: already 0; said once more
     }
-    if (!probe_ramp_seen_ && probe_.result().t_ramp >= 0.0) {
-      // the sample that began the staircase: its gravity term, for the
-      // summary
-      probe_ramp_seen_ = true;
-      probe_gravity_at_ramp_ = pd_->telemetry(j).tau_g;
+    const bool two = seq_.legs() == 2;
+    for (int leg = 0; leg < 2; ++leg) {
+      const BreakawayProbe& p = probeLeg(leg);
+      if (!probe_ramp_seen_[leg] && p.result().t_ramp >= 0.0) {
+        // the sample that began the staircase: its gravity term, for the
+        // summary
+        probe_ramp_seen_[leg] = true;
+        probe_gravity_at_ramp_[leg] = pd_->telemetry(j).tau_g;
+      }
+      const BreakawayProbe::State after = p.state();
+      if (after == before[leg]) continue;
+      const double bias_nm = level_before[leg] * x7::gravity::kProbeStepNm;
+      if (p.finished()) probe_end_bias_nm_[leg] = bias_nm;
+      char line[384];
+      const std::size_t n = formatProbeTransition(
+          line, sizeof line, *pd_spec_, leg == 0 ? probe_sign_ : -probe_sign_,
+          p.params().ceiling_nm, after, p.result(), t, bias_nm,
+          two ? leg + 1 : 0, seq_.secondStarted());
+      if (n > 0) say(line, n);
     }
-    const BreakawayProbe::State after = probe_.state();
-    if (after == before) return;
-    const double bias_nm = level_before * x7::gravity::kProbeStepNm;
-    if (probe_.finished()) probe_end_bias_nm_ = bias_nm;
-    char line[256];
-    const std::size_t n =
-        formatProbeTransition(line, sizeof line, *pd_spec_, probe_sign_,
-                              probe_.params().ceiling_nm, after,
-                              probe_.result(), t, bias_nm);
-    if (n > 0) say(line, n);
   }
 
   // One protocol line. Reply: one non-blocking write; a refused line is
@@ -1309,15 +1457,17 @@ struct FloatLogObserver : arm::CycleObserver {
   // x7_pd: the motion stop, armed in the engaging cycle (unused by
   // x7_float).
   MotionEnvelope envelope_;
-  // x7_pd --breakaway only (attachProbe).
+  // x7_pd --breakaway only (attachProbe). Per leg (0: the first, 1: the
+  // second) where two.
   bool probe_attached_ = false;
   int probe_joint_ = -1;
-  int probe_sign_ = 0;
-  BreakawayProbe probe_;
-  bool probe_ramp_seen_ = false;
-  double probe_gravity_at_ramp_ = 0.0;
-  double probe_end_bias_nm_ = 0.0;  // the bias in force when it ended
-  bool probe_ended_by_stop_ = false;  // the motion stop ended it
+  int probe_sign_ = 0;  // the first leg's
+  BreakawaySequence seq_;
+  bool probe_ramp_seen_[2] = {false, false};
+  double probe_gravity_at_ramp_[2] = {0.0, 0.0};
+  double probe_end_bias_nm_[2] = {0.0, 0.0};  // the bias in force when it
+                                              // ended
+  bool probe_ended_by_stop_[2] = {false, false};  // the motion stop ended it
 };
 
 // x7_pd: what the joint PD did over the run.
@@ -1449,15 +1599,26 @@ void printPdSummary(const PdOutcome& pd, const PdRun& run) {
               static_cast<unsigned long long>(pd.limiter_gated_rows));
 }
 
-// x7_pd --breakaway: how the probe ended, for the summaries after the run.
-struct ProbeOutcome {
+// x7_pd --breakaway: how one leg of the probe ended (the only one of a
+// one-direction run), for the summaries after the run.
+struct ProbeLegOutcome {
   BreakawayProbe::Result result;  // the probe's (gravity/breakaway_probe.hpp)
   BreakawayProbe::State state = BreakawayProbe::State::kIdle;
-  int sign = 0;   // the run's direction (--breakaway), +1 or -1
+  int sign = 0;   // the leg's direction, +1 or -1 (also when never started)
   int level = 0;  // the staircase's level when the run ended (0: none)
   double gravity_at_ramp_nm = 0.0;  // the joint's gravity term then
   double end_bias_nm = 0.0;  // the bias in force when the probe ended
   bool ended_by_motion_stop = false;  // the motion stop ended it
+};
+
+// x7_pd --breakaway: how the probe ended, for the summaries after the run.
+struct ProbeOutcome {
+  int legs = 1;  // 1 or 2 (--breakaway positive-negative|negative-positive)
+  ProbeLegOutcome leg[2];  // the first leg (the run's direction), the second
+  bool second_started = false;
+  // The second leg's still position of the joint less the first's [rad];
+  // NaN before the second took one (BreakawaySequence::excursion).
+  double excursion_rad = std::numeric_limits<double>::quiet_NaN();
   // The release posture of the arm joints (the motion stop's anchor, the
   // engaging sample's positions); zeros when it was never armed.
   std::array<double, x7::gravity::kProbeJoints> q_release{};
@@ -1466,14 +1627,21 @@ struct ProbeOutcome {
 ProbeOutcome probeOutcome(const FloatLogObserver& observer,
                           const PdRun& run) {
   ProbeOutcome out;
-  const BreakawayProbe& probe = observer.probe();
-  out.result = probe.result();
-  out.state = probe.state();
-  out.sign = run.breakaway_sign;
-  out.level = probe.level();
-  out.gravity_at_ramp_nm = observer.probeGravityAtRamp();
-  out.end_bias_nm = observer.probeEndBiasNm();
-  out.ended_by_motion_stop = observer.probeEndedByMotionStop();
+  const BreakawaySequence& seq = observer.probe();
+  out.legs = seq.legs();
+  out.second_started = seq.secondStarted();
+  out.excursion_rad = seq.excursion();
+  for (int leg = 0; leg < 2; ++leg) {
+    const BreakawayProbe& probe = leg == 0 ? seq.first() : seq.second();
+    ProbeLegOutcome& o = out.leg[leg];
+    o.result = probe.result();
+    o.state = probe.state();
+    o.sign = leg == 0 ? run.breakaway_sign : -run.breakaway_sign;
+    o.level = probe.level();
+    o.gravity_at_ramp_nm = observer.probeGravityAtRamp(leg);
+    o.end_bias_nm = observer.probeEndBiasNm(leg);
+    o.ended_by_motion_stop = observer.probeEndedByMotionStop(leg);
+  }
   const MotionEnvelope& envelope = observer.motionEnvelope();
   if (envelope.armed()) {
     for (int j = 0; j < x7::gravity::kProbeJoints; ++j) {
@@ -1502,10 +1670,20 @@ void appendProbeTime(rtctrl::util::AsyncWriter& log, const char* key,
 // undetected_nm and detected_nm are the levels with none and with a
 // sustained displacement detected (review finding 1: no bracket of the
 // friction); pending and t_pending are an inconclusive end's.
-bool appendProbeSummary(rtctrl::util::AsyncWriter& log,
-                        const ProbeOutcome& probe) {
+// A two-direction run (legs=2 on its "# probe:" line) writes this line for
+// its first leg and a "# probe_summary2:" line right after it for its
+// second, with the same keys (sign the second's, q_release zeros while it
+// never started) and three more: excursion_rad (the second's still position
+// of the joint less the first's, nan when it took none), gate_joint and
+// gate_diff (the posture gate's finding: BreakawayProbe::Result; -1 and 0
+// unless posture_changed). A second leg that never started writes
+// state=idle with every other key at its default.
+void appendProbeLegSummary(rtctrl::util::AsyncWriter& log, const char* tag,
+                           const ProbeLegOutcome& probe,
+                           const std::array<double, x7::gravity::kProbeJoints>&
+                               q_release) {
   const BreakawayProbe::Result& r = probe.result;
-  log.appendf("# probe_summary: state=%s sign=%+d",
+  log.appendf("# %s: state=%s sign=%+d", tag,
               x7::gravity::probeStateName(probe.state), probe.sign);
   appendProbeTime(log, "t_start", r.t_start);
   appendProbeTime(log, "t_ramp", r.t_ramp);
@@ -1523,21 +1701,56 @@ bool appendProbeSummary(rtctrl::util::AsyncWriter& log,
   }
   log.appendf(" q_release=");
   for (int j = 0; j < x7::gravity::kProbeJoints; ++j) {
-    log.appendf("%s%.6f", j > 0 ? "," : "", probe.q_release[j]);
+    log.appendf("%s%.6f", j > 0 ? "," : "", q_release[j]);
   }
+}
+
+// A value of the "# probe_summary2:" line that may be undefined: nan.
+void appendProbeValue(rtctrl::util::AsyncWriter& log, const char* key,
+                      double value) {
+  if (std::isfinite(value)) {
+    log.appendf(" %s=%.6f", key, value);
+  } else {
+    log.appendf(" %s=nan", key);
+  }
+}
+
+bool appendProbeSummary(rtctrl::util::AsyncWriter& log,
+                        const ProbeOutcome& probe) {
+  appendProbeLegSummary(log, "probe_summary", probe.leg[0], probe.q_release);
   log.appendf("\n");
+  if (probe.legs == 2) {
+    // The second leg's release posture is the run's once it started;
+    // defaults (zeros) otherwise, as every other key of a leg never started.
+    const std::array<double, x7::gravity::kProbeJoints> none{};
+    const ProbeLegOutcome& second = probe.leg[1];
+    appendProbeLegSummary(log, "probe_summary2", second,
+                          probe.second_started ? probe.q_release : none);
+    appendProbeValue(log, "excursion_rad", probe.excursion_rad);
+    log.appendf(" gate_joint=%d", second.result.gate_joint);
+    appendProbeValue(log, "gate_diff", second.result.gate_diff);
+    log.appendf("\n");
+  }
   return log.commitRow();
 }
 
-// x7_pd --breakaway: the console's account of the probe after the run (in
-// place of the PD's, which would name a level). Statements only.
-void printProbeSummary(const ProbeOutcome& probe, const PdOutcome& pd,
-                       const PdRun& run) {
+// x7_pd --breakaway: the console's account of one leg of the probe after
+// the run (the only one of a one-direction run, whose texts these are;
+// `leg` 0 there, 1 or 2 on a two-direction run: "breakaway probe 1/2").
+// Statements only.
+void printProbeLeg(const ProbeLegOutcome& probe, int leg, const PdRun& run,
+                   const std::array<double, x7::gravity::kProbeJoints>&
+                       q_release) {
   using State = BreakawayProbe::State;
   const PdJointSpec& spec = *run.spec;
   const BreakawayProbe::Result& r = probe.result;
-  std::printf("%s breakaway probe, %s direction: ", spec.name,
-              directionName(probe.sign));
+  if (leg == 0) {
+    std::printf("%s breakaway probe, %s direction: ", spec.name,
+                directionName(probe.sign));
+  } else {
+    std::printf("%s breakaway probe %d/2, %s direction: ", spec.name, leg,
+                directionName(probe.sign));
+  }
   const double peak_deg = std::fabs(r.peak_after_rad) * 180.0 / M_PI;
   const char* peak_way = r.peak_after_rad < 0.0 ? "against" : "along";
   // The words of the review (finding 1): the first COMMANDED bias at which
@@ -1575,11 +1788,21 @@ void printProbeSummary(const ProbeOutcome& probe, const PdOutcome& pd,
       break;
     case State::kNotStill:
       std::printf("not started: the arm was not still for %.0f s within "
-                  "%.0f s of the release marker; no bias was applied (no "
+                  "%.0f s of %s; no bias was applied (no "
                   "result)\n",
                   x7::gravity::kProbeStillWindowS,
-                  x7::gravity::kProbeStillDeadlineS);
+                  x7::gravity::kProbeStillDeadlineS,
+                  leg == 2 ? "the end of the first direction"
+                           : "the release marker");
       break;
+    case State::kPostureChanged: {
+      char finding[160];
+      (void)formatGateFinding(finding, sizeof finding, spec, r);
+      std::printf("not started: the posture changed between the two "
+                  "directions (%s); no bias was applied (no result)\n",
+                  finding);
+      break;
+    }
     case State::kReverse:
       std::printf("ended at t=%.2f s: the %s moved against the bias at %.3f "
                   "Nm (no result)\n",
@@ -1632,8 +1855,46 @@ void printProbeSummary(const ProbeOutcome& probe, const PdOutcome& pd,
     std::printf("  the %s settled %.2f degrees from its release posture "
                 "before the staircase\n",
                 spec.name,
-                (r.q_still[spec.joint] - probe.q_release[spec.joint]) *
-                    180.0 / M_PI);
+                (r.q_still[spec.joint] - q_release[spec.joint]) * 180.0 /
+                    M_PI);
+  }
+}
+
+// x7_pd --breakaway: the console's account of the probe after the run (in
+// place of the PD's, which would name a level): one part per leg (a
+// one-direction run's as ever), and on a two-direction run one line on the
+// second leg's start. Statements only.
+void printProbeSummary(const ProbeOutcome& probe, const PdOutcome& pd,
+                       const PdRun& run) {
+  using State = BreakawayProbe::State;
+  const PdJointSpec& spec = *run.spec;
+  if (probe.legs != 2) {
+    printProbeLeg(probe.leg[0], 0, run, probe.q_release);
+  } else {
+    printProbeLeg(probe.leg[0], 1, run, probe.q_release);
+    if (probe.second_started) {
+      printProbeLeg(probe.leg[1], 2, run, probe.q_release);
+      const ProbeLegOutcome& second = probe.leg[1];
+      std::printf("  second direction started at t=%.2f s (the first "
+                  "direction's end); ",
+                  second.result.t_start);
+      if (std::isfinite(probe.excursion_rad)) {
+        std::printf("its still position of the %s %+.2f degrees from the "
+                    "first direction's\n",
+                    spec.name, probe.excursion_rad * 180.0 / M_PI);
+      } else {
+        std::printf("it took no still position (no excursion)\n");
+      }
+    } else if (probe.leg[0].state == State::kIdle) {
+      std::printf("  second direction not run: the first never started\n");
+    } else if (probe.leg[0].state == State::kSettling ||
+               probe.leg[0].state == State::kRamping) {
+      std::printf("  second direction not run: the first was still running "
+                  "when the run ended\n");
+    } else {
+      std::printf("  second direction not run: the first ended without a "
+                  "completed observation\n");
+    }
   }
   // A capped ceiling, said once more after the run.
   if (run.breakaway_ceiling_capped) {
@@ -1926,7 +2187,12 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                        double duration_s, double evaluation_window_s,
                        const PdRun* pd = nullptr) {
   const char* loop = reply ? " on the reply-paced loop" : "";
-  if (pd != nullptr && pd->breakaway()) {
+  if (pd != nullptr && pd->breakaway() && pd->breakaway_legs == 2) {
+    std::printf("%s BREAKAWAY PROBE%s, %s then %s direction (outer deadline "
+                "%.0f s).\n",
+                pd->spec->name, loop, directionName(pd->breakaway_sign),
+                directionName(-pd->breakaway_sign), duration_s);
+  } else if (pd != nullptr && pd->breakaway()) {
     std::printf("%s BREAKAWAY PROBE%s, %s direction (outer deadline %.0f "
                 "s).\n",
                 pd->spec->name, loop, directionName(pd->breakaway_sign),
@@ -1964,6 +2230,26 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 pd->breakaway_ceiling_nm, spec.name,
                 x7::gravity::kProbeOnsetCounts,
                 1e3 * x7::gravity::kProbeOnsetSustainS);
+    if (pd->breakaway_legs == 2) {
+      // The second staircase (gravity/breakaway_sequence.hpp) and its
+      // posture gate, from their constants.
+      std::string joints;
+      for (int j = x7::gravity::kProbeMatchJointFirst;
+           j <= x7::gravity::kProbeMatchJointLast; ++j) {
+        if (j > x7::gravity::kProbeMatchJointFirst) {
+          joints += j == x7::gravity::kProbeMatchJointLast ? " and " : ", ";
+        }
+        joints += armJointName(j);
+      }
+      std::printf("Then, once the whole arm has been still for %.0f s again "
+                  "and its posture is unchanged (%s within %.0f degrees, the "
+                  "%s's gravity term within %g Nm), the same staircase in "
+                  "the %s direction.\n",
+                  x7::gravity::kProbeStillWindowS, joints.c_str(),
+                  x7::gravity::kProbeMatchPostureRad * 180.0 / M_PI,
+                  spec.name, x7::gravity::kProbeMatchGravityNm,
+                  directionName(-pd->breakaway_sign));
+    }
     if (pd->breakaway_ceiling_capped) {
       std::printf("NOTE: the ceiling you asked for (%.3f Nm) was capped at "
                   "the maximum, %.3f Nm.\n",
@@ -2109,17 +2395,31 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
       // of steps).
       log.appendf(" probe_joint=%d probe_displacement_rad=%.6f\n",
                   spec.joint, x7::gravity::kProbeExcursionRad);
+      // legs: 1, or 2 for both directions in one launch (sign is the first
+      // leg's), whose second leg's posture gate adds its tolerances
+      // (BreakawayProbe::Gate); logs from before the two-direction run carry
+      // no legs key.
       log.appendf(
           "# probe: joint=%d sign=%+d step_nm=%g step_s=%g ceiling_nm=%g "
           "ceiling_requested_nm=%.15g "
           "still_window_s=%g still_counts=%d still_deadline_s=%g "
-          "onset_counts=%d onset_sustain_s=%g other_counts=%d\n",
+          "onset_counts=%d onset_sustain_s=%g other_counts=%d legs=%d",
           spec.joint, pd->breakaway_sign, x7::gravity::kProbeStepNm,
           x7::gravity::kProbeStepS, pd->breakaway_ceiling_nm,
           pd->breakaway_ceiling_requested_nm,
           x7::gravity::kProbeStillWindowS, x7::gravity::kProbeStillCounts,
           x7::gravity::kProbeStillDeadlineS, x7::gravity::kProbeOnsetCounts,
-          x7::gravity::kProbeOnsetSustainS, x7::gravity::kProbeOtherCounts);
+          x7::gravity::kProbeOnsetSustainS, x7::gravity::kProbeOtherCounts,
+          pd->breakaway_legs);
+      if (pd->breakaway_legs == 2) {
+        log.appendf(" match_posture_rad=%.6f match_gravity_nm=%g "
+                    "match_joints=%d-%d",
+                    x7::gravity::kProbeMatchPostureRad,
+                    x7::gravity::kProbeMatchGravityNm,
+                    x7::gravity::kProbeMatchJointFirst,
+                    x7::gravity::kProbeMatchJointLast);
+      }
+      log.appendf("\n");
     } else {
       log.appendf("\n");
     }
@@ -2165,6 +2465,11 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
           "(0 idle, 1 settling, 2 ramping, 3 onset, 4 ceiling, 5 not_still, "
           "6 reverse, 7 other_moved, 8 aborted).",
           joint, joint);
+      log.appendf(
+          " probe_leg is the leg those columns report: 0 before the probe "
+          "starts, then 1, and in a two-direction run (legs=2) 2 from the "
+          "row after the one that ended the first leg; probe_state 9 is "
+          "inconclusive, 10 posture_changed.");
     }
   }
   log.appendf("\n");
@@ -2187,7 +2492,8 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
   if (pd != nullptr) {
     log.appendf(",pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped");
     if (pd->breakaway()) {
-      log.appendf(",probe_gravity,probe_bias,probe_level,probe_state");
+      log.appendf(",probe_gravity,probe_bias,probe_level,probe_state,"
+                  "probe_leg");
     }
   }
   log.appendf("\n");
@@ -2271,21 +2577,30 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       if (i + 1 >= rest.size() ||
           std::strncmp(rest[i + 1], "--", 2) == 0) {
         std::fprintf(stderr,
-                     "--breakaway requires a value (positive or negative)\n");
+                     "--breakaway requires a value (positive, negative, "
+                     "positive-negative or negative-positive)\n");
         return 1;
       }
       if (pd_breakaway_given) {
         std::fprintf(stderr, "--breakaway given more than once\n");
         return 1;
       }
+      // One direction, or both in one launch (the first word's first).
       const std::string direction = rest[++i];
       if (direction == "positive") {
         pd_run.breakaway_sign = 1;
       } else if (direction == "negative") {
         pd_run.breakaway_sign = -1;
+      } else if (direction == "positive-negative") {
+        pd_run.breakaway_sign = 1;
+        pd_run.breakaway_legs = 2;
+      } else if (direction == "negative-positive") {
+        pd_run.breakaway_sign = -1;
+        pd_run.breakaway_legs = 2;
       } else {
         std::fprintf(stderr,
-                     "--breakaway must be positive or negative, not %s\n",
+                     "--breakaway must be positive, negative, "
+                     "positive-negative or negative-positive, not %s\n",
                      direction.c_str());
         return 1;
       }
@@ -2394,7 +2709,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "--velocity-hysteresis)\n"
                              "       x7_pd [--config path] [--port dev] "
                              "[--log out.csv] --joint elbow --breakaway "
-                             "positive|negative [--breakaway-ceiling Nm] "
+                             "positive|negative|positive-negative|"
+                             "negative-positive [--breakaway-ceiling Nm] "
                              "[--evaluation-time seconds] "
                              "--loop reply [--rt-priority N --rt-cpu C] "
                              "[seconds] (the breakaway probe: no --level, "
@@ -2491,17 +2807,34 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                    pd_run.breakaway_ceiling_requested_nm,
                    pd_run.breakaway_ceiling_nm);
     }
-    // The defaults follow the ceiling (probeDefaultWindowS); an explicit
-    // window is kept, with a warning when the staircase may not fit in it.
+    // The defaults follow the ceiling and the legs (probeDefaultWindowS); an
+    // explicit window is kept, with a warning when the staircase (with two
+    // legs, the second) may not fit in it. A two-leg default above the
+    // reviewed maximum window is refused here, by name (the range check
+    // below would refuse it too).
+    const int legs = pd_run.breakaway_legs;
+    const double needed =
+        probeNeededWindowS(pd_run.breakaway_ceiling_nm, legs);
     if (!evaluation_window_given) {
-      evaluation_window_s = probeDefaultWindowS(pd_run.breakaway_ceiling_nm);
-    } else if (evaluation_window_s <
-               probeNeededWindowS(pd_run.breakaway_ceiling_nm)) {
+      evaluation_window_s =
+          probeDefaultWindowS(pd_run.breakaway_ceiling_nm, legs);
+      if (evaluation_window_s > kMaxEvaluationWindowS) {
+        std::fprintf(stderr,
+                     "x7_pd --breakaway %s: two staircases up to %.3f Nm "
+                     "need a default window of %g s, above the reviewed "
+                     "%.0f s maximum (choose a lower ceiling, or an "
+                     "--evaluation-time of at most %.0f s)\n",
+                     pd_run.breakaway_sign > 0 ? "positive-negative"
+                                               : "negative-positive",
+                     pd_run.breakaway_ceiling_nm, evaluation_window_s,
+                     kMaxEvaluationWindowS, kMaxEvaluationWindowS);
+        return 1;
+      }
+    } else if (evaluation_window_s < needed) {
       std::fprintf(stderr,
                    "WARNING: the window of %g s can end the run before the "
-                   "staircase reaches its ceiling (needs up to %g s)\n",
-                   evaluation_window_s,
-                   probeNeededWindowS(pd_run.breakaway_ceiling_nm));
+                   "%sstaircase reaches its ceiling (needs up to %g s)\n",
+                   evaluation_window_s, legs == 2 ? "second " : "", needed);
     }
     if (!duration_given) {
       duration_s = evaluation_window_s + kProbeDurationOverWindowS;
@@ -2867,7 +3200,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                                  session.arm->softLimitHi()[pd_spec.joint]);
         if (pd_run.breakaway()) {
           reply_observer->attachProbe(pd_run.breakaway_sign,
-                                      pd_run.breakaway_ceiling_nm);
+                                      pd_run.breakaway_ceiling_nm,
+                                      pd_run.breakaway_legs);
         }
         reply_control = &*reply_pd;
       } else {

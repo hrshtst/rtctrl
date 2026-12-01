@@ -65,6 +65,27 @@ Per run, from the log's own records (its "# probe:", "# probe_summary:" and
                  probe's end it came. What the probe recorded before it is
                  kept and shown
 
+Both directions in one launch (x7_pd --breakaway positive-negative or
+negative-positive: legs=2 on the "# probe:" line, a "# probe_summary2:"
+line and the probe_leg column) give two entries, "LOG [leg 1]" and
+"LOG [leg 2]", each reported as above from its own summary and its own
+rows (those whose probe_leg is that leg: the currents), with these
+differences: the first leg's travel after its end runs up to the row where
+the second leg's staircase began (through the last row when it never
+began); the second leg's entry says how far the elbow was from the first
+leg's still position when it took its own (the excursion), and for a
+second leg that did not start its staircase at the first leg's posture
+(posture_changed) what the posture gate found; the banners come once per
+log, before its first leg, and a stop excludes both entries. A
+one-direction log, with or without the legs key, gives one entry, "LOG",
+as ever. After the entries, one line per two-direction log under
+"within-launch pairs (both directions in one launch):": with both legs
+detected and no stop, the two detected biases, their mean and
+half-difference (which by themselves measure neither the friction nor a
+gravity error), the excursion and the difference of the gravity terms;
+otherwise why there is no pair, in the outcome's own words (a stop:
+"ended by a stop: excluded pending review").
+
 Then the summary of the detections, per direction: by default only runs
 whose outcome is onset, that neither the motion stop nor a loop stop
 ended, and that match the reference (--include-stopped puts onset runs the
@@ -82,9 +103,14 @@ against it.
 
 A log that is not a breakaway-probe log (no "# run_mode: elbow-breakaway",
 "# probe:", "# probe_summary:" or "# motion_stop_summary:" line, a summary
-of the earlier format, or without the probe's columns), or one without rows,
-is refused (exit status 1). check_float_log.py --pd validates the logs; this
+of the earlier format, or without the probe's columns), one whose legs,
+second summary and probe_leg column disagree, or one without rows, is
+refused (exit status 1). check_float_log.py --pd validates the logs; this
 tool reports them.
+
+--json writes the entries ("runs": each with its leg and the log's legs;
+a second leg's also its excursion_deg and gate), the summary, and the
+within-launch pairs ("pairs").
 
 usage: breakaway.py LOG.csv [LOG.csv ...] [--include-stopped] [--json]
 """
@@ -154,6 +180,7 @@ def read_log(path):
 
     probe = lines("# probe:")
     summary = lines("# probe_summary:")
+    summary2 = lines("# probe_summary2:")
     stop = lines("# motion_stop_summary:")
     # How the control loop ended: the reply-paced loop's footer (the probe
     # runs on that loop only), its lines taken together.
@@ -168,15 +195,25 @@ def read_log(path):
                          "--breakaway: run_mode, probe, probe_summary, "
                          "motion_stop_summary and reply_paced lines, probe "
                          "columns)")
-    s = key_values(summary[0])
-    if any(k not in s for k in ("detected_nm", "undetected_nm", "pending",
-                                "q_release")):
-        raise SystemExit(f"{path}: a breakaway-probe log of an earlier "
-                         "format (no detected_nm, undetected_nm, pending or "
-                         "q_release in its probe_summary)")
+    p = key_values(probe[0])
+    # Both directions in one launch (legs=2): a second summary line and the
+    # probe_leg column. A log without the legs key is one direction.
+    legs = p.get("legs", "1")
+    if legs not in ("1", "2") or len(summary2) != (1 if legs == "2" else 0) \
+            or (legs == "2" and "probe_leg" not in header):
+        raise SystemExit(f"{path}: a breakaway-probe log whose legs "
+                         f"({legs}), probe_summary2 lines ({len(summary2)}) "
+                         "and probe_leg column do not agree")
+    summaries = [key_values(summary[0])] + [key_values(c) for c in summary2]
+    for s in summaries:
+        if any(k not in s for k in ("detected_nm", "undetected_nm",
+                                    "pending", "q_release")):
+            raise SystemExit(f"{path}: a breakaway-probe log of an earlier "
+                             "format (no detected_nm, undetected_nm, pending "
+                             "or q_release in its probe_summary)")
     if not rows:
         raise SystemExit(f"{path}: no rows")
-    return header, rows, key_values(probe[0]), s, key_values(stop[0]), loop
+    return header, rows, p, summaries, key_values(stop[0]), loop
 
 
 def approach_of(t, q, q_still, window_start):
@@ -193,13 +230,14 @@ def approach_of(t, q, q_still, window_start):
     return "none"
 
 
-def level_currents(bias, goal, present, level, step):
+def level_currents(bias, goal, present, level, step, among=None):
     """The median goal and present counts over the rows whose bias is
-    `level` steps; None when there are none."""
+    `level` steps (among the rows `among`, every row by default: a leg's
+    own rows in a two-direction log); None when there are none."""
     if level < 1:
         return None
-    rows = [k for k, b in enumerate(bias)
-            if abs(abs(b) - level * step) <= 1e-6]
+    rows = [k for k in (range(len(bias)) if among is None else among)
+            if abs(abs(bias[k]) - level * step) <= 1e-6]
     if not rows:
         return None
     return {"level": level, "bias_nm": level * step, "rows": len(rows),
@@ -255,8 +293,21 @@ def loop_stop_of(loop, t_last, t_probe_end):
                        "using its result ***")}
 
 
+def gate_text(s):
+    """A second leg's posture-gate finding (its summary's gate_joint and
+    gate_diff), "forearm twist +4.02 deg" or "gravity term +0.060 Nm"."""
+    joint, diff = int(s["gate_joint"]), float(s["gate_diff"])
+    if joint >= 0:
+        name = next((n for n, j in POSTURE_JOINTS if j == joint),
+                    f"joint {joint}")
+        return f"{label(name)} {math.degrees(diff):+.2f} deg"
+    return f"gravity term {diff:+.3f} Nm"
+
+
 def analyse(path):
-    header, rows, probe, s, stop, loop = read_log(path)
+    """The log's entries (one per leg: one, or two for both directions in
+    one launch) and, for two, the launch's pair (pair_of)."""
+    header, rows, probe, summaries, stop, loop = read_log(path)
     col = {name: i for i, name in enumerate(header)}
     joint = int(probe["joint"])
     sign = int(probe["sign"])
@@ -264,83 +315,191 @@ def analyse(path):
     window = float(probe["still_window_s"])
     ceiling = float(probe["ceiling_nm"])
     requested = float(probe.get("ceiling_requested_nm", probe["ceiling_nm"]))
+    legs = len(summaries)
     t = [float(r[col["t"]]) for r in rows]
     q = [float(r[col[f"q{joint}"]]) for r in rows]
     bias = [float(r[col["probe_bias"]]) for r in rows]
     goal = [int(r[col[f"goal_cnt{joint}"]]) for r in rows]
     present = [int(r[col[f"present_cnt{joint}"]]) for r in rows]
     states = [int(r[col["probe_state"]]) for r in rows]
-    q_still = [float(v) for v in s["q_still"].split(",")]
-    q_release = [float(v) for v in s["q_release"].split(",")]
-    state = s["state"]
-    t_ramp = float(s["t_ramp"])
-    undetected = float(s["undetected_nm"])
-    detected = float(s["detected_nm"])
-    pending = int(s["pending"])
-    stilled = t_ramp >= 0.0
-    # The release posture exists once the probe started (the engaging
-    # sample, where the motion stop was armed): zeros otherwise, but a
-    # posture of zeros is a posture too (the emulator's).
-    released = float(s["t_start"]) >= 0.0
-    # The travel after the end, from the rows: the end's own sample when an
-    # abort ended the probe, else the one after it, through the last row
-    # (a motion stop's tripping sample is the last row).
-    k_end = next((k for k, x in enumerate(states) if x > 2), None)
-    travel = None
-    if stilled and k_end is not None:
-        first = k_end if STATE_CODES[states[k_end]] == "aborted" else k_end + 1
-        seg = q[first:]
-        if seg:
-            along = [sign * (x - q_still[joint]) for x in seg]
-            peak = max(along, key=abs)
-            travel = {
-                "rows": len(seg),
-                "from_still_deg_along_bias": math.degrees(peak),
-                "from_release_deg": (math.degrees(max(
-                    abs(x - q_release[joint]) for x in seg))
-                    if released else None)}
-    result = {
-        "log": path,
-        "direction": "positive" if sign > 0 else "negative",
-        "joint": joint,
-        "ceiling_nm": ceiling,
-        "ceiling_requested_nm": requested,
-        "ceiling_capped": requested > ceiling,
-        "outcome": state,
-        "detection": state == "onset",
-        "detected_nm": detected if state == "onset" else None,
-        "undetected_nm": (undetected if state in ("onset", "ceiling",
-                                                  "inconclusive") else None),
-        "pending": (("along" if pending > 0 else "against")
-                    if state == "inconclusive" else None),
-        "t_pending": (float(s["t_pending"]) if state == "inconclusive"
-                      else None),
-        "dwell_s": float(probe["step_s"]),
-        "detection_counts": int(probe["onset_counts"]),
-        "detection_sustain_s": float(probe["onset_sustain_s"]),
-        "still_deg": ({name: math.degrees(q_still[j])
-                       for name, j in POSTURE_JOINTS} if stilled else None),
-        "release_deg": ({name: math.degrees(q_release[j])
-                         for name, j in POSTURE_JOINTS} if released
-                        else None),
-        "settled_deg": (math.degrees(q_still[joint] - q_release[joint])
-                        if stilled and released else None),
-        "gravity_at_ramp_nm": float(s["gravity_at_ramp_nm"]),
-        "approach": (approach_of(t, q, q_still[joint], t_ramp - window)
-                     if stilled else None),
-        "held": level_currents(bias, goal, present, int(s["steps_held"]),
-                               step),
-        "detected_level": (level_currents(bias, goal, present,
-                                          round(detected / step), step)
-                           if state == "onset" else None),
-        "travel": travel,
-        "t_ramp": t_ramp if stilled else None,
-        "t_onset": float(s["t_onset"]) if state == "onset" else None,
-        "t_end": float(s["t_end"]) if float(s["t_end"]) >= 0.0 else None,
-        "motion_stop": motion_stop_of(stop),
-    }
-    result["loop_stop"] = loop_stop_of(loop, t[-1], result["t_end"])
-    return result
+    # Each leg's rows: those reporting it (probe_leg) in a two-direction
+    # log, every row in a one-direction log.
+    if legs == 2:
+        reported = [int(r[col["probe_leg"]]) for r in rows]
+        leg_rows = {i: [k for k in range(len(rows)) if reported[k] == i]
+                    for i in (1, 2)}
+    else:
+        leg_rows = {1: list(range(len(rows)))}
+    # The row where the second leg's staircase began, if it did.
+    k_ramp2 = (next((k for k in leg_rows[2] if states[k] == 2), None)
+               if legs == 2 else None)
+    entries = []
+    for i, s in enumerate(summaries, start=1):
+        leg_sign = sign if i == 1 else -sign
+        q_still = [float(v) for v in s["q_still"].split(",")]
+        q_release = [float(v) for v in s["q_release"].split(",")]
+        state = s["state"]
+        t_ramp = float(s["t_ramp"])
+        undetected = float(s["undetected_nm"])
+        detected = float(s["detected_nm"])
+        pending = int(s["pending"])
+        stilled = t_ramp >= 0.0
+        # The release posture exists once the leg started (the engaging
+        # sample, where the motion stop was armed): zeros otherwise, but a
+        # posture of zeros is a posture too (the emulator's).
+        released = float(s["t_start"]) >= 0.0
+        # The travel after the end, from the rows: the end's own sample when
+        # an abort ended the leg, else the one after it, through the last
+        # row (a motion stop's tripping sample is the last row); the first
+        # leg of two only up to the row where the second leg's staircase
+        # began, when it did.
+        k_end = next((k for k in leg_rows[i] if states[k] > 2), None)
+        last = k_ramp2 if i == 1 and k_ramp2 is not None else len(rows) - 1
+        travel = None
+        if stilled and k_end is not None:
+            first = (k_end if STATE_CODES[states[k_end]] == "aborted"
+                     else k_end + 1)
+            seg = q[first:last + 1]
+            if seg:
+                along = [leg_sign * (x - q_still[joint]) for x in seg]
+                peak = max(along, key=abs)
+                travel = {
+                    "rows": len(seg),
+                    "through_last_row": last == len(rows) - 1,
+                    "from_still_deg_along_bias": math.degrees(peak),
+                    "from_release_deg": (math.degrees(max(
+                        abs(x - q_release[joint]) for x in seg))
+                        if released else None)}
+                if legs == 1:
+                    del travel["through_last_row"]
+        result = {
+            "log": path if legs == 1 else f"{path} [leg {i}]",
+            "leg": i,
+            "legs": legs,
+            "direction": "positive" if leg_sign > 0 else "negative",
+            "joint": joint,
+            "ceiling_nm": ceiling,
+            "ceiling_requested_nm": requested,
+            "ceiling_capped": requested > ceiling,
+            "outcome": state,
+            "detection": state == "onset",
+            "detected_nm": detected if state == "onset" else None,
+            "undetected_nm": (undetected if state in (
+                "onset", "ceiling", "inconclusive") else None),
+            "pending": (("along" if pending > 0 else "against")
+                        if state == "inconclusive" else None),
+            "t_pending": (float(s["t_pending"]) if state == "inconclusive"
+                          else None),
+            "dwell_s": float(probe["step_s"]),
+            "detection_counts": int(probe["onset_counts"]),
+            "detection_sustain_s": float(probe["onset_sustain_s"]),
+            "still_deg": ({name: math.degrees(q_still[j])
+                           for name, j in POSTURE_JOINTS} if stilled
+                          else None),
+            "release_deg": ({name: math.degrees(q_release[j])
+                             for name, j in POSTURE_JOINTS} if released
+                            else None),
+            "settled_deg": (math.degrees(q_still[joint] - q_release[joint])
+                            if stilled and released else None),
+            "gravity_at_ramp_nm": float(s["gravity_at_ramp_nm"]),
+            "approach": (approach_of(t, q, q_still[joint], t_ramp - window)
+                         if stilled else None),
+            "held": level_currents(bias, goal, present,
+                                   int(s["steps_held"]), step, leg_rows[i]),
+            "detected_level": (level_currents(bias, goal, present,
+                                              round(detected / step), step,
+                                              leg_rows[i])
+                               if state == "onset" else None),
+            "travel": travel,
+            "t_ramp": t_ramp if stilled else None,
+            "t_onset": float(s["t_onset"]) if state == "onset" else None,
+            "t_end": float(s["t_end"]) if float(s["t_end"]) >= 0.0 else None,
+            "motion_stop": motion_stop_of(stop),
+        }
+        if i == 2:
+            # How far the elbow was from the first leg's still position when
+            # this leg took its own (nan: it took none), and the posture
+            # gate's finding when it did not start its staircase.
+            excursion = s.get("excursion_rad", "nan")
+            result["excursion_deg"] = (None if excursion == "nan"
+                                       else math.degrees(float(excursion)))
+            result["gate"] = (gate_text(s) if state == "posture_changed"
+                              else None)
+        entries.append(result)
+    # The control loop's own stop, once per log: measured from the end of
+    # the last leg that ran.
+    last_leg = entries[-1] if entries[-1]["outcome"] != "idle" else entries[0]
+    loop_stop = loop_stop_of(loop, t[-1], last_leg["t_end"])
+    for result in entries:
+        result["loop_stop"] = loop_stop
+    return entries, (pair_of(path, entries) if legs == 2 else None)
+
+
+def leg_words(r):
+    """One leg's outcome in a few words, for the within-launch pairs."""
+    if r["outcome"] == "onset":
+        return f"{r['direction']} detected at {r['detected_nm']:.3f} Nm"
+    if r["outcome"] == "ceiling":
+        return (f"{r['direction']} none detected through "
+                f"{r['undetected_nm']:.3f} Nm (not a lower bound)")
+    if r["outcome"] == "inconclusive":
+        return (f"{r['direction']} INCONCLUSIVE at the ceiling "
+                f"{r['ceiling_nm']:.3f} Nm")
+    return f"{r['direction']} {r['outcome']}: no result"
+
+
+def pair_of(path, entries):
+    """Both directions of one launch (a two-direction log): the pair when
+    both legs detected and no stop ended the run, else why there is none,
+    in the outcome's own words."""
+    first, second = entries
+    out = {"log": path, "first": first["direction"], "paired": False,
+           "positive_detected_nm": None, "negative_detected_nm": None,
+           "mean_nm": None, "half_difference_nm": None,
+           "excursion_deg": second["excursion_deg"],
+           "gravity_diff_nm": None, "reason": None}
+    head = f"{path}: {first['direction']} first: "
+    if first["motion_stop"] is not None or first["loop_stop"] is not None:
+        out["reason"] = "ended by a stop: excluded pending review"
+        out["line"] = f"{path}: {out['reason']}"
+        return out
+    if second["outcome"] == "idle":
+        why = {"idle": "the first never started",
+               "settling": "the first was still running when the run ended",
+               "ramping": "the first was still running when the run ended",
+               }.get(first["outcome"],
+                     "the first ended without a completed observation")
+        out["reason"] = f"second direction not run ({why}): no pair"
+        out["line"] = head + f"{leg_words(first)}; {out['reason']}"
+        return out
+    if second["outcome"] == "posture_changed":
+        out["reason"] = (f"second direction: posture_changed "
+                         f"({second['gate']}): no pair")
+        out["line"] = head + f"{leg_words(first)}; {out['reason']}"
+        return out
+    pos, neg = ((first, second) if first["direction"] == "positive"
+                else (second, first))
+    if not (first["detection"] and second["detection"]):
+        out["reason"] = f"{leg_words(pos)}, {leg_words(neg)}: no pair"
+        out["line"] = head + out["reason"]
+        return out
+    gravity = second["gravity_at_ramp_nm"] - first["gravity_at_ramp_nm"]
+    out.update({"paired": True,
+                "positive_detected_nm": pos["detected_nm"],
+                "negative_detected_nm": neg["detected_nm"],
+                "mean_nm": 0.5 * (pos["detected_nm"] + neg["detected_nm"]),
+                "half_difference_nm": 0.5 * (pos["detected_nm"]
+                                             - neg["detected_nm"]),
+                "gravity_diff_nm": gravity})
+    out["line"] = (
+        head + f"positive detected at {pos['detected_nm']:.3f} Nm, "
+        f"negative detected at {neg['detected_nm']:.3f} Nm; mean "
+        f"{out['mean_nm']:.4f} Nm, half-difference "
+        f"{out['half_difference_nm']:+.4f} Nm (not a friction or "
+        "gravity-error measurement by themselves); leg 2 started "
+        f"{second['excursion_deg']:+.2f} deg from leg 1's still position, "
+        f"gravity term {gravity:+.3f} Nm")
+    return out
 
 
 def match_of(run, ref):
@@ -446,12 +605,13 @@ def posture_text(r):
         for name, deg in r["still_deg"].items()) + " deg"
 
 
-def render(results, summary):
+def render(results, summary, pairs=()):
     lines = []
     for r in results:
-        if r["motion_stop"] is not None:
+        # The banners: once per log (before its first leg).
+        if r["motion_stop"] is not None and r["leg"] == 1:
             lines.append(r["motion_stop"]["banner"])
-        if r["loop_stop"] is not None:
+        if r["loop_stop"] is not None and r["leg"] == 1:
             lines.append(r["loop_stop"]["banner"])
         method = (f"dwell {r['dwell_s']:g} s per level; detection "
                   f"{r['detection_counts']} counts for "
@@ -471,6 +631,8 @@ def render(results, summary):
                     f"t={r['t_pending']:.3f} s, none detected through "
                     f"{r['undetected_nm']:.3f} Nm; not a \"none detected\" "
                     f"result ({method})")
+        elif r["outcome"] == "posture_changed":
+            what = f"posture_changed ({r['gate']}): no result"
         else:
             what = f"{r['outcome']}: no result"
         capped = (f" (capped from {r['ceiling_requested_nm']:.3f} Nm)"
@@ -489,8 +651,21 @@ def render(results, summary):
             lines.append(f"  elbow {settled}; {approach}; gravity term "
                          f"{r['gravity_at_ramp_nm']:+.3f} Nm when the "
                          f"staircase began (t={r['t_ramp']:.3f} s)")
+        elif r["outcome"] == "posture_changed":
+            lines.append("  no staircase: the posture changed between the "
+                         "two directions")
+        elif r["leg"] == 2 and r["outcome"] == "idle":
+            lines.append("  second direction not run")
         else:
             lines.append("  never still: no staircase")
+        if r["leg"] == 2 and r["outcome"] != "idle":
+            if r["excursion_deg"] is not None:
+                lines.append(f"  leg 2 took its still position "
+                             f"{r['excursion_deg']:+.2f} deg from leg 1's "
+                             "(the excursion)")
+            else:
+                lines.append("  leg 2 took no still position (no "
+                             "excursion)")
         lines.append("  elbow current counts (median): "
                      + currents_text(r["held"], "last level with none "
                                      "detected") + "; "
@@ -500,8 +675,11 @@ def render(results, summary):
             release = (f"{tr['from_release_deg']:.2f} deg from the release "
                        "posture" if tr["from_release_deg"] is not None
                        else "no release posture")
+            through = ("through the last"
+                       if tr.get("through_last_row", True)
+                       else "up to the second leg's staircase")
             lines.append(f"  observed travel after the end ({tr['rows']} "
-                         f"rows through the last): "
+                         f"rows {through}): "
                          f"{tr['from_still_deg_along_bias']:+.2f} deg along "
                          f"the bias from the still position, {release}")
         m = r["match"]
@@ -516,6 +694,10 @@ def render(results, summary):
                          f"{MATCH_POSTURE_DEG:g} deg, {MATCH_GRAVITY_NM:g} Nm)")
         else:
             lines.append(f"  match: UNMATCHED ({', '.join(m['out'])})")
+    if pairs:
+        lines.append("within-launch pairs (both directions in one launch):")
+        for p in pairs:
+            lines.append(f"  {p['line']}")
     lines.append("detections combined (onset runs not ended by the motion "
                  "stop or a loop stop, matched to the first log):")
     for direction, x in summary["directions"].items():
@@ -569,7 +751,12 @@ def main(argv):
         print(USAGE, file=sys.stderr)
         return 2
     include_stopped = "--include-stopped" in argv
-    results = [analyse(path) for path in args]
+    results, pairs = [], []
+    for path in args:
+        entries, pair = analyse(path)
+        results += entries
+        if pair is not None:
+            pairs.append(pair)
     classify(results, include_stopped)
     summary = summary_of(results)
     if "--json" in argv:
@@ -577,9 +764,10 @@ def main(argv):
                           "include_stopped": include_stopped,
                           "match_posture_deg": MATCH_POSTURE_DEG,
                           "match_gravity_nm": MATCH_GRAVITY_NM,
-                          "runs": results, "summary": summary}, indent=1))
+                          "runs": results, "summary": summary,
+                          "pairs": pairs}, indent=1))
     else:
-        print(render(results, summary))
+        print(render(results, summary, pairs))
     return 0
 
 

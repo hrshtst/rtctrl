@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # x7_pd --joint elbow --breakaway positive|negative (the breakaway probe,
-# apps/gravity/breakaway_probe.hpp, wired into gravity/float_app.cpp) end to
+# apps/gravity/breakaway_probe.hpp, wired into gravity/float_app.cpp) and
+# --breakaway positive-negative|negative-positive (both directions in one
+# launch, apps/gravity/breakaway_sequence.hpp) end to
 # end over the dxl_emu pty, on the reply-paced loop (the only loop it runs
 # on), with the vendor-scale config the app requires. Each run on a fresh
 # emulator (dxl_emu --firmware 45, Return Delay Time 0, as pd_smoke.sh's
 # reply runs). The emulated servos do not move under current commands, so
 # the arm is still unless dxl_emu --ramp ID:T:DELTA:DUR carries one servo
 # DELTA rad over DUR s, T s of emulator time after torque-on in current
-# mode. The ENTER comes 4 s after the launch (the marker about 3.5 s into
+# mode (given twice for one servo, two ramps one after the other). One-
+# direction logs carry legs=1 and the probe_leg column since the
+# two-direction probe. The ENTER comes 4 s after the launch (the marker about 3.5 s into
 # the run, the probe's start one sample later), so on a still arm the
 # staircase begins about 5.5 s into the run. Emulator time runs slower than
 # the run's (the emulator ticks a fixed step per poll, and sleeps between
@@ -82,6 +86,39 @@
 #     the motion stop ended: that run's banner, its travel from the release
 #     posture through the tripping sample (5 degrees and more), its
 #     exclusion from the combined detections, and the pair line.
+# Both directions in one launch, at the 0.1 Nm ceiling (four levels, 2 s
+# per staircase), the checks of cases 1 to 11 for two legs on every run
+# (both staircases in the instructions, every probe line naming its leg,
+# the "# probe:" line with legs=2 and the posture tolerances, the
+# "# probe_summary2:" line, the log validated, every float mode refusing
+# it, and from the rows: probe_leg 0, then 1, then 2 from the row after
+# the first leg's end, the bias in the first direction only in the first
+# staircase, none between the legs, the other direction only in the
+# second staircase, none after it):
+# 12. both legs to their ceiling, positive first: the second staircase 2 s
+#     after the first leg's end, the default 40 s window, the excursion 0;
+# 13. the same, negative first;
+# 14. a detection in both legs: the elbow carried along each leg's bias in
+#     the middle of its staircase (two ramps on id 5), where it rests: both
+#     onset, leg 2's still position 12 to 13 counts from leg 1's;
+# 15. the first leg ended without a completed observation (reverse): no
+#     second leg, its summary idle at its defaults;
+# 16. the forearm twist rolled 4 degrees between the legs: posture_changed
+#     (gate joint 4), no bias after the first leg;
+# 17. the second leg never still (the forearm twist turning from the first
+#     leg's end on): not_still, no excursion, no bias after the first leg;
+# 18. the motion stop while the second leg settles (the elbow carried past
+#     5 degrees): MOTION STOP, exit status 1, the second leg aborted;
+# 19. tampered copies of those logs, each refused by --pd (the bias and
+#     leg changes by the rules themselves);
+# 20. a log of the earlier one-direction format (no legs key, no probe_leg
+#     column) made from case 1's: valid with the same verdict, read by the
+#     tools;
+# 21. the two-direction refusals before any bus contact (a bad --breakaway
+#     value, every probe refusal with a pair, a default window above the
+#     reviewed 50 s) and the second staircase's too-short window warning;
+# 22. the tools on two-direction logs: rate_limits.py, pd_phases.py, and
+#     breakaway.py's two entries per log and within-launch pairs.
 # RUN_SERIAL in ctest, as the other reply-paced smokes. Run from the repo
 # root (models/ and config/ by relative path).
 set -eu
@@ -102,7 +139,9 @@ LET_GO='release the arm|let go|RELEASED|\bNOW\b'
 START=$(date +%s)
 mkdir -p "$OUT"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
-for n in 1 2 3 4 5 6 7 8 9 10 11; do rm -f "$OUT/tty$n"; done
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do
+  rm -f "$OUT/tty$n"
+done
 rm -f "$OUT"/*.csv "$OUT"/*.check "$OUT"/*.txt
 EMU_PIDS=""
 trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
@@ -214,10 +253,10 @@ probe_run() {
     echo "$name: the motion stop's line (with the elbow's limit) does not follow the pd line"
     exit 1;
   }
-  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6\$" || {
+  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6 legs=1\$" || {
     echo "$name: the probe line does not follow the motion stop's"; exit 1;
   }
-  grep -q '^t,.*,pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped,probe_gravity,probe_bias,probe_level,probe_state$' \
+  grep -q '^t,.*,pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped,probe_gravity,probe_bias,probe_level,probe_state,probe_leg$' \
     "$OUT/$name.csv"
   # The last three lines: the PD's summary, the probe's, the motion stop's.
   tail -n 3 "$OUT/$name.csv" | sed -n 1p | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 limiter_clamped_rows=$CLAMPED limiter_gated_rows=0\$"
@@ -1099,11 +1138,11 @@ refuse "x7_pd --breakaway refuses --feel" \
   "$PD" --joint elbow --loop reply --breakaway positive --feel
 refuse "--breakaway given more than once" \
   "$PD" --joint elbow --loop reply --breakaway positive --breakaway negative
-refuse "--breakaway requires a value (positive or negative)" \
+refuse "--breakaway requires a value (positive, negative, positive-negative or negative-positive)" \
   "$PD" --joint elbow --loop reply --breakaway
-refuse "--breakaway requires a value (positive or negative)" \
+refuse "--breakaway requires a value (positive, negative, positive-negative or negative-positive)" \
   "$PD" --joint elbow --breakaway --loop reply
-refuse "--breakaway must be positive or negative, not up" \
+refuse "--breakaway must be positive, negative, positive-negative or negative-positive, not up" \
   "$PD" --joint elbow --loop reply --breakaway up
 refuse "unknown argument: --breakaway" "$FLOAT" --breakaway positive
 # --breakaway-ceiling: with --breakaway only, once, with a number that is a
@@ -1226,4 +1265,617 @@ print(f"breakaway.py: own_stop travel {travel:.2f} deg from the release "
       f"{out['summary']['pair']['mean_nm']:.4f} Nm, half-difference "
       f"{out['summary']['pair']['half_difference_nm']:+.4f} Nm")
 EOF
+echo "one-direction cases done in $(( $(date +%s) - START )) s"
+
+# Cases 12 to 20: both directions in one launch (--breakaway
+# positive-negative|negative-positive, gravity/breakaway_sequence.hpp), each
+# on a fresh emulator, at the 0.1 Nm ceiling (four levels, 2 s per
+# staircase). On a still arm the first staircase begins about 5.45 s into
+# the run and ends about 7.45 s, the second (its own 2 s still window)
+# about 9.45 s and 11.45 s.
+TWO_START=$(date +%s)
+CEIL=0.100
+CEIL_G=0.1
+REQ_G=0.1
+
+# probe_run2 NAME LINK FIRST END [x7_pd options]: one two-direction run
+# (--breakaway FIRST-SECOND), with probe_run's checks for two legs. END is
+# the second ENTER's delay after the first (s), or "none". RUN and RC are
+# its result.
+probe_run2() {
+  local name="$1" link="$2" first="$3" end="$4"
+  shift 4
+  local second=negative sign=+1
+  [ "$first" = negative ] && { second=positive; sign=-1; }
+  set +e
+  if [ "$end" = none ]; then
+    RUN=$( (sleep 4; echo) | "$PD" --config "$CONFIG" --port "$link" \
+      --loop reply --joint elbow --breakaway "$first-$second" \
+      --log "$OUT/$name.csv" "$@" 2>&1)
+  else
+    RUN=$( (sleep 4; echo; sleep "$end"; echo) | "$PD" --config "$CONFIG" \
+      --port "$link" --loop reply --joint elbow \
+      --breakaway "$first-$second" --log "$OUT/$name.csv" "$@" 2>&1)
+  fi
+  RC=$?
+  set -e
+  echo "$RUN"
+  echo "$RUN" | grep -q "^elbow BREAKAWAY PROBE on the reply-paced loop, $first then $second direction (outer deadline [0-9]* s).$" || {
+    echo "$name: missing the two-direction headline"; exit 1;
+  }
+  echo "$RUN" | grep -q "^From your first ENTER on, the elbow (joint 3, servo ID 5) keeps floating like every other joint; once the whole arm has been still for 2 s, a bias torque is added to the elbow in the $first direction of joint 3, in steps of 0.025 Nm every 0.5 s up to $CEIL Nm, and removed when a sustained displacement of the elbow is detected (3 encoder counts for 5 ms).$" || {
+    echo "$name: missing the first staircase's instructions"; exit 1;
+  }
+  echo "$RUN" | grep -A 1 "^From your first ENTER on, the elbow" | sed -n 2p | grep -q "^Then, once the whole arm has been still for 2 s again and its posture is unchanged (shoulder tilt, upper-arm twist, elbow, forearm twist and wrist bend within 3 degrees, the elbow's gravity term within 0.05 Nm), the same staircase in the $second direction.$" || {
+    echo "$name: the second staircase's instructions do not follow the first's"; exit 1;
+  }
+  echo "$RUN" | grep -q "^The run ends by itself, arm limp, if the elbow moves more than 5 degrees or any other arm joint more than 30 degrees from where it is at your first ENTER, or any arm joint faster than 2 rad/s.$" || {
+    echo "$name: missing the motion stop's sentence with the elbow's limit"
+    exit 1;
+  }
+  if echo "$RUN" | grep -q "PD DEMONSTRATION\|PD level\|held where it is"; then
+    echo "$name: a probe run described a PD"; exit 1
+  fi
+  # No one-direction line in a two-direction run: every probe line names
+  # its leg.
+  if echo "$RUN" | grep -q "^breakaway probe \((\|not\|ended\)"; then
+    echo "$name: a probe line without its leg"; exit 1
+  fi
+  echo "$RUN" | grep -q "^READY (t=0.00 s): " || {
+    echo "$name: missing the READY line"; exit 1;
+  }
+  echo "$RUN" | grep -q "^release marker recorded (t=" || {
+    echo "$name: missing the marker acknowledgement"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  probe started at t=[0-9.]* s (the sample after the release marker)$" || {
+    echo "$name: missing the probe's start in its closing block"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  limiter on joint 3: command clamped on 0 rows, soft-limit gate on 0 rows$" || {
+    echo "$name: missing the limiter counts"; exit 1;
+  }
+  echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+    echo "$name: missing the verified shutdown"; exit 1;
+  }
+  no_let_go "$RUN"
+  python3 "$CHECK" --pd "$OUT/$name.csv" >"$OUT/$name.check"
+  cat "$OUT/$name.check"
+  grep -q "^elbow breakaway-probe log ok: .*, elbow breakaway probe verified (anchor at release, engaged at t=[0-9.]* s; breakaway probe $first then $second: leg 1 .*; leg 2 .*; ceiling $CEIL Nm (4 levels); probe recomputed on [0-9]* rows .*; zero gains: pd_tau 0 on every row; limiter on joint 3: 0 clamped rows, 0 gated rows; .*); NEVER acceptance evidence$" \
+    "$OUT/$name.check"
+  grep -q '^# run_mode: elbow-breakaway$' "$OUT/$name.csv"
+  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6 legs=2 match_posture_rad=0.052360 match_gravity_nm=0.05 match_joints=1-5\$" || {
+    echo "$name: the two-direction probe line does not follow the motion stop's"; exit 1;
+  }
+  grep -q '^t,.*,probe_gravity,probe_bias,probe_level,probe_state,probe_leg$' \
+    "$OUT/$name.csv"
+  # The last four lines: the PD's summary, the first leg's, the second's
+  # (the other direction, with the excursion and the gate's finding), the
+  # motion stop's.
+  local sign2=-1
+  [ "$sign" = -1 ] && sign2=+1
+  tail -n 4 "$OUT/$name.csv" | sed -n 1p | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* "
+  tail -n 4 "$OUT/$name.csv" | sed -n 2p | grep -q "^# probe_summary: state=[a-z_]* sign=$sign t_start=[0-9.]* "
+  tail -n 4 "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe_summary2: state=[a-z_]* sign=$sign2 t_start=[-0-9.]* t_ramp=[-0-9.]* t_end=[-0-9.]* steps_held=[0-9]* undetected_nm=[0-9.]* detected_nm=[0-9.]* t_onset=[-0-9.]* pending=\(-1\|0\|1\) t_pending=[-0-9.]* other_joint=-\?[0-9] peak_after_rad=[-0-9.]* gravity_at_ramp_nm=[-0-9.]* q_still=[-0-9.]*\(,[-0-9.]*\)\{6\} q_release=[-0-9.]*\(,[-0-9.]*\)\{6\} excursion_rad=\(nan\|[-0-9.]*\) gate_joint=-\?[0-9] gate_diff=[-0-9.]*\$"
+  tail -n 1 "$OUT/$name.csv" | grep -q '^# motion_stop_summary: '
+  refused_by_float_modes "$OUT/$name.csv"
+  check_legs "$name"
+}
+
+# summary2 NAME KEY: a value of the log's "# probe_summary2:" line.
+summary2() {
+  sed -n 's/^# probe_summary2: //p' "$OUT/$1.csv" | tr ' ' '\n' \
+    | sed -n "s/^$2=//p"
+}
+
+# check_legs NAME: what the rows show leg by leg (asserted, and printed):
+# probe_leg 0 before the engaging row, 1 from it through the row that
+# ended the first leg, 2 from the row after it when the second leg
+# started; the bias in the first leg's direction only up to that end, none
+# from the row after it through the row that began the second staircase,
+# the other direction only in the second staircase, none after it.
+check_legs() {
+  python3 - "$OUT/$1.csv" <<'EOF'
+import csv
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
+s1, s2 = (dict(tok.split("=", 1) for tok in next(
+    ln for ln in lines if ln.startswith(tag)).split(":", 1)[1].split())
+    for tag in ("# probe_summary:", "# probe_summary2:"))
+sign = int(s1["sign"])
+n = len(rows)
+leg = [int(r["probe_leg"]) for r in rows]
+state = [int(r["probe_state"]) for r in rows]
+bias = [float(r["probe_bias"]) for r in rows]
+k_engage = state.index(1)
+assert set(leg[:k_engage]) <= {0} and leg[k_engage] == 1, leg[:k_engage + 1]
+k_end1 = next((k for k in range(n) if leg[k] == 1 and state[k] > 2), None)
+if s2["state"] == "idle":
+    assert set(leg[k_engage:]) == {1}, sorted(set(leg[k_engage:]))
+    k_ramp2 = k_end2 = None
+    between = range((k_end1 if k_end1 is not None else n - 1) + 1, n)
+else:
+    assert set(leg[k_engage:k_end1 + 1]) == {1}, "leg 1's rows"
+    assert set(leg[k_end1 + 1:]) == {2}, "leg 2 from the row after leg 1's end"
+    k_ramp2 = next((k for k in range(n) if leg[k] == 2 and state[k] == 2),
+                   None)
+    k_end2 = next((k for k in range(n) if leg[k] == 2 and state[k] > 2),
+                  None)
+    between = range(k_end1 + 1, (k_ramp2 if k_ramp2 is not None else n - 1) + 1)
+first = [k for k in range(0, (k_end1 if k_end1 is not None else n - 1) + 1)
+         if bias[k] != 0.0]
+assert all(sign * bias[k] > 0.0 for k in first), "leg 1's bias direction"
+assert not [k for k in between if bias[k] != 0.0], "a bias between the legs"
+second = []
+if k_ramp2 is not None:
+    stop = k_end2 if k_end2 is not None else n - 1
+    second = [k for k in range(k_ramp2 + 1, stop + 1) if bias[k] != 0.0]
+    assert second and all(-sign * bias[k] > 0.0 for k in second), (
+        "leg 2's bias direction")
+    if k_end2 is not None:
+        assert not [k for k in range(k_end2 + 1, n) if bias[k] != 0.0], (
+            "a bias after leg 2's end")
+print(f"{sys.argv[1].rsplit('/', 1)[-1]}: probe_leg 0 on rows 0..{k_engage - 1}"
+      f", 1 from row {k_engage}" + (f", 2 from row {k_end1 + 1}"
+                                    if s2["state"] != "idle" else "")
+      + f"; {len(first)} rows biased {sign:+d}, none on the {len(between)} "
+      f"rows between the legs, {len(second)} rows biased {-sign:+d}; leg 1 "
+      f"{s1['state']}, leg 2 {s2['state']}")
+EOF
+}
+
+# Case 12: both legs to their ceiling, positive first. The default window
+# for two staircases at 0.1 Nm is the 40 s minimum (outer deadline 50 s);
+# the operator ends the run 9.5 s after the marker.
+start_emu "$OUT/tty12" "$OUT/emu12.log"
+probe_run2 legs_ceil_pn "$OUT/tty12" positive 9.5 --breakaway-ceiling 0.1
+[ "$RC" -eq 0 ] || { echo "legs_ceil_pn failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^elbow BREAKAWAY PROBE on the reply-paced loop, positive then negative direction (outer deadline 50 s).$" || {
+  echo "legs_ceil_pn: the default outer deadline is not 50 s"; exit 1;
+}
+echo "$RUN" | grep -q "^Without a second ENTER the run ends 40.0 s after the first; " || {
+  echo "legs_ceil_pn: the default window is not 40 s"; exit 1;
+}
+for words in \
+  "^breakaway probe 1/2 (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the positive direction of joint 3, 0.025 Nm every 0.5 s, up to 0.100 Nm$" \
+  "^breakaway probe 1/2 (t=[0-9.]* s): no sustained displacement detected through 0.100 Nm of bias, the ceiling; the bias is removed and the elbow floats; the second direction follows once the arm has been still for 2 s again$" \
+  "^breakaway probe 2/2 (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the negative direction of joint 3, 0.025 Nm every 0.5 s, up to 0.100 Nm$" \
+  "^breakaway probe 2/2 (t=[0-9.]* s): no sustained displacement detected through 0.100 Nm of bias, the ceiling; the bias is removed and the elbow floats$" \
+  "^elbow breakaway probe 1/2, positive direction: no sustained displacement detected through 0.100 Nm, the ceiling (each level held 0.5 s; detection: 3 counts for 5 ms): not a lower bound on the friction$" \
+  "^elbow breakaway probe 2/2, negative direction: no sustained displacement detected through 0.100 Nm, the ceiling (each level held 0.5 s; detection: 3 counts for 5 ms): not a lower bound on the friction$" \
+  "^  second direction started at t=[0-9.]* s (the first direction's end); its still position of the elbow +0.00 degrees from the first direction's$"; do
+  echo "$RUN" | grep -q "$words" || { echo "legs_ceil_pn: missing: $words"; exit 1; }
+done
+grep -q "; breakaway probe positive then negative: leg 1 none detected through 0.100 Nm, the ceiling (not a lower bound); leg 2 none detected through 0.100 Nm, the ceiling (not a lower bound); leg 2's still position +0.00 degrees from leg 1's; ceiling 0.100 Nm (4 levels);" \
+  "$OUT/legs_ceil_pn.check"
+[ "$(summary legs_ceil_pn state)" = ceiling ] && [ "$(summary2 legs_ceil_pn state)" = ceiling ] \
+  && [ "$(summary2 legs_ceil_pn steps_held)" = 4 ] \
+  && [ "$(summary2 legs_ceil_pn excursion_rad)" = 0.000000 ] \
+  && [ "$(summary2 legs_ceil_pn gate_joint)" = -1 ] || {
+  echo "legs_ceil_pn: summaries $(tail -n 3 "$OUT/legs_ceil_pn.csv" | head -n 2)"; exit 1;
+}
+# The second leg settles afresh: its staircase 2 s after the first leg's
+# end (still arm), its ceiling 4 steps later.
+python3 - "$OUT/legs_ceil_pn.csv" <<'EOF'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+s1, s2 = (dict(tok.split("=", 1) for tok in next(
+    ln for ln in lines if ln.startswith(tag)).split(":", 1)[1].split())
+    for tag in ("# probe_summary:", "# probe_summary2:"))
+assert s2["t_start"] == s1["t_end"], (s1["t_end"], s2["t_start"])
+t_end1, t_ramp2, t_end2 = (float(s1["t_end"]), float(s2["t_ramp"]),
+                           float(s2["t_end"]))
+assert 2.0 - 1e-6 <= t_ramp2 - t_end1 <= 2.0 + 0.012, (t_end1, t_ramp2)
+assert 2.0 - 1e-6 <= t_end2 - t_ramp2 <= 2.0 + 0.012, (t_ramp2, t_end2)
+print(f"legs_ceil_pn: the second staircase {t_ramp2 - t_end1:.4f} s after "
+      f"the first leg's end, its ceiling {t_end2 - t_ramp2:.4f} s later")
+EOF
+
+# Case 13: both legs to their ceiling, negative first.
+start_emu "$OUT/tty13" "$OUT/emu13.log"
+probe_run2 legs_ceil_np "$OUT/tty13" negative 9.5 --breakaway-ceiling 0.1
+[ "$RC" -eq 0 ] || { echo "legs_ceil_np failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe 2/2 (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the positive direction of joint 3, 0.025 Nm every 0.5 s, up to 0.100 Nm$" || {
+  echo "legs_ceil_np: missing the positive second staircase"; exit 1;
+}
+grep -q "; breakaway probe negative then positive: leg 1 none detected through 0.100 Nm, the ceiling (not a lower bound); leg 2 none detected through 0.100 Nm, the ceiling (not a lower bound);" \
+  "$OUT/legs_ceil_np.check"
+
+# Case 14: a detection in both legs. The elbow (id 5) carried 13 counts
+# along the first leg's bias in the middle of its staircase (emulator time
+# 6.1 s, about 6.45 s into the run), where it comes to rest; the second
+# leg's still window begins when it does, its staircase 2 s later, and the
+# elbow is carried back 13 counts in the middle of that one (9.1 s, about
+# 9.6 s into the run). Each detection lands about 1 s into a 2 s
+# staircase, so a level between 1 and 4 (0.025 to 0.100 Nm) is asserted.
+start_emu "$OUT/tty14" "$OUT/emu14.log" --ramp 5:6.1:0.02:0.2 \
+  --ramp 5:9.1:-0.02:0.2
+probe_run2 legs_onset "$OUT/tty14" positive 10 --breakaway-ceiling 0.1
+[ "$RC" -eq 0 ] || { echo "legs_onset failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe 1/2 (t=[0-9.]* s): a sustained displacement of the elbow was detected at 0\.[0-9]* Nm of bias (none detected through 0\.[0-9]* Nm); the bias is removed and the elbow floats; the second direction follows once the arm has been still for 2 s again$" || {
+  echo "legs_onset: missing the first detection's line"; exit 1;
+}
+echo "$RUN" | grep -q "^breakaway probe 2/2 (t=[0-9.]* s): a sustained displacement of the elbow was detected at 0\.[0-9]* Nm of bias (none detected through 0\.[0-9]* Nm); the bias is removed and the elbow floats$" || {
+  echo "legs_onset: missing the second detection's line"; exit 1;
+}
+for leg in "1/2, positive" "2/2, negative"; do
+  echo "$RUN" | grep -A 1 "^elbow breakaway probe $leg direction: sustained displacement first detected at 0\.[0-9]* Nm of commanded bias; none detected through 0\.[0-9]* Nm (each level held 0.5 s; detection: 3 counts from the still position for 5 ms)$" \
+    | sed -n 2p | grep -q "^  this is the first bias at which motion was DETECTED, not the breakaway torque: a joint sliding slowly can go undetected for a level or more$" || {
+    echo "legs_onset: leg $leg: missing the detection's closing line or its caveat"; exit 1;
+  }
+done
+echo "$RUN" | grep -q "^  second direction started at t=[0-9.]* s (the first direction's end); its still position of the elbow +1\.[0-9][0-9] degrees from the first direction's$" || {
+  echo "legs_onset: missing the second direction's excursion line"; exit 1;
+}
+grep -q "; breakaway probe positive then negative: leg 1 sustained displacement first detected at 0\.[0-9]* Nm (none through 0\.[0-9]* Nm); staircase from t=.*; leg 2 sustained displacement first detected at 0\.[0-9]* Nm (none through 0\.[0-9]* Nm); staircase from t=.*; leg 2's still position +1\.[0-9][0-9] degrees from leg 1's;" \
+  "$OUT/legs_onset.check"
+python3 - "$OUT/legs_onset.csv" <<'EOF'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+s1, s2 = (dict(tok.split("=", 1) for tok in next(
+    ln for ln in lines if ln.startswith(tag)).split(":", 1)[1].split())
+    for tag in ("# probe_summary:", "# probe_summary2:"))
+for s in (s1, s2):
+    assert s["state"] == "onset", s["state"]
+    last, onset = float(s["undetected_nm"]), float(s["detected_nm"])
+    assert abs(onset - last - 0.025) <= 1e-9, (last, onset)
+    assert 0.025 - 1e-9 <= onset <= 0.100 + 1e-9, onset
+# the elbow came to rest 12 to 13 counts along the first bias
+count = 2 * 3.141592653589793 / 4096
+excursion = float(s2["excursion_rad"])
+assert 11.5 * count <= excursion <= 13.5 * count, excursion
+print(f"legs_onset: leg 1 detected at {s1['detected_nm']} Nm, leg 2 at "
+      f"{s2['detected_nm']} Nm; excursion {excursion / count:.1f} counts")
+EOF
+
+# Case 15: the first leg ended without a completed observation: the elbow
+# carried against its bias during its staircase (reverse). No second leg:
+# its summary says idle, every key at its default.
+start_emu "$OUT/tty15" "$OUT/emu15.log" --ramp 5:6.1:-0.02:0.2
+probe_run2 legs_reverse "$OUT/tty15" positive 6 --breakaway-ceiling 0.1
+[ "$RC" -eq 0 ] || { echo "legs_reverse failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe 1/2 ended (t=[0-9.]* s): the elbow moved against the bias at 0\.[0-9]* Nm; the bias is removed; no result; the second direction is not run$" || {
+  echo "legs_reverse: missing the reverse line"; exit 1;
+}
+if echo "$RUN" | grep -q "^breakaway probe 2/2\|^elbow breakaway probe 2/2"; then
+  echo "legs_reverse: a second leg"; exit 1
+fi
+echo "$RUN" | grep -q "^  second direction not run: the first ended without a completed observation$" || {
+  echo "legs_reverse: missing the second direction's line"; exit 1;
+}
+tail -n 2 "$OUT/legs_reverse.csv" | sed -n 1p | grep -q "^# probe_summary2: state=idle sign=-1 t_start=-1 t_ramp=-1 t_end=-1 steps_held=0 undetected_nm=0.000000 detected_nm=0.000000 t_onset=-1 pending=0 t_pending=-1 other_joint=-1 peak_after_rad=0.000000 gravity_at_ramp_nm=0.000000 q_still=0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000 q_release=0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000 excursion_rad=nan gate_joint=-1 gate_diff=0.000000$" || {
+  echo "legs_reverse: the second summary is not idle at its defaults"; exit 1;
+}
+grep -q "; breakaway probe positive then negative: leg 1 ended at t=[0-9.]* s, the joint moved against the bias at 0\.[0-9]* Nm; no result; leg 2 not run (leg 1 ended without a completed observation); ceiling" \
+  "$OUT/legs_reverse.check"
+
+# Case 16: the forearm twist (id 6, joint 4) rolled 4 degrees between the
+# legs (emulator time 8.0 s, about 8.45 s into the run, over 0.3 s): the
+# second leg's still window completes at another posture, posture_changed,
+# and no bias is applied after the first leg.
+start_emu "$OUT/tty16" "$OUT/emu16.log" --ramp 6:8.0:0.0698131701:0.3
+probe_run2 legs_posture "$OUT/tty16" positive 9.5 --breakaway-ceiling 0.1
+[ "$RC" -eq 0 ] || { echo "legs_posture failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe 2/2 not started (t=[0-9.]* s): the posture changed between the two directions (forearm twist by 4\.0[0-9] degrees; tolerance 3 degrees, 0.05 Nm); no bias was applied$" || {
+  echo "legs_posture: missing the posture_changed line"; exit 1;
+}
+echo "$RUN" | grep -q "^elbow breakaway probe 2/2, negative direction: not started: the posture changed between the two directions (forearm twist by 4\.0[0-9] degrees; tolerance 3 degrees, 0.05 Nm); no bias was applied (no result)$" || {
+  echo "legs_posture: missing the posture_changed closing line"; exit 1;
+}
+if echo "$RUN" | grep -q "^breakaway probe 2/2 (t=[0-9.]* s): the arm has been still"; then
+  echo "legs_posture: a second staircase"; exit 1
+fi
+[ "$(summary2 legs_posture state)" = posture_changed ] && [ "$(summary2 legs_posture gate_joint)" = 4 ] \
+  && [ "$(summary2 legs_posture t_ramp)" = -1 ] || {
+  echo "legs_posture: summary2 $(tail -n 2 "$OUT/legs_posture.csv" | head -n 1)"; exit 1;
+}
+grep -q "; breakaway probe positive then negative: leg 1 none detected through 0.100 Nm, the ceiling (not a lower bound); leg 2 posture_changed at t=[0-9.]* s, not started (the posture changed between the two directions: forearm twist +4\.0[0-9] degrees); no result;" \
+  "$OUT/legs_posture.check"
+
+# Case 17: the second leg never still: the forearm twist turning at
+# 0.01 rad/s from about 8.45 s into the run (emulator 8.0 s), past the
+# second leg's 8 s deadline (counted from the first leg's end); the
+# operator ends the run 13.5 s after the marker.
+start_emu "$OUT/tty17" "$OUT/emu17.log" --ramp 6:8.0:0.12:12.0
+probe_run2 legs_not_still "$OUT/tty17" negative 13.5 --breakaway-ceiling 0.1
+[ "$RC" -eq 0 ] || { echo "legs_not_still failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe 2/2 not started (t=[0-9.]* s): the arm was not still for 2 s within 8 s of the end of the first direction; no bias was applied$" || {
+  echo "legs_not_still: missing the second leg's not-started line"; exit 1;
+}
+echo "$RUN" | grep -q "^  second direction started at t=[0-9.]* s (the first direction's end); it took no still position (no excursion)$" || {
+  echo "legs_not_still: missing the no-excursion line"; exit 1;
+}
+[ "$(summary2 legs_not_still state)" = not_still ] && [ "$(summary2 legs_not_still excursion_rad)" = nan ] || {
+  echo "legs_not_still: summary2 $(tail -n 2 "$OUT/legs_not_still.csv" | head -n 1)"; exit 1;
+}
+grep -q "; breakaway probe negative then positive: leg 1 none detected through 0.100 Nm, the ceiling (not a lower bound); leg 2 not started (the arm was not still for 2 s within 8 s of the first leg's end); no result;" \
+  "$OUT/legs_not_still.check"
+
+# Case 18: the motion stop during the second leg: the elbow carried 8
+# degrees over 1 s from about 8.05 s into the run (emulator 7.6 s), along
+# the first leg's bias, while the second leg settles: the stop at its own
+# 5 degrees ends the run (exit 1) and the second leg (aborted, no result).
+start_emu "$OUT/tty18" "$OUT/emu18.log" --ramp 5:7.6:0.1396263402:1.0
+probe_run2 legs_stop "$OUT/tty18" positive none --breakaway-ceiling 0.1
+[ "$RC" -eq 1 ] || { echo "legs_stop: expected exit 1 (the motion stop), got $RC"; exit 1; }
+echo "$RUN" | grep -q "^MOTION STOP (t=[0-9.]* s): joint 3 moved 5\.[0-9] degrees from where it was at the release marker (limit 5); the run ends and the arm goes limp.$" || {
+  echo "legs_stop: missing the MOTION STOP line"; exit 1;
+}
+echo "$RUN" | grep -q "^elbow breakaway probe 2/2, negative direction: ended at t=[0-9.]* s by the motion stop, at 0.000 Nm of bias (no result)$" || {
+  echo "legs_stop: the second leg was not ended by the motion stop"; exit 1;
+}
+echo "$RUN" | grep -q "^An unsuccessful run (NOT a completed demonstration).$" || {
+  echo "legs_stop: missing the unsuccessful verdict"; exit 1;
+}
+[ "$(summary2 legs_stop state)" = aborted ] || { echo "legs_stop: leg 2 $(summary2 legs_stop state)"; exit 1; }
+case "$(summary legs_stop state)" in ceiling|onset) ;; *)
+  echo "legs_stop: leg 1 $(summary legs_stop state)"; exit 1;;
+esac
+grep -q "; leg 2 ended at t=[0-9.]* s by the motion stop at 0.000 Nm of bias; no result; .*MOTION STOP ended the run (a valid log of an unsuccessful run): joint 3 displacement 0.08[0-9]* rad over the limit 0.087266" \
+  "$OUT/legs_stop.check"
+GOOD2="legs_ceil_pn legs_ceil_np legs_onset legs_reverse legs_posture legs_not_still legs_stop"
+
+# Case 19: tampered copies of the two-direction logs, each refused by --pd
+# and each proven to differ from every good log: a probe_leg value changed
+# (in the second staircase, while the second leg settles, and on the row
+# that ended the first leg: one row early), the second summary's state,
+# sign or gate joint changed, a bias sign flipped in the second staircase
+# (its request and the next row's applied record kept consistent, so that
+# only the rules refuse it), a match_* header value changed, the legs key
+# changed, the second summary removed, the excursion changed (nan where
+# defined, defined where nan), the first leg's travel after its end
+# changed, and a biased row inside a posture_changed second leg (kept
+# consistent the same way).
+tamper2() {
+  python3 - "$@" <<'EOF'
+import sys
+src, dst, what = sys.argv[1:4]
+lines = open(src).read().splitlines()
+head = 0
+while lines[head].startswith("#"):
+    head += 1
+tail = len(lines)
+while lines[tail - 1].startswith("#"):
+    tail -= 1
+columns = lines[head].split(",")
+rows = [ln.split(",") for ln in lines[head + 1:tail]]
+col = {c: i for i, c in enumerate(columns)}
+state = [int(r[col["probe_state"]]) for r in rows]
+leg = [int(r[col["probe_leg"]]) for r in rows]
+k_end1 = next(k for k in range(len(rows)) if leg[k] == 1 and state[k] > 2)
+
+
+def set_bias(k, value):
+    """Row k's bias, kept consistent around it: its request the gravity
+    term plus the bias, and the next row's applied record that request at
+    the vendor scale (0.810455 on joint 3), its goal count the wire's
+    (1.783 Nm/A, 2.69 mA)."""
+    r, p = rows[k], rows[k + 1]
+    r[col["probe_bias"]] = f"{value:.6f}"
+    request = float(r[col["probe_gravity"]]) + value
+    r[col["tau_request3"]] = f"{request:.4f}"
+    applied = 0.810455 * request
+    p[col["tau_applied3"]] = f"{applied:.4f}"
+    p[col["goal_cnt3"]] = str(round(applied / 1.783 / 0.00269))
+
+
+k_ramp2 = next((k for k in range(len(rows)) if leg[k] == 2 and state[k] == 2),
+               None)
+if what == "leg_in_staircase":
+    rows[k_ramp2 + 100][col["probe_leg"]] = "1"
+elif what == "leg_while_settling":
+    rows[k_end1 + 100][col["probe_leg"]] = "1"
+elif what == "leg_switch_early":
+    rows[k_end1][col["probe_leg"]] = "2"
+elif what == "bias_flipped":
+    k = k_ramp2 + 200  # inside the second staircase, its bias nonzero
+    assert float(rows[k][col["probe_bias"]]) != 0.0, rows[k][col["t"]]
+    set_bias(k, -float(rows[k][col["probe_bias"]]))
+elif what == "posture_bias":
+    set_bias(k_end1 + 500, -0.025)
+else:
+    raise SystemExit(f"unknown tampering {what}")
+out = lines[:head + 1] + [",".join(r) for r in rows] + lines[tail:]
+open(dst, "w").write("\n".join(out) + "\n")
+EOF
+}
+BAD2=""
+bad2() {
+  tamper2 "$OUT/$2.csv" "$OUT/$1.csv" "$3"
+  BAD2="$BAD2 $1"
+}
+bad2_sed() {
+  local name="$1" src="$2"
+  shift 2
+  sed "$@" "$OUT/$src.csv" >"$OUT/$name.csv"
+  BAD2="$BAD2 $name"
+}
+bad2 bad2_leg_in_staircase legs_onset leg_in_staircase
+bad2 bad2_leg_while_settling legs_onset leg_while_settling
+bad2 bad2_leg_switch_early legs_ceil_pn leg_switch_early
+bad2 bad2_bias_flipped legs_ceil_pn bias_flipped
+bad2 bad2_posture_bias legs_posture posture_bias
+bad2_sed bad2_summary2_state legs_ceil_pn 's/^\(# probe_summary2:\) state=ceiling /\1 state=onset /'
+bad2_sed bad2_summary2_state_onset legs_onset 's/^\(# probe_summary2:\) state=onset /\1 state=ceiling /'
+bad2_sed bad2_summary2_sign legs_ceil_pn 's/^\(# probe_summary2:.*\) sign=-1 /\1 sign=+1 /'
+bad2_sed bad2_gate_joint legs_posture 's/^\(# probe_summary2: .*\) gate_joint=4 /\1 gate_joint=5 /'
+bad2_sed bad2_match_posture legs_ceil_pn 's/ match_posture_rad=0.052360 / match_posture_rad=0.069813 /'
+bad2_sed bad2_match_gravity legs_ceil_pn 's/ match_gravity_nm=0.05 / match_gravity_nm=0.1 /'
+bad2_sed bad2_match_joints legs_ceil_pn 's/ match_joints=1-5$/ match_joints=1-6/'
+bad2_sed bad2_legs1 legs_ceil_pn 's/^\(# probe: .*\) legs=2 /\1 legs=1 /'
+bad2_sed bad2_no_summary2 legs_ceil_pn '/^# probe_summary2: /d'
+bad2_sed bad2_excursion legs_onset 's/^\(# probe_summary2: .*\) excursion_rad=[-0-9.]* /\1 excursion_rad=0.050000 /'
+bad2_sed bad2_excursion_nan legs_ceil_pn 's/^\(# probe_summary2: .*\) excursion_rad=[-0-9.]* /\1 excursion_rad=nan /'
+bad2_sed bad2_excursion_defined legs_not_still 's/^\(# probe_summary2: .*\) excursion_rad=nan /\1 excursion_rad=0.000000 /'
+bad2_sed bad2_peak1 legs_onset 's/^\(# probe_summary: .*\) peak_after_rad=[-0-9.]* /\1 peak_after_rad=0.050000 /'
+for b in $BAD2; do
+  for good in $GOOD $GOOD2; do
+    if cmp -s "$OUT/$good.csv" "$OUT/$b.csv"; then
+      echo "$b.csv: the tampering changed nothing"; exit 1
+    fi
+  done
+  if WHY=$(python3 "$CHECK" --pd "$OUT/$b.csv" 2>&1); then
+    echo "$b.csv validated with --pd"; exit 1
+  fi
+  echo "$b.csv refused: $(echo "$WHY" | tail -n 1)"
+done
+# The flipped bias and the biased posture_changed leg are refused by the
+# rules (the bias the probe decided), not by the request's arithmetic.
+for pair in "bad2_bias_flipped:probe_bias -\?0\.[0-9]*, the probe decided [-0-9.]* on the row before (leg 2)" \
+            "bad2_posture_bias:probe_bias -0.025000, the probe decided 0.000000 on the row before (leg 2)" \
+            "bad2_leg_while_settling:the probe's rules give leg 2 settling at level 0, the log says leg 1 settling" \
+            "bad2_leg_switch_early:the probe's rules give leg 1 ceiling at level 0, the log says leg 2 ceiling"; do
+  name=${pair%%:*}
+  python3 "$CHECK" --pd "$OUT/$name.csv" 2>&1 | tail -n 1 | grep -q "${pair#*:}" || {
+    echo "$name: refused for another reason"; exit 1;
+  }
+done
+echo "tampered two-direction probe logs correctly refused"
+
+# Case 20: a log of the earlier format (one direction, no legs key, no
+# probe_leg column, the events line without its probe_leg sentence) made
+# from the ceiling log: archived hardware logs have that format, and it
+# validates as before, with the same verdict but for the column count.
+python3 - "$OUT/ceiling.csv" "$OUT/old_format.csv" <<'EOF'
+import sys
+src, dst = sys.argv[1:3]
+lines = open(src).read().splitlines()
+out = []
+for ln in lines:
+    if ln.startswith("# probe: "):
+        assert ln.endswith(" legs=1"), ln
+        ln = ln[:-len(" legs=1")]
+    elif ln.startswith("# events per row:"):
+        k = ln.index(" probe_leg is the leg")
+        ln = ln[:k]
+    elif not ln.startswith("#"):
+        assert ln.count(",") >= 1
+        ln = ln.rsplit(",", 1)[0]
+    out.append(ln)
+assert out[next(k for k, ln in enumerate(out) if ln.startswith("t,"))].endswith(
+    ",probe_state")
+open(dst, "w").write("\n".join(out) + "\n")
+EOF
+python3 "$CHECK" --pd "$OUT/old_format.csv" >"$OUT/old_format.check"
+cat "$OUT/old_format.check"
+if ! diff <(sed 's/ 94 columns, / N columns, /' "$OUT/ceiling.check") \
+          <(sed 's/ 93 columns, / N columns, /' "$OUT/old_format.check"); then
+  echo "old_format: another verdict than the ceiling log's"; exit 1
+fi
+uv run --project tools python tools/rate_limits.py "$OUT/old_format.csv" \
+  >"$OUT/rate_old_format.txt" 2>&1 || {
+  cat "$OUT/rate_old_format.txt"; echo "rate_limits.py refused the earlier format"; exit 1;
+}
+uv run --project tools python tools/breakaway.py "$OUT/old_format.csv" \
+  >"$OUT/breakaway_old.txt" 2>&1 || {
+  cat "$OUT/breakaway_old.txt"; echo "breakaway.py refused the earlier format"; exit 1;
+}
+grep -q "^$OUT/old_format.csv: joint 3, positive direction, ceiling 0.600 Nm: none detected through 0.600 Nm, the ceiling (not a lower bound)" \
+  "$OUT/breakaway_old.txt"
+echo "the earlier one-direction format validates and reads as before"
+
+# Case 21: the refusals of two-direction runs before any bus contact: a
+# value that is no direction or pair, every refusal of the probe with a
+# pair, a default window for two staircases above the reviewed 50 s, and
+# an explicit duration below the two-leg default window's minimum; then
+# the too-short window's warning for the second staircase.
+for v in positive-positive negative-negative positive_negative \
+    positive-negative-positive Positive-Negative; do
+  refuse "--breakaway must be positive, negative, positive-negative or negative-positive, not $v\$" \
+    "$PD" --joint elbow --loop reply --breakaway "$v"
+done
+refuse "x7_pd --breakaway is offered on the elbow only (--joint elbow), not on the wrist" \
+  "$PD" --loop reply --breakaway positive-negative
+refuse "x7_pd --breakaway requires --loop reply" \
+  "$PD" --joint elbow --loop grid --breakaway negative-positive
+refuse "x7_pd --breakaway refuses --level" \
+  "$PD" --joint elbow --loop reply --breakaway positive-negative --level 1
+refuse "x7_pd --breakaway refuses --move" \
+  "$PD" --joint elbow --loop reply --breakaway negative-positive --move
+refuse "x7_pd --breakaway refuses --velocity-hysteresis" \
+  "$PD" --joint elbow --loop reply --breakaway positive-negative --velocity-hysteresis
+refuse "x7_pd --breakaway refuses --feel" \
+  "$PD" --joint elbow --loop reply --breakaway positive-negative --feel
+refuse "--breakaway given more than once" \
+  "$PD" --joint elbow --loop reply --breakaway positive-negative --breakaway negative-positive
+refuse "$CEILING_RULE 0.61\$" \
+  "$PD" --joint elbow --loop reply --breakaway positive-negative --breakaway-ceiling 0.61
+refuse "x7_pd --breakaway positive-negative: two staircases up to 0.825 Nm need a default window of 51 s, above the reviewed 50 s maximum" \
+  "$PD" --joint elbow --loop reply --breakaway positive-negative --breakaway-ceiling 0.825
+refuse "x7_pd --breakaway negative-positive: two staircases up to 2.000 Nm need a default window of 98 s, above the reviewed 50 s maximum" \
+  "$PD" --joint elbow --loop reply --breakaway negative-positive --breakaway-ceiling 2.0
+# At the default ceiling (0.6 Nm) two staircases need a 42 s window: an
+# explicit duration below its 52 s minimum is refused as ever.
+refuse "duration 45.0 s is shorter than the marker deadline + evaluation window + margin (52.0 s minimum)" \
+  "$PD" --joint elbow --loop reply --breakaway positive-negative 45
+set +e
+WHY=$("$PD" --config "$CONFIG" --port /nonexistent-rtctrl-port \
+  --log "$OUT/window_warning2.csv" --joint elbow --loop reply \
+  --breakaway positive-negative --evaluation-time 30 2>&1 >/dev/null)
+RC=$?
+set -e
+[ "$RC" -ne 0 ] || { echo "the two-leg run on a missing port did not fail"; exit 1; }
+echo "$WHY" | sed -n 1p | grep -q "^WARNING: the window of 30 s can end the run before the second staircase reaches its ceiling (needs up to 40 s)$" || {
+  echo "the two-leg short window's warning is not the first line on stderr:"
+  echo "$WHY"; exit 1;
+}
+echo "two-direction refusals before any bus contact OK"
+
+# Case 22: the tools read two-direction logs: rate_limits.py and
+# pd_phases.py as any probe log; breakaway.py with two entries per log
+# ("[leg 1]", "[leg 2]"), the stopped log's banner once, and one line per
+# log under "within-launch pairs".
+uv run --project tools python tools/rate_limits.py "$OUT/legs_onset.csv" \
+  >"$OUT/rate_legs_onset.txt" 2>&1 || {
+  cat "$OUT/rate_legs_onset.txt"; echo "rate_limits.py refused legs_onset.csv"; exit 1;
+}
+grep -q "): normal end " "$OUT/rate_legs_onset.txt" || {
+  cat "$OUT/rate_legs_onset.txt"; echo "rate_limits.py: legs_onset not a normal end"; exit 1;
+}
+uv run --project tools python tools/pd_phases.py "$OUT/legs_onset.csv" \
+  >"$OUT/phases_legs_onset.txt" 2>&1 || {
+  cat "$OUT/phases_legs_onset.txt"; echo "pd_phases.py refused legs_onset.csv"; exit 1;
+}
+grep -q "PD on joint 3" "$OUT/phases_legs_onset.txt"
+uv run --project tools python tools/breakaway.py "$OUT/legs_onset.csv" \
+  "$OUT/legs_ceil_pn.csv" "$OUT/legs_posture.csv" "$OUT/legs_reverse.csv" \
+  "$OUT/legs_stop.csv" >"$OUT/breakaway2.txt" 2>&1 || {
+  cat "$OUT/breakaway2.txt"; echo "breakaway.py refused the two-direction logs"; exit 1;
+}
+cat "$OUT/breakaway2.txt"
+for words in \
+  "^$OUT/legs_onset.csv \[leg 1\]: joint 3, positive direction, ceiling 0.100 Nm: sustained displacement first detected at " \
+  "^$OUT/legs_onset.csv \[leg 2\]: joint 3, negative direction, ceiling 0.100 Nm: sustained displacement first detected at " \
+  "^  leg 2 took its still position +1\.[0-9][0-9] deg from leg 1's (the excursion)$" \
+  "^within-launch pairs (both directions in one launch):$" \
+  "^  $OUT/legs_onset.csv: positive first: positive detected at 0\.[0-9]* Nm, negative detected at 0\.[0-9]* Nm; mean 0\.[0-9]* Nm, half-difference [-+]0\.[0-9]* Nm (not a friction or gravity-error measurement by themselves); leg 2 started +1\.[0-9][0-9] deg from leg 1's still position, gravity term [-+]0\.[0-9]* Nm$" \
+  "^  $OUT/legs_ceil_pn.csv: positive first: positive none detected through 0.100 Nm (not a lower bound), negative none detected through 0.100 Nm (not a lower bound): no pair$" \
+  "^  $OUT/legs_posture.csv: positive first: positive none detected through 0.100 Nm (not a lower bound); second direction: posture_changed (forearm twist +4\.0[0-9] deg): no pair$" \
+  "^  $OUT/legs_reverse.csv: positive first: positive reverse: no result; second direction not run (the first ended without a completed observation): no pair$" \
+  "^  $OUT/legs_stop.csv: ended by a stop: excluded pending review$"; do
+  grep -q "$words" "$OUT/breakaway2.txt" || { echo "breakaway.py: missing: $words"; exit 1; }
+done
+[ "$(grep -c '^\*\*\* MOTION STOP' "$OUT/breakaway2.txt")" = 1 ] || {
+  echo "breakaway.py: the stopped log's banner is not there once"; exit 1;
+}
+grep -A 1 "^\*\*\* MOTION STOP" "$OUT/breakaway2.txt" | sed -n 2p | grep -q "^$OUT/legs_stop.csv \[leg 1\]: " || {
+  echo "breakaway.py: the banner does not lead the stopped log's first leg"; exit 1;
+}
+uv run --project tools python tools/breakaway.py --json "$OUT/legs_onset.csv" \
+  "$OUT/legs_stop.csv" >"$OUT/breakaway2.json"
+python3 - "$OUT/breakaway2.json" <<'EOF'
+import json
+import sys
+out = json.load(open(sys.argv[1]))
+runs = out["runs"]
+assert [(r["leg"], r["legs"]) for r in runs] == [(1, 2), (2, 2)] * 2, runs
+assert runs[0]["included"] and runs[1]["included"], runs[:2]
+assert not runs[2]["included"] and not runs[3]["included"], runs[2:]
+onset, stop = out["pairs"]
+assert onset["paired"] and not stop["paired"], out["pairs"]
+assert stop["reason"] == "ended by a stop: excluded pending review", stop
+print(f"breakaway.py: legs_onset pair mean {onset['mean_nm']:.4f} Nm, "
+      f"half-difference {onset['half_difference_nm']:+.4f} Nm, excursion "
+      f"{onset['excursion_deg']:+.2f} deg; legs_stop excluded")
+EOF
+echo "two-direction cases done in $(( $(date +%s) - TWO_START )) s"
 echo "breakaway smoke OK ($MODE) in $(( $(date +%s) - START )) s"
