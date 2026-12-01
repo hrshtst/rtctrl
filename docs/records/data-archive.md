@@ -623,3 +623,29 @@ volume as the control-rate sections; checksums taken 2026-12-01.
 | `e6-nudge-l2.csv` | Level 2, 11.9 s: elbow pushed 21.4 degrees down and stayed against a 0.37 Nm request | `52c9440d3f9d44bb96353d441f11ac4a6ab9f3688ed4d07c5007c21cf181d237` |
 | `e6-nudge-l2-up.csv` | Level 2, 16.5 s: elbow lifted 21.4 degrees and stayed against a 0.37 Nm request | `e65b192615fb944d8230f56717dac7b30e7e8ece4970a088431951951b95f6d3` |
 | `e9-nudge-l3.csv` | Level 3, 19.0 s: 5.5 s hands off, then elbow pushed 20 degrees down and stayed with the PD at its 0.5 Nm cap for 8 s | `32c20caf8e188c721e0f41341b5725d88cf778d6d33a826d36f090b3b0c3612a` |
+
+## `near1k-s6-20261201/` (near-1 kHz sitting 6, elbow breakaway probe, 2026-12-01)
+
+The first sitting of the breakaway probe: a 60 s torque-off probe, then
+ten launches of `x7_pd --joint elbow --loop reply --breakaway`, one at a
+time, hands off, at ceilings of 0.6, 0.8 and 1.0 Nm. Reply-paced loop,
+SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration. Every run was at its
+own posture (the posture of an earlier run could not be reproduced by
+hand). Kept on the same volume as the control-rate sections; checksums
+taken 2026-12-01.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 12 files (134 MiB); verified against the originals after copying | `71261d549c1d3bd1eeb22ccaa92f24e403ff060cc7a1f1ab8e81c2147bd46f60` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 999.8 Hz, largest gap 2.355 ms, no failures | `1889cb73f26d3921a38958143aaaae8e0ed0474f5cbee26581a2e55f582bab3e` |
+| `p1-probe.summary.toml` | Probe summary of the above | `26405a7d38db17bf4983de47d486d49e470f1683f8825e99fab1c8d83f80df21` |
+| `b1-pos-06.csv` | Positive, ceiling 0.6 Nm, 42.5 s (ended at the window's end): none detected through 0.600 Nm; the forearm twist rolled 2.7 degrees right after the release | `96527e41f01473fd8ea69f69d70c70fadd24e14a22813ed01bfb41f6a26aa643` |
+| `b2-neg-06.csv` | Negative, ceiling 0.6 Nm, 24.2 s: none detected through 0.600 Nm | `f96056abc71ce33c53d6c181b2a4d4b89638f4fef497c23e62abfaaf0fa7dfd3` |
+| `b7-pos-08.csv` | Positive, ceiling 0.8 Nm, 25.6 s: none detected through 0.800 Nm. Refused by `check_float_log.py --pd` at its second row (the reference one sample behind before the marker); verifies otherwise | `270bb9b3b9039817d3674f4fcf78cd6e84f93e84a8db68ba48bf2a6ad00ee740` |
+| `b8-neg-08.csv` | Negative, ceiling 0.8 Nm, 37.9 s: detected at 0.525 Nm (none through 0.500); the elbow moved 2 counts and stayed | `4b9dddf35f41d73b20d529e67f43cff26cc8b4ac5d73af42bdeb299f1068bafd` |
+| `b8-neg-08-2.csv` | Negative, ceiling 0.8 Nm, 15.9 s: detected at 0.525 Nm (none through 0.500), 4 counts; ended 1.2 s later by the 10 ms feedback limit (an 11.7 ms stall, `stop=feedback_gap`). Refused by the checker (`read_failed` without a counted failure); verifies otherwise | `5b2b6301edc29ca9d774d71e90578a98c55b6fa1873e71e0a00c4d0489cf9f4b` |
+| `b9-pos-10.csv` | Positive, ceiling 1.0 Nm, 28.8 s: detected at 0.925 Nm (none through 0.900); the elbow moved 9 counts (0.79 degrees) and stayed | `613d8f7b05312e660231f37eb21f8aa6ed63706ce5f24d09b8dc6447a0b6e65f` |
+| `b9-pos-10-2.csv` | Positive, ceiling 1.0 Nm, 24.7 s, elbow bent 136 degrees, approached from above: detected at 0.625 Nm (none through 0.600), 4 counts | `93a09a539a521ca14e4b85aef0e8a164f1e2b94f9f040f7b74699322db2a2efa` |
+| `b9-pos-10-3.csv` | Void, 8.0 s: no release marker (timeout), no bias applied | `b06715fef62446a27252a1e01efef381b24afccad5d919fe7121b52b60e3e877` |
+| `b9-pos-10-4.csv` | No result, 4.6 s: ended by the motion stop 0.53 s after the marker (forearm twist 30.1 degrees from the release posture), no bias applied | `5999fc58e7f91fd9d8b860a3638cb940f85a7884ac8033f5d51e3482784bacdb` |
+| `b9-pos-10-5.csv` | Positive, ceiling 1.0 Nm, 28.1 s: detected at 0.925 Nm (none through 0.900) after two counts of slow drift; 5 counts in all | `d545555c5716a663d98ee3e57210d59a1e5520d13aa896a81528aee50a8fc5b5` |

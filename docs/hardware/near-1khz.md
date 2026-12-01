@@ -976,3 +976,101 @@ that case; it is an argument, not a measurement.
 Not in this simulation: gear flexibility, backlash, friction that depends
 on dwell time, load or temperature, and presliding displacement. A pass is
 necessary, never sufficient.
+
+### On the arm (2026-12-01, sitting 6)
+
+Ten launches of the probe on the elbow, one at a time, after a 60 s
+torque-off timing probe (999.8 Hz in the lowest 10 s window, largest gap
+2.36 ms, no failure). Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps,
+vendor calibration, hands off from the release marker.
+
+**The planned comparison at one posture was not possible.** The run sheet
+asked for every run at the first run's posture, within 3 degrees on five
+joints. Once the arm has gone limp at the end of a run, the operator
+cannot bring it back to the same posture by hand: the second run was off
+by 8 to 13 degrees on three joints. On the owner's decision the sitting
+went on with every run as an observation at its own recorded posture, and
+the ceiling was raised by his rule (after a completed run with none
+detected, in that direction). No two runs match, so no pair of directions
+was combined. A staircase climbs from zero in every run, so a run at a
+higher ceiling passes through the lower levels again at its own posture.
+
+| Run | Direction | Ceiling [Nm] | Elbow [deg] | Shoulder tilt [deg] | Gravity term [Nm] | Outcome | Elbow afterwards |
+|---|---|---|---|---|---|---|---|
+| `b1-pos-06` | positive | 0.6 | -94.6 | +30.3 | 1.172 | None detected through 0.600 | Within one count |
+| `b2-neg-06` | negative | 0.6 | -102.8 | +31.7 | 1.219 | None detected through 0.600 | Within one count |
+| `b7-pos-08` | positive | 0.8 | -106.6 | +32.0 | 1.246 | None detected through 0.800 | Within one count |
+| `b8-neg-08` | negative | 0.8 | -96.7 | +31.3 | 1.177 | Detected at 0.525 (none through 0.500) | 2 counts (0.18 degrees), stayed |
+| `b8-neg-08-2` | negative | 0.8 | -84.2 | +31.0 | 1.031 | Detected at 0.525 (none through 0.500) | 4 counts (0.35 degrees), stayed |
+| `b9-pos-10` | positive | 1.0 | -108.9 | +44.2 | 1.174 | Detected at 0.925 (none through 0.900) | 9 counts (0.79 degrees), stayed |
+| `b9-pos-10-2` | positive | 1.0 | -135.8 | +37.1 | 1.280 | Detected at 0.625 (none through 0.600) | 4 counts (0.35 degrees), stayed |
+| `b9-pos-10-3` | positive | 1.0 | | | | Void: no release marker within 8 s | |
+| `b9-pos-10-4` | positive | 1.0 | | | | No result: the motion stop, 0.53 s after the marker | |
+| `b9-pos-10-5` | positive | 1.0 | -125.8 | +27.6 | 1.279 | Detected at 0.925 (none through 0.900) | 5 counts (0.44 degrees), stayed |
+
+In the positive direction of joint 3 the bias lifts the forearm in these
+postures; in the negative direction it works downward. The wrist was bent
+by 37 to 50 degrees in every run, and the forearm twist stood anywhere
+between -12 and +92 degrees.
+
+**What the runs show, as observations under this dwell and threshold:**
+
+- A sustained displacement was first detected at 0.525 Nm of downward bias
+  (twice) and at 0.625 and 0.925 Nm (twice) of lifting bias. One downward
+  run reached 0.6 Nm with none detected, and lifting runs reached 0.6 and
+  0.8 Nm with none detected. The level therefore varies by 0.1 Nm or more
+  downward and by 0.3 Nm upward between runs whose posture, approach side
+  and history all differ. These are not friction values.
+- The current followed the request on every level (median goal and present
+  counts equal within one count), and neither the current clamp nor the
+  position gate acted on the elbow.
+- **Before a detection the elbow often creeps by less than the
+  threshold.** In `b8-neg-08` the position drifted by about one count over
+  the last four levels; in `b9-pos-10-5` by two counts from 0.3 Nm on. In
+  `b8-neg-08-2` and `b9-pos-10-2` there was no drift before the slip.
+- **After a detection the elbow moved 0.2 to 0.8 degrees and was at rest
+  again at once** (within 40 ms of the bias removal in `b9-pos-10`, peak
+  speed 0.19 rad/s). It never came back when the bias was gone. No run
+  came near the 5-degree stop, and the abrupt release was not seen.
+- The downward detections are lower than the upward ones. A gravity term
+  that supports the elbow too little would give that picture, and so would
+  a friction that depends on the direction or on the posture. The runs do
+  not separate these.
+- The forearm twist rolled by itself right after the release in three
+  runs (2.7 and 4.4 degrees, then still, in `b1-pos-06` and `b7-pos-08`;
+  30.1 degrees in half a second in `b9-pos-10-4`, where the motion stop
+  ended the run before any bias).
+
+For the elbow PD this agrees with the sitting before: a feedback request
+of 0.5 Nm is at or below what starts the elbow in these postures, in
+either direction.
+
+**A stop by the 10 ms feedback limit.** `b8-neg-08-2` ended 1.2 s after
+its detection: the control thread did not start its next read until
+11.7 ms after its last write, the arm refused to send a read that late
+(limit 10 ms), and the verified shutdown released the arm, which fell
+limp with the operator's hands off. No read or write had failed, every
+other interval of the run was within 1.2 ms, and the host journal shows
+nothing at that moment; the cause of the stall is not known. It is the
+first stop of this kind recorded in the torque-on sittings on this loop. The
+owner's position after it: a short gap of this kind should be warned
+about and survived under a longer limit, and no stop should switch the
+torque off under a moving arm. Both are open design points, put to the
+reviewer.
+
+**Two logs do not pass `check_float_log.py --pd` as it stands**, for
+reasons outside the probe's rules:
+
+- `b8-neg-08-2`: the checker requires a counted read failure behind an end
+  of `read_failed`, and this stop had none (the read was never sent). The
+  footer records the arm's own reason (`stop=feedback_gap`).
+- `b7-pos-08`: at the second row, two seconds before the release marker,
+  the logged reference is the first row's elbow position. The first two
+  samples of a run carry the same run time, the controller treats the
+  second as a repeated sample and holds its output, and here the elbow was
+  one count further (the operator was still placing the arm). No feedback
+  torque exists before the marker.
+
+With those two assertions set aside in a scratch copy, both logs verify in
+every other respect. Neither the checker nor the logs were changed; both
+points wait for a proper fix with tests.
