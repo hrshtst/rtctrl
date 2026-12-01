@@ -2,53 +2,78 @@
 """The breakaway-probe runs of x7_pd (--joint elbow --breakaway), one or
 more logs.
 
-Per run, from the log's own records (its "# probe:" line, its
-"# probe_summary:" line and its rows):
+What a result is (gate-2 follow-up review, findings 1 to 3): the probe
+reports the first COMMANDED bias at which it DETECTED a sustained
+displacement of the joint (detected_nm), and the highest level held for its
+full dwell with none detected (undetected_nm), at the log's dwell and
+detection threshold. That is not a bracket of the joint's static friction:
+a joint whose friction is only just exceeded slides too slowly to be
+detected within a level. A ceiling is "none detected through" it, not a
+lower bound; an inconclusive run (the staircase ended with a displacement
+pending) is neither. And a run the motion stop ended must be reviewed
+before its result is used.
 
+Per run, from the log's own records (its "# probe:", "# probe_summary:" and
+"# motion_stop_summary:" lines and its rows):
+
+  banner         a run the motion stop ended starts with a line of its own:
+                 "*** MOTION STOP: joint J at X degrees from the release
+                 posture (limit L): ... ***"
   direction      the bias direction on the joint (positive or negative)
-  ceiling        the run's ceiling [Nm]: the "# probe:" line's ceiling_nm
-                 (x7_pd --breakaway-ceiling, 0.6 Nm by default), and the
-                 ceiling asked for (ceiling_requested_nm): a request above
-                 the maximum was capped at it, and the report says "capped
-                 from" the request
-  outcome        the probe's end: onset (a measurement), ceiling (a lower
-                 bound), or one of not_still, reverse, other_moved, aborted
-                 (no measurement), or settling/ramping/idle (still running or
-                 never started when the run ended)
-  interval       onset: [last_still_nm, onset_nm], the last bias held for a
-                 full step without motion and the bias at which the motion
-                 began; ceiling: > the run's ceiling (no motion up to it)
-  still position the elbow, forearm twist and wrist bend (canonical joints
-                 3, 4, 5) at the still position the staircase started from,
-                 in degrees
+  ceiling        the run's ceiling [Nm] (ceiling_nm), and the ceiling asked
+                 for (ceiling_requested_nm): a request above the maximum was
+                 capped at it, and the report says "capped from" it
+  outcome        onset: "sustained displacement first detected at D Nm of
+                 commanded bias, none detected through U Nm"; ceiling: "none
+                 detected through C Nm, the ceiling (not a lower bound)";
+                 inconclusive: "INCONCLUSIVE at the ceiling" (along or against
+                 the bias); any other end: no result. Each outcome line gives
+                 the dwell (step_s per level) and the detection threshold
+                 (onset_counts for onset_sustain_s) of the "# probe:" line,
+                 and the still posture
+  posture        canonical joints 1..5 (shoulder tilt, upper-arm twist,
+                 elbow, forearm twist, wrist bend) at the still position, in
+                 degrees, and how far the elbow settled from its release
+                 posture (q_release) before the staircase
   gravity        the joint's gravity term when the staircase began [Nm]
-  approach       the direction the elbow arrived from: the side of the still
-                 position it was last on at 10 encoder counts or more, in
-                 the rows before the still window (the window is the
-                 probe's still_window_s before the staircase began). "from
-                 below": it was last below, so it arrived moving in the
-                 positive direction; "from above": the reverse; "none": it
-                 never was that far from it before the window
+  approach       the side of the still position the elbow was last on at 10
+                 encoder counts or more, in the rows before the still window:
+                 "from below" (it arrived moving in the positive direction),
+                 "from above", or "none"
   currents       the median goal and present current counts of the elbow
                  (goal_cnt3, present_cnt3: raw servo units) over the rows of
-                 the last fully held level and over the rows of the onset
-                 level; a level's rows are those whose probe_bias (the bias
-                 in that row's command) is that level's
-  after          the elbow's largest displacement from the still position
-                 after the probe ended, along the bias [degrees] (none
-                 without a still position)
-  t_onset        the run time of the motion's first sample [s]
+                 the last level held with none detected and of the level of
+                 the detection; a level's rows are those whose probe_bias is
+                 that level's
+  travel         the elbow's observed travel after the probe ended, from the
+                 ROWS (the end's sample, or the one after it, through the
+                 last row: the motion stop's tripping sample too), against
+                 both references: from the still position along the bias,
+                 and from the release posture (absolute) [degrees]
+  match          the first log is the reference; every other run's still
+                 posture on joints 1..5 and gravity term are compared with
+                 its, and it is "matched" only when every joint is within
+                 MATCH_POSTURE_DEG and the gravity term within
+                 MATCH_GRAVITY_NM
 
-Then, per direction with two or more measurements (onset runs; a ceiling
-is a bound, not a measurement): the lowest and highest last_still_nm and
-onset_nm, and the number of runs.
+Then the summary of the detections, per direction: by default only runs
+whose outcome is onset, that the motion stop did not end, and that match
+the reference (--include-stopped puts stopped onset runs back in, marked).
+Every other run is listed with its reason: "excluded pending review"
+(motion stop, inconclusive, unmatched and which quantity was out) or "no
+detection" (ceiling, or no result). Per direction with two or more included
+runs: the lowest and highest undetected_nm and detected_nm. When both
+directions have at least one: the mean of the two directions' median
+detected_nm and half their difference, which by themselves measure neither
+the friction nor a gravity error.
 
 A log that is not a breakaway-probe log (no "# run_mode: elbow-breakaway",
-"# probe:" or "# probe_summary:" line, or without the probe's columns), or
-one without rows, is refused (exit status 1). check_float_log.py --pd
-validates the logs; this tool reports them.
+"# probe:", "# probe_summary:" or "# motion_stop_summary:" line, a summary
+of the earlier format, or without the probe's columns), or one without rows,
+is refused (exit status 1). check_float_log.py --pd validates the logs; this
+tool reports them.
 
-usage: breakaway.py LOG.csv [LOG.csv ...] [--json]
+usage: breakaway.py LOG.csv [LOG.csv ...] [--include-stopped] [--json]
 """
 
 import csv
@@ -57,15 +82,35 @@ import math
 import statistics
 import sys
 
-USAGE = "usage: breakaway.py LOG.csv [LOG.csv ...] [--json]"
+USAGE = ("usage: breakaway.py LOG.csv [LOG.csv ...] [--include-stopped] "
+         "[--json]")
 COUNT_RAD = 2.0 * math.pi / 4096.0
 # The approach: a displacement of this many counts or more from the still
 # position (half a count less, for the positions' print rounding).
 APPROACH_COUNTS = 10
-# The joints the still position is reported on (canonical order).
-STILL_JOINTS = (("elbow", 3), ("forearm_twist", 4), ("wrist_bend", 5))
+# Pair matching (review finding 3: a changed load must be visible before
+# results are combined). PREDECLARED for the first sitting, before any of
+# its results: a run is combined with the reference (the first log) only
+# when its still posture is within MATCH_POSTURE_DEG on every one of
+# canonical joints 1..5 and its gravity term within MATCH_GRAVITY_NM.
+MATCH_POSTURE_DEG = 3.0
+MATCH_GRAVITY_NM = 0.05
+# The joints the posture is compared on (canonical order), shoulder tilt
+# included: it changes the elbow's load.
+POSTURE_JOINTS = (("shoulder_tilt", 1), ("upper_arm_twist", 2),
+                  ("elbow", 3), ("forearm_twist", 4), ("wrist_bend", 5))
 COLUMNS = ("t", "goal_cnt3", "present_cnt3", "probe_bias", "probe_level",
            "probe_state")
+STATE_CODES = ("idle", "settling", "ramping", "onset", "ceiling",
+               "not_still", "reverse", "other_moved", "aborted",
+               "inconclusive")
+PAIR_LABEL = ("mean and half-difference of the detected biases (not a "
+              "friction or gravity-error measurement by themselves)")
+
+
+def label(name):
+    """A posture key as the report prints it."""
+    return name.replace("upper_arm", "upper-arm").replace("_", " ")
 
 
 def key_values(line):
@@ -87,17 +132,28 @@ def read_log(path):
                 header = next(csv.reader([line]))
             else:
                 rows.append(next(csv.reader([line])))
-    probe = [c for c in comments if c.startswith("# probe:")]
-    summary = [c for c in comments if c.startswith("# probe_summary:")]
+
+    def lines(prefix):
+        return [c for c in comments if c.startswith(prefix)]
+
+    probe = lines("# probe:")
+    summary = lines("# probe_summary:")
+    stop = lines("# motion_stop_summary:")
     if ("# run_mode: elbow-breakaway" not in comments or len(probe) != 1
-            or len(summary) != 1 or header is None
+            or len(summary) != 1 or len(stop) != 1 or header is None
             or any(c not in header for c in COLUMNS)):
         raise SystemExit(f"{path}: not a breakaway-probe log (x7_pd "
-                         "--breakaway: run_mode, probe and probe_summary "
-                         "lines, probe columns)")
+                         "--breakaway: run_mode, probe, probe_summary and "
+                         "motion_stop_summary lines, probe columns)")
+    s = key_values(summary[0])
+    if any(k not in s for k in ("detected_nm", "undetected_nm", "pending",
+                                "q_release")):
+        raise SystemExit(f"{path}: a breakaway-probe log of an earlier "
+                         "format (no detected_nm, undetected_nm, pending or "
+                         "q_release in its probe_summary)")
     if not rows:
         raise SystemExit(f"{path}: no rows")
-    return header, rows, key_values(probe[0]), key_values(summary[0])
+    return header, rows, key_values(probe[0]), s, key_values(stop[0])
 
 
 def approach_of(t, q, q_still, window_start):
@@ -128,8 +184,30 @@ def level_currents(bias, goal, present, level, step):
             "present_cnt": statistics.median(present[k] for k in rows)}
 
 
+def motion_stop_of(stop):
+    """The motion stop's account, or None when it did not end the run."""
+    if stop.get("stopped") != "1":
+        return None
+    kind = stop["kind"]
+    value, limit = abs(float(stop["value"])), float(stop["limit"])
+    if kind == "displacement":
+        value_text = f"{math.degrees(value):.2f} degrees"
+        limit_text = f"{math.degrees(limit):.2f}"
+        where = "from the release posture "
+    else:
+        value_text = f"{value:.2f} rad/s"
+        limit_text = f"{limit:.2f} rad/s"
+        where = ""
+    return {"kind": kind, "joint": int(stop["joint"]), "value": value,
+            "limit": limit, "t": float(stop["t"]),
+            "banner": (f"*** MOTION STOP: joint {stop['joint']} at "
+                       f"{value_text} {where}(limit {limit_text}): this run "
+                       "ended by the stop; review it before using its "
+                       "result ***")}
+
+
 def analyse(path):
-    header, rows, probe, s = read_log(path)
+    header, rows, probe, s, stop = read_log(path)
     col = {name: i for i, name in enumerate(header)}
     joint = int(probe["joint"])
     sign = int(probe["sign"])
@@ -142,12 +220,36 @@ def analyse(path):
     bias = [float(r[col["probe_bias"]]) for r in rows]
     goal = [int(r[col[f"goal_cnt{joint}"]]) for r in rows]
     present = [int(r[col[f"present_cnt{joint}"]]) for r in rows]
+    states = [int(r[col["probe_state"]]) for r in rows]
     q_still = [float(v) for v in s["q_still"].split(",")]
+    q_release = [float(v) for v in s["q_release"].split(",")]
     state = s["state"]
     t_ramp = float(s["t_ramp"])
-    last_still = float(s["last_still_nm"])
-    onset = float(s["onset_nm"])
+    undetected = float(s["undetected_nm"])
+    detected = float(s["detected_nm"])
+    pending = int(s["pending"])
     stilled = t_ramp >= 0.0
+    # The release posture exists once the probe started (the engaging
+    # sample, where the motion stop was armed): zeros otherwise, but a
+    # posture of zeros is a posture too (the emulator's).
+    released = float(s["t_start"]) >= 0.0
+    # The travel after the end, from the rows: the end's own sample when an
+    # abort ended the probe, else the one after it, through the last row
+    # (a motion stop's tripping sample is the last row).
+    k_end = next((k for k, x in enumerate(states) if x > 2), None)
+    travel = None
+    if stilled and k_end is not None:
+        first = k_end if STATE_CODES[states[k_end]] == "aborted" else k_end + 1
+        seg = q[first:]
+        if seg:
+            along = [sign * (x - q_still[joint]) for x in seg]
+            peak = max(along, key=abs)
+            travel = {
+                "rows": len(seg),
+                "from_still_deg_along_bias": math.degrees(peak),
+                "from_release_deg": (math.degrees(max(
+                    abs(x - q_release[joint]) for x in seg))
+                    if released else None)}
     result = {
         "log": path,
         "direction": "positive" if sign > 0 else "negative",
@@ -156,45 +258,121 @@ def analyse(path):
         "ceiling_requested_nm": requested,
         "ceiling_capped": requested > ceiling,
         "outcome": state,
-        "measurement": state == "onset",
-        "interval_nm": [last_still, onset] if state == "onset" else None,
-        # the bound is the run's own ceiling, as its header records it
-        "lower_bound_nm": ceiling if state == "ceiling" else None,
+        "detection": state == "onset",
+        "detected_nm": detected if state == "onset" else None,
+        "undetected_nm": (undetected if state in ("onset", "ceiling",
+                                                  "inconclusive") else None),
+        "pending": (("along" if pending > 0 else "against")
+                    if state == "inconclusive" else None),
+        "t_pending": (float(s["t_pending"]) if state == "inconclusive"
+                      else None),
+        "dwell_s": float(probe["step_s"]),
+        "detection_counts": int(probe["onset_counts"]),
+        "detection_sustain_s": float(probe["onset_sustain_s"]),
         "still_deg": ({name: math.degrees(q_still[j])
-                       for name, j in STILL_JOINTS} if stilled else None),
+                       for name, j in POSTURE_JOINTS} if stilled else None),
+        "release_deg": ({name: math.degrees(q_release[j])
+                         for name, j in POSTURE_JOINTS} if released
+                        else None),
+        "settled_deg": (math.degrees(q_still[joint] - q_release[joint])
+                        if stilled and released else None),
         "gravity_at_ramp_nm": float(s["gravity_at_ramp_nm"]),
         "approach": (approach_of(t, q, q_still[joint], t_ramp - window)
                      if stilled else None),
         "held": level_currents(bias, goal, present, int(s["steps_held"]),
                                step),
-        "onset_level": (level_currents(bias, goal, present,
-                                       round(onset / step), step)
-                        if state == "onset" else None),
-        # Measured from the still position: none without one (the probe's
-        # summary then measures from zero).
-        "peak_after_deg": (math.degrees(float(s["peak_after_rad"]))
-                           if stilled else None),
+        "detected_level": (level_currents(bias, goal, present,
+                                          round(detected / step), step)
+                           if state == "onset" else None),
+        "travel": travel,
         "t_ramp": t_ramp if stilled else None,
         "t_onset": float(s["t_onset"]) if state == "onset" else None,
         "t_end": float(s["t_end"]) if float(s["t_end"]) >= 0.0 else None,
+        "motion_stop": motion_stop_of(stop),
     }
     return result
 
 
-def repeatability(results):
-    """Per direction with two or more measurements (onset runs): the range
-    of last_still_nm and onset_nm and the number of runs."""
-    out = {}
+def match_of(run, ref):
+    """The run's still posture (joints 1..5) and gravity term against the
+    reference's, and whether every one is within the predeclared
+    tolerance."""
+    if run is ref:
+        return {"reference": True, "matched": True, "out": []}
+    if ref["still_deg"] is None:
+        return {"reference": False, "matched": False,
+                "out": ["the reference has no still position"]}
+    if run["still_deg"] is None:
+        return {"reference": False, "matched": False,
+                "out": ["no still position"]}
+    diff = {name: run["still_deg"][name] - ref["still_deg"][name]
+            for name, _ in POSTURE_JOINTS}
+    gravity = run["gravity_at_ramp_nm"] - ref["gravity_at_ramp_nm"]
+    out = [f"{label(name)} {d:+.2f} deg"
+           for name, d in diff.items() if abs(d) > MATCH_POSTURE_DEG]
+    if abs(gravity) > MATCH_GRAVITY_NM:
+        out.append(f"gravity {gravity:+.3f} Nm")
+    return {"reference": False, "matched": not out,
+            "posture_diff_deg": diff, "gravity_diff_nm": gravity,
+            "out": out}
+
+
+def classify(results, include_stopped):
+    """Marks each run included in the summary of the detections or not,
+    and why not."""
+    ref = results[0]
+    for r in results:
+        r["match"] = match_of(r, ref)
+        review = []
+        if r["motion_stop"] is not None and not (
+                include_stopped and r["detection"]):
+            review.append("ended by the motion stop")
+        if r["outcome"] == "inconclusive":
+            review.append("inconclusive: a displacement pending at the "
+                          "ceiling")
+        if not r["match"]["matched"]:
+            review.append("unmatched: " + ", ".join(r["match"]["out"]))
+        r["included"] = r["detection"] and not review
+        r["excluded"] = None
+        if review:
+            r["excluded"] = {"list": "excluded pending review",
+                             "reason": "; ".join(review)}
+        elif not r["detection"]:
+            r["excluded"] = {"list": "no detection",
+                             "reason": (f"none detected through "
+                                        f"{r['undetected_nm']:.3f} Nm, the "
+                                        "ceiling"
+                                        if r["outcome"] == "ceiling"
+                                        else f"{r['outcome']}: no result")}
+
+
+def summary_of(results):
+    """Per direction: the included runs' ranges (two or more), and the pair
+    line when both directions have one."""
+    out = {"directions": {}, "pair": None}
+    medians = {}
     for direction in ("positive", "negative"):
         runs = [r for r in results
-                if r["direction"] == direction and r["measurement"]]
-        if len(runs) < 2:
+                if r["direction"] == direction and r["included"]]
+        if not runs:
             continue
-        last = [r["interval_nm"][0] for r in runs]
-        onset = [r["interval_nm"][1] for r in runs]
-        out[direction] = {"runs": len(runs),
-                          "last_still_nm": [min(last), max(last)],
-                          "onset_nm": [min(onset), max(onset)]}
+        detected = [r["detected_nm"] for r in runs]
+        undetected = [r["undetected_nm"] for r in runs]
+        medians[direction] = (statistics.median(detected), len(runs))
+        if len(runs) >= 2:
+            out["directions"][direction] = {
+                "runs": len(runs),
+                "stopped_included": sum(r["motion_stop"] is not None
+                                        for r in runs),
+                "undetected_nm": [min(undetected), max(undetected)],
+                "detected_nm": [min(detected), max(detected)]}
+    if len(medians) == 2:
+        pos, neg = medians["positive"], medians["negative"]
+        out["pair"] = {"label": PAIR_LABEL,
+                       "mean_nm": 0.5 * (pos[0] + neg[0]),
+                       "half_difference_nm": 0.5 * (pos[0] - neg[0]),
+                       "positive_median_nm": pos[0], "positive_runs": pos[1],
+                       "negative_median_nm": neg[0], "negative_runs": neg[1]}
     return out
 
 
@@ -205,62 +383,136 @@ def currents_text(c, what):
             f"goal {c['goal_cnt']:g}, present {c['present_cnt']:g}")
 
 
-def render(results, repeat):
+def posture_text(r):
+    if r["still_deg"] is None:
+        return "no still posture"
+    return "still posture " + ", ".join(
+        f"{label(name)} {deg:+.2f}"
+        for name, deg in r["still_deg"].items()) + " deg"
+
+
+def render(results, summary):
     lines = []
     for r in results:
+        if r["motion_stop"] is not None:
+            lines.append(r["motion_stop"]["banner"])
+        method = (f"dwell {r['dwell_s']:g} s per level; detection "
+                  f"{r['detection_counts']} counts for "
+                  f"{1e3 * r['detection_sustain_s']:g} ms; "
+                  f"{posture_text(r)}")
         if r["outcome"] == "onset":
-            what = (f"onset: first motion between {r['interval_nm'][0]:.3f} "
-                    f"and {r['interval_nm'][1]:.3f} Nm at t="
-                    f"{r['t_onset']:.3f} s")
+            what = (f"sustained displacement first detected at "
+                    f"{r['detected_nm']:.3f} Nm of commanded bias, none "
+                    f"detected through {r['undetected_nm']:.3f} Nm, at "
+                    f"t={r['t_onset']:.3f} s ({method})")
         elif r["outcome"] == "ceiling":
-            what = (f"ceiling: > {r['lower_bound_nm']:.3f} Nm (no motion up "
-                    "to it: a lower bound)")
+            what = (f"none detected through {r['undetected_nm']:.3f} Nm, "
+                    f"the ceiling (not a lower bound) ({method})")
+        elif r["outcome"] == "inconclusive":
+            what = (f"INCONCLUSIVE at the ceiling {r['ceiling_nm']:.3f} Nm: "
+                    f"a displacement {r['pending']} the bias pending since "
+                    f"t={r['t_pending']:.3f} s, none detected through "
+                    f"{r['undetected_nm']:.3f} Nm; not a \"none detected\" "
+                    f"result ({method})")
         else:
-            what = f"{r['outcome']}: no measurement"
+            what = f"{r['outcome']}: no result"
         capped = (f" (capped from {r['ceiling_requested_nm']:.3f} Nm)"
                   if r["ceiling_capped"] else "")
         lines.append(f"{r['log']}: joint {r['joint']}, {r['direction']} "
-                     f"direction, ceiling {r['ceiling_nm']:.3f} Nm{capped}, "
+                     f"direction, ceiling {r['ceiling_nm']:.3f} Nm{capped}: "
                      f"{what}")
         if r["still_deg"] is not None:
-            still = ", ".join(f"{name.replace('_', ' ')} {deg:+.2f}"
-                              for name, deg in r["still_deg"].items())
             approach = (f"approached {r['approach']}"
                         if r["approach"] != "none" else
                         f"no approach ({APPROACH_COUNTS} counts or more "
                         "away) before the still window")
-            lines.append(f"  still position [deg]: {still}; {approach}; "
-                         "gravity term "
+            settled = (f"settled {r['settled_deg']:+.2f} deg from its release "
+                       "posture" if r["settled_deg"] is not None
+                       else "no release posture")
+            lines.append(f"  elbow {settled}; {approach}; gravity term "
                          f"{r['gravity_at_ramp_nm']:+.3f} Nm when the "
                          f"staircase began (t={r['t_ramp']:.3f} s)")
         else:
             lines.append("  never still: no staircase")
         lines.append("  elbow current counts (median): "
-                     + currents_text(r["held"], "last held level") + "; "
-                     + currents_text(r["onset_level"], "onset level"))
-        if r["peak_after_deg"] is not None:
-            lines.append(f"  largest displacement after the end: "
-                         f"{r['peak_after_deg']:+.2f} deg along the bias")
-    for direction, x in repeat.items():
-        lines.append(f"{direction}: {x['runs']} measurements, last_still_nm "
-                     f"{x['last_still_nm'][0]:.3f}..{x['last_still_nm'][1]:.3f}"
-                     f" Nm, onset_nm {x['onset_nm'][0]:.3f}.."
-                     f"{x['onset_nm'][1]:.3f} Nm")
+                     + currents_text(r["held"], "last level with none "
+                                     "detected") + "; "
+                     + currents_text(r["detected_level"], "detection level"))
+        tr = r["travel"]
+        if tr is not None:
+            release = (f"{tr['from_release_deg']:.2f} deg from the release "
+                       "posture" if tr["from_release_deg"] is not None
+                       else "no release posture")
+            lines.append(f"  observed travel after the end ({tr['rows']} "
+                         f"rows through the last): "
+                         f"{tr['from_still_deg_along_bias']:+.2f} deg along "
+                         f"the bias from the still position, {release}")
+        m = r["match"]
+        if m["reference"]:
+            lines.append("  match: the reference (first log)")
+        elif "posture_diff_deg" in m:
+            diffs = ", ".join(f"{label(name)} {d:+.2f}"
+                              for name, d in m["posture_diff_deg"].items())
+            lines.append(f"  match: {'matched' if m['matched'] else 'UNMATCHED'}"
+                         f" (posture {diffs} deg, gravity "
+                         f"{m['gravity_diff_nm']:+.3f} Nm; tolerance "
+                         f"{MATCH_POSTURE_DEG:g} deg, {MATCH_GRAVITY_NM:g} Nm)")
+        else:
+            lines.append(f"  match: UNMATCHED ({', '.join(m['out'])})")
+    lines.append("detections combined (onset runs not ended by the motion "
+                 "stop, matched to the first log):")
+    for direction, x in summary["directions"].items():
+        stopped = (f" ({x['stopped_included']} ended by the motion stop, "
+                   "included by --include-stopped)"
+                   if x["stopped_included"] else "")
+        lines.append(f"  {direction}: {x['runs']} detections{stopped}, "
+                     f"undetected_nm {x['undetected_nm'][0]:.3f}.."
+                     f"{x['undetected_nm'][1]:.3f} Nm, detected_nm "
+                     f"{x['detected_nm'][0]:.3f}..{x['detected_nm'][1]:.3f} "
+                     "Nm")
+    included = [r for r in results if r["included"]]
+    for r in included:
+        mark = " (ended by the motion stop)" if r["motion_stop"] else ""
+        lines.append(f"  included: {r['log']} ({r['direction']}, detected at "
+                     f"{r['detected_nm']:.3f} Nm){mark}")
+    if not included:
+        lines.append("  none")
+    p = summary["pair"]
+    if p is not None:
+        lines.append(f"  {p['label']}: mean {p['mean_nm']:.4f} Nm, "
+                     f"half-difference {p['half_difference_nm']:+.4f} Nm "
+                     f"(positive median {p['positive_median_nm']:.3f} Nm "
+                     f"over {p['positive_runs']}, negative median "
+                     f"{p['negative_median_nm']:.3f} Nm over "
+                     f"{p['negative_runs']})")
+    for heading in ("excluded pending review", "no detection"):
+        listed = [r for r in results
+                  if r["excluded"] and r["excluded"]["list"] == heading]
+        if listed:
+            lines.append(f"{heading}:")
+            for r in listed:
+                lines.append(f"  {r['log']}: {r['excluded']['reason']}")
     return "\n".join(lines)
 
 
 def main(argv):
-    args = [a for a in argv[1:] if a != "--json"]
+    flags = {"--json", "--include-stopped"}
+    args = [a for a in argv[1:] if a not in flags]
     if not args or any(a.startswith("--") for a in args):
         print(USAGE, file=sys.stderr)
         return 2
+    include_stopped = "--include-stopped" in argv
     results = [analyse(path) for path in args]
-    repeat = repeatability(results)
+    classify(results, include_stopped)
+    summary = summary_of(results)
     if "--json" in argv:
-        print(json.dumps({"runs": results, "repeatability": repeat},
-                         indent=1))
+        print(json.dumps({"reference": results[0]["log"],
+                          "include_stopped": include_stopped,
+                          "match_posture_deg": MATCH_POSTURE_DEG,
+                          "match_gravity_nm": MATCH_GRAVITY_NM,
+                          "runs": results, "summary": summary}, indent=1))
     else:
-        print(render(results, repeat))
+        print(render(results, summary))
     return 0
 
 

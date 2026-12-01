@@ -14,9 +14,19 @@
 // compensation, and the elbow carries the staircase.
 //
 // What the cases pin:
-//   * the reported interval brackets the planted static friction, in both
-//     directions, for stiff and light rotors and for sliding friction from
-//     equal to the static value down to a tenth of it;
+//   * the probe reports the first COMMANDED level at which it DETECTED a
+//     sustained displacement. With a planted static friction well inside a
+//     step that is the first level above it, in both directions, for stiff
+//     and light rotors and for sliding friction from equal to the static
+//     value down to a tenth of it;
+//   * it is NOT a bracket of the friction to one step (gate-2 follow-up
+//     review): planted a hair below a level, the joint starts sliding on
+//     that level too slowly to be detected within its dwell, the detection
+//     comes a level late, and the level reported as held has seen motion
+//     below the encoder's resolution; planted a hair below the ceiling,
+//     the run ends as "ceiling" with the joint having moved. What holds is
+//     that the planted friction lies within two steps below the detected
+//     level;
 //   * a gravity-model error b on the elbow shifts the two directions'
 //     thresholds to F_s - b and F_s + b: their mean recovers F_s and half
 //     their difference b, which is why the probe is run both ways from one
@@ -281,14 +291,14 @@ Result runCase(const Case& c) {
 void print(const char* what, const Case& c, const Result& r) {
   std::printf(
       "breakaway sim %-10s Fs %.3f Fk %.3f sign %+d ceil %.1f rotor %.3f "
-      "err %+.2f delay %d gaps %d flicker %.1f | %-11s still %.3f onset "
-      "%.3f Nm "
+      "err %+.2f delay %d gaps %d flicker %.1f | %-12s undetected %.3f "
+      "detected %.3f Nm "
       "(ramp %.2f s, end %.2f s), true peak %.2f deg, moved while held "
       "%.4f mrad, final speed %.3f rad/s%s\n",
       what, c.fs, c.fk, c.sign, c.ceiling, c.rotor, c.bias_error,
       c.delay_cycles,
       c.gaps ? 1 : 0, c.flicker, x7::gravity::probeStateName(r.probe.state),
-      r.probe.last_still_nm, r.probe.onset_nm, r.probe.t_ramp, r.probe.t_end,
+      r.probe.undetected_nm, r.probe.detected_nm, r.probe.t_ramp, r.probe.t_end,
       r.peak_true_deg, 1e3 * r.moved_while_held, r.final_speed,
       r.stop.kind != MotionEnvelope::Kind::kNone ? "  MOTION STOP" : "");
   if (r.stop.kind != MotionEnvelope::Kind::kNone) {
@@ -307,8 +317,8 @@ double lastLevelAtOrBelow(double threshold) {
 
 }  // namespace
 
-TEST_CASE("breakaway probe: the interval brackets the planted static "
-          "friction in both directions",
+TEST_CASE("breakaway probe: with the planted friction well inside a step, "
+          "the first level above it is the one detected, in both directions",
           "[sim][breakaway]") {
   // off the staircase's grid, so that the bracket is unambiguous
   // (0.56 Nm and the ratios between are the other cases' values)
@@ -330,16 +340,18 @@ TEST_CASE("breakaway probe: the interval brackets the planted static "
           REQUIRE(r.probe.state == State::kOnset);
           // the staircase began after the 2 s still window
           CHECK_THAT(r.probe.t_ramp, WithinAbs(kEngageS + 2.0, 0.02));
-          CHECK_THAT(r.probe.last_still_nm,
+          CHECK_THAT(r.probe.undetected_nm,
                      WithinAbs(lastLevelAtOrBelow(fs), 1e-9));
-          CHECK_THAT(r.probe.onset_nm,
+          CHECK_THAT(r.probe.detected_nm,
                      WithinAbs(lastLevelAtOrBelow(fs) + kProbeStepNm, 1e-9));
-          CHECK(r.probe.last_still_nm <= fs);
-          CHECK(r.probe.onset_nm > fs);
+          CHECK(r.probe.undetected_nm <= fs);
+          CHECK(r.probe.detected_nm > fs);
           // the bias never passed the onset level, and was gone afterwards
-          CHECK(r.max_bias <= r.probe.onset_nm + 1e-12);
+          CHECK(r.max_bias <= r.probe.detected_nm + 1e-12);
           CHECK(r.bias_after_end == 0.0);
-          // at every level reported as held the elbow was exactly still
+          // here (the friction 0.010 Nm into a step) the elbow was exactly
+          // still at every level reported as held; the boundary case below
+          // shows that this is not general
           CHECK(r.moved_while_held == 0.0);
           // with an exact gravity model the sliding friction stops it by
           // itself, inside the probe joint's 5-degree limit
@@ -372,15 +384,18 @@ TEST_CASE("breakaway probe: a gravity-model error shifts the two directions "
       REQUIRE(r.probe.state == State::kOnset);
       // the bias needed in this direction: F_s minus the error's help
       const double expected = fs - sign * err;
-      CHECK_THAT(r.probe.last_still_nm,
+      CHECK_THAT(r.probe.undetected_nm,
                  WithinAbs(lastLevelAtOrBelow(expected), 1e-9));
       CHECK(r.stop.kind == MotionEnvelope::Kind::kNone);
       // the middle of the reported interval
       threshold[sign > 0 ? 0 : 1] =
-          0.5 * (r.probe.last_still_nm + r.probe.onset_nm);
+          0.5 * (r.probe.undetected_nm + r.probe.detected_nm);
     }
-    // each direction is known to half a step, so the mean and the half
-    // difference are too
+    // with these planted values (each threshold 0.010 to 0.015 Nm into a
+    // step) each direction's detection is the first level above its
+    // threshold, so the mean and the half difference are good to half a
+    // step; near a level boundary a detection can be a level late (see the
+    // boundary case), and they are good to about a step
     CHECK_THAT(0.5 * (threshold[0] + threshold[1]),
                WithinAbs(fs, 0.5 * kProbeStepNm + 1e-9));
     CHECK_THAT(0.5 * (threshold[1] - threshold[0]),
@@ -407,8 +422,8 @@ TEST_CASE("breakaway probe: when the residual gravity error exceeds the "
     print("runaway", c, r);
     INFO("rotor " << rotor);
     // the probe had measured before the stop
-    CHECK(r.probe.onset_nm > 0.0);
-    CHECK_THAT(r.probe.last_still_nm,
+    CHECK(r.probe.detected_nm > 0.0);
+    CHECK_THAT(r.probe.undetected_nm,
                WithinAbs(lastLevelAtOrBelow(0.56 - 0.2), 1e-9));
     REQUIRE(r.stop.kind == MotionEnvelope::Kind::kDisplacement);
     CHECK(r.stop.joint == kElbow);
@@ -442,8 +457,8 @@ TEST_CASE("breakaway probe: no motion up to the run's ceiling is a "
       INFO("ceiling " << run.ceiling << " sign " << sign);
       REQUIRE(r.ran);
       CHECK(r.probe.state == State::kCeiling);
-      CHECK_THAT(r.probe.last_still_nm, WithinAbs(run.ceiling, 1e-9));
-      CHECK(r.probe.onset_nm == 0.0);
+      CHECK_THAT(r.probe.undetected_nm, WithinAbs(run.ceiling, 1e-9));
+      CHECK(r.probe.detected_nm == 0.0);
       CHECK_THAT(r.max_bias, WithinAbs(run.ceiling, 1e-9));
       CHECK(r.bias_after_end == 0.0);
       CHECK(r.peak_true_deg == 0.0);
@@ -470,8 +485,8 @@ TEST_CASE("breakaway probe: a breakaway just below the 2.0 Nm maximum",
       const Result r = runCase(c);
       print("maximum", c, r);
       INFO("ratio " << ratio << " rotor " << rotor);
-      CHECK_THAT(r.probe.last_still_nm, WithinAbs(1.950, 1e-9));
-      CHECK_THAT(r.probe.onset_nm, WithinAbs(1.975, 1e-9));
+      CHECK_THAT(r.probe.undetected_nm, WithinAbs(1.950, 1e-9));
+      CHECK_THAT(r.probe.detected_nm, WithinAbs(1.975, 1e-9));
       CHECK(r.moved_while_held == 0.0);
       CHECK(r.bias_after_end == 0.0);
       // the true travel never passes the stop's limit by more than the
@@ -515,9 +530,9 @@ TEST_CASE("breakaway probe: the measurement survives flicker, missed ticks "
       INFO(v.name << " sign " << sign);
       REQUIRE(r.ran);
       REQUIRE(r.probe.state == State::kOnset);
-      CHECK_THAT(r.probe.last_still_nm,
+      CHECK_THAT(r.probe.undetected_nm,
                  WithinAbs(lastLevelAtOrBelow(0.56), 1e-9));
-      CHECK_THAT(r.probe.onset_nm,
+      CHECK_THAT(r.probe.detected_nm,
                  WithinAbs(lastLevelAtOrBelow(0.56) + kProbeStepNm, 1e-9));
       CHECK(r.bias_after_end == 0.0);
       CHECK(r.stop.kind == MotionEnvelope::Kind::kNone);
@@ -561,7 +576,7 @@ TEST_CASE("breakaway probe: another joint moving, or the elbow pushed "
     print("other", c, r);
     CHECK(r.probe.state == State::kOtherMoved);
     CHECK(r.probe.other_joint == kForearmTwist);
-    CHECK(r.probe.onset_nm == 0.0);
+    CHECK(r.probe.detected_nm == 0.0);
     CHECK_THAT(r.probe.t_end, WithinAbs(6.0, 0.2));
     // the bias was removed there, well below the elbow's friction, and the
     // elbow never moved
@@ -582,9 +597,54 @@ TEST_CASE("breakaway probe: another joint moving, or the elbow pushed "
     // the probe ends as "reverse" unless the push reaches the elbow's 5
     // degrees first; in both cases without a measurement and with the bias
     // removed
-    CHECK(r.probe.onset_nm == 0.0);
+    CHECK(r.probe.detected_nm == 0.0);
     CHECK((r.probe.state == State::kReverse ||
            r.stop.kind == MotionEnvelope::Kind::kDisplacement));
     CHECK(r.bias_after_end == 0.0);
+  }
+}
+
+TEST_CASE("breakaway probe: a friction only just exceeded is detected a "
+          "level late, or not before the ceiling",
+          "[sim][breakaway]") {
+  // The reviewer's two cases (gate-2 follow-up): positive bias, the default
+  // 0.6 Nm ceiling, the heavy rotor, sliding friction equal to static.
+  SECTION("0.5745 Nm: half a millinewton-metre below the 0.575 level") {
+    Case c;
+    c.fs = 0.5745;
+    c.fk = 0.5745;
+    c.rotor = 0.05;
+    const Result r = runCase(c);
+    print("late", c, r);
+    REQUIRE(r.ran);
+    REQUIRE(r.probe.state == State::kOnset);
+    // the joint breaks away at 0.575 Nm, but 0.0005 Nm of net torque moves
+    // it well under a count in half a second: the detection is at 0.600
+    CHECK_THAT(r.probe.detected_nm, WithinAbs(0.600, 1e-9));
+    CHECK_THAT(r.probe.undetected_nm, WithinAbs(0.575, 1e-9));
+    // the level reported as held with nothing detected was NOT motionless
+    CHECK(r.moved_while_held > 0.0);
+    CHECK(r.moved_while_held < x7::gravity::kEncoderCountRad);
+    // what does hold: the friction is within two steps below the detection
+    CHECK(c.fs < r.probe.detected_nm);
+    CHECK(c.fs >= r.probe.detected_nm - 2.0 * kProbeStepNm);
+    CHECK(r.stop.kind == MotionEnvelope::Kind::kNone);
+  }
+  SECTION("0.5995 Nm: half a millinewton-metre below the ceiling") {
+    Case c;
+    c.fs = 0.5995;
+    c.fk = 0.5995;
+    c.rotor = 0.05;
+    const Result r = runCase(c);
+    print("unseen", c, r);
+    REQUIRE(r.ran);
+    // the joint slid on the last level, by less than the encoder resolves:
+    // "ceiling" is no lower bound on the friction
+    CHECK(r.probe.state == State::kCeiling);
+    CHECK_THAT(r.probe.undetected_nm, WithinAbs(kProbeCeilingNm, 1e-9));
+    CHECK(c.fs < r.probe.undetected_nm);
+    CHECK(r.moved_while_held > 0.0);
+    CHECK(r.moved_while_held < x7::gravity::kEncoderCountRad);
+    CHECK(r.stop.kind == MotionEnvelope::Kind::kNone);
   }
 }

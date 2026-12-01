@@ -170,14 +170,25 @@ motion=hold), and:
     only when no choice reproduces it. aborted is reproduced only where the
     row's applied record has clamped3 or gated3 set or the motion stop
     tripped on the row (the app ends the probe there), never from positions;
+    inconclusive (code 9) where the staircase reached its end with a
+    displacement pending (an unconfirmed one along or against the bias:
+    pending +1 or -1), with the levels below the last held;
   * the "# probe_summary:" line agrees with the recomputation: state, sign,
-    the start, staircase, end and onset times, the levels held, the interval
-    (last_still_nm, onset_nm), the other joint, the largest displacement
-    after the end, the gravity term of the row that began the staircase and
-    the still position.
-The summary line states the probe's outcome ("breakaway probe positive:
-first motion between 0.150 and 0.175 Nm", a ceiling's lower bound, or why
-there is no measurement), and ends with "NEVER acceptance evidence"."""
+    the start, staircase, end, onset and pending times, the levels held, the
+    first commanded bias with a sustained displacement detected and the
+    levels with none detected (detected_nm, undetected_nm), the pending
+    displacement's direction, the other joint, the largest displacement
+    after the end (from the end's sample, or the sample after it, through
+    the last row: the motion stop's row too, which the app records), the
+    gravity term of the row that began the staircase, the still position,
+    and the release posture q_release (the engaging row's q0..q6, zeros
+    without one).
+The summary line states the probe's outcome in the review's words
+("breakaway probe positive: sustained displacement first detected at 0.150
+Nm (none through 0.125 Nm)", "none detected through 0.600 Nm, the ceiling
+(not a lower bound)", "INCONCLUSIVE at the ceiling 0.600 Nm (a displacement
+pending)", or why there is no result: a detection is no bracket of the
+friction), and ends with "NEVER acceptance evidence"."""
 import csv
 import hashlib
 import math
@@ -622,17 +633,18 @@ def probe_ceiling_valid(ceiling_nm):
 
 
 PROBE_STATES = ("idle", "settling", "ramping", "onset", "ceiling",
-                "not_still", "reverse", "other_moved", "aborted")
+                "not_still", "reverse", "other_moved", "aborted",
+                "inconclusive")
 (P_IDLE, P_SETTLING, P_RAMPING, P_ONSET, P_CEILING, P_NOT_STILL, P_REVERSE,
- P_OTHER_MOVED, P_ABORTED) = range(len(PROBE_STATES))
+ P_OTHER_MOVED, P_ABORTED, P_INCONCLUSIVE) = range(len(PROBE_STATES))
 PROBE_KEYS = ("joint", "sign", "step_nm", "step_s", "ceiling_nm",
               "ceiling_requested_nm", "still_window_s", "still_counts", "still_deadline_s",
               "onset_counts", "onset_sustain_s", "other_counts")
 PROBE_STOP_KEYS = ("probe_joint", "probe_displacement_rad")
 PROBE_SUMMARY_KEYS = ("state", "sign", "t_start", "t_ramp", "t_end",
-                      "steps_held", "last_still_nm", "onset_nm", "t_onset",
-                      "other_joint", "peak_after_rad", "gravity_at_ramp_nm",
-                      "q_still")
+                      "steps_held", "undetected_nm", "detected_nm", "t_onset",
+                      "pending", "t_pending", "other_joint", "peak_after_rad",
+                      "gravity_at_ramp_nm", "q_still", "q_release")
 # The probe's comparisons recomputed from printed values: positions (%.6f)
 # within two roundings, run times from two %.6f feedback stamps within
 # 1 us. A margin inside these is a comparison the log cannot decide.
@@ -957,17 +969,23 @@ if pd:
             probe_fields = {"state": PROBE_STATES.index(raw_probe["state"])}
             for key in ("steps_held", "other_joint"):
                 probe_fields[key] = int(raw_probe[key])
-            for key in ("t_start", "t_ramp", "t_end", "last_still_nm",
-                        "onset_nm", "t_onset", "peak_after_rad",
-                        "gravity_at_ramp_nm"):
+            assert raw_probe["pending"] in ("-1", "0", "1"), (
+                f"--pd: probe_summary pending={raw_probe['pending']}, not -1, "
+                "0 or 1")
+            probe_fields["pending"] = int(raw_probe["pending"])
+            for key in ("t_start", "t_ramp", "t_end", "undetected_nm",
+                        "detected_nm", "t_onset", "t_pending",
+                        "peak_after_rad", "gravity_at_ramp_nm"):
                 probe_fields[key] = float(raw_probe[key])
                 assert math.isfinite(probe_fields[key]), (
                     f"--pd: probe_summary {key} is not finite")
-            probe_fields["q_still"] = [
-                float(v) for v in raw_probe["q_still"].split(",")]
-            assert len(probe_fields["q_still"]) == PROBE_JOINTS and all(
-                math.isfinite(v) for v in probe_fields["q_still"]), (
-                "--pd: probe_summary: seven finite q_still values expected")
+            for key in ("q_still", "q_release"):
+                probe_fields[key] = [
+                    float(v) for v in raw_probe[key].split(",")]
+                assert len(probe_fields[key]) == PROBE_JOINTS and all(
+                    math.isfinite(v) for v in probe_fields[key]), (
+                    f"--pd: probe_summary: seven finite {key} values "
+                    "expected")
         else:
             assert not probe_lines, (
                 "--pd: a '# probe:' line in a log that is no breakaway "
@@ -1235,8 +1253,10 @@ class ProbeRules:
         self.t_end = -1.0
         self.q_still = [0.0] * PROBE_JOINTS
         self.steps_held = 0
-        self.last_still_nm = 0.0
-        self.onset_nm = 0.0
+        self.undetected_nm = 0.0
+        self.detected_nm = 0.0
+        self.pending = 0
+        self.t_pending = -1.0
         self.t_onset = -1.0
         self.other_joint = -1
 
@@ -1252,7 +1272,8 @@ class ProbeRules:
         return (self.state, self.level, self.onset_level, self.onset_since,
                 self.reverse_since, self.window_start, tuple(self.lo),
                 tuple(self.hi), self.t_ramp, self.t_end, tuple(self.q_still),
-                self.steps_held, self.onset_nm, self.t_onset,
+                self.steps_held, self.detected_nm, self.t_onset,
+                self.pending, self.t_pending,
                 self.other_joint)
 
     def running(self):
@@ -1274,7 +1295,7 @@ class ProbeRules:
     def end(self, state, t):
         self.state = state
         self.t_end = t
-        self.last_still_nm = self.steps_held * PROBE_STEP_NM
+        self.undetected_nm = self.steps_held * PROBE_STEP_NM
         self.level = 0
 
     def update(self, t, q, d):
@@ -1331,7 +1352,7 @@ class ProbeRules:
             if d.holds(t - self.onset_since - PROBE_ONSET_SUSTAIN_S,
                        PROBE_T_TOL):
                 self.steps_held = self.onset_level - 1
-                self.onset_nm = self.onset_level * PROBE_STEP_NM
+                self.detected_nm = self.onset_level * PROBE_STEP_NM
                 self.t_onset = self.onset_since
                 self.end(P_ONSET, t)
                 return
@@ -1358,6 +1379,17 @@ class ProbeRules:
             whole = math.floor(x)
         k = 1 + whole
         if k > probe_levels:
+            # The staircase is over: a displacement still pending makes the
+            # run inconclusive, no ceiling (its last level was not held
+            # without one).
+            if self.onset_since >= 0.0 or self.reverse_since >= 0.0:
+                along = self.onset_since >= 0.0
+                self.pending = 1 if along else -1
+                self.t_pending = (self.onset_since if along
+                                  else self.reverse_since)
+                self.steps_held = probe_levels - 1
+                self.end(P_INCONCLUSIVE, t)
+                return
             self.steps_held = probe_levels
             self.end(P_CEILING, t)
             return
@@ -1438,10 +1470,11 @@ def check_probe(rows, k_engage, stopped):
         assert f["state"] == P_IDLE and f["t_start"] == -1.0 \
             and f["t_ramp"] == -1.0 and f["t_end"] == -1.0 \
             and f["t_onset"] == -1.0 and f["steps_held"] == 0 \
-            and f["last_still_nm"] == 0.0 and f["onset_nm"] == 0.0 \
+            and f["undetected_nm"] == 0.0 and f["detected_nm"] == 0.0 \
+            and f["pending"] == 0 and f["t_pending"] == -1.0 \
             and f["other_joint"] == -1 and f["peak_after_rad"] == 0.0 \
             and f["gravity_at_ramp_nm"] == 0.0 \
-            and not any(f["q_still"]), (
+            and not any(f["q_still"]) and not any(f["q_release"]), (
             "probe_summary: a probe that never started reports a result")
         return (f"breakaway probe {direction}: never started (no engaging "
                 "row)")
@@ -1452,6 +1485,13 @@ def check_probe(rows, k_engage, stopped):
     assert state[k_engage] == P_SETTLING, (
         f"row {k_engage} (t={rows[k_engage]['t']}), the engaging row: "
         f"probe_state {state[k_engage]}, the probe starts settling there")
+    # The release posture the summary records is the motion stop's anchor:
+    # the engaging row's positions, printed alike.
+    q_engage = [float(rows[k_engage][f"q{j}"]) for j in range(PROBE_JOINTS)]
+    assert all(abs(a - b) <= 1e-9
+               for a, b in zip(f["q_release"], q_engage)), (
+        f"probe_summary q_release={f['q_release']}, the engaging row "
+        f"(t={rows[k_engage]['t']}) has {q_engage}")
     # The run time t of a row is its feedback stamp less row 1's (the
     # runner's origin); the probe compares differences of it.
     fb = [float(r["feedback_time"]) for r in rows]
@@ -1498,15 +1538,14 @@ def check_probe(rows, k_engage, stopped):
     gravity_at_ramp = (float(rows[k_ramp]["probe_gravity"])
                        if k_ramp is not None else 0.0)
     # The displacement after the end, signed along the bias: from the
-    # sample after the end on (from the end's own when the limiter ended
-    # it: the sample follows the abort), never the motion stop's (it has no
-    # sample).
+    # sample after the end on (from the end's own when an abort ended it,
+    # the limiter's or the motion stop's: the app gives the ended probe that
+    # sample after the abort), through the last row, the motion stop's too
+    # (review finding 3: the tripping sample is recorded).
     peak_rows = []
     if k_end is not None:
-        limiter_end = (state[k_end] == P_ABORTED
-                       and not (stopped and k_end == n - 1))
-        peak_rows = range(k_end if limiter_end else k_end + 1,
-                          n - 1 if stopped else n)
+        peak_rows = range(k_end if state[k_end] == P_ABORTED else k_end + 1,
+                          n)
 
     def time_ok(summary, recomputed):
         if recomputed < 0.0:
@@ -1517,12 +1556,14 @@ def check_probe(rows, k_engage, stopped):
         """The first summary field the state h disagrees with, or None."""
         if f["state"] != h.state:
             return "state"
-        for key in ("t_start", "t_ramp", "t_end", "t_onset"):
+        for key in ("t_start", "t_ramp", "t_end", "t_onset", "t_pending"):
             if not time_ok(f[key], getattr(h, key)):
                 return key
         if f["steps_held"] != h.steps_held:
             return "steps_held"
-        for key in ("last_still_nm", "onset_nm"):
+        if f["pending"] != h.pending:
+            return "pending"
+        for key in ("undetected_nm", "detected_nm"):
             if abs(f[key] - getattr(h, key)) > PROBE_SUMMARY_TOL + 1e-12:
                 return key
         if f["other_joint"] != h.other_joint:
@@ -1552,32 +1593,42 @@ def check_probe(rows, k_engage, stopped):
     # Its outcome, in the words of the app's closing block.
     bias_at_end = (level[k_end - 1] * PROBE_STEP_NM if k_end is not None
                    else 0.0)
+    # (review finding 1: the first commanded bias with a sustained
+    # displacement detected, never a bracket of the friction; a ceiling is
+    # no lower bound; inconclusive is neither)
     if h.state == P_ONSET:
-        outcome = (f"first motion between {h.last_still_nm:.3f} and "
-                   f"{h.onset_nm:.3f} Nm (staircase from t={h.t_ramp:.4f} s "
-                   f"at a gravity term of {gravity_at_ramp:.3f} Nm, onset at "
-                   f"t={h.t_onset:.4f} s)")
+        outcome = (f"sustained displacement first detected at "
+                   f"{h.detected_nm:.3f} Nm (none through "
+                   f"{h.undetected_nm:.3f} Nm); staircase from "
+                   f"t={h.t_ramp:.4f} s at a gravity term of "
+                   f"{gravity_at_ramp:.3f} Nm, displacement first seen at "
+                   f"t={h.t_onset:.4f} s")
     elif h.state == P_CEILING:
-        outcome = (f"no motion up to {h.last_still_nm:.3f} Nm (a lower bound "
-                   "only)")
+        outcome = (f"none detected through {h.undetected_nm:.3f} Nm, the "
+                   "ceiling (not a lower bound)")
+    elif h.state == P_INCONCLUSIVE:
+        outcome = (f"INCONCLUSIVE at the ceiling {probe_ceiling:.3f} Nm (a "
+                   f"displacement pending, "
+                   f"{'along' if h.pending > 0 else 'against'} the bias, "
+                   f"first seen at t={h.t_pending:.4f} s); no result")
     elif h.state == P_NOT_STILL:
         outcome = (f"not started (the arm was not still for "
                    f"{PROBE_STILL_WINDOW_S:g} s within "
-                   f"{PROBE_STILL_DEADLINE_S:g} s); not a measurement")
+                   f"{PROBE_STILL_DEADLINE_S:g} s); no result")
     elif h.state == P_REVERSE:
         outcome = (f"ended at t={h.t_end:.4f} s, the joint moved against the "
-                   f"bias at {bias_at_end:.3f} Nm; not a measurement")
+                   f"bias at {bias_at_end:.3f} Nm; no result")
     elif h.state == P_OTHER_MOVED:
         outcome = (f"ended at t={h.t_end:.4f} s, joint {h.other_joint} moved "
-                   f"at {bias_at_end:.3f} Nm of bias; not a measurement")
+                   f"at {bias_at_end:.3f} Nm of bias; no result")
     elif h.state == P_ABORTED:
         why = ("the motion stop" if stopped and k_end == n - 1
                else "the limiter")
         outcome = (f"ended at t={h.t_end:.4f} s by {why} at "
-                   f"{bias_at_end:.3f} Nm of bias; not a measurement")
+                   f"{bias_at_end:.3f} Nm of bias; no result")
     else:
-        outcome = (f"still {PROBE_STATES[h.state]} when the run ended; not a "
-                   "measurement")
+        outcome = (f"still {PROBE_STATES[h.state]} when the run ended; no "
+                   "result")
     capped = (f"; capped at the maximum from the {probe_requested:.3f} Nm "
               "asked for" if probe_capped else "")
     return (f"breakaway probe {direction}: {outcome}; ceiling "

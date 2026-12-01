@@ -7,10 +7,19 @@
 // it in one direction per run. With the joint floating, hands off and the
 // whole arm still, it adds a bias torque to that one joint as a staircase
 // (kProbeStepNm every kProbeStepS) and removes it at the first sustained
-// displacement in the bias direction. The result is an INTERVAL: the last
-// bias level held for a full step without motion, and the level at which
-// the motion began. At the run's ceiling (Params::ceiling_nm) without
-// motion the result is a one-sided bound.
+// displacement in the bias direction.
+//
+// What a result is, and is not (gate-2 follow-up review, 2026-12-01). The
+// probe reports the first COMMANDED bias at which it DETECTED a sustained
+// displacement (detected_nm), and the highest level held for its full
+// dwell with none detected (undetected_nm). That is an observation of
+// detectable directional motion under this dwell and this threshold, not
+// a bracket of the joint's static friction: a joint whose friction is only
+// just exceeded slides too slowly to reach the threshold within a level,
+// so the detection can come a level late, or not at all before the
+// ceiling. "ceiling" therefore means no sustained displacement was
+// detected through the run's ceiling (Params::ceiling_nm), and is no
+// physical lower bound on the friction.
 //
 // Entry condition: the staircase starts only after every arm joint has
 // stayed within kProbeStillCounts encoder counts for kProbeStillWindowS
@@ -25,7 +34,11 @@
 //   * onset: the joint is kProbeOnsetCounts counts from its still position
 //     in the bias direction for kProbeOnsetSustainS (one count is flicker);
 //   * the ceiling: every level up to the run's ceiling was held for a
-//     step;
+//     step with no sustained displacement detected;
+//   * inconclusive: the staircase reached its end with a displacement of
+//     the joint (either way) not yet confirmed. The bias is removed on
+//     schedule, and the run is NOT a "ceiling": it must not be used to
+//     choose a higher ceiling;
 //   * reverse: the same displacement against the bias (a hand, or a gravity
 //     error larger than the bias): not a measurement;
 //   * another arm joint more than kProbeOtherCounts from its still
@@ -51,7 +64,8 @@ inline constexpr double kProbeStepNm = 0.025;
 inline constexpr double kProbeStepS = 0.5;
 // The largest bias of a run [Nm] is the run's own setting (owner's
 // decisions, 2026-12-01): 0.6 Nm unless another is given (24 steps, 12 s;
-// one step beyond the 0.5 Nm the elbow had already held hands off), and
+// four steps beyond the 0.5 Nm request the elbow had already held hands
+// off), and
 // never above 2.0 Nm (80 steps, 40 s). A higher ceiling is a later run's
 // choice after a "no motion" result, along the ladder 0.6, 0.8, 1.0, ...
 // A request above the maximum is CAPPED at it by the app, with a warning
@@ -100,12 +114,16 @@ class BreakawayProbe {
     kIdle,        // not started
     kSettling,    // waiting for the arm to be still
     kRamping,     // the staircase is running
-    kOnset,       // ended: motion in the bias direction (a measurement)
-    kCeiling,     // ended: no motion up to the ceiling (a one-sided bound)
+    kOnset,       // ended: a sustained displacement in the bias direction
+                  // was detected (the observation the probe is for)
+    kCeiling,     // ended: none detected through the ceiling
     kNotStill,    // ended: the arm was never still (not started)
     kReverse,     // ended: motion against the bias (not a measurement)
     kOtherMoved,  // ended: another joint moved (not a measurement)
     kAborted,     // ended: abort() (not a measurement)
+    // ended at the ceiling with a displacement pending (not a measurement,
+    // and not a ceiling). Last, so that the logged codes above keep theirs.
+    kInconclusive,
   };
 
   struct Params {
@@ -130,11 +148,19 @@ class BreakawayProbe {
     // The still position of every arm joint (the middle of its band over
     // the still window); the probed joint's is the onset's reference.
     std::array<double, kProbeJoints> q_still{};
-    int steps_held = 0;            // levels held for a full step, no motion
-    double last_still_nm = 0.0;    // steps_held * step (unsigned)
-    double onset_nm = 0.0;         // the level at the motion's first sample
-    double t_onset = -1.0;         // that sample's time
+    // levels held for their full dwell with no sustained displacement
+    // detected
+    int steps_held = 0;
+    double undetected_nm = 0.0;    // steps_held * step (unsigned)
+    // kOnset: the commanded level at the first sample of the sustained
+    // displacement, and that sample's time
+    double detected_nm = 0.0;
+    double t_onset = -1.0;
     int other_joint = -1;          // kOtherMoved: which joint
+    // kInconclusive: the displacement pending when the staircase ended, +1
+    // along the bias or -1 against it, and its first sample's time
+    int pending = 0;
+    double t_pending = -1.0;
     // The probed joint's largest displacement from its still position
     // after the probe ended, signed along the bias direction [rad]; 0 when
     // the staircase never began.
@@ -296,9 +322,10 @@ class BreakawayProbe {
         onset_level_ = level_;
       }
       if (t - onset_since_ >= params_.onset_sustain_s) {
-        // The motion began at onset_level_: the levels below it were held.
+        // First detected at onset_level_: the levels below it were held
+        // with none detected.
         result_.steps_held = onset_level_ - 1;
-        result_.onset_nm = onset_level_ * params_.step_nm;
+        result_.detected_nm = onset_level_ * params_.step_nm;
         result_.t_onset = onset_since_;
         end(State::kOnset, t);
         return;
@@ -321,6 +348,17 @@ class BreakawayProbe {
     const int k = 1 + static_cast<int>(std::floor(
                           (t - result_.t_ramp) / params_.step_s + 1e-9));
     if (k > levels) {
+      // The staircase is over and the bias goes, on schedule. A
+      // displacement still waiting for its confirmation is kept: the last
+      // level was not held without one, and the run is no "ceiling".
+      if (onset_since_ >= 0.0 || reverse_since_ >= 0.0) {
+        const bool along = onset_since_ >= 0.0;
+        result_.pending = along ? 1 : -1;
+        result_.t_pending = along ? onset_since_ : reverse_since_;
+        result_.steps_held = levels - 1;
+        end(State::kInconclusive, t);
+        return;
+      }
       result_.steps_held = levels;
       end(State::kCeiling, t);
       return;
@@ -331,7 +369,7 @@ class BreakawayProbe {
   void end(State state, double t) {
     result_.state = state;
     result_.t_end = t;
-    result_.last_still_nm = result_.steps_held * params_.step_nm;
+    result_.undetected_nm = result_.steps_held * params_.step_nm;
     level_ = 0;
   }
 
@@ -357,6 +395,7 @@ inline const char* probeStateName(BreakawayProbe::State state) {
     case BreakawayProbe::State::kReverse: return "reverse";
     case BreakawayProbe::State::kOtherMoved: return "other_moved";
     case BreakawayProbe::State::kAborted: return "aborted";
+    case BreakawayProbe::State::kInconclusive: return "inconclusive";
   }
   return "unknown";
 }

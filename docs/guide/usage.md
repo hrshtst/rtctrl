@@ -1225,23 +1225,34 @@ and the simulation results are on the
 [near-1 kHz page](../hardware/near-1khz.md).
 
 `--breakaway positive|negative` (with `--joint elbow --loop reply` only)
-measures the elbow's breakaway torque instead of running a PD. The elbow
-floats like every other joint (no feedback at all). Once the whole arm has
-stayed within 2 encoder counts for 2 s after the first ENTER, a bias torque
-is added to the elbow in the chosen direction of joint 3, 0.025 Nm every
-0.5 s up to the run's ceiling, and removed at the first sustained motion of
-the elbow (3 counts in the bias direction for 5 ms). The ceiling is 0.6 Nm
-unless `--breakaway-ceiling <Nm>` gives another, a multiple of 0.025 Nm
-(anything else is refused before any bus contact); a higher ceiling is
-chosen for a later run after a "no motion" result. The maximum is 2.0 Nm:
-a higher request is capped at it, with a warning before the run, a note in
-the instructions and a sentence after the run. The result is an
-interval: the last bias held for a full step without motion and the bias
-at which the motion began; without motion up to the ceiling it is a lower
-bound only. There is no
-measurement when the arm is not still within 8 s of the release marker, when
-the elbow moves against the bias, when another arm joint moves more than 6
-counts, or when the current limiter clamps or gates the elbow's command.
+probes the elbow's response to a growing bias torque instead of running a
+PD. The elbow floats like every other joint (no feedback at all). Once the
+whole arm has stayed within 2 encoder counts for 2 s after the first ENTER,
+a bias torque is added to the elbow in the chosen direction of joint 3,
+0.025 Nm every 0.5 s up to the run's ceiling, and removed when a sustained
+displacement of the elbow is detected (3 counts in the bias direction for
+5 ms). The ceiling is 0.6 Nm unless `--breakaway-ceiling <Nm>` gives
+another, a multiple of 0.025 Nm (anything else is refused before any bus
+contact). The maximum is 2.0 Nm: a higher request is capped at it, with a
+warning before the run, a note in the instructions and a sentence after
+the run.
+
+What a run reports, in the reviewer's terms: the first commanded bias at
+which a sustained displacement was detected, and the highest level held
+for its full 0.5 s with none detected. That is an observation under this
+dwell and this threshold, not a bracket of the elbow's static friction: a
+joint whose friction is only just exceeded slides too slowly to reach the
+threshold within a level, so the detection can come a level late. A run
+that reaches its ceiling reports "none detected through" the ceiling,
+which is not a lower bound on the friction; a higher ceiling is chosen for
+a later run after such a result. A run whose staircase ends with a
+displacement seen but not yet confirmed is INCONCLUSIVE: neither a
+detection nor a "none detected" result, and never a reason to raise the
+ceiling. There is no result when the arm is not still within 8 s of the
+release marker, when the elbow moves against the bias, when another arm
+joint moves more than 6 counts, when the current limiter clamps or gates
+the elbow's command, or when the motion stop ends the run first.
+
 The option refuses `--level`, `--move`, `--velocity-hysteresis` and
 `--feel`. Its defaults grow with the ceiling: the window covers the 8 s
 for the arm to settle, the whole staircase and 2 s more, at least 40 s,
@@ -1252,13 +1263,25 @@ the probe the motion stop allows the elbow 5 degrees from where it was at
 the first ENTER (the other joints keep 30 degrees and every joint 2 rad/s).
 The console states each step of the probe (never an instruction). The log
 says `# run_mode: elbow-breakaway`, adds a `# probe:` line (with the
-run's `ceiling_nm`), four columns
-and a `# probe_summary:` line, and validates with
-`check_float_log.py --pd`, which recomputes the probe from the rows.
-`tools/breakaway.py` reports one or more such logs: the ceiling, the
-interval (or the ceiling as a lower bound), the posture the staircase
-started from, the direction the elbow approached it
-from, the elbow's current counts, and the spread per direction.
+run's `ceiling_nm`), four columns and a `# probe_summary:` line (with the
+release posture), and validates with `check_float_log.py --pd`, which
+recomputes the probe from the rows.
+
+`tools/breakaway.py` reports one or more such logs. A run the motion stop
+ended starts with a `*** MOTION STOP ... ***` banner, and its observed
+travel is computed from the rows through the tripping sample, from the
+still position and from the release posture. The first log is the
+reference: every other run's still posture (shoulder tilt, upper-arm
+twist, elbow, forearm twist, wrist bend) and gravity term are compared with
+its, against a tolerance predeclared for the first sitting (3 degrees per
+joint, 0.05 Nm), so a changed load shows before results are combined. The
+combined detections per direction take only runs that detected a
+displacement, were not ended by the motion stop (`--include-stopped` puts
+those back, marked) and match the reference; stopped, inconclusive and
+unmatched runs are listed as excluded pending review, with the reason.
+With both directions present it also prints the mean and half-difference
+of the two directions' median detected biases, which by themselves measure
+neither the friction nor a gravity error.
 
 ```sh
 ./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \

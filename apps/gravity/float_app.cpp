@@ -305,11 +305,19 @@
 //      command; a refused bias ends the probe, bias 0). Once the whole arm
 //      has been still for kProbeStillWindowS the bias climbs by
 //      kProbeStepNm every kProbeStepS in the chosen direction, up to the
-//      run's ceiling, and is removed at the first sustained motion of the
-//      joint (or another end the probe names). The motion stop's
-//      displacement limit on the joint is kProbeExcursionRad (5 degrees)
-//      instead of 30; a trip removes the bias and ends the probe before the
-//      run ends. One console line per probe transition (statements only).
+//      run's ceiling, and is removed when a sustained displacement of the
+//      joint is detected (or at another end the probe names). In the
+//      review's words (gate-2 follow-up, finding 1), the result is the first
+//      COMMANDED bias at which a sustained displacement was DETECTED and the
+//      levels with none detected, at this dwell and this threshold: no
+//      bracket of the friction; "ceiling" is none detected through it, no
+//      lower bound; "inconclusive" is a staircase that ended with a
+//      displacement pending (finding 2), neither a detection nor a ceiling.
+//      The motion stop's displacement limit on the joint is
+//      kProbeExcursionRad (5 degrees) instead of 30; a trip removes the bias
+//      and ends the probe before the run ends, and the ended probe still
+//      records the tripping sample in its travel after the end (finding 3).
+//      One console line per probe transition (statements only).
 //      Refused before any bus contact: on the wrist, on --loop grid (or
 //      without --loop), with --level (the probe has no gain level), --move,
 //      --velocity-hysteresis or --feel, given twice, without a value or with
@@ -328,8 +336,9 @@
 //      constants) follows it, each row appends probe_gravity (JointPd's
 //      gravity term for the joint), probe_bias (the bias in this row's
 //      command), probe_level and probe_state (the probe's after this row),
-//      and a "# probe_summary:" line (the probe's result) comes between the
-//      "# pd_summary:" and "# motion_stop_summary:" lines. The exit status
+//      and a "# probe_summary:" line (the probe's result, with the release
+//      posture q_release) comes between the "# pd_summary:" and
+//      "# motion_stop_summary:" lines. The exit status
 //      follows the rules above, whatever the probe's outcome.
 //      tools/breakaway.py reads such logs.
 
@@ -337,6 +346,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -802,16 +812,26 @@ std::size_t formatProbeTransition(char* buf, std::size_t size,
     case State::kOnset:
       n = std::snprintf(
           buf, size,
-          "breakaway probe (t=%.2f s): the %s moved; first motion between "
-          "%.3f and %.3f Nm of bias; the bias is removed and the %s floats\n",
-          t, spec.name, result.last_still_nm, result.onset_nm, spec.name);
+          "breakaway probe (t=%.2f s): a sustained displacement of the %s "
+          "was detected at %.3f Nm of bias (none detected through %.3f Nm); "
+          "the bias is removed and the %s floats\n",
+          t, spec.name, result.detected_nm, result.undetected_nm, spec.name);
       break;
     case State::kCeiling:
       n = std::snprintf(
           buf, size,
-          "breakaway probe (t=%.2f s): no motion up to %.3f Nm of bias; the "
-          "bias is removed and the %s floats\n",
-          t, result.last_still_nm, spec.name);
+          "breakaway probe (t=%.2f s): no sustained displacement detected "
+          "through %.3f Nm of bias, the ceiling; the bias is removed and the "
+          "%s floats\n",
+          t, result.undetected_nm, spec.name);
+      break;
+    case State::kInconclusive:
+      n = std::snprintf(
+          buf, size,
+          "breakaway probe (t=%.2f s): the staircase ended at its ceiling, "
+          "%.3f Nm, with a displacement of the %s not yet confirmed; the "
+          "bias is removed; inconclusive (not a \"none detected\" result)\n",
+          t, ceiling_nm, spec.name);
       break;
     case State::kNotStill:
       n = std::snprintf(
@@ -825,22 +845,22 @@ std::size_t formatProbeTransition(char* buf, std::size_t size,
       n = std::snprintf(
           buf, size,
           "breakaway probe ended (t=%.2f s): the %s moved against the bias at "
-          "%.3f Nm; the bias is removed; not a measurement\n",
+          "%.3f Nm; the bias is removed; no result\n",
           t, spec.name, bias_nm);
       break;
     case State::kOtherMoved:
       n = std::snprintf(
           buf, size,
           "breakaway probe ended (t=%.2f s): joint %d moved at %.3f Nm of "
-          "bias; the bias is removed; not a measurement\n",
+          "bias; the bias is removed; no result\n",
           t, result.other_joint, bias_nm);
       break;
     case State::kAborted:
       n = std::snprintf(
           buf, size,
           "breakaway probe ended (t=%.2f s): the bias could not be applied "
-          "(limiter or refused) at %.3f Nm; the bias is removed; not a "
-          "measurement\n",
+          "(limiter or refused) at %.3f Nm; the bias is removed; no "
+          "result\n",
           t, bias_nm);
       break;
     case State::kIdle:
@@ -1009,8 +1029,12 @@ struct FloatLogObserver : arm::CycleObserver {
           }
         }
         // x7_pd --breakaway, after the motion stop's check: a trip removes
-        // the bias and ends the probe (not a measurement) before the veto
-        // below ends the run; otherwise the probe takes this sample.
+        // the bias and ends the probe (no result) before the veto below
+        // ends the run, and the ended probe still takes the tripping sample
+        // into its record of the travel after the end (peak_after_rad;
+        // review finding 3: that sample is the largest displacement of all,
+        // and without it the record stopped short of the stop); otherwise
+        // the probe takes this sample.
         if (probe_attached_) {
           if (tripped) {
             if (probe_.running()) {
@@ -1019,6 +1043,7 @@ struct FloatLogObserver : arm::CycleObserver {
             }
             (void)pd_->setBias(probe_joint_, 0.0);
             probe_.abort(t);
+            (void)probe_.update(t, q);  // ended: records the sample, bias 0
           } else {
             stepProbe(t, q, cmds);
           }
@@ -1433,6 +1458,9 @@ struct ProbeOutcome {
   double gravity_at_ramp_nm = 0.0;  // the joint's gravity term then
   double end_bias_nm = 0.0;  // the bias in force when the probe ended
   bool ended_by_motion_stop = false;  // the motion stop ended it
+  // The release posture of the arm joints (the motion stop's anchor, the
+  // engaging sample's positions); zeros when it was never armed.
+  std::array<double, x7::gravity::kProbeJoints> q_release{};
 };
 
 ProbeOutcome probeOutcome(const FloatLogObserver& observer,
@@ -1446,6 +1474,12 @@ ProbeOutcome probeOutcome(const FloatLogObserver& observer,
   out.gravity_at_ramp_nm = observer.probeGravityAtRamp();
   out.end_bias_nm = observer.probeEndBiasNm();
   out.ended_by_motion_stop = observer.probeEndedByMotionStop();
+  const MotionEnvelope& envelope = observer.motionEnvelope();
+  if (envelope.armed()) {
+    for (int j = 0; j < x7::gravity::kProbeJoints; ++j) {
+      out.q_release[j] = envelope.anchor(j);
+    }
+  }
   return out;
 }
 
@@ -1463,7 +1497,11 @@ void appendProbeTime(rtctrl::util::AsyncWriter& log, const char* key,
 // line and before the motion stop's (the log's last). Every value is the
 // probe's result (BreakawayProbe::Result), but gravity_at_ramp_nm (the
 // probe_gravity column of the row that began the staircase, 0 when it never
-// began) and sign (the run's, also when the probe never started).
+// began), sign (the run's, also when the probe never started) and
+// q_release (the motion stop's release posture, zeros when never armed).
+// undetected_nm and detected_nm are the levels with none and with a
+// sustained displacement detected (review finding 1: no bracket of the
+// friction); pending and t_pending are an inconclusive end's.
 bool appendProbeSummary(rtctrl::util::AsyncWriter& log,
                         const ProbeOutcome& probe) {
   const BreakawayProbe::Result& r = probe.result;
@@ -1472,14 +1510,20 @@ bool appendProbeSummary(rtctrl::util::AsyncWriter& log,
   appendProbeTime(log, "t_start", r.t_start);
   appendProbeTime(log, "t_ramp", r.t_ramp);
   appendProbeTime(log, "t_end", r.t_end);
-  log.appendf(" steps_held=%d last_still_nm=%.6f onset_nm=%.6f", r.steps_held,
-              r.last_still_nm, r.onset_nm);
+  log.appendf(" steps_held=%d undetected_nm=%.6f detected_nm=%.6f",
+              r.steps_held, r.undetected_nm, r.detected_nm);
   appendProbeTime(log, "t_onset", r.t_onset);
+  log.appendf(" pending=%d", r.pending);
+  appendProbeTime(log, "t_pending", r.t_pending);
   log.appendf(" other_joint=%d peak_after_rad=%.6f gravity_at_ramp_nm=%.6f "
               "q_still=",
               r.other_joint, r.peak_after_rad, probe.gravity_at_ramp_nm);
   for (int j = 0; j < x7::gravity::kProbeJoints; ++j) {
     log.appendf("%s%.6f", j > 0 ? "," : "", r.q_still[j]);
+  }
+  log.appendf(" q_release=");
+  for (int j = 0; j < x7::gravity::kProbeJoints; ++j) {
+    log.appendf("%s%.6f", j > 0 ? "," : "", probe.q_release[j]);
   }
   log.appendf("\n");
   return log.commitRow();
@@ -1496,65 +1540,100 @@ void printProbeSummary(const ProbeOutcome& probe, const PdOutcome& pd,
               directionName(probe.sign));
   const double peak_deg = std::fabs(r.peak_after_rad) * 180.0 / M_PI;
   const char* peak_way = r.peak_after_rad < 0.0 ? "against" : "along";
+  // The words of the review (finding 1): the first COMMANDED bias at which
+  // a sustained displacement was DETECTED, and the levels with none
+  // detected, at this dwell and this threshold; never a bracket of the
+  // friction, and a ceiling is no lower bound on it.
+  const double dwell_s = x7::gravity::kProbeStepS;
+  const int counts = x7::gravity::kProbeOnsetCounts;
+  const double sustain_ms = 1e3 * x7::gravity::kProbeOnsetSustainS;
   switch (probe.state) {
     case State::kOnset:
-      std::printf("first motion between %.3f and %.3f Nm of bias (gravity "
-                  "term %.3f Nm when the staircase began at t=%.2f s); the "
-                  "%s then moved at most %.2f degrees %s the bias\n",
-                  r.last_still_nm, r.onset_nm, probe.gravity_at_ramp_nm,
-                  r.t_ramp, spec.name, peak_deg, peak_way);
+      std::printf("sustained displacement first detected at %.3f Nm of "
+                  "commanded bias; none detected through %.3f Nm (each level "
+                  "held %.1f s; detection: %d counts from the still position "
+                  "for %.0f ms)\n",
+                  r.detected_nm, r.undetected_nm, dwell_s, counts,
+                  sustain_ms);
+      std::printf("  this is the first bias at which motion was DETECTED, "
+                  "not the breakaway torque: a joint sliding slowly can go "
+                  "undetected for a level or more\n");
       break;
     case State::kCeiling:
-      std::printf("no motion up to %.3f Nm: a lower bound only (gravity "
-                  "term %.3f Nm when the staircase began at t=%.2f s); the "
-                  "%s then moved at most %.2f degrees %s the bias\n",
-                  r.last_still_nm, probe.gravity_at_ramp_nm, r.t_ramp,
-                  spec.name, peak_deg, peak_way);
+      std::printf("no sustained displacement detected through %.3f Nm, the "
+                  "ceiling (each level held %.1f s; detection: %d counts for "
+                  "%.0f ms): not a lower bound on the friction\n",
+                  r.undetected_nm, dwell_s, counts, sustain_ms);
+      break;
+    case State::kInconclusive:
+      std::printf("INCONCLUSIVE: the staircase ended at %.3f Nm with a "
+                  "displacement of the %s not yet confirmed (%s the bias, "
+                  "first seen at t=%.2f s); not a \"none detected\" result: "
+                  "do not choose a higher ceiling from this run\n",
+                  run.breakaway_ceiling_nm, spec.name,
+                  r.pending > 0 ? "along" : "against", r.t_pending);
       break;
     case State::kNotStill:
       std::printf("not started: the arm was not still for %.0f s within "
-                  "%.0f s of the release marker; no bias was applied (not a "
-                  "measurement)\n",
+                  "%.0f s of the release marker; no bias was applied (no "
+                  "result)\n",
                   x7::gravity::kProbeStillWindowS,
                   x7::gravity::kProbeStillDeadlineS);
       break;
     case State::kReverse:
       std::printf("ended at t=%.2f s: the %s moved against the bias at %.3f "
-                  "Nm (not a measurement)\n",
+                  "Nm (no result)\n",
                   r.t_end, spec.name, probe.end_bias_nm);
       break;
     case State::kOtherMoved:
-      std::printf("ended at t=%.2f s: joint %d moved at %.3f Nm of bias (not "
-                  "a measurement)\n",
+      std::printf("ended at t=%.2f s: joint %d moved at %.3f Nm of bias (no "
+                  "result)\n",
                   r.t_end, r.other_joint, probe.end_bias_nm);
       break;
     case State::kAborted:
       if (probe.ended_by_motion_stop) {
         std::printf("ended at t=%.2f s by the motion stop, at %.3f Nm of "
-                    "bias (not a measurement)\n",
+                    "bias (no result)\n",
                     r.t_end, probe.end_bias_nm);
       } else {
         std::printf("ended at t=%.2f s: the bias could not be applied "
-                    "(limiter or refused) at %.3f Nm (not a measurement)\n",
+                    "(limiter or refused) at %.3f Nm (no result)\n",
                     r.t_end, probe.end_bias_nm);
       }
       break;
     case State::kSettling:
       std::printf("the probe was still running when the run ended (the arm "
-                  "not yet still for %.0f s; no bias applied) (not a "
-                  "measurement)\n",
+                  "not yet still for %.0f s; no bias applied) (no result)\n",
                   x7::gravity::kProbeStillWindowS);
       break;
     case State::kRamping:
       std::printf("the probe was still running when the run ended (the "
                   "staircase at %.3f Nm since t=%.2f s): the bias was "
-                  "removed by the shutdown (not a measurement)\n",
+                  "removed by the shutdown (no result)\n",
                   probe.level * x7::gravity::kProbeStepNm, r.t_ramp);
       break;
     case State::kIdle:
       std::printf("never started (no release marker): no bias was "
                   "applied\n");
       break;
+  }
+  // Every staircase that began: the gravity term then, the travel after
+  // the end (an ended probe's), and how far the joint had settled from its
+  // release posture before the staircase began.
+  if (r.t_ramp >= 0.0) {
+    std::printf("  gravity term %.3f Nm when the staircase began at t=%.2f "
+                "s",
+                probe.gravity_at_ramp_nm, r.t_ramp);
+    if (probe.state != State::kRamping) {
+      std::printf("; the %s then moved at most %.2f degrees %s the bias",
+                  spec.name, peak_deg, peak_way);
+    }
+    std::printf("\n");
+    std::printf("  the %s settled %.2f degrees from its release posture "
+                "before the staircase\n",
+                spec.name,
+                (r.q_still[spec.joint] - probe.q_release[spec.joint]) *
+                    180.0 / M_PI);
   }
   // A capped ceiling, said once more after the run.
   if (run.breakaway_ceiling_capped) {
@@ -1582,7 +1661,8 @@ void printProbeSummary(const ProbeOutcome& probe, const PdOutcome& pd,
 // verified shutdown has confirmed the arm limp (a shutdown fault is
 // reported before this and ends the program there). An unsuccessful run.
 void printMotionStopEnd(const ReleaseMarker& marker,
-                        const std::string& log_path, bool log_ok) {
+                        const std::string& log_path, bool log_ok,
+                        bool probe = false) {
   const MotionEnvelope::Limits limits;  // the observer's envelope's
   const MotionEnvelope::Stop& stop = marker.motion_stop;
   std::printf("MOTION STOP ended this run at t=%.2f s, %.2f s after the "
@@ -1603,8 +1683,10 @@ void printMotionStopEnd(const ReleaseMarker& marker,
     std::printf("  Your second ENTER came in the same cycle; the motion stop "
                 "is recorded as the run's end.\n");
   }
-  std::printf("  The PD and the gravity support are off: torque is off on "
-              "every servo and the arm is limp.\n");
+  // x7_pd --breakaway runs no PD: its bias is what went off.
+  std::printf("  The %s and the gravity support are off: torque is off on "
+              "every servo and the arm is limp.\n",
+              probe ? "bias" : "PD");
   // A failed log write is reported after this block (LOG INCOMPLETE).
   if (log_ok) {
     std::printf("  The log %s is kept; its last row is the sample that "
@@ -1874,11 +1956,14 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 "other joint; once the whole arm has been still for %.0f s, "
                 "a bias torque is added to the %s in the %s direction of "
                 "joint %d, in steps of %.3f Nm every %.1f s up to %.3f Nm, "
-                "and removed at the first motion of the %s.\n",
+                "and removed when a sustained displacement of the %s is "
+                "detected (%d encoder counts for %.0f ms).\n",
                 pdJointTitle(spec).c_str(), x7::gravity::kProbeStillWindowS,
                 spec.name, directionName(pd->breakaway_sign), spec.joint,
                 x7::gravity::kProbeStepNm, x7::gravity::kProbeStepS,
-                pd->breakaway_ceiling_nm, spec.name);
+                pd->breakaway_ceiling_nm, spec.name,
+                x7::gravity::kProbeOnsetCounts,
+                1e3 * x7::gravity::kProbeOnsetSustainS);
     if (pd->breakaway_ceiling_capped) {
       std::printf("NOTE: the ceiling you asked for (%.3f Nm) was capped at "
                   "the maximum, %.3f Nm.\n",
@@ -2963,7 +3048,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     // status 1 below, as every other unsuccessful end); a failed log write
     // is still reported after it.
     if (marker.motionStopped()) {
-      printMotionStopEnd(marker, log_path, log_ok);
+      printMotionStopEnd(marker, log_path, log_ok, pd_run.breakaway());
     }
     if (!log_ok) {
       std::printf("LOG INCOMPLETE: writing %s failed — the telemetry of "

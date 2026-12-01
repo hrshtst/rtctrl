@@ -159,8 +159,8 @@ TEST_CASE("no motion up to the run's ceiling is a one-sided bound",
     CHECK_THAT(end, WithinAbs(2.0 + run.levels * kProbeStepS, 2 * kDt));
     CHECK(probe.state() == State::kCeiling);
     CHECK(probe.result().steps_held == run.levels);
-    CHECK_THAT(probe.result().last_still_nm, WithinAbs(run.ceiling, 1e-12));
-    CHECK(probe.result().onset_nm == 0.0);
+    CHECK_THAT(probe.result().undetected_nm, WithinAbs(run.ceiling, 1e-12));
+    CHECK(probe.result().detected_nm == 0.0);
     CHECK_THAT(max_bias, WithinAbs(run.ceiling, 1e-12));
     // removed, and it stays removed
     CHECK(probe.bias() == 0.0);
@@ -198,7 +198,7 @@ TEST_CASE("the bias never exceeds the run's ceiling, at any allowed "
     CHECK(probe.result().steps_held == steps);
     CHECK(max_bias <= ceiling);                       // exactly, no epsilon
     CHECK_THAT(max_bias, WithinAbs(ceiling, 1e-12));  // and it was reached
-    CHECK_THAT(probe.result().last_still_nm, WithinAbs(ceiling, 1e-12));
+    CHECK_THAT(probe.result().undetected_nm, WithinAbs(ceiling, 1e-12));
   }
 }
 
@@ -265,8 +265,8 @@ TEST_CASE("a sustained displacement in the bias direction ends the probe "
     CHECK_THAT(end, WithinAbs(t_move + 0.005, kDt + 1e-9));
     CHECK(probe.state() == State::kOnset);
     CHECK(probe.result().steps_held == 6);
-    CHECK_THAT(probe.result().last_still_nm, WithinAbs(0.150, 1e-12));
-    CHECK_THAT(probe.result().onset_nm, WithinAbs(0.175, 1e-12));
+    CHECK_THAT(probe.result().undetected_nm, WithinAbs(0.150, 1e-12));
+    CHECK_THAT(probe.result().detected_nm, WithinAbs(0.175, 1e-12));
     CHECK_THAT(probe.result().t_onset, WithinAbs(t_move, kDt + 1e-9));
     CHECK(probe.bias() == 0.0);
     // what the joint does afterwards is recorded along the bias direction
@@ -346,8 +346,8 @@ TEST_CASE("an onset that begins at the end of a level belongs to that level",
   CHECK(end > 3.5);
   CHECK(probe.state() == State::kOnset);
   CHECK(probe.result().steps_held == 2);
-  CHECK_THAT(probe.result().last_still_nm, WithinAbs(0.050, 1e-12));
-  CHECK_THAT(probe.result().onset_nm, WithinAbs(0.075, 1e-12));
+  CHECK_THAT(probe.result().undetected_nm, WithinAbs(0.050, 1e-12));
+  CHECK_THAT(probe.result().detected_nm, WithinAbs(0.075, 1e-12));
 }
 
 TEST_CASE("the arm must be still for one unbroken window before the "
@@ -424,7 +424,7 @@ TEST_CASE("a displacement against the bias ends the probe without a "
   const double end = feed(probe, 2.0, 10.0, at);
   CHECK_THAT(end, WithinAbs(4.305, kDt + 1e-9));
   CHECK(probe.state() == State::kReverse);
-  CHECK(probe.result().onset_nm == 0.0);
+  CHECK(probe.result().detected_nm == 0.0);
   CHECK(probe.result().steps_held == 4);  // level 5 was running
   CHECK(probe.bias() == 0.0);
 }
@@ -452,7 +452,7 @@ TEST_CASE("another joint leaving its still position ends the probe without "
     CHECK_THAT(end, WithinAbs(3.601, 1e-9));
     CHECK(probe.state() == State::kOtherMoved);
     CHECK(probe.result().other_joint == other);
-    CHECK(probe.result().onset_nm == 0.0);
+    CHECK(probe.result().detected_nm == 0.0);
     CHECK(probe.bias() == 0.0);
   }
   // the gripper is not an arm joint
@@ -544,5 +544,112 @@ TEST_CASE("the probe's times are measured, so a slower loop sees the same "
   // the first sample 5 ms or more after the motion's first one
   CHECK_THAT(end, WithinAbs(5.21, 1e-9));
   CHECK(probe.result().steps_held == 6);
-  CHECK_THAT(probe.result().onset_nm, WithinAbs(0.175, 1e-12));
+  CHECK_THAT(probe.result().detected_nm, WithinAbs(0.175, 1e-12));
+}
+
+TEST_CASE("a displacement still unconfirmed when the staircase ends is "
+          "kept: the run is inconclusive, not a ceiling",
+          "[breakaway_probe]") {
+  // Gate-2 follow-up review: a three-count displacement that began 2 ms
+  // before the last level's dwell expired ended as "ceiling", the outcome
+  // that lets an operator choose a higher ceiling. The default ceiling: 24
+  // levels, the staircase ends 12 s after it began at 2 s.
+  const double t_last = 2.0 + 24 * kProbeStepS;  // 14.0 s
+  for (int way : {1, -1}) {    // along the bias, against it
+    for (int sign : {1, -1}) {
+      BreakawayProbe probe;
+      startStill(probe, sign);
+      const auto at = [&](double t) {
+        Posture q = kStart;
+        if (t >= t_last - 0.002 - 1e-9) q[kElbow] += way * sign * 3 * kCount;
+        return q;
+      };
+      double max_bias = 0.0;
+      const double end = feed(probe, 2.0, 20.0, at, kDt, &max_bias);
+      INFO("way " << way << " sign " << sign);
+      // the bias goes on schedule, not 5 ms later
+      CHECK_THAT(end, WithinAbs(t_last, 2 * kDt));
+      CHECK(probe.state() == State::kInconclusive);
+      CHECK(probe.result().pending == way);
+      CHECK_THAT(probe.result().t_pending, WithinAbs(t_last - 0.002, kDt));
+      // the last level is not counted as held
+      CHECK(probe.result().steps_held == 23);
+      CHECK_THAT(probe.result().undetected_nm, WithinAbs(0.575, 1e-12));
+      CHECK(probe.result().detected_nm == 0.0);
+      CHECK(probe.bias() == 0.0);
+      CHECK(probe.update(end + kDt, kStart.data()) == 0.0);
+      CHECK(probe.finished());
+      CHECK_THAT(std::fabs(max_bias), WithinAbs(kProbeCeilingNm, 1e-12));
+    }
+  }
+}
+
+TEST_CASE("at the staircase's end: confirmed in time is an onset, begun on "
+          "the last sample is inconclusive, begun after it is nothing",
+          "[breakaway_probe]") {
+  const double t_last = 2.0 + 24 * kProbeStepS;
+  struct Timing {
+    double before_end;  // the displacement's first sample, before t_last
+    State expect;
+  };
+  // 5 ms sustain: 6 ms before the end is confirmed on the last level;
+  // anything shorter is still pending when the staircase ends
+  for (const Timing& timing :
+       {Timing{0.050, State::kOnset}, Timing{0.006, State::kOnset},
+        Timing{0.004, State::kInconclusive},
+        Timing{0.001, State::kInconclusive}}) {
+    BreakawayProbe probe;
+    startStill(probe);
+    const auto at = [&](double t) {
+      Posture q = kStart;
+      if (t >= t_last - timing.before_end - 1e-9) q[kElbow] += 3 * kCount;
+      return q;
+    };
+    feed(probe, 2.0, 20.0, at);
+    INFO("first sample " << timing.before_end << " s before the end");
+    CHECK(probe.state() == timing.expect);
+    if (timing.expect == State::kOnset) {
+      CHECK(probe.result().steps_held == 23);
+      CHECK_THAT(probe.result().detected_nm, WithinAbs(0.600, 1e-12));
+      CHECK(probe.result().pending == 0);
+    }
+  }
+  // a displacement that begins only after the bias was removed changes
+  // nothing: the staircase had ended as a ceiling
+  BreakawayProbe probe;
+  startStill(probe);
+  const auto late = [&](double t) {
+    Posture q = kStart;
+    if (t >= t_last + 0.002) q[kElbow] += 5 * kCount;
+    return q;
+  };
+  const double end = feed(probe, 2.0, 20.0, late);
+  CHECK_THAT(end, WithinAbs(t_last, 2 * kDt));
+  CHECK(probe.state() == State::kCeiling);
+  CHECK(probe.result().steps_held == 24);
+  CHECK(probe.result().pending == 0);
+  CHECK(probe.result().t_pending == -1.0);
+  // ... and is recorded as what the joint did afterwards
+  Posture q = kStart;
+  q[kElbow] += 5 * kCount;
+  probe.update(end + 0.01, q.data());
+  CHECK_THAT(probe.result().peak_after_rad, WithinAbs(5 * kCount, 1e-12));
+}
+
+TEST_CASE("a blip that ended before the staircase did leaves a ceiling",
+          "[breakaway_probe]") {
+  const double t_last = 2.0 + 24 * kProbeStepS;
+  BreakawayProbe probe;
+  startStill(probe);
+  // three counts for 3 ms, back 4 ms before the end
+  const auto at = [&](double t) {
+    Posture q = kStart;
+    if (t >= t_last - 0.007 - 1e-9 && t < t_last - 0.004 - 1e-9) {
+      q[kElbow] += 3 * kCount;
+    }
+    return q;
+  };
+  feed(probe, 2.0, 20.0, at);
+  CHECK(probe.state() == State::kCeiling);
+  CHECK(probe.result().steps_held == 24);
 }
