@@ -170,6 +170,43 @@ TEST_CASE("current mode keeps the position, unless a test scripts a ramp",
   CHECK(still->peek(reg::kPresentPosition) == dxl::kHomePulse);
 }
 
+TEST_CASE("two ramps on one servo run one after the other, each from where "
+          "the joint is",
+          "[emu]") {
+  emu::MotorBus bus = craneBus();
+  emu::MotorEmulator* carried = bus.find(5);
+  emu::FakePacketIO io(bus);
+  // out by 20 counts over 0.2 s from 0.5 s, back by 12 counts over 0.2 s
+  // from 1.5 s (on one clock: torque-on time in Current mode)
+  const double count = 2.0 * M_PI / dxl::kPulsesPerRevolution;
+  carried->addCurrentModeRamp(0.5, 20 * count, 0.2);
+  carried->addCurrentModeRamp(1.5, -12 * count, 0.2);
+  REQUIRE(io.write8(5, reg::kOperatingMode.addr, 0).ok());
+  REQUIRE(io.write8(5, reg::kTorqueEnable.addr, 1).ok());
+  const auto pulses = [&] {
+    return static_cast<std::int32_t>(carried->peek(reg::kPresentPosition));
+  };
+  for (int i = 0; i < 500; ++i) bus.tick(0.001);
+  CHECK(pulses() == dxl::kHomePulse);
+  for (int i = 0; i < 600; ++i) bus.tick(0.001);
+  CHECK(pulses() == dxl::kHomePulse + 20);
+  CHECK_FALSE(carried->moving());
+  // at rest between the two (1.1 s to 1.4 s)
+  for (int i = 0; i < 300; ++i) bus.tick(0.001);
+  CHECK(pulses() == dxl::kHomePulse + 20);
+  // the second ramp, halfway at 1.6 s and then done
+  for (int i = 0; i < 200; ++i) bus.tick(0.001);
+  CHECK(pulses() == dxl::kHomePulse + 14);
+  CHECK(carried->moving());
+  for (int i = 0; i < 300; ++i) bus.tick(0.001);
+  CHECK(pulses() == dxl::kHomePulse + 8);
+  CHECK_FALSE(carried->moving());
+  // setCurrentModeRamp replaces every ramp set before
+  carried->setCurrentModeRamp(0.0, 4 * count, 0.1);
+  for (int i = 0; i < 200; ++i) bus.tick(0.001);
+  CHECK(pulses() == dxl::kHomePulse + 12);
+}
+
 TEST_CASE("goal writes clamp against limits", "[emu]") {
   emu::MotorBus bus = craneBus();
   emu::MotorEmulator* motor = bus.find(2);

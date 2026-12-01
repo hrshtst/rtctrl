@@ -3,14 +3,17 @@
 // (dxl_inspect, the bring-up apps, rt tools) can run without hardware.
 //
 // Usage: dxl_emu [--config config/crane_x7.toml] [--link /tmp/ttyDXL]
-//                [--firmware N] [--ramp ID:DELAY_S:DELTA_RAD:DURATION_S]
+//                [--firmware N] [--ramp ID:DELAY_S:DELTA_RAD:DURATION_S]...
 //
 // --firmware sets every motor's Firmware Version (default 44); 45 and
 // later enable Drive Mode's Torque On by Goal Update.
 // --ramp (tests only) carries one joint by hand while the arm floats:
 // once motor ID has had torque on in Current mode for DELAY_S seconds, its
 // present position moves by DELTA_RAD over DURATION_S (> 0), once
-// (MotorEmulator::setCurrentModeRamp).
+// (MotorEmulator::setCurrentModeRamp). It may be given more than once, on
+// one motor or several (MotorEmulator::addCurrentModeRamp): each ramp
+// starts from the position it finds; two ramps of one motor that overlap in
+// time are refused.
 
 #include <unistd.h>
 
@@ -21,6 +24,7 @@
 #include <cstring>
 #include <string>
 #include <toml++/toml.hpp>
+#include <vector>
 
 #include "rtctrl/dxl/control_table.hpp"
 #include "rtctrl/emu/motor_emulator.hpp"
@@ -35,23 +39,35 @@ int main(int argc, char* argv[]) {
   std::string config_path = "config/crane_x7.toml";
   std::string link_path;
   int firmware = rtctrl::emu::MotorEmulator::Config{}.firmware_version;
-  const char* ramp = nullptr;
-  int ramp_id = 0;
-  double ramp_delay = 0.0, ramp_delta = 0.0, ramp_duration = 0.0;
+  struct RampSpec {
+    int id = 0;
+    double delay = 0.0, delta = 0.0, duration = 0.0;
+  };
+  std::vector<RampSpec> ramps;
   for (int i = 1; i < argc - 1; ++i) {
     if (std::strcmp(argv[i], "--ramp") == 0) {
-      ramp = argv[i + 1];
+      RampSpec r;
       char tail = '\0';
-      if (std::sscanf(ramp, "%d:%lf:%lf:%lf%c", &ramp_id, &ramp_delay,
-                      &ramp_delta, &ramp_duration, &tail) != 4 ||
-          !std::isfinite(ramp_delay) || !std::isfinite(ramp_delta) ||
-          !std::isfinite(ramp_duration) || ramp_delay < 0.0 ||
-          !(ramp_duration > 0.0)) {
+      if (std::sscanf(argv[i + 1], "%d:%lf:%lf:%lf%c", &r.id, &r.delay,
+                      &r.delta, &r.duration, &tail) != 4 ||
+          !std::isfinite(r.delay) || !std::isfinite(r.delta) ||
+          !std::isfinite(r.duration) || r.delay < 0.0 ||
+          !(r.duration > 0.0)) {
         std::fprintf(stderr,
                      "--ramp: ID:DELAY_S:DELTA_RAD:DURATION_S, delay >= 0, "
                      "duration > 0\n");
         return 2;
       }
+      for (const RampSpec& other : ramps) {
+        if (other.id == r.id && r.delay < other.delay + other.duration &&
+            other.delay < r.delay + r.duration) {
+          std::fprintf(stderr,
+                       "--ramp: two ramps of motor id %d overlap in time\n",
+                       r.id);
+          return 2;
+        }
+      }
+      ramps.push_back(r);
     }
     if (std::strcmp(argv[i], "--config") == 0) config_path = argv[i + 1];
     if (std::strcmp(argv[i], "--link") == 0) link_path = argv[i + 1];
@@ -90,18 +106,18 @@ int main(int argc, char* argv[]) {
                  e.what());
     return 1;
   }
-  if (ramp != nullptr) {
-    auto* motor = ramp_id >= 0 && ramp_id <= 252
-                      ? bus.find(static_cast<std::uint8_t>(ramp_id))
+  for (const RampSpec& r : ramps) {
+    auto* motor = r.id >= 0 && r.id <= 252
+                      ? bus.find(static_cast<std::uint8_t>(r.id))
                       : nullptr;
     if (motor == nullptr) {
-      std::fprintf(stderr, "--ramp: no motor id %d\n", ramp_id);
+      std::fprintf(stderr, "--ramp: no motor id %d\n", r.id);
       return 2;
     }
-    motor->setCurrentModeRamp(ramp_delay, ramp_delta, ramp_duration);
+    motor->addCurrentModeRamp(r.delay, r.delta, r.duration);
     std::printf("ramp on id %d: %+.4f rad over %.3f s, %.3f s after "
                 "torque-on in current mode\n",
-                ramp_id, ramp_delta, ramp_duration, ramp_delay);
+                r.id, r.delta, r.duration, r.delay);
   }
 
   rtctrl::emu::PtyBus pty(bus);
