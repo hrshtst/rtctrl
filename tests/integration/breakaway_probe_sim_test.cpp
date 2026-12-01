@@ -24,9 +24,10 @@
 //     that level too slowly to be detected within its dwell, the detection
 //     comes a level late, and the level reported as held has seen motion
 //     below the encoder's resolution; planted a hair below the ceiling,
-//     the run ends as "ceiling" with the joint having moved. What holds is
-//     that the planted friction lies within two steps below the detected
-//     level;
+//     the run ends as "ceiling" with the joint having moved. In the cases
+//     simulated here the planted friction lies within two steps below the
+//     detected level; that describes these cases and is no bound for the
+//     arm;
 //   * a gravity-model error b on the elbow shifts the two directions'
 //     thresholds to F_s - b and F_s + b: their mean recovers F_s and half
 //     their difference b, which is why the probe is run both ways from one
@@ -625,7 +626,8 @@ TEST_CASE("breakaway probe: a friction only just exceeded is detected a "
     // the level reported as held with nothing detected was NOT motionless
     CHECK(r.moved_while_held > 0.0);
     CHECK(r.moved_while_held < x7::gravity::kEncoderCountRad);
-    // what does hold: the friction is within two steps below the detection
+    // in this simulated case the friction is within two steps below the
+    // detection (a property of the case, not a bound for the arm)
     CHECK(c.fs < r.probe.detected_nm);
     CHECK(c.fs >= r.probe.detected_nm - 2.0 * kProbeStepNm);
     CHECK(r.stop.kind == MotionEnvelope::Kind::kNone);

@@ -1245,7 +1245,8 @@ joint whose friction is only just exceeded slides too slowly to reach the
 threshold within a level, so the detection can come a level late. A run
 that reaches its ceiling reports "none detected through" the ceiling,
 which is not a lower bound on the friction; a higher ceiling is chosen for
-a later run after such a result. A run whose staircase ends with a
+a later run only after such a result in a run matched to the reference
+posture, on the owner's decision. A run whose staircase ends with a
 displacement seen but not yet confirmed is INCONCLUSIVE: neither a
 detection nor a "none detected" result, and never a reason to raise the
 ceiling. There is no result when the arm is not still within 8 s of the

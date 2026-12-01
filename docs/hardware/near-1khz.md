@@ -863,8 +863,13 @@ float with no PD on any joint. After the release marker, hands off:
    what it is: a run that ended with no sustained displacement detected
    through its ceiling allows, on the owner's decision, a run at the next
    ceiling in that direction; an inconclusive run or one ended by the
-   motion stop does not. The program takes the ceiling of each run; the
-   order is the run sheet's. At 2.0 Nm the
+   motion stop does not. The reviewer's reading of it (2026-12-01): an
+   owner decision after each matched, completed ceiling run, taken after
+   the currents, every joint's motion and the travel after the probe have
+   been looked at; the reviewer's own confirmation covers 0.6 Nm only, and
+   the 2.0 Nm maximum is a software cap, not a reviewed operating point.
+   The program takes the ceiling of each run; the order is the run
+   sheet's. At 2.0 Nm the
    staircase lasts 40 s and the elbow is asked for about 3.3 Nm in all
    (gravity term included), below where the current limiter acts.
 3. **Detection.** The first time the elbow is 3 counts from its still
@@ -887,8 +892,9 @@ friction is only just exceeded slides too slowly to reach three counts
 within a level, so the detection can come a level late, and a run can
 reach its ceiling with the joint having moved by less than the encoder
 resolves. "None detected through 0.6 Nm" is therefore not a lower bound on
-the friction. In the simulation the planted friction lay within two steps
-below the detected level in every case.
+the friction. In the simulated cases the planted friction lay within two
+steps below the detected level; that describes those cases only, and a
+run on the arm establishes no such bound.
 
 The motion stop runs as in every `x7_pd` run, with a limit of its own for
 the probed joint: the run ends, arm limp, if the elbow is more than
@@ -902,7 +908,10 @@ match: `tools/breakaway.py` takes the first log as the reference and marks
 another run as matched when its shoulder tilt, upper-arm twist, elbow,
 forearm twist and wrist bend at the still position are each within
 3 degrees of the reference's and its gravity term within 0.05 Nm (figures
-fixed before the first sitting). The log keeps the gravity term, the bias
+fixed before the first sitting). The gravity tolerance is two staircase
+steps wide, so the tool prints each combined run's actual gravity
+difference next to its detected level: a one-step difference between two
+runs is read against it. The log keeps the gravity term, the bias
 and the goal and present current counts separately, and the release
 posture next to the still position: the motion stop's 5 degrees are
 measured from the release posture, and the arm can settle away from it
