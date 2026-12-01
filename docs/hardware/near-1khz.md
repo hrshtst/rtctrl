@@ -1152,3 +1152,88 @@ synthetic copies of both checker cases with their refused variants (the
 emulator cannot place such a stall or move a joint between the first two
 samples), and the tool's tests the loop-stop case; the logs themselves
 stay in the archive and were rerun from there.
+
+### Both directions in one launch (after sitting 6)
+
+Sitting 6 could not compare the two directions: once a run is over the arm
+is limp, and it cannot be brought back to the same posture by hand. The
+probe therefore gained a second leg (`--breakaway positive-negative` or
+`negative-positive`, `apps/gravity/breakaway_sequence.hpp`): the arm keeps
+floating on its gravity term between the two staircases and is never
+placed twice. Nothing of this has run on the arm, and the reviewer's
+confirmation of the probe (0.6 Nm, one direction) does not cover it yet.
+
+**What it does.**
+
+- **Leg 1** is the one-direction probe, unchanged.
+- **Leg 2** starts in the sample that ended leg 1 with a detection or at
+  its ceiling, in the other direction, as a probe of its own: a fresh
+  still window (the whole arm within 2 counts for 2 s, within 8 s of leg
+  1's end), its own still position, its own staircase from zero.
+- **The posture check.** Leg 2's staircase starts only if joints 1 to 5
+  (shoulder tilt, upper-arm twist, elbow, forearm twist, wrist bend) stand
+  within 3 degrees of leg 1's still posture and the elbow's gravity term
+  is within 0.05 Nm of leg 1's: the tolerances fixed before sitting 6 for
+  combining two runs. Otherwise leg 2 ends as `posture_changed`, with no
+  bias, and the log names the joint and the amount.
+- **Every other end of leg 1** (not still, moved against the bias, another
+  joint moved, inconclusive, the limiter, the motion stop) ends the probe:
+  there is no leg 2.
+- **The stops are unchanged.** The motion stop anchors at the release
+  posture for the whole launch (5 degrees on the elbow, 30 degrees on the
+  others, 2 rad/s), so the travel of both legs counts against one
+  5-degree allowance. The 10 ms feedback rule and the torque-off shutdown
+  are as before.
+- **The windows.** The ceiling applies to each leg. The default window is
+  two settling deadlines, two staircases and 2 s (at least 40 s): 42 s at
+  0.6 Nm and 50 s at 0.8 Nm, the reviewed maximum. A higher ceiling fits
+  only with an explicit window of at most 50 s and a warning that the
+  second staircase may be cut short.
+
+**What a pair is, and is not.** Each leg reports what a one-direction run
+reports: the first commanded bias at which a sustained displacement was
+detected. Two such levels at one posture are not a friction and a gravity
+error by themselves. Leg 2 starts from a joint leg 1 may have moved (the
+excursion and the side leg 2's still position was approached from are in
+the record), the friction after a slip need not be the friction before it,
+and the order of the two directions is to be alternated across launches.
+
+**Leg 1's travel after its end** is recorded until leg 2's staircase
+begins, and through the run's end when it never does. A motion stop that
+trips while leg 2 is still waiting therefore shows in leg 1's record with
+its tripping sample.
+
+**Simulation (`breakaway_sequence_sim_test`)**, wired as the app, the
+elbow with dry friction in the 1 kHz regime:
+
+| Case | Result |
+|---|---|
+| Static friction 0.5625 Nm, gravity error 0, +0.1 and -0.2 Nm, sliding friction equal to the static value and half of it, either direction first | Each leg detects at the first level above `F - b` or `F + b`, whichever goes first; no bias reaches the elbow between the staircases; leg 2 measures from where leg 1 left the elbow |
+| One direction beyond the 0.6 Nm ceiling (`F + b` = 0.7625 Nm), the other within it | Leg 1 `ceiling`, then leg 2 detects (and the reverse order) |
+| A 0.3 Nm ceiling, below what either direction needs | Two `ceiling` results, the elbow untouched |
+| The forearm twist pushed between the legs (11.5 degrees of roll) | Leg 2 `posture_changed`, no bias |
+| The abrupt release in leg 1 (gravity error above the sliding friction) | The 5-degree motion stop while leg 2 waits; leg 2 never applies a bias |
+| One-count flicker, missed feedback ticks, three cycles of dead time | The same two levels |
+
+In this simulation the mean and the half-difference of the two levels
+return the planted friction and error to a step, because the friction
+there is two constants. That is a property of the simulation, not a claim
+about the arm.
+
+**Emulator (`x7_pd_breakaway_smoke`).** Launched runs against the pty
+emulator, each log recomputed by `check_float_log.py --pd` from its rows
+(both legs, the posture check, both summaries): both ceilings in either
+order, a detection in both legs (the emulated elbow carried out and back),
+a first leg that ended without a completed observation, the forearm twist
+moved 4 degrees between the legs, a second leg that is never still, and
+the motion stop while the second leg waits. Eighteen tampered copies of
+those logs are refused, and logs of the earlier one-direction format
+validate as before.
+
+**Not covered.** A two-direction run on the arm; a ceiling above 0.8 Nm
+in a launched run; `inconclusive` and a moved other joint in a launched
+two-direction run (unit and simulation tests only); the limiter clamping
+during a two-direction run. One known edge is conservative: a limiter
+flag on the very last biased command of leg 1 is seen one sample after
+leg 1's end and ends leg 2 while it waits, with leg 1's result left as
+it was.

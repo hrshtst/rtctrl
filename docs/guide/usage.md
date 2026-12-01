@@ -1268,6 +1268,36 @@ run's `ceiling_nm`), four columns and a `# probe_summary:` line (with the
 release posture), and validates with `check_float_log.py --pd`, which
 recomputes the probe from the rows.
 
+`--breakaway positive-negative` or `negative-positive` runs both
+directions in one launch, the first word's first, so that the two
+staircases share one posture without the arm being placed twice by hand.
+The first staircase is exactly the one-direction probe. When it ends with a
+detection or at its ceiling, the arm keeps floating and the second
+direction follows with a still window of its own: the whole arm within 2
+counts for 2 s again, within 8 s of the first staircase's end. Its
+staircase starts only at the first one's posture: shoulder tilt, upper-arm
+twist, elbow, forearm twist and wrist bend each within 3 degrees of where
+they stood still for the first staircase, and the elbow's gravity term
+within 0.05 Nm. Otherwise the second direction ends as `posture_changed`
+with no bias (the console and the log name the joint and the amount). Any
+other end of the first staircase ends the probe, and the motion stop, the
+limiter and every refusal above act as in a one-direction run. The ceiling
+applies to each staircase. The default window covers both (two settling
+deadlines, two staircases and 2 s, at least 40 s: 42 s at 0.6 Nm, 50 s at
+0.8 Nm); above 0.8 Nm that default would exceed the reviewed 50 s maximum
+and is refused, and an explicit `--evaluation-time` of at most 50 s is
+kept with a warning that the second staircase may not reach its ceiling.
+The console lines carry the leg (`breakaway probe 1/2`, `2/2`). The log's
+`# probe:` line says `legs=2` with the posture tolerances (a one-direction
+log says `legs=1`), the rows add `probe_leg` (0 before the probe starts,
+then 1, and 2 from the row after the one that ended the first staircase),
+and a `# probe_summary2:` line follows the `# probe_summary:` line with
+the second leg's result, how far the elbow's still position was from the
+first leg's (`excursion_rad`) and what the posture check found. Two levels
+at one posture are still two detections, not a friction and a gravity
+error: the second leg starts from a joint the first may have moved, and
+which direction goes first is to be alternated across launches.
+
 `tools/breakaway.py` reports one or more such logs. A run the motion stop
 ended starts with a `*** MOTION STOP ... ***` banner, and its observed
 travel is computed from the rows through the tripping sample, from the
@@ -1288,12 +1318,23 @@ pending review, with the reason.
 With both directions present it also prints the mean and half-difference
 of the two directions' median detected biases, which by themselves measure
 neither the friction nor a gravity error.
+A two-direction log gives one entry per leg (`LOG [leg 1]`, `LOG [leg 2]`),
+the first leg's travel counted up to the row where the second staircase
+began, and one line under "within-launch pairs": the two detected biases
+with their mean and half-difference when both legs detected and no stop
+ended the run, otherwise why there is no pair.
 
 ```sh
 ./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \
   --loop reply --rt-priority 80 --rt-cpu 3 --joint elbow \
   --breakaway positive --breakaway-ceiling 0.8 --log <unique name>.csv
 uv run --project tools python tools/breakaway.py <unique name>.csv
+```
+
+```sh
+./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \
+  --loop reply --rt-priority 80 --rt-cpu 3 --joint elbow \
+  --breakaway positive-negative --log <unique name>.csv
 ```
 
 A start that fails before the control loop (in activation or in the switch
