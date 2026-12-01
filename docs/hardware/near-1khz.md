@@ -740,3 +740,73 @@ Two things in that table are recorded as they are:
 
 The simulation still has no Coulomb friction and no backlash. A pass is
 necessary, never sufficient.
+
+### On the arm (2026-12-01)
+
+One sitting on the elbow, reply-paced loop, SCHED_FIFO 80 on CPU 3, one run
+at a time with the log of every run checked on all seven arm joints before
+the next. A 60 s torque-off probe came first (lowest 10 s window 999.9 Hz,
+largest gap 1.86 ms, no failures). The timing figures of every run below
+were inside the limits (largest gap 1.99 ms, no read or write failure).
+
+| Run | Level | What was done | Elbow after the release | PD request there |
+|---|---|---|---|---|
+| `e1-hold-l1` | 1 | Hold, hands off, 19 s | Within one count | Ripple only |
+| `e2-nudge-l1` | 1 | Pushed 20.7 deg down in four steps | Stayed (20.5 deg) | 0.22 Nm |
+| `e2-nudge-l1-5` | 1 | Pushed 13.5 deg down | Stayed (13.5 deg) | 0.14 Nm |
+| `e5-hold-l2-6` | 2 | 2.6 s hands off, then pushed 4.3 deg down | Stayed (4.1 deg) | 0.07 Nm |
+| `e6-nudge-l2` | 2 | Pushed 21.4 deg down | Stayed (21.1 deg) | 0.37 Nm |
+| `e6-nudge-l2-up` | 2 | Lifted 21.4 deg | Stayed (21.2 deg) | 0.37 Nm |
+| `e9-nudge-l3` | 3 | 5.5 s hands off, then pushed 20 deg down | Stayed (19.9 deg) | 0.50 Nm (the cap, for 8 s) |
+
+**The elbow never came back.** With the elbow bent by about a right angle
+(1.2 to 1.3 Nm of gravity support requested), the joint held still against
+0.37 Nm in both directions and against the full 0.5 Nm cap in the lifting
+direction. Its breakaway friction is above the cap, so under this cap no
+level of the ladder moves the elbow: the joint is held by its own friction
+and the PD adds its ripple. The wrist returned at every level in its
+sittings because a twist of 6 degrees at its level 1 (0.12 Nm) already
+exceeds its friction.
+
+**What the runs do show:** at rest and after every push the elbow was
+quiet at all three levels. The position stayed within one encoder count,
+and no line above 1 mNm appeared in the PD torque between 3 and 6 Hz or
+between 10 and 16 Hz. The ripple at rest was broadband and grew with the
+level as budgeted:
+
+| Level | `Kd` [Nm s/rad] | Pulse per count | Standard deviation at rest |
+|---|---|---|---|
+| 1 | 0.15 | 0.059 Nm | 16 mNm |
+| 2 | 0.20 | 0.079 Nm | 17 to 34 mNm |
+| 3 | 0.25 | 0.096 Nm | 48 mNm |
+
+**What they do not show:** how the PD damps a real return. The joint never
+moved back, so there was no recovery swing to judge, and the question the
+planted 4.5 Hz mode raises in simulation is still open for the elbow.
+
+**The motion stop tripped once, as designed.** In `e2-nudge-l1` the
+floating forearm twist was turned about 6 degrees by the pushes, wandered,
+then ran away from its balance point (the wrist was bent 32 degrees) and
+passed 30 degrees from the release posture at about 0.95 rad/s, 15.5 s
+after the marker. The run ended by the verified shutdown with the tripping
+sample as the log's last row. In two later runs the forearm twist was
+still turning at the release marker and travelled 20 degrees afterwards
+without reaching the limit.
+
+**Startup failures.** After that motion stop, seven of the next nine
+launches failed before the control loop started: three with `P-gain write
+failed` (servo IDs 2, 3 and 7) during activation and four with `mode
+switch failed mid-sequence; release confirmed`. Every one was the first
+exchange with a servo after an operating-mode write, and the three
+launches that followed a failed P-gain write (the servos were then already
+in position mode, so that write changed nothing) all passed activation. A
+read-only
+dump of all eight servos showed no hardware error, 11.6 to 12.0 V, 33 to
+38 degrees C. After the servos were switched off and on, four launches in
+a row worked. The cause is not identified: the messages of that day did
+not say whether the servo was silent or answered with an error (they do
+now, see the usage page). The arm was limp and verified after every
+failure.
+
+The logs, with the failed attempts, are in the data archive under
+`near1k-s5-20261201/` ([manifest](../records/data-archive.md)).
