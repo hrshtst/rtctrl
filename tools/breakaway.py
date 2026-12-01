@@ -56,12 +56,22 @@ Per run, from the log's own records (its "# probe:", "# probe_summary:" and
                  MATCH_POSTURE_DEG and the gravity term within
                  MATCH_GRAVITY_NM
 
+  loop stop      how the control loop ended, from the "# reply_paced:"
+                 footer: a run the loop itself ended (the arm refused a
+                 read or a command, a step failed, or the sample policy
+                 ended it: any end but observer_veto and completed, or any
+                 arm stop but none) starts with a "*** LOOP STOP" line that
+                 gives the end, the arm's stop and how long after the
+                 probe's end it came. What the probe recorded before it is
+                 kept and shown
+
 Then the summary of the detections, per direction: by default only runs
-whose outcome is onset, that the motion stop did not end, and that match
-the reference (--include-stopped puts stopped onset runs back in, marked).
-Every other run is listed with its reason: "excluded pending review"
-(motion stop, inconclusive, unmatched and which quantity was out) or "no
-detection" (ceiling, or no result). Per direction with two or more included
+whose outcome is onset, that neither the motion stop nor a loop stop
+ended, and that match the reference (--include-stopped puts onset runs the
+MOTION stop ended back in, marked; never a run a loop stop ended). Every
+other run is listed with its reason: "excluded pending review" (motion
+stop, loop stop, inconclusive, unmatched and which quantity was out) or
+"no detection" (ceiling, or no result). Per direction with two or more included
 runs: the lowest and highest undetected_nm and detected_nm. When both
 directions have at least one: the mean of the two directions' median
 detected_nm and half their difference, which by themselves measure neither
@@ -107,6 +117,9 @@ COLUMNS = ("t", "goal_cnt3", "present_cnt3", "probe_bias", "probe_level",
 STATE_CODES = ("idle", "settling", "ramping", "onset", "ceiling",
                "not_still", "reverse", "other_moved", "aborted",
                "inconclusive")
+# The reply-paced loop's ordinary ends (its footer's "end"), when the arm
+# itself did not stop ("stop=none"): everything else is a loop stop.
+LOOP_ENDS_ORDINARY = ("observer_veto", "completed")
 PAIR_LABEL = ("mean and half-difference of the detected biases (not a "
               "friction or gravity-error measurement by themselves)")
 
@@ -142,12 +155,19 @@ def read_log(path):
     probe = lines("# probe:")
     summary = lines("# probe_summary:")
     stop = lines("# motion_stop_summary:")
+    # How the control loop ended: the reply-paced loop's footer (the probe
+    # runs on that loop only), its lines taken together.
+    loop = {}
+    for c in lines("# reply_paced:"):
+        loop.update(key_values(c))
     if ("# run_mode: elbow-breakaway" not in comments or len(probe) != 1
             or len(summary) != 1 or len(stop) != 1 or header is None
-            or any(c not in header for c in COLUMNS)):
+            or any(c not in header for c in COLUMNS)
+            or "end" not in loop or "stop" not in loop):
         raise SystemExit(f"{path}: not a breakaway-probe log (x7_pd "
-                         "--breakaway: run_mode, probe, probe_summary and "
-                         "motion_stop_summary lines, probe columns)")
+                         "--breakaway: run_mode, probe, probe_summary, "
+                         "motion_stop_summary and reply_paced lines, probe "
+                         "columns)")
     s = key_values(summary[0])
     if any(k not in s for k in ("detected_nm", "undetected_nm", "pending",
                                 "q_release")):
@@ -156,7 +176,7 @@ def read_log(path):
                          "q_release in its probe_summary)")
     if not rows:
         raise SystemExit(f"{path}: no rows")
-    return header, rows, key_values(probe[0]), s, key_values(stop[0])
+    return header, rows, key_values(probe[0]), s, key_values(stop[0]), loop
 
 
 def approach_of(t, q, q_still, window_start):
@@ -209,8 +229,34 @@ def motion_stop_of(stop):
                        "result ***")}
 
 
+def loop_stop_of(loop, t_last, t_probe_end):
+    """The control loop's own stop, or None when the loop ended in one of
+    its ordinary ways (the observer: the window, the operator, the marker
+    timeout or the motion stop; or the outer deadline) with no stop of the
+    arm. A read the arm refused, a rejected command, a failed step or a
+    sample-policy end released the arm on the spot, whatever the probe had
+    already recorded."""
+    end, stop = loop["end"], loop["stop"]
+    if end in LOOP_ENDS_ORDINARY and stop == "none":
+        return None
+    if t_probe_end is None:
+        when = ""
+    elif t_last >= t_probe_end:
+        when = f", {t_last - t_probe_end:.2f} s after the probe ended"
+    else:
+        when = ", before the probe ended"
+    return {"end": end, "stop": stop, "t": t_last,
+            "after_probe_end_s": (t_last - t_probe_end
+                                  if t_probe_end is not None else None),
+            "banner": (f"*** LOOP STOP: the control loop ended this run at "
+                       f"t={t_last:.2f} s{when} (end {end}, arm stop "
+                       f"{stop}) and released the arm; what the probe "
+                       "recorded before it is kept; review the run before "
+                       "using its result ***")}
+
+
 def analyse(path):
-    header, rows, probe, s, stop = read_log(path)
+    header, rows, probe, s, stop, loop = read_log(path)
     col = {name: i for i, name in enumerate(header)}
     joint = int(probe["joint"])
     sign = int(probe["sign"])
@@ -293,6 +339,7 @@ def analyse(path):
         "t_end": float(s["t_end"]) if float(s["t_end"]) >= 0.0 else None,
         "motion_stop": motion_stop_of(stop),
     }
+    result["loop_stop"] = loop_stop_of(loop, t[-1], result["t_end"])
     return result
 
 
@@ -330,6 +377,11 @@ def classify(results, include_stopped):
         if r["motion_stop"] is not None and not (
                 include_stopped and r["detection"]):
             review.append("ended by the motion stop")
+        if r["loop_stop"] is not None:
+            # Never put back by --include-stopped: that option is the
+            # motion stop's.
+            review.append(f"ended by a loop stop (end {r['loop_stop']['end']}"
+                          f", arm stop {r['loop_stop']['stop']})")
         if r["outcome"] == "inconclusive":
             review.append("inconclusive: a displacement pending at the "
                           "ceiling")
@@ -399,6 +451,8 @@ def render(results, summary):
     for r in results:
         if r["motion_stop"] is not None:
             lines.append(r["motion_stop"]["banner"])
+        if r["loop_stop"] is not None:
+            lines.append(r["loop_stop"]["banner"])
         method = (f"dwell {r['dwell_s']:g} s per level; detection "
                   f"{r['detection_counts']} counts for "
                   f"{1e3 * r['detection_sustain_s']:g} ms; "
@@ -463,7 +517,7 @@ def render(results, summary):
         else:
             lines.append(f"  match: UNMATCHED ({', '.join(m['out'])})")
     lines.append("detections combined (onset runs not ended by the motion "
-                 "stop, matched to the first log):")
+                 "stop or a loop stop, matched to the first log):")
     for direction, x in summary["directions"].items():
         stopped = (f" ({x['stopped_included']} ended by the motion stop, "
                    "included by --include-stopped)"

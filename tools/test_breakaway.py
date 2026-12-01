@@ -22,6 +22,10 @@ the current counts follow the level. Checked:
     after the end from the rows through the last one (the tripping sample)
     against the still position and the release posture, excluded pending
     review by default and included, marked, with --include-stopped;
+  * a run the control loop itself ended (a read the arm refused, the
+    sitting of 2026-12-01): the "LOOP STOP" banner first, the detection
+    before it kept, excluded pending review alone or among others, and not
+    put back by --include-stopped; a log without the loop's footer refused;
   * pair matching against the first log: a still posture 4 degrees off on
     the elbow or the shoulder tilt, or a gravity term 0.06 Nm off, is
     unmatched (which quantity, and excluded); within the tolerance it is
@@ -51,7 +55,8 @@ STOP_LIMIT = math.radians(5.0)
 def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
               onset_level=5, ceiling="0.6", requested=None, q_rest=REST,
               gravity=0.837, stop_deg=None, run_mode="elbow-breakaway",
-              rows=True, old_format=False):
+              rows=True, old_format=False, loop_end="observer_veto",
+              loop_stop="none", loop_footer=True, t_cut=None):
     """One synthetic probe log at 100 Hz from t = 0 to 12 s. The elbow
     rests approach_counts counts from its still position until 2 s, then
     moves to it by 2.5 s; the release marker is at 3.0 s (the release
@@ -59,7 +64,9 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
     ceiling, inconclusive or not_still (the forearm twist keeps turning).
     stop_deg: after the onset the elbow is carried on, along the bias, to
     that many degrees from its release posture on the last row, where the
-    motion stop trips."""
+    motion stop trips. loop_end and loop_stop are the reply-paced loop's
+    footer (loop_footer=False: no footer at all); t_cut ends the rows there
+    (a loop stop's last sample)."""
     lines = [f"# run_mode: {run_mode}",
              "# pd: joint=3 level=0 kp=0 kd=0 cap_nm=0.5",
              f"# probe: joint=3 sign={sign:+d} step_nm=0.025 step_s=0.5 "
@@ -78,6 +85,8 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
     t_last = (n - 1) * DT
     for i in range(n if rows else 0):
         t = i * DT
+        if t_cut is not None and t > t_cut + 1e-9:
+            break
         q = list(q_rest) + [0.0]
         # the elbow's approach, from approach_counts counts away
         if t < 2.0:
@@ -158,6 +167,13 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
     else:
         lines.append("# motion_stop_summary: stopped=0 kind=none joint=-1 "
                      "value=0.000000 limit=0.000000 t=-1 armed=1")
+    if loop_footer:
+        # the loop's footer, on two lines as x7_pd writes it
+        lines.append(f"# reply_paced: cycles=1201 read_failures=0 "
+                     f"write_failures=0 max_write_to_read_s=0.011724632 "
+                     f"stop={loop_stop}")
+        lines.append(f"# reply_paced: end={loop_end} end_cycle=1201 "
+                     "window_complete=0 marker_timeout=0 operator_end=1")
     path = pathlib.Path(d) / name
     path.write_text("\n".join(lines) + "\n")
     return str(path)
@@ -325,6 +341,54 @@ with tempfile.TemporaryDirectory() as d:
             "term: the reference's)") in t, t
     assert "read a difference between detected levels against the " \
         "gravity differences above" in t, t
+    # A run the control loop itself ended (the sitting of 2026-12-01: a
+    # read the arm refused 1.2 s after the detection, end read_failed, arm
+    # stop feedback_gap). The detection is kept and shown; the banner comes
+    # first; alone or with others it is never combined, and
+    # --include-stopped (the motion stop's option) does not put it back.
+    gap = write_log(d, "gap.csv", loop_end="read_failed",
+                    loop_stop="feedback_gap", t_cut=8.4)
+    for args in ((gap,), (gap, "--include-stopped")):
+        r = result(*args)["runs"][0]
+        assert r["outcome"] == "onset" and r["detected_nm"] == 0.125, r
+        assert r["loop_stop"]["end"] == "read_failed", r
+        assert r["loop_stop"]["stop"] == "feedback_gap", r
+        near(r["loop_stop"]["t"], 8.4)
+        near(r["loop_stop"]["after_probe_end_s"], 8.4 - 7.205)
+        assert not r["included"], r
+        assert r["excluded"] == {
+            "list": "excluded pending review",
+            "reason": "ended by a loop stop (end read_failed, arm stop "
+                      "feedback_gap)"}, r
+        t = run(*args).stdout.splitlines()
+        assert t[0] == ("*** LOOP STOP: the control loop ended this run at "
+                        "t=8.40 s, 1.20 s after the probe ended (end "
+                        "read_failed, arm stop feedback_gap) and released "
+                        "the arm; what the probe recorded before it is "
+                        "kept; review the run before using its result "
+                        "***"), t
+        assert "first detected at 0.125 Nm" in t[1], t
+        assert not any(ln.startswith("  included:") for ln in t), t
+        assert "  none" in t and "excluded pending review:" in t, t
+    out = result(up, gap)
+    assert [x["included"] for x in out["runs"]] == [True, False], out
+    assert out["runs"][0]["loop_stop"] is None, out
+    # A loop stop while the staircase was still climbing: no result, and
+    # the banner says it came before the probe's end. An arm stop under an
+    # ordinary end word is a loop stop too.
+    r = result(write_log(d, "gap_early.csv", outcome="ceiling",
+                         loop_end="read_failed", loop_stop="late_feedback",
+                         t_cut=6.0))["runs"][0]
+    assert r["loop_stop"]["after_probe_end_s"] < 0.0, r
+    assert ", before the probe ended (end read_failed, arm stop " \
+        "late_feedback)" in r["loop_stop"]["banner"], r
+    assert not r["included"], r
+    r = result(write_log(d, "odd.csv", loop_stop="escalated"))["runs"][0]
+    assert r["loop_stop"] is not None and not r["included"], r
+    # The outer deadline is an ordinary end.
+    r = result(write_log(d, "deadline.csv", loop_end="completed"))["runs"][0]
+    assert r["loop_stop"] is None and r["included"], r
+
     two = write_log(d, "up_again.csv")
     out = result(up, stopped, two, "--include-stopped")
     assert out["summary"]["directions"]["positive"]["stopped_included"] == 1
@@ -378,6 +442,9 @@ with tempfile.TemporaryDirectory() as d:
     assert r.returncode == 1 and "earlier format" in r.stderr, r.stderr
     r = run(write_log(d, "empty.csv", rows=False))
     assert r.returncode == 1 and "no rows" in r.stderr, r.stderr
+    # A log that does not say how its control loop ended is not read.
+    r = run(write_log(d, "nofooter.csv", loop_footer=False))
+    assert r.returncode == 1 and "reply_paced lines" in r.stderr, r.stderr
     r = run()
     assert r.returncode == 2 and "usage" in r.stderr, r.stderr
     r = run(up, "--bogus")
