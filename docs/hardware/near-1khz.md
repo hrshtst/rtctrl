@@ -857,34 +857,59 @@ float with no PD on any joint. After the release marker, hands off:
    (a whole number of steps), and never above 2.0 Nm: a request above that
    is capped at 2.0 Nm with a warning before the run, in the instructions
    and after the run. The owner's ladder (2026-12-01): the first runs at
-   0.6 Nm, one step beyond the 0.5 Nm the elbow had already held hands off;
-   then 0.8, 1.0 and so on in steps of 0.2 Nm up to 2.0 Nm, each only after
-   a "no motion" result at the ceiling before it. The program takes the
-   ceiling of each run; the order is the run sheet's. At 2.0 Nm the
+   0.6 Nm, four 0.025 Nm steps beyond the 0.5 Nm request the elbow had
+   already held hands off; then 0.8, 1.0 and so on in steps of 0.2 Nm up to
+   2.0 Nm. The rule for raising it is the owner's operating rule, stated as
+   what it is: a run that ended with no sustained displacement detected
+   through its ceiling allows, on the owner's decision, a run at the next
+   ceiling in that direction; an inconclusive run or one ended by the
+   motion stop does not. The program takes the ceiling of each run; the
+   order is the run sheet's. At 2.0 Nm the
    staircase lasts 40 s and the elbow is asked for about 3.3 Nm in all
    (gravity term included), below where the current limiter acts.
-3. **Onset.** The first time the elbow is 3 counts from its still position
-   in the bias direction for 5 ms (one count is flicker), the bias is
-   removed and the elbow floats again. The result is an interval: the last
-   level held for a full step without motion, and the level at which the
-   motion began.
-4. **Other ends, bias removed, not a measurement:** the same displacement
-   against the bias; another arm joint more than 6 counts from its still
-   position; the current limiter acting on the elbow's command. At the
-   ceiling without motion the result is a one-sided bound.
+3. **Detection.** The first time the elbow is 3 counts from its still
+   position in the bias direction for 5 ms (one count is flicker), the bias
+   is removed and the elbow floats again. The run reports the commanded
+   level at that displacement's first sample, and the highest level held
+   for its full 0.5 s with none detected.
+4. **Other ends, bias removed, no result:** the same displacement against
+   the bias; another arm joint more than 6 counts from its still position;
+   the current limiter acting on the elbow's command. At the ceiling the
+   run reports that no sustained displacement was detected through it, or,
+   when a displacement was still waiting for its 5 ms at that moment, that
+   it is inconclusive.
+
+**What a result is, and is not** (the reviewer's reading, 2026-12-01). The
+run observes the first commanded bias at which a sustained displacement
+was detected, under this dwell and this threshold, in this posture. It
+does not bracket the elbow's static friction to one step. A joint whose
+friction is only just exceeded slides too slowly to reach three counts
+within a level, so the detection can come a level late, and a run can
+reach its ceiling with the joint having moved by less than the encoder
+resolves. "None detected through 0.6 Nm" is therefore not a lower bound on
+the friction. In the simulation the planted friction lay within two steps
+below the detected level in every case.
 
 The motion stop runs as in every `x7_pd` run, with a limit of its own for
 the probed joint: the run ends, arm limp, if the elbow is more than
 **5 degrees** from the release posture, any other arm joint more than 30
 degrees, or any arm joint faster than 2 rad/s.
 
-One run measures one direction. Both directions are run from the same
-elbow and forearm posture, because a gravity-model error `b` on the elbow
-shifts the two thresholds to `F_s - b` and `F_s + b`: their mean is the
-friction and half their difference the error. The log keeps the gravity
-term, the bias and the goal and present current counts separately, and
-`tools/breakaway.py` reports each run's interval, posture, approach
-direction and currents, and the spread over repeated runs per direction.
+One run observes one direction. Both directions are run from the same
+arm posture, because a gravity-model error `b` on the elbow shifts the two
+thresholds to `F_s - b` and `F_s + b`. Runs are combined only when they
+match: `tools/breakaway.py` takes the first log as the reference and marks
+another run as matched when its shoulder tilt, upper-arm twist, elbow,
+forearm twist and wrist bend at the still position are each within
+3 degrees of the reference's and its gravity term within 0.05 Nm (figures
+fixed before the first sitting). The log keeps the gravity term, the bias
+and the goal and present current counts separately, and the release
+posture next to the still position: the motion stop's 5 degrees are
+measured from the release posture, and the arm can settle away from it
+before the staircase. The tool reports each run's detected level, posture,
+approach direction, currents and travel from both references; a run ended
+by the motion stop is shown as such first and, like an inconclusive or an
+unmatched run, is kept out of the per-direction summary.
 
 ### Sticking and sliding in the simulation
 
@@ -910,8 +935,11 @@ every arm joint held by its own friction:
 
 | Case | Result |
 |---|---|
-| Static friction 0.31 and 0.81 Nm, sliding friction equal to it and a tenth of it, light and heavy rotor, both directions | The interval brackets the planted value in all 16 runs; the elbow is exactly still at every level reported as held |
-| A gravity-model error of +0.12 and -0.20 Nm on the elbow | The two directions report `F_s - b` and `F_s + b`; mean and half difference recover both to half a step |
+| Static friction 0.31 and 0.81 Nm (each 0.010 Nm into a step), sliding friction equal to it and a tenth of it, light and heavy rotor, both directions | The first level above the planted value is the one detected in all 16 runs |
+| Static friction 0.5745 Nm, half a millinewton-metre below a level | Detected one level late, at 0.600 Nm; the level reported as held had seen 0.5 mrad of motion, a third of a count |
+| Static friction 0.5995 Nm, half a millinewton-metre below the 0.6 Nm ceiling | `ceiling`, with the joint having slid 0.03 degrees unseen |
+| A displacement that begins 2 ms before the staircase ends (unit test) | `inconclusive`, bias removed on schedule |
+| A gravity-model error of +0.12 and -0.20 Nm on the elbow | The two directions detect at the first level above `F_s - b` and `F_s + b` |
 | One-count flicker, missed feedback ticks, three cycles of dead time, and all three together | The same interval |
 | Static friction above the ceiling, at the default 0.6 Nm and at the 2.0 Nm maximum | `ceiling`, the elbow exactly still |
 | A breakaway just below the maximum (static 1.96 Nm, ceiling 2.0 Nm) | Found on the level before the last; travel as in the table below, and the 5-degree stop for the lowest sliding friction on the light rotor |
