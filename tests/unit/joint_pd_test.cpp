@@ -530,3 +530,80 @@ TEST_CASE("JointPd refuses invalid settings", "[joint_pd]") {
   CHECK_FALSE(f.pd.startMove(kWrist, 1.0, 0.3, 0.0));
   CHECK_FALSE(f.pd.startMove(kWrist, 1.0, std::nan(""), 0.5));
 }
+
+TEST_CASE("JointPd adds a bias torque outside the cap, once engaged, and "
+          "refuses one beyond its limit",
+          "[joint_pd]") {
+  // x7_pd's breakaway probe: the elbow with no feedback (zero gains) and a
+  // bias its caller sets every cycle.
+  constexpr int kElbow = 3;
+  Fixture f;
+  f.pd.setJoint(kElbow, 0.0, 0.0, 0.5);
+  f.pd.setBiasLimit(kElbow, 1.0);
+  f.pd.setDeferredEngage(true);
+
+  // before the engagement a bias is accepted but not applied
+  CHECK(f.pd.setBias(kElbow, 0.3));
+  f.step(0.0);
+  f.step(kDt);
+  CHECK(f.cmd.tau[kElbow] == f.ref.tau[kElbow]);
+  CHECK(f.pd.telemetry(kElbow).tau_bias == 0.0);
+  CHECK(f.pd.telemetry(kElbow).tau_g == f.ref.tau[kElbow]);
+
+  REQUIRE(f.pd.engage());
+  f.step(2 * kDt);  // the engaging sample: bias from here on
+  CHECK_THAT(f.cmd.tau[kElbow], WithinAbs(f.ref.tau[kElbow] + 0.3, 1e-12));
+  CHECK(f.pd.telemetry(kElbow).tau_bias == 0.3);
+  CHECK(f.pd.telemetry(kElbow).tau_pd == 0.0);
+  CHECK(f.pd.telemetry(kElbow).tau_g == f.ref.tau[kElbow]);
+
+  // a new value applies from the next update; the sign is the caller's
+  CHECK(f.pd.setBias(kElbow, -1.0));
+  f.step(3 * kDt);
+  CHECK_THAT(f.cmd.tau[kElbow], WithinAbs(f.ref.tau[kElbow] - 1.0, 1e-12));
+  // every other joint is gravity alone throughout
+  for (int i = 0; i < kCanonicalDof; ++i) {
+    if (i != kElbow) CHECK(f.cmd.tau[i] == f.ref.tau[i]);
+  }
+
+  // beyond the limit, or not finite: refused, and the bias becomes zero
+  CHECK_FALSE(f.pd.setBias(kElbow, 1.0 + 1e-9));
+  f.step(4 * kDt);
+  CHECK(f.cmd.tau[kElbow] == f.ref.tau[kElbow]);
+  CHECK(f.pd.setBias(kElbow, 0.5));
+  CHECK_FALSE(f.pd.setBias(kElbow, std::nan("")));
+  f.step(5 * kDt);
+  CHECK(f.cmd.tau[kElbow] == f.ref.tau[kElbow]);
+  // a joint that is not enabled takes none
+  CHECK_FALSE(f.pd.setBias(kWrist, 0.1));
+  f.step(6 * kDt);
+  CHECK(f.cmd.tau[kWrist] == f.ref.tau[kWrist]);
+}
+
+TEST_CASE("JointPd's bias adds to the capped feedback and has no limit "
+          "unless one is set",
+          "[joint_pd]") {
+  Fixture f;
+  f.pd.setJoint(kWrist, 2.0, 0.0, 0.1);
+  f.pd.setRampTime(0.0);
+  // no limit set: every bias is refused
+  CHECK_FALSE(f.pd.setBias(kWrist, 1e-6));
+  f.pd.setBiasLimit(kWrist, 0.4);
+  f.step(0.0);
+  f.state.q[kWrist] += 0.2;  // 0.4 Nm of error against a 0.1 Nm cap
+  CHECK(f.pd.setBias(kWrist, 0.4));
+  f.step(kDt);
+  CHECK(f.pd.telemetry(kWrist).clamped);
+  CHECK_THAT(f.pd.telemetry(kWrist).tau_pd, WithinAbs(-0.1, 1e-12));
+  // gravity, the capped feedback and the whole bias
+  CHECK_THAT(f.cmd.tau[kWrist],
+             WithinAbs(f.ref.tau[kWrist] - 0.1 + 0.4, 1e-12));
+  // the limit is set before the start only, on an enabled joint
+  CHECK_THROWS_AS(f.pd.setBiasLimit(kWrist, 0.5), std::logic_error);
+  Fixture g;
+  CHECK_THROWS_AS(g.pd.setBiasLimit(kWrist, 0.5), std::invalid_argument);
+  g.pd.setJoint(kWrist, 1.0, 0.1, 0.5);
+  CHECK_THROWS_AS(g.pd.setBiasLimit(kWrist, -0.1), std::invalid_argument);
+  CHECK_THROWS_AS(g.pd.setBiasLimit(kWrist, std::nan("")),
+                  std::invalid_argument);
+}

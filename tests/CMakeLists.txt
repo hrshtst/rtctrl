@@ -246,6 +246,7 @@ set_tests_properties(x7_plan_ptp_plot_smoke PROPERTIES
 
 add_executable(integration_tests
   integration/sim_arm_test.cpp
+  integration/sim_friction_test.cpp
   integration/link_force_sim_test.cpp
   integration/link_force_run_test.cpp
   integration/pty_test.cpp

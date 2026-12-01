@@ -27,6 +27,34 @@ double axisInertia(rkChain* chain, int link_id) {
   return inertia->c.zz + mass * (com->c.x * com->c.x + com->c.y * com->c.y);
 }
 
+// a x = b for a small dense system (n <= N) by Gaussian elimination with
+// partial pivoting, in place: b becomes x. False on a zero pivot.
+template <int N>
+bool solveSmall(int n, double (&a)[N][N], double (&b)[N]) {
+  for (int k = 0; k < n; ++k) {
+    int p = k;
+    for (int r = k + 1; r < n; ++r) {
+      if (std::fabs(a[r][k]) > std::fabs(a[p][k])) p = r;
+    }
+    if (a[p][k] == 0.0) return false;
+    if (p != k) {
+      std::swap(a[p], a[k]);
+      std::swap(b[p], b[k]);
+    }
+    for (int r = k + 1; r < n; ++r) {
+      const double m = a[r][k] / a[k][k];
+      for (int c = k; c < n; ++c) a[r][c] -= m * a[k][c];
+      b[r] -= m * b[k];
+    }
+  }
+  for (int k = n - 1; k >= 0; --k) {
+    double s = b[k];
+    for (int c = k + 1; c < n; ++c) s -= a[k][c] * b[c];
+    b[k] = s / a[k][k];
+  }
+  return true;
+}
+
 }  // namespace
 
 SimArm::SimArm(Options options)
@@ -46,6 +74,31 @@ SimArm::SimArm(Options options)
       static_cast<int>(options_.reflected_inertia8.size()) != kCanonicalDof) {
     throw std::invalid_argument(
         "SimArm: reflected_inertia8 must have 8 entries");
+  }
+  const std::vector<double>& fs = options_.static_friction8;
+  const std::vector<double>& fk = options_.kinetic_friction8;
+  if (!fs.empty() || !fk.empty()) {
+    if (static_cast<int>(fs.size()) != kCanonicalDof ||
+        static_cast<int>(fk.size()) != kCanonicalDof) {
+      throw std::invalid_argument(
+          "SimArm: static_friction8 and kinetic_friction8 must both have 8 "
+          "entries or both be empty");
+    }
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      if (!std::isfinite(fs[i]) || !std::isfinite(fk[i]) || fs[i] < 0.0 ||
+          fk[i] < 0.0) {
+        throw std::invalid_argument(
+            "SimArm: friction entries must be finite and >= 0");
+      }
+      if (fk[i] > fs[i]) {
+        throw std::invalid_argument(
+            "SimArm: kinetic_friction8 must not exceed static_friction8");
+      }
+    }
+    if (fs[kCanonicalDof - 1] != 0.0 || fk[kCanonicalDof - 1] != 0.0) {
+      throw std::invalid_argument(
+          "SimArm: the gripper's friction (entry 7) must be 0");
+    }
   }
 
   if (!options_.initial_q8.empty()) {
@@ -78,16 +131,33 @@ SimArm::SimArm(Options options)
     damping9_[offset] = damping_ratio *
                         axisInertia(model_.chain(), link_id) /
                         options_.sim_dt;
+    if (!fs.empty()) {  // the gripper's entry, and so finger_b's, is 0
+      static9_[offset] = fs[std::min(canonical, kCanonicalDof - 1)];
+      kinetic9_[offset] = fk[std::min(canonical, kCanonicalDof - 1)];
+    }
   };
   for (int i = 0; i < kCanonicalDof; ++i) {
     perJoint(i, map_.rokiOffset(i), map_.linkId(i));
   }
   perJoint(kCanonicalDof - 1, map_.rokiOffsetFingerB(), map_.linkIdFingerB());
+
+  // All-zero friction entries are no friction: the original path.
+  for (int i = 0; i < kModelDof; ++i) {
+    if (static9_[i] > 0.0) friction_ = true;
+  }
+  for (int i = 0; i < kModelDof; ++i) {
+    stuck9_[i] = static9_[i] > 0.0 && v9_[i] == 0.0;  // starts at rest
+  }
 }
 
 SimArm::~SimArm() { zMatFree(mass_mat_); }
 
 double SimArm::fingerBDis() const { return q9_[map_.rokiOffsetFingerB()]; }
+
+bool SimArm::stuck(int canonical) const {
+  if (!friction_ || canonical < 0 || canonical >= kCanonicalDof) return false;
+  return stuck9_[map_.rokiOffset(canonical)];
+}
 
 bool SimArm::activate() {
   // No motion is COMMANDED on activation: position-mode goals snap to
@@ -267,6 +337,11 @@ void SimArm::substep(double dt) {
   }
   zVecSubDRC(rhs9_.get(), tau9_.get());   // rhs = bias - tau
   zVecRevDRC(rhs9_.get());                // rhs = tau - bias
+  if (friction_) {
+    integrateWithFriction(dt);
+    time_ += dt;
+    return;
+  }
   if (zLESolveGauss(mass_mat_, rhs9_.get(), acc9_.get()) == nullptr) {
     zVecZero(acc9_.get());
   }
@@ -284,6 +359,107 @@ void SimArm::substep(double dt) {
     }
   }
   time_ += dt;
+}
+
+void SimArm::integrateWithFriction(double dt) {
+  // Dry friction on (M + diag(J_reflected)) qdd = rhs, built by substep()
+  // in mass_mat_ and rhs9_ (M below includes the reflected inertia).
+  // Sliding joints (v != 0) get the kinetic torque opposing v on rhs.
+  // Joints at rest form the held set S: the constraint torques f_S that
+  // zero their accelerations in the coupled system solve
+  //   Y_SS f_S = -a0_S,  a0 = M^-1 rhs,  Y = M^-1 E_S
+  // (one extra solve of M per held joint). The joint whose |f| exceeds
+  // its static limit by the largest ratio breaks away: it leaves S with
+  // the kinetic torque opposing its impending motion, which is -sign(f)
+  // (the constrained inverse inertia is positive), added to a0 through
+  // its column of Y; the rest is solved again until every |f| is within
+  // its limit. Held joints get qdd = 0 exactly: v stays 0.0 and q is not
+  // touched. A joint whose new v reaches or crosses zero against the
+  // motion its kinetic torque opposed is caught at v = 0.0; the next
+  // substep's constraint test decides whether it stays.
+  std::array<double, kModelDof> dir{};  // the motion kinetic torque opposes
+  std::array<bool, kModelDof> held{};
+  int s[kMaxStuck];  // model offsets of the held set, in offset order
+  int n = 0;
+  for (int i = 0; i < kModelDof; ++i) {
+    if (!(static9_[i] > 0.0)) continue;
+    if (v9_[i] == 0.0) {
+      s[n++] = i;  // only the seven arm joints carry friction
+    } else {
+      dir[i] = v9_[i] > 0.0 ? 1.0 : -1.0;
+      if (kinetic9_[i] > 0.0) rhs9_[i] -= kinetic9_[i] * dir[i];
+    }
+  }
+
+  bool ok = zLESolveGauss(mass_mat_, rhs9_.get(), acc9_.get()) != nullptr;
+  for (int c = 0; ok && c < n; ++c) {
+    zVecZero(unit9_.get());
+    unit9_[s[c]] = 1.0;
+    ok = zLESolveGauss(mass_mat_, unit9_.get(), col9_.get()) != nullptr;
+    for (int i = 0; i < kModelDof; ++i) held_cols_[c][i] = col9_[i];
+  }
+  double f[kMaxStuck] = {};
+  while (ok && n > 0) {
+    double y[kMaxStuck][kMaxStuck];
+    for (int r = 0; r < n; ++r) {
+      for (int c = 0; c < n; ++c) y[r][c] = held_cols_[c][s[r]];
+      f[r] = -acc9_[s[r]];
+    }
+    ok = solveSmall(n, y, f);
+    if (!ok) break;
+    int worst = -1;
+    double worst_ratio = 0.0;
+    for (int r = 0; r < n; ++r) {
+      const double limit = static9_[s[r]];
+      if (std::fabs(f[r]) > limit && std::fabs(f[r]) / limit > worst_ratio) {
+        worst = r;
+        worst_ratio = std::fabs(f[r]) / limit;
+      }
+    }
+    if (worst < 0) break;  // every held joint within its static limit
+    const int j = s[worst];
+    dir[j] = f[worst] > 0.0 ? -1.0 : 1.0;
+    const double kinetic = -kinetic9_[j] * dir[j];
+    for (int i = 0; i < kModelDof; ++i) {
+      acc9_[i] += held_cols_[worst][i] * kinetic;
+    }
+    for (int r = worst; r + 1 < n; ++r) {
+      s[r] = s[r + 1];
+      held_cols_[r] = held_cols_[r + 1];
+    }
+    --n;
+  }
+  if (ok) {
+    for (int c = 0; c < n; ++c) {
+      for (int i = 0; i < kModelDof; ++i) acc9_[i] += held_cols_[c][i] * f[c];
+    }
+  } else {
+    zVecZero(acc9_.get());  // as substep(): a failed solve moves nothing
+  }
+  for (int c = 0; c < n; ++c) {
+    held[s[c]] = true;
+    acc9_[s[c]] = 0.0;  // exactly, not the solve's residual
+  }
+
+  // Semi-implicit Euler with inelastic joint stops, as substep().
+  for (int i = 0; i < kModelDof; ++i) {
+    if (held[i]) {
+      v9_[i] = 0.0;
+      stuck9_[i] = true;
+      continue;
+    }
+    v9_[i] += acc9_[i] * dt;
+    if (dir[i] != 0.0 && v9_[i] * dir[i] <= 0.0) v9_[i] = 0.0;  // caught
+    q9_[i] += v9_[i] * dt;
+    if (q9_[i] < limit_lo_[i]) {
+      q9_[i] = limit_lo_[i];
+      if (v9_[i] < 0.0) v9_[i] = 0.0;
+    } else if (q9_[i] > limit_hi_[i]) {
+      q9_[i] = limit_hi_[i];
+      if (v9_[i] > 0.0) v9_[i] = 0.0;
+    }
+    stuck9_[i] = static9_[i] > 0.0 && v9_[i] == 0.0;
+  }
 }
 
 bool SimArm::step() {
@@ -517,6 +693,13 @@ LinkForceStatus SimArm::substepWithLinkForce(double dt) {
 }
 
 void SimArm::setLinkForce(const model::LinkForceSpec& spec) {
+  // Joint friction is implemented on the plain path only
+  // (substepWithLinkForce has none), so the combination is refused.
+  if (friction_) {
+    throw std::invalid_argument(
+        "SimArm::setLinkForce: not available with joint friction "
+        "(static_friction8)");
+  }
   model::validateLinkForce(spec);
   const int link = model_.linkIndex(spec.link);
   if (link < 0) {

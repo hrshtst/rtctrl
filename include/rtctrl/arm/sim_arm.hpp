@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -94,6 +95,20 @@ class SimArm : public Arm {
     std::vector<double> initial_q8;  // canonical start pose (default zeros)
     std::vector<double> effort_limit8 = {10.0, 10.0, 4.0, 4.0,
                                          4.0,  4.0,  4.0, 4.0};  // [Nm]
+    // Dry joint friction with sticking, canonical order [Nm]. A joint at
+    // rest is held by a constraint torque: it stays exactly at rest
+    // (velocity 0.0, position unchanged) while the torque that holds it
+    // in the coupled dynamics is within +-static. Beyond that it breaks
+    // away and slides against a constant kinetic torque opposing its
+    // velocity; a sliding joint whose velocity reaches or crosses zero in
+    // a substep is caught at rest and tested for sticking again on the
+    // next substep. The viscous numeric damping above still applies while
+    // sliding. Both empty (or every static entry 0) = no friction and the
+    // original arithmetic. Otherwise 8 finite entries each, 0 <= kinetic
+    // <= static, and the gripper's (entry 7) 0. Not combinable with a
+    // link force (setLinkForce refuses).
+    std::vector<double> static_friction8;   // largest torque held at rest
+    std::vector<double> kinetic_friction8;  // opposes motion while sliding
   };
 
   explicit SimArm(Options options);
@@ -119,6 +134,9 @@ class SimArm : public Arm {
   void setDisturbance(int canonical_or_finger_b, double torque);
   double time() const { return time_; }
   double fingerBDis() const;
+  // Whether the joint (canonical) is held by static friction: at rest
+  // after the last substep. False without friction and while sliding.
+  bool stuck(int canonical) const;
   rkChain* chain() const { return model_.chain(); }
   void logTo(model::ZvsWriter* writer) { log_ = writer; }  // per control step
 
@@ -153,6 +171,7 @@ class SimArm : public Arm {
  private:
   void computeTorques();
   void substep(double dt);
+  void integrateWithFriction(double dt);
   double shortenToProfileBreakpoint(double dt) const;
   LinkForceStatus substepWithLinkForce(double dt);
   bool stepPlain();
@@ -184,6 +203,18 @@ class SimArm : public Arm {
   model::ZVector reflected9_{model::kModelDof};
   model::ZVector disturbance_{model::kCanonicalDof + 1};  // [8] = finger_b
   model::ZvsWriter* log_ = nullptr;
+
+  // Joint friction (see Options::static_friction8), model coordinates.
+  // Only the seven arm joints can carry it.
+  static constexpr int kMaxStuck = model::kCanonicalDof - 1;
+  bool friction_ = false;
+  std::array<double, model::kModelDof> static9_{};
+  std::array<double, model::kModelDof> kinetic9_{};
+  std::array<bool, model::kModelDof> stuck9_{};
+  // M^-1 e_j for each joint held this substep (column per held joint)
+  std::array<std::array<double, model::kModelDof>, kMaxStuck> held_cols_{};
+  model::ZVector unit9_{model::kModelDof};
+  model::ZVector col9_{model::kModelDof};
 
   // Link-force state (see setLinkForce).
   model::LinkForceSpec lf_spec_;

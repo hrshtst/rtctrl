@@ -20,7 +20,9 @@ namespace rtctrl::arm {
 //
 // on the joints enabled with setJoint(); every other joint gets g_i(q)
 // alone, exactly what GravityComp emits (a controller with no joint
-// enabled is GravityComp).
+// enabled is GravityComp). An enabled joint can also carry a bias torque
+// outside the cap (setBias, 0 unless a caller sets one; the breakaway
+// probe's staircase).
 //
 //  * v_i is estimated on the host from the encoder position: a backward
 //    difference over the MEASURED interval, then a first-order low-pass.
@@ -69,6 +71,8 @@ class JointPd : public Controller {
     double v = 0.0;       // [rad/s] host velocity estimate
     double tau_pd = 0.0;  // [Nm] feedback torque AFTER the cap
     bool clamped = false; // the cap acted in this update
+    double tau_g = 0.0;     // [Nm] the gravity term of this update
+    double tau_bias = 0.0;  // [Nm] the bias added in this update (setBias)
   };
 
   JointPd(model::ChainModel& chain, const model::JointMap& map)
@@ -88,6 +92,36 @@ class JointPd : public Controller {
     joints_[i].kp = kp;
     joints_[i].kd = kd;
     joints_[i].cap = tau_cap;
+  }
+
+  // The largest bias magnitude setBias() accepts on enabled joint i [Nm];
+  // 0 (the default) accepts none. Before the first update() only.
+  void setBiasLimit(int i, double limit_nm) {
+    if (started()) throw std::logic_error("JointPd: setBiasLimit after start");
+    checkJoint(i);
+    if (!joints_[i].enabled || !(limit_nm >= 0.0) || !std::isfinite(limit_nm)) {
+      throw std::invalid_argument("JointPd: invalid bias limit");
+    }
+    joints_[i].bias_limit = limit_nm;
+  }
+  // A bias torque on enabled joint i [Nm]: added to that joint's command
+  // on top of the gravity term and the capped feedback, OUTSIDE the cap,
+  // from the next update on, and only once the feedback is engaged (before
+  // that the joint gets gravity alone, whatever was set). For x7_pd's
+  // breakaway probe, whose caller decides the value every cycle and
+  // removes it on motion; nothing here ramps, holds or ends it. A value
+  // that is not finite or exceeds the joint's bias limit is REFUSED: the
+  // bias becomes 0 and the call returns false.
+  bool setBias(int i, double tau_nm) {
+    checkJoint(i);
+    Joint& j = joints_[i];
+    if (!j.enabled || !std::isfinite(tau_nm) ||
+        std::fabs(tau_nm) > j.bias_limit) {
+      j.bias = 0.0;
+      return false;
+    }
+    j.bias = tau_nm;
+    return true;
   }
 
   // Deferred engagement: when set, update() emits gravity alone on every
@@ -240,6 +274,7 @@ class JointPd : public Controller {
         telemetry_[i] = Telemetry{};
         telemetry_[i].enabled = j.enabled;
         telemetry_[i].q_ref = q;
+        telemetry_[i].tau_g = zVecElemNC(cmd.tau.get(), i);
       }
     } else {
       const double dt = t - t_last_;  // > 0 here
@@ -256,6 +291,7 @@ class JointPd : public Controller {
         Joint& j = joints_[i];
         if (!j.enabled) continue;
         const double q = zVecElemNC(state.q.get(), i);
+        const double tau_g = zVecElemNC(cmd.tau.get(), i);
         if (engaging) j.anchor = q;
         // the differentiated position: the reading itself, or (with a
         // hysteresis) dragged along only when the reading leaves its band
@@ -277,7 +313,7 @@ class JointPd : public Controller {
         if (!engaged()) {
           // not engaged yet: the estimate keeps running, the reference is
           // the reading itself, and there is no feedback
-          telemetry_[i] = {true, q, 0.0, j.v, 0.0, false};
+          telemetry_[i] = {true, q, 0.0, j.v, 0.0, false, tau_g, 0.0};
           continue;
         }
         double q_ref = j.anchor;
@@ -288,8 +324,9 @@ class JointPd : public Controller {
         const double capped = std::clamp(pd, -j.cap, j.cap);
         const bool clamped = capped != pd;
         if (clamped) ++j.clamped_updates;
-        zVecElemNC(cmd.tau.get(), i) += capped;
-        telemetry_[i] = {true, q_ref, dq_ref, j.v, capped, clamped};
+        zVecElemNC(cmd.tau.get(), i) += capped + j.bias;
+        telemetry_[i] = {true,   q_ref,   dq_ref, j.v,
+                         capped, clamped, tau_g,  j.bias};
       }
     }
     t_last_ = t;
@@ -308,6 +345,8 @@ class JointPd : public Controller {
     double kp = 0.0;
     double kd = 0.0;
     double cap = 0.0;
+    double bias_limit = 0.0;  // [Nm] what setBias accepts
+    double bias = 0.0;        // [Nm] added outside the cap once engaged
     double anchor = 0.0;
     double q_held = 0.0;  // the position the velocity difference uses
     double v = 0.0;       // the estimate: v_fast + v_res
