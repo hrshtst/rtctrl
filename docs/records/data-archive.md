@@ -592,3 +592,34 @@ sections; checksums taken 2026-11-30.
 | `v6-hold-l3-hyst.csv` | Empty: the start was refused (shoulder tilt outside its start range) before the log header was written | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
 | `v6-hold-l3-hyst-1.csv` | Level 3 hold with the option, 27.4 s: six twists of 2.3 to 3.1 degrees, then 7 s at rest within one count | `4b2c1fff7322aea9e8299633c75aa8e8bcb252b200694b6d33588d7bc8ec4b7b` |
 | `v7-move-l3-hyst.csv` | Level 3 move with the option, 13.8 s: largest error 0.8 degrees, 0.1 degrees at rest afterwards | `c44aa6a822dfea2780c571c5aa000c2c42c0ef3554c1aa9cbdad2b87552b98a1` |
+
+## `near1k-s5-20261201/` (near-1 kHz sitting 5, elbow PD, 2026-12-01)
+
+The first sitting on the elbow: a 60 s torque-off probe, then `x7_pd
+--joint elbow` at gain levels 1 to 3, one run at a time (a hands-off hold,
+then pushes by hand). Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps,
+vendor calibration. The elbow never returned after a push (its breakaway
+friction is above the 0.5 Nm cap), one run was ended by the motion stop,
+and seven launches failed before the control loop started. Kept on the same
+volume as the control-rate sections; checksums taken 2026-12-01.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 17 files (68 MiB); verified against the originals after copying | `3b7ba1963d0743fb6a49b68b571a0322e4bb435c4f1d443d1d58e17cab7f3694` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 999.9 Hz, largest gap 1.863 ms, no failures | `6d4dc3add8897b7c6ef9cc864a8ea748141944f73dfea3df769621724bd19526` |
+| `p1-probe.summary.toml` | Probe summary of the above | `b69b89d165796ea42cbd6d43186ca7893c0359e4a362514bffc7efe1110db749` |
+| `e1-hold-l1.csv` | Level 1 hold, hands off, 21.3 s: every joint within 0.26 degrees after the marker, elbow within one count | `d3e38809f60aabee7c0e78536991f74f600995edf3c7cf142310dda0c9fb700c` |
+| `e2-nudge-l1.csv` | Level 1, 18.2 s: elbow pushed 20.7 degrees down and stayed; ended by the motion stop (forearm twist 30.1 degrees from the release posture) | `d4402a8af5df35e558c21b40290aba8659253b8367b977799a6541baea1f77ad` |
+| `e2-nudge-l1-2.csv` | Header only: activation failed (`P-gain write failed on id 2`) | `fa0a57c480c0370a11b1ea30c5b320b6c5d409b65d5e7603f0a9b7a3fabfee57` |
+| `e2-nudge-l1-3.csv` | Level 1, 8.0 s: no release marker (timeout), the elbow floated throughout | `a9a4aba67ba0009450d16cebf7c63de487d2a21f6ab3cf38e119fdeec556aba4` |
+| `e2-nudge-l1-4.csv` | Header only: the switch to current mode failed mid-sequence, release confirmed (same bytes as `e2-nudge-l1-2.csv`) | `fa0a57c480c0370a11b1ea30c5b320b6c5d409b65d5e7603f0a9b7a3fabfee57` |
+| `e2-nudge-l1-5.csv` | Level 1, 13.5 s: elbow pushed 13.5 degrees down and stayed | `fabf9a9f563a83b79fdd3661e34c22ab39c45a0399a0c64f663889a044045090` |
+| `e5-hold-l2.csv` | Header only: the switch to current mode failed mid-sequence, release confirmed | `dd08baca0e0608ad637ac90d30b538d3d9ae88fd051a631f462ccac02edeebde` |
+| `e5-hold-l2-2.csv` | Header only: activation failed (`P-gain write failed on id 3`); same bytes as `e5-hold-l2.csv` | `dd08baca0e0608ad637ac90d30b538d3d9ae88fd051a631f462ccac02edeebde` |
+| `e5-hold-l2-3.csv` | Header only: the switch failed mid-sequence, release confirmed; same bytes | `dd08baca0e0608ad637ac90d30b538d3d9ae88fd051a631f462ccac02edeebde` |
+| `e5-hold-l2-4.csv` | Header only: activation failed (`P-gain write failed on id 7`); same bytes | `dd08baca0e0608ad637ac90d30b538d3d9ae88fd051a631f462ccac02edeebde` |
+| `e5-hold-l2-5.csv` | Header only: the switch failed mid-sequence, release confirmed; same bytes | `dd08baca0e0608ad637ac90d30b538d3d9ae88fd051a631f462ccac02edeebde` |
+| `e5-hold-l2-6.csv` | Level 2, 10.9 s, after a servo power cycle: 2.6 s hands off, then elbow pushed 4.3 degrees down and stayed | `5b430f45194fc6863dca05dee7b41dcfda36fef57bb96b00c30d687b063454b0` |
+| `e6-nudge-l2.csv` | Level 2, 11.9 s: elbow pushed 21.4 degrees down and stayed against a 0.37 Nm request | `52c9440d3f9d44bb96353d441f11ac4a6ab9f3688ed4d07c5007c21cf181d237` |
+| `e6-nudge-l2-up.csv` | Level 2, 16.5 s: elbow lifted 21.4 degrees and stayed against a 0.37 Nm request | `e65b192615fb944d8230f56717dac7b30e7e8ece4970a088431951951b95f6d3` |
+| `e9-nudge-l3.csv` | Level 3, 19.0 s: 5.5 s hands off, then elbow pushed 20 degrees down and stayed with the PD at its 0.5 Nm cap for 8 s | `32c20caf8e188c721e0f41341b5725d88cf778d6d33a826d36f090b3b0c3612a` |
