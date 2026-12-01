@@ -1224,6 +1224,20 @@ validate only with `check_float_log.py --pd`. The design, the gain levels
 and the simulation results are on the
 [near-1 kHz page](../hardware/near-1khz.md).
 
+A start that fails before the control loop (in activation or in the switch
+to current mode) names the step, the servo and what the servo did:
+
+```text
+position activation failed: P-gain write failed on id 3 (no reply (timeout), comm -3001)
+mode switch failed: mode switch failed mid-sequence; release confirmed (every servo acknowledged zero current and torque off); first failure: operating-mode write on id 5: the servo answered with status error 0x07 (access error)
+```
+
+`no reply (timeout)` is a servo that stayed silent, `corrupt reply` a
+garbled answer, and a status error an answer that refused the write (with
+`hardware alert set` when the servo's Hardware Error Status is not zero).
+The arm is limp after either failure: start again under a new log name, and
+keep the message if it repeats.
+
 ```cpp
 #include "rtctrl/arm/crane_x7_tuning.hpp"
 #include "rtctrl/arm/joint_pd.hpp"

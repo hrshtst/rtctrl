@@ -1366,6 +1366,9 @@ TEST_CASE("a mid-sequence switch failure says whether its release was "
     CHECK_FALSE(arm.activated());
     CHECK(arm.lastError().find("mid-sequence; release confirmed") !=
           std::string::npos);
+    // The first failed transaction: its step, its servo, what the servo did.
+    CHECK(arm.lastError().find("; first failure: torque-on on id 9: no reply "
+                               "(timeout), comm -3001") != std::string::npos);
     for (const auto& joint : config.joints) {
       auto* motor = bus.find(joint.id);
       CHECK(motor->peek(reg::kTorqueEnable) == 0);
@@ -1387,6 +1390,8 @@ TEST_CASE("a mid-sequence switch failure says whether its release was "
     CHECK_FALSE(arm.activated());
     CHECK(arm.lastError().find("mid-sequence; release NOT confirmed") !=
           std::string::npos);
+    CHECK(arm.lastError().find("; first failure: torque-on on id 9: no reply "
+                               "(timeout), comm -3001") != std::string::npos);
     for (const auto& joint : config.joints) {
       auto* motor = bus.find(joint.id);
       if (joint.id == 5) {
@@ -1486,4 +1491,134 @@ TEST_CASE("a failed first background read commands no current or "
   CHECK(arm.lastError().find("no position feedback yet") !=
         std::string::npos);
   REQUIRE(arm.deactivate());
+}
+
+TEST_CASE("a failed transaction is described by what the servo did",
+          "[hw][dxl]") {
+  // 2026-12-01: seven launches failed in the setup writes, and "write
+  // failed on id N" could not say whether the servo had been silent or had
+  // answered with an error.
+  CHECK(dxl::describeFailure({0, dxl::kErrNone}) == "ok");
+  CHECK(dxl::describeFailure({-3001, dxl::kErrNone}) ==
+        "no reply (timeout), comm -3001");
+  CHECK(dxl::describeFailure({-3002, dxl::kErrNone}) ==
+        "corrupt reply, comm -3002");
+  CHECK(dxl::describeFailure({-1001, dxl::kErrNone}) ==
+        "the instruction could not be sent, comm -1001");
+  CHECK(dxl::describeFailure({dxl::kCommTransmitInhibited, dxl::kErrNone}) ==
+        "transmissions inhibited, comm -9001");
+  CHECK(dxl::describeFailure({-4242, dxl::kErrNone}) ==
+        "communication failed, comm -4242");
+  // A comm failure wins over whatever the error field holds.
+  CHECK(dxl::describeFailure({-3001, dxl::kErrAccess}) ==
+        "no reply (timeout), comm -3001");
+  CHECK(dxl::describeFailure({0, dxl::kErrAccess}) ==
+        "the servo answered with status error 0x07 (access error)");
+  CHECK(dxl::describeFailure({0, dxl::kErrDataRange}) ==
+        "the servo answered with status error 0x04 (data range error)");
+  // The alert bit alone, and with a code.
+  CHECK(dxl::describeFailure({0, 0x80}) ==
+        "the servo answered with status error 0x80 (no error code, hardware "
+        "alert set)");
+  CHECK(dxl::describeFailure({0, 0x87}) ==
+        "the servo answered with status error 0x87 (access error, hardware "
+        "alert set)");
+  CHECK(dxl::describeFailure({0, 0x7F}) ==
+        "the servo answered with status error 0x7F (unknown error)");
+}
+
+namespace {
+
+// One write (id, address) answers with a status error instead of success;
+// armed after activation where a test needs the switch to meet it.
+class StatusErrorIO : public emu::FakePacketIO {
+ public:
+  StatusErrorIO(emu::MotorBus& bus, std::uint8_t id, std::uint16_t addr,
+                std::uint8_t error)
+      : emu::FakePacketIO(bus), id_(id), addr_(addr), error_(error) {}
+  dxl::IoResult write(std::uint8_t id, std::uint16_t addr,
+                      const std::uint8_t* data, std::uint16_t len) override {
+    if (armed && id == id_ && addr == addr_) return {0, error_};
+    return emu::FakePacketIO::write(id, addr, data, len);
+  }
+  bool armed = false;
+
+ private:
+  std::uint8_t id_;
+  std::uint16_t addr_;
+  std::uint8_t error_;
+};
+
+}  // namespace
+
+TEST_CASE("a failed setup write says what the servo did", "[hw][safety]") {
+  const auto config = craneConfig();
+
+  SECTION("activation: the P-gain write, a servo that does not answer") {
+    auto bus = busFor(config);
+    emu::FakePacketIO io(bus);
+    // Position P Gain 800 = 0x0320: the low byte goes first on the wire.
+    io.setWriteFailureOn(3, reg::kPositionPGain.addr, 0x20, -3001);
+    hw::CraneX7 arm(io, config);
+    CHECK_FALSE(arm.activate());
+    CHECK(arm.lastError() ==
+          "P-gain write failed on id 3 (no reply (timeout), comm -3001)");
+    for (const auto& joint : config.joints) {
+      CHECK(bus.find(joint.id)->peek(reg::kTorqueEnable) == 0);
+    }
+  }
+
+  SECTION("activation: a servo that answers with an error") {
+    auto bus = busFor(config);
+    StatusErrorIO io(bus, 7, reg::kPositionPGain.addr, dxl::kErrAccess);
+    io.armed = true;
+    hw::CraneX7 arm(io, config);
+    CHECK_FALSE(arm.activate());
+    CHECK(arm.lastError() ==
+          "P-gain write failed on id 7 (the servo answered with status error "
+          "0x07 (access error))");
+  }
+
+  SECTION("activation: the operating-mode write and torque-on") {
+    auto bus = busFor(config);
+    emu::FakePacketIO io(bus);
+    io.setWriteFailureOn(4, reg::kOperatingMode.addr,
+                         config.joints.front().operating_mode, -3002);
+    hw::CraneX7 arm(io, config);
+    CHECK_FALSE(arm.activate());
+    CHECK(arm.lastError() ==
+          "operating-mode write failed on id 4 (corrupt reply, comm -3002)");
+    auto bus2 = busFor(config);
+    emu::FakePacketIO io2(bus2);
+    io2.setWriteFailureOn(9, reg::kTorqueEnable.addr, 1, -3001);
+    hw::CraneX7 arm2(io2, config);
+    CHECK_FALSE(arm2.activate());
+    CHECK(arm2.lastError() ==
+          "torque-on failed on id 9 (no reply (timeout), comm -3001)");
+  }
+
+  SECTION("the switch: the first failed step, its servo and the reason; "
+          "nothing after it is sent") {
+    auto bus = busFor(config);
+    StatusErrorIO io(bus, 5, reg::kOperatingMode.addr, 0x87);
+    hw::CraneX7 arm(io, config);
+    REQUIRE(arm.activate());
+    std::vector<double> preload(config.joints.size(), 0.0);
+    preload[1] = 0.5;
+    io.armed = true;
+    CHECK_FALSE(arm.switchToCurrentModeWithPreload(preload));
+    CHECK_FALSE(arm.activated());
+    CHECK(arm.lastError() ==
+          "mode switch failed mid-sequence; release confirmed (every servo "
+          "acknowledged zero current and torque off); first failure: "
+          "operating-mode write on id 5: the servo answered with status "
+          "error 0x87 (access error, hardware alert set)");
+    for (const auto& joint : config.joints) {
+      auto* motor = bus.find(joint.id);
+      CHECK(motor->peek(reg::kTorqueEnable) == 0);
+      // ids 2..4 took the mode write before id 5 refused; 5..9 were never
+      // written after it.
+      CHECK(motor->peek(reg::kOperatingMode) == (joint.id < 5 ? 0 : 3));
+    }
+  }
 }

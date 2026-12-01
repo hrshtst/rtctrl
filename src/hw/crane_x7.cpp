@@ -5,11 +5,23 @@
 
 #include "rtctrl/dxl/control_table.hpp"
 #include "rtctrl/dxl/conversions.hpp"
+#include "rtctrl/dxl/error.hpp"
 #include "rtctrl/hw/cycle_timing.hpp"
 
 namespace rtctrl::hw {
 
 namespace reg = rtctrl::dxl::reg;
+
+namespace {
+
+// "<what> failed on id N (<what the servo did>)": every setup write's
+// error says whether the servo was silent, garbled or refused.
+std::string failedOn(const char* what, int id, const dxl::IoResult& r) {
+  return std::string(what) + " failed on id " + std::to_string(id) + " (" +
+         dxl::describeFailure(r) + ")";
+}
+
+}  // namespace
 
 CraneX7::CraneX7(dxl::PacketIO& io, Config config)
     : CraneX7(io, std::move(config), Options()) {}
@@ -371,13 +383,14 @@ bool CraneX7::activateSteps() {
   // the goal snap below, so write 0 first — verified on hardware after
   // a real USB-pull trip.
   for (const auto& joint : config_.joints) {
-    if (!io_.write8(joint.id, reg::kTorqueEnable.addr, 0).ok()) {
-      last_error_ = "torque-off failed on id " + std::to_string(joint.id);
+    if (const auto r = io_.write8(joint.id, reg::kTorqueEnable.addr, 0);
+        !r.ok()) {
+      last_error_ = failedOn("torque-off", joint.id, r);
       return false;
     }
-    if (!io_.write8(joint.id, reg::kBusWatchdog.addr, 0).ok()) {
-      last_error_ = "bus-watchdog clear failed on id " +
-                    std::to_string(joint.id);
+    if (const auto r = io_.write8(joint.id, reg::kBusWatchdog.addr, 0);
+        !r.ok()) {
+      last_error_ = failedOn("bus-watchdog clear", joint.id, r);
       return false;
     }
   }
@@ -389,10 +402,10 @@ bool CraneX7::activateSteps() {
   limit_hi_.clear();
   servo_current_limit_amps_.clear();
   for (const auto& joint : config_.joints) {
-    if (!io_.write8(joint.id, reg::kOperatingMode.addr,
-                    joint.operating_mode).ok()) {
-      last_error_ = "operating-mode write failed on id " +
-                    std::to_string(joint.id);
+    if (const auto r = io_.write8(joint.id, reg::kOperatingMode.addr,
+                                  joint.operating_mode);
+        !r.ok()) {
+      last_error_ = failedOn("operating-mode write", joint.id, r);
       return false;
     }
   }
@@ -482,9 +495,10 @@ bool CraneX7::activateSteps() {
 
   const std::uint8_t watchdog_units = watchdogUnits();
   for (const auto& joint : config_.joints) {
-    if (!io_.write8(joint.id, reg::kBusWatchdog.addr, watchdog_units).ok()) {
-      last_error_ = "bus-watchdog arm failed on id " +
-                    std::to_string(joint.id);
+    if (const auto r =
+            io_.write8(joint.id, reg::kBusWatchdog.addr, watchdog_units);
+        !r.ok()) {
+      last_error_ = failedOn("bus-watchdog arm", joint.id, r);
       return false;
     }
   }
@@ -525,8 +539,9 @@ bool CraneX7::activateSteps() {
   }
 
   for (const auto& joint : config_.joints) {
-    if (!io_.write8(joint.id, reg::kTorqueEnable.addr, 1).ok()) {
-      last_error_ = "torque-on failed on id " + std::to_string(joint.id);
+    if (const auto r = io_.write8(joint.id, reg::kTorqueEnable.addr, 1);
+        !r.ok()) {
+      last_error_ = failedOn("torque-on", joint.id, r);
       return false;
     }
   }
@@ -1516,22 +1531,38 @@ bool CraneX7::switchToCurrentModeWithPreload(
   // Everything already programmed at activation (verification,
   // indirect maps, limits, gains, Bus Watchdogs) is deliberately NOT
   // repeated.
+  // The first transaction that failed is kept for the error: which step,
+  // which servo, and what the servo did. Nothing after it is sent (the
+  // sequence short-circuits exactly as before).
   bool ok = true;
+  std::string first_failure;
+  const auto step = [&first_failure](const char* what, int id,
+                                     const dxl::IoResult& r) {
+    if (r.ok()) return true;
+    first_failure = std::string(what) +
+                    (id >= 0 ? " on id " + std::to_string(id) : "") + ": " +
+                    dxl::describeFailure(r);
+    return false;
+  };
   for (const auto& joint : config_.joints) {
-    ok = ok && io_.write8(joint.id, reg::kTorqueEnable.addr, 0).ok();
+    ok = ok && step("torque-off", joint.id,
+                    io_.write8(joint.id, reg::kTorqueEnable.addr, 0));
   }
   for (const auto& joint : config_.joints) {
-    ok = ok && io_.write8(joint.id, reg::kOperatingMode.addr, 0).ok();
+    ok = ok && step("operating-mode write", joint.id,
+                    io_.write8(joint.id, reg::kOperatingMode.addr, 0));
   }
   std::vector<double> zeros(config_.joints.size(), 0.0);
   std::vector<double> positions(config_.joints.size());
   for (std::size_t i = 0; i < present.size(); ++i) {
     positions[i] = present[i].position;
   }
-  ok = ok && group_.writeGoals(limited, zeros, positions).ok();
+  ok = ok && step("goal preload write", -1,
+                  group_.writeGoals(limited, zeros, positions));
   if (ok) {
     for (const auto& joint : config_.joints) {
-      ok = ok && io_.write8(joint.id, reg::kTorqueEnable.addr, 1).ok();
+      ok = ok && step("torque-on", joint.id,
+                      io_.write8(joint.id, reg::kTorqueEnable.addr, 1));
     }
   }
   if (!ok) {
@@ -1544,6 +1575,7 @@ bool CraneX7::switchToCurrentModeWithPreload(
             : "mode switch failed mid-sequence; release NOT confirmed (a "
               "stop write failed; those servos keep their Bus Watchdog "
               "armed)";
+    last_error_ += "; first failure: " + first_failure;
     activated_ = false;
     return false;
   }
@@ -1607,8 +1639,9 @@ void CraneX7::limitCurrentMagnitudes(
 bool CraneX7::writePositionPGain(std::uint16_t gain) {
   for (const auto& joint : config_.joints) {
     if (quiesced_.load()) return false;
-    if (!io_.write16(joint.id, reg::kPositionPGain.addr, gain).ok()) {
-      last_error_ = "P-gain write failed on id " + std::to_string(joint.id);
+    if (const auto r = io_.write16(joint.id, reg::kPositionPGain.addr, gain);
+        !r.ok()) {
+      last_error_ = failedOn("P-gain write", joint.id, r);
       return false;
     }
   }
