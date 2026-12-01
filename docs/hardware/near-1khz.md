@@ -852,8 +852,17 @@ float with no PD on any joint. After the release marker, hands off:
    probe does not start and no bias is applied: a turning forearm changes
    the load on the elbow.
 2. **Staircase.** A bias torque is added to the elbow's gravity term in the
-   chosen direction: 0.025 Nm more every 0.5 s, up to 1.0 Nm (40 levels,
-   20 s).
+   chosen direction: 0.025 Nm more every 0.5 s, up to the run's ceiling.
+   The ceiling is 0.6 Nm unless `--breakaway-ceiling` gives another value
+   (a whole number of steps), and never above 2.0 Nm: a request above that
+   is capped at 2.0 Nm with a warning before the run, in the instructions
+   and after the run. The owner's ladder (2026-12-01): the first runs at
+   0.6 Nm, one step beyond the 0.5 Nm the elbow had already held hands off;
+   then 0.8, 1.0 and so on in steps of 0.2 Nm up to 2.0 Nm, each only after
+   a "no motion" result at the ceiling before it. The program takes the
+   ceiling of each run; the order is the run sheet's. At 2.0 Nm the
+   staircase lasts 40 s and the elbow is asked for about 3.3 Nm in all
+   (gravity term included), below where the current limiter acts.
 3. **Onset.** The first time the elbow is 3 counts from its still position
    in the bias direction for 5 ms (one count is flicker), the bias is
    removed and the elbow floats again. The result is an interval: the last
@@ -904,18 +913,19 @@ every arm joint held by its own friction:
 | Static friction 0.31 and 0.81 Nm, sliding friction equal to it and a tenth of it, light and heavy rotor, both directions | The interval brackets the planted value in all 16 runs; the elbow is exactly still at every level reported as held |
 | A gravity-model error of +0.12 and -0.20 Nm on the elbow | The two directions report `F_s - b` and `F_s + b`; mean and half difference recover both to half a step |
 | One-count flicker, missed feedback ticks, three cycles of dead time, and all three together | The same interval |
-| Static friction above the ceiling | `ceiling`, the elbow exactly still |
+| Static friction above the ceiling, at the default 0.6 Nm and at the 2.0 Nm maximum | `ceiling`, the elbow exactly still |
+| A breakaway just below the maximum (static 1.96 Nm, ceiling 2.0 Nm) | Found on the level before the last; travel as in the table below, and the 5-degree stop for the lowest sliding friction on the light rotor |
 | A forearm twist that keeps turning | The probe does not start; no bias |
 | The forearm twist turned during the staircase; the elbow pushed against the bias | Ended without a measurement, bias removed |
 
 **How far the elbow travels after the onset** depends on the sliding
 friction, which is not known:
 
-| Sliding friction | Largest true travel after the onset |
-|---|---|
-| Equal to the static value | 0.3 degrees |
-| 0.3 of it | 1.9 degrees |
-| 0.1 of it | 4.8 degrees |
+| Sliding friction | Largest true travel after the onset | At a 1.96 Nm breakaway |
+|---|---|---|
+| Equal to the static value | 0.3 degrees | 0.2 degrees |
+| 0.3 of it | 1.9 degrees | 1.7 degrees |
+| 0.1 of it | 4.8 degrees | 4.3 degrees on the heavy rotor; the 5-degree stop on the light one |
 
 **The abrupt release is not excluded.** If the gravity error left on the
 elbow exceeds its sliding friction, the elbow does not stop by itself once
