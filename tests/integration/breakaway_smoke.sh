@@ -68,6 +68,11 @@
 #     comparison falls exactly on its limit and the print cannot decide it
 #     (the checker follows the log); with a two-count flicker the onset row
 #     is impossible and the copy is refused;
+#     and the two cases of the sitting of 2026-12-01 as synthetic copies:
+#     a read the arm refused to send, with no failed read (validates; any
+#     other arm stop behind that end is refused), and the held row of the
+#     repeated initial control time (validates; refused when not held, and
+#     on any later row);
 # 10. the refusals before any bus contact (none opens the log), those of
 #     --breakaway-ceiling among them (a request that is not a whole number
 #     of 0.025 Nm steps, at least one), and the too-short window's warning,
@@ -935,8 +940,118 @@ done
 # the release posture changed
 bad_sed bad_pending_flipped inconclusive_up 's/^\(# probe_summary: .*\) pending=1 /\1 pending=-1 /'
 bad_sed bad_q_release onset_pos 's/^\(# probe_summary: .*\) q_release=\([-0-9.]*\),/\1 q_release=0.100000,/'
+# The two cases of the sitting of 2026-12-01 that the checker refused
+# (reviewer: fix both narrowly). The emulator cannot place a 12 ms stall in
+# the 30 us between a write and the next read, nor move a joint between the
+# first two samples, so these copies are synthetic, as above.
+#  a. b8-neg-08-2: the arm refused to SEND a read that could no longer leave
+#     within the freshness deadline (end read_failed, arm stop feedback_gap)
+#     with no failed read at all. The CEILING log with only its footer
+#     rewritten to that end must validate; the same footer under any other
+#     arm stop must still be refused for want of a failed read.
+#  b. b7-pos-08: the runner controls the very first read and the first fresh
+#     sample both at t = 0, JointPd holds its state and output on the second,
+#     so row 1 carries row 0's reference whatever its own position. The
+#     ONSET log with row 1's elbow one count further must validate; it must
+#     be refused when row 1's reference follows its own position (not held),
+#     when row 1's request differs from row 0's (not held), and when the
+#     same lag sits on row 2 (no repeated control time there).
+synth_sitting() {
+  python3 - "$@" <<'EOF'
+import math
+import sys
+src, dst, what = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = open(src).read().splitlines()
+head = 0
+while lines[head].startswith("#"):
+    head += 1
+tail = len(lines)
+while lines[tail - 1].startswith("#"):
+    tail -= 1
+columns = lines[head].split(",")
+rows = [ln.split(",") for ln in lines[head + 1:tail]]
+footer = lines[tail:]
+col = {c: i for i, c in enumerate(columns)}
+count = 2 * math.pi / 4096
+
+
+def bump(r, name, counts):
+    r[col[name]] = f"{float(r[col[name]]) + counts * count:.6f}"
+
+
+if what == "gap_stop":
+    n = len(rows)
+    edits = {"stop": "feedback_gap", "end": "read_failed",
+             "end_cycle": str(n), "window_complete": "0",
+             "max_write_to_read_s": "0.011724632"}
+    seen = set()
+    for k, ln in enumerate(footer):
+        if not ln.startswith("# reply_paced:"):
+            continue
+        toks = ln.split(" ")
+        for i, tok in enumerate(toks):
+            key = tok.split("=")[0]
+            if "=" in tok and key in edits:
+                toks[i] = f"{key}={edits[key]}"
+                seen.add(key)
+        footer[k] = " ".join(toks)
+    assert seen == set(edits), sorted(set(edits) - seen)
+elif what in ("held", "held_own_ref", "held_request"):
+    assert rows[0][col["t"]] == rows[1][col["t"]] == "0.0000", rows[1][:2]
+    assert rows[1][col["pd_q_ref"]] == rows[0][col["pd_q_ref"]]
+    bump(rows[1], "q3", 1)
+    if what == "held_own_ref":
+        rows[1][col["pd_q_ref"]] = rows[1][col["q3"]]
+    if what == "held_request":
+        rows[1][col["tau_request1"]] = (
+            f"{float(rows[1][col['tau_request1']]) + 0.0001:.4f}")
+elif what == "row2_lag":
+    assert float(rows[2][col["t"]]) > 0.0, rows[2][:2]
+    bump(rows[2], "q3", 1)
+else:
+    raise SystemExit(f"unknown copy {what}")
+out = lines[:head + 1] + [",".join(r) for r in rows] + footer
+open(dst, "w").write("\n".join(out) + "\n")
+EOF
+}
+synth_sitting "$OUT/ceiling.csv" "$OUT/gap_stop.csv" gap_stop
+python3 "$CHECK" --pd "$OUT/gap_stop.csv" >"$OUT/gap_stop.check"
+cat "$OUT/gap_stop.check"
+grep -q "end read_failed, arm stop feedback_gap, .*breakaway probe positive: none detected through 0.600 Nm, the ceiling" \
+  "$OUT/gap_stop.check" || {
+  echo "gap_stop: the refused-read end with no failed read did not validate as such"; exit 1;
+}
+for other in consecutive_read_failures late_feedback escalated quiesced not_active; do
+  bad_sed "bad_gap_stop_$other" gap_stop "s/ stop=feedback_gap / stop=$other /"
+done
+for other in escalated quiesced not_active; do
+  if WHY=$(python3 "$CHECK" --pd "$OUT/bad_gap_stop_$other.csv" 2>&1); then
+    echo "bad_gap_stop_$other.csv validated with --pd"; exit 1
+  fi
+  echo "$WHY" | grep -q "read_failed without a failed read, arm stop $other" || {
+    echo "bad_gap_stop_$other: refused for another reason: $(echo "$WHY" | tail -n 1)"; exit 1;
+  }
+done
+synth_sitting "$OUT/onset_pos.csv" "$OUT/held_row.csv" held
+python3 "$CHECK" --pd "$OUT/held_row.csv" >"$OUT/held_row.check"
+cat "$OUT/held_row.check"
+synth_sitting "$OUT/onset_pos.csv" "$OUT/bad_held_own_ref.csv" held_own_ref
+synth_sitting "$OUT/onset_pos.csv" "$OUT/bad_held_request.csv" held_request
+synth_sitting "$OUT/onset_pos.csv" "$OUT/bad_row2_lag.csv" row2_lag
+BAD="$BAD bad_held_own_ref bad_held_request bad_row2_lag"
+for pair in "bad_held_own_ref:is not row 0's .* (held)" \
+            "bad_held_request:tau_request1 .* is not row 0's .* (held)" \
+            "bad_row2_lag:row 2 .*is not that row's q3 .* before the PD engaged"; do
+  name=${pair%%:*}
+  if WHY=$(python3 "$CHECK" --pd "$OUT/$name.csv" 2>&1); then
+    echo "$name.csv validated with --pd"; exit 1
+  fi
+  echo "$WHY" | tr '\n' ' ' | grep -q "${pair#*:}" || {
+    echo "$name: refused for another reason: $(echo "$WHY" | tail -n 1)"; exit 1;
+  }
+done
 for b in $BAD; do
-  for good in $GOOD flicker1 inconclusive_up inconclusive_down; do
+  for good in $GOOD flicker1 inconclusive_up inconclusive_down gap_stop held_row; do
     if cmp -s "$OUT/$good.csv" "$OUT/$b.csv"; then
       echo "$b.csv: the tampering changed nothing"; exit 1
     fi

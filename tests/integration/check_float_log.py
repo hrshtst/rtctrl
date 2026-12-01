@@ -1715,8 +1715,16 @@ if reply:
     assert refused <= 1, "more than one failed or refused write"
     assert (refused == 1) == (end == "command_rejected"), (
         f"{refused} failed or refused writes, end {end}")
-    if end == "read_failed":
-        assert count["read_failures"] >= 1, "read_failed without a failure"
+    if end == "read_failed" and count["read_failures"] == 0:
+        # A run that ended on a read had a failed read, with one documented
+        # exception: the arm refused to SEND a read that could no longer
+        # leave within the freshness deadline (ReplyPacedArm's check before
+        # every transmission, stop feedback_gap). After a delay on the host
+        # between the last write and that read no transaction failed at
+        # all (the sitting of 2026-12-01, b8-neg-08-2). Behind every other
+        # stop this end still needs a counted failed read, as before.
+        assert stop == "feedback_gap", (
+            f"read_failed without a failed read, arm stop {stop}")
     assert count["max_consecutive_read_failures"] <= min(
         count["read_failures"], int(params["max_read_failures"])), (
         "longest failure run inconsistent")
@@ -2168,7 +2176,16 @@ if pd:
                 f"move_amplitude={amplitude}")
         # Every row up to and including the engaging one (every row, when
         # the PD never engaged on a logged row): no feedback, and the
-        # reference is the row's own position.
+        # reference is the row's own position. One row is held instead, the
+        # runner's duplicate initial control time (arm/runner.hpp): the
+        # very first read and the first fresh sample are both controlled at
+        # t = 0, JointPd takes the second for a repeated sample and holds
+        # its state and its output, so row 1 carries row 0's reference and
+        # repeats row 0's request on every joint, whatever its own position
+        # (the sitting of 2026-12-01, b7-pos-08: the operator was still
+        # placing the arm). Only that row, and only at t = 0 on both.
+        held_row = (len(rows) > 1 and float(rows[0]["t"]) == 0.0
+                    and float(rows[1]["t"]) == 0.0)
         law_from = len(rows) if k_engage is None else k_engage
         for k in range(min(len(rows), law_from + 1)):
             r = rows[k]
@@ -2177,6 +2194,19 @@ if pd:
                     f"row {k} (t={r['t']}): PD feedback before it engaged "
                     f"(pd_tau {r['pd_tau']}, pd_clamped {r['pd_clamped']}, "
                     f"pd_dq_ref {r['pd_dq_ref']})")
+            if k == 1 and held_row:
+                assert r["pd_q_ref"] == rows[0]["pd_q_ref"], (
+                    f"row 1 (t={r['t']}, the repeated initial control "
+                    f"time): the reference {r['pd_q_ref']} is not row 0's "
+                    f"{rows[0]['pd_q_ref']} (held)")
+                for i in range(DOF):
+                    assert r[f"tau_request{i}"] == \
+                        rows[0][f"tau_request{i}"], (
+                            f"row 1 (t={r['t']}, the repeated initial "
+                            f"control time): tau_request{i} "
+                            f"{r[f'tau_request{i}']} is not row 0's "
+                            f"{rows[0][f'tau_request{i}']} (held)")
+                continue
             assert abs(float(r["pd_q_ref"]) - float(r[q_col])) <= 1e-9, (
                 f"row {k} (t={r['t']}): the reference {r['pd_q_ref']} is "
                 f"not that row's {q_col} {r[q_col]} before the PD engaged")
