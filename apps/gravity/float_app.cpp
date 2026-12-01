@@ -82,7 +82,7 @@
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
 //                 --joint elbow --breakaway positive|negative
-//                 [--evaluation-time seconds]
+//                 [--breakaway-ceiling Nm] [--evaluation-time seconds]
 //                 --loop reply [--rt-priority N --rt-cpu C] [seconds]
 //   --config MUST carry the approved vendor scales in every mode
 //   (config/crane_x7_vendor_scale.toml) — refused before bus contact
@@ -284,9 +284,19 @@
 //    * --breakaway positive|negative (the elbow on the reply-paced loop only;
 //      PdJointSpec::breakaway_offered) MEASURES the joint's breakaway torque
 //      instead of running a PD: gravity/breakaway_probe.hpp holds the rules
-//      (BreakawayProbe), this file only wires them in. The joint runs
-//      JointPd with zero gains (no feedback at all) and a bias limit of
-//      kProbeCeilingNm, engaged at the release marker as above, so it floats
+//      (BreakawayProbe), this file only wires them in. The run's ceiling is
+//      --breakaway-ceiling Nm (a whole number of kProbeStepNm steps, at
+//      least one: probeCeilingWellFormed; kProbeCeilingNm without the
+//      option; owner's decisions 2026-12-01). A request above
+//      kProbeMaxCeilingNm is CAPPED at it (probeCeilingCapped), never
+//      refused, and the operator is told three times: a WARNING on stderr
+//      at once (before any bus contact), a NOTE line in the instructions
+//      before the switch, and a sentence in the closing block. The joint
+//      runs JointPd with
+//      zero gains (no feedback at all) and a bias limit of the run's
+//      ceiling (the probe's bias never exceeds it: BreakawayProbe::bias()
+//      caps the top step at the ceiling), engaged at the release marker as
+//      above, so it floats
 //      like every other joint. The engaging cycle's observer starts the
 //      probe with that sample; every later cycle whose sample the motion
 //      stop let through ends the probe when the limiter clamped or gated the
@@ -294,8 +304,8 @@
 //      hands its bias to JointPd (setBias: applied from the NEXT cycle's
 //      command; a refused bias ends the probe, bias 0). Once the whole arm
 //      has been still for kProbeStillWindowS the bias climbs by
-//      kProbeStepNm every kProbeStepS in the chosen direction, up to
-//      kProbeCeilingNm, and is removed at the first sustained motion of the
+//      kProbeStepNm every kProbeStepS in the chosen direction, up to the
+//      run's ceiling, and is removed at the first sustained motion of the
 //      joint (or another end the probe names). The motion stop's
 //      displacement limit on the joint is kProbeExcursionRad (5 degrees)
 //      instead of 30; a trip removes the bias and ends the probe before the
@@ -303,7 +313,15 @@
 //      Refused before any bus contact: on the wrist, on --loop grid (or
 //      without --loop), with --level (the probe has no gain level), --move,
 //      --velocity-hysteresis or --feel, given twice, without a value or with
-//      another. Defaults: a 40 s window, a 55 s outer duration. The log says
+//      another; --breakaway-ceiling without --breakaway, given twice,
+//      without a value, not a number, or not well formed. Defaults follow
+//      the ceiling (probeDefaultWindowS): the window is long enough for the
+//      settling deadline, the whole staircase and a margin, at least 40 s,
+//      and the outer duration is the window plus 10 s; an explicit
+//      --evaluation-time shorter than the settling deadline plus the
+//      staircase is kept, with a WARNING on stderr before any bus contact.
+//      Every text names the run's ceiling, and the "# probe:" line records
+//      it (ceiling_nm) and the request (ceiling_requested_nm). The log says
 //      "# run_mode: elbow-breakaway", its "# pd:" line level=0 kp=0 kd=0
 //      motion=hold, its "# motion_stop:" line ends with the joint's own limit
 //      (probe_joint, probe_displacement_rad), a "# probe:" line (the probe's
@@ -509,6 +527,13 @@ struct PdRun {
   // A probe run has no level and zero gains (level, kp and kd stay 0).
   int breakaway_sign = 0;
   bool breakaway() const { return breakaway_sign != 0; }
+  // --breakaway-ceiling: the largest bias of the staircase [Nm] as asked
+  // for (probeCeilingWellFormed), and as the run uses it (the request, or
+  // kProbeMaxCeilingNm when the request is above it: capped);
+  // kProbeCeilingNm both without the option.
+  double breakaway_ceiling_requested_nm = x7::gravity::kProbeCeilingNm;
+  double breakaway_ceiling_nm = x7::gravity::kProbeCeilingNm;
+  bool breakaway_ceiling_capped = false;
 };
 
 // "positive" or "negative": the console's and the instructions' name of a
@@ -520,7 +545,7 @@ const char* directionName(int sign) {
 // The feedback engages at the release marker (FloatLogObserver), never at
 // the first cycle: the operator may move the joint while supporting the
 // arm. A breakaway probe run (zero gains: no feedback at all) also accepts a
-// bias up to the probe's ceiling on the joint.
+// bias up to the run's ceiling on the joint.
 void configurePd(arm::JointPd& pd, const PdRun& run) {
   const PdJointSpec& spec = *run.spec;
   pd.setDeferredEngage(true);
@@ -532,7 +557,7 @@ void configurePd(arm::JointPd& pd, const PdRun& run) {
   }
   pd.setRampTime(spec.ramp_s);
   if (run.breakaway()) {
-    pd.setBiasLimit(spec.joint, x7::gravity::kProbeCeilingNm);
+    pd.setBiasLimit(spec.joint, run.breakaway_ceiling_nm);
   }
 }
 
@@ -751,11 +776,13 @@ std::size_t formatMotionStop(char* buf, std::size_t size,
 // that made it, through the non-blocking console (droppable). `state` is
 // the probe's state after that cycle, `t` its time, `bias_nm` the
 // magnitude of the bias in force in that cycle's command (the level before
-// the transition). Statements only: read late, none of them asks the
+// the transition), `ceiling_nm` the run's ceiling. Statements only: read
+// late, none of them asks the
 // operator to do anything. The motion stop's own end of the probe has no
 // line (the MOTION STOP line says it); nor has a state with no transition.
 std::size_t formatProbeTransition(char* buf, std::size_t size,
                                   const PdJointSpec& spec, int sign,
+                                  double ceiling_nm,
                                   BreakawayProbe::State state,
                                   const BreakawayProbe::Result& result,
                                   double t, double bias_nm) {
@@ -770,7 +797,7 @@ std::size_t formatProbeTransition(char* buf, std::size_t size,
           "every %.1f s, up to %.3f Nm\n",
           t, x7::gravity::kProbeStillWindowS, spec.name, directionName(sign),
           spec.joint, x7::gravity::kProbeStepNm, x7::gravity::kProbeStepS,
-          x7::gravity::kProbeCeilingNm);
+          ceiling_nm);
       break;
     case State::kOnset:
       n = std::snprintf(
@@ -829,11 +856,31 @@ constexpr double kDefaultEvaluationWindowS = 10.0;  // after the marker
 constexpr double kPdDefaultEvaluationWindowS = 30.0;
 constexpr double kPdDefaultDurationS = 45.0;
 // x7_pd --breakaway: the probe needs up to the 8 s still deadline plus the
-// whole 20 s staircase after the marker; 40 s leaves room to watch the
-// joint after it, and the duration covers the marker deadline, the window
-// and the margin (8 + 40 + 2 s) within the 60 s bound.
-constexpr double kProbeDefaultEvaluationWindowS = 40.0;
-constexpr double kProbeDefaultDurationS = 55.0;
+// whole staircase (ceiling / step levels of kProbeStepS) after the marker.
+// The default window is that plus a 2 s margin, and never below 40 s (room
+// to watch the joint after a short staircase); the default outer duration
+// is the window plus 10 s, which covers the marker deadline, the window and
+// the margin (8 + window + 2 s). At the default ceiling (0.6 Nm, a 12 s
+// staircase) that is 40 s and 50 s; at the maximum (2.0 Nm, 40 s) 50 s and
+// 60 s, exactly the reviewed bounds (kMaxEvaluationWindowS,
+// kMaxDurationS).
+constexpr double kProbeMinDefaultEvaluationWindowS = 40.0;
+constexpr double kProbeWindowMarginS = 2.0;
+constexpr double kProbeDurationOverWindowS = 10.0;
+// The staircase of a ceiling, from its first step to the ceiling [s].
+double probeStaircaseS(double ceiling_nm) {
+  return std::floor(ceiling_nm / x7::gravity::kProbeStepNm + 1e-9) *
+         x7::gravity::kProbeStepS;
+}
+// How long after the marker a run may need to reach its ceiling: the still
+// deadline, then the whole staircase [s].
+double probeNeededWindowS(double ceiling_nm) {
+  return x7::gravity::kProbeStillDeadlineS + probeStaircaseS(ceiling_nm);
+}
+double probeDefaultWindowS(double ceiling_nm) {
+  return std::max(kProbeMinDefaultEvaluationWindowS,
+                  probeNeededWindowS(ceiling_nm) + kProbeWindowMarginS);
+}
 constexpr double kMarkerDeadlineS = 8.0;             // after the mode switch
 // Outside feel-check an ENTER after the marker ends the run, but only
 // when no ENTER came in this long before it: a double press, or a key held
@@ -1097,14 +1144,17 @@ struct FloatLogObserver : arm::CycleObserver {
 
   // x7_pd --breakaway: the breakaway probe on the PD's joint (attachPd
   // first; its controller runs with zero gains and a bias limit), in the
-  // direction sign (+1 or -1). The motion stop's displacement limit on that
+  // direction sign (+1 or -1), up to the run's ceiling. The motion stop's displacement limit on that
   // joint becomes the probe's own (kProbeExcursionRad). The probe starts in
   // the engaging cycle; each later cycle's row appends its columns. Before
   // the run only.
-  void attachProbe(int sign) {
+  void attachProbe(int sign, double ceiling_nm) {
     probe_attached_ = true;
     probe_joint_ = pd_spec_->joint;
     probe_sign_ = sign;
+    BreakawayProbe::Params params;
+    params.ceiling_nm = ceiling_nm;  // validated before the run
+    probe_ = BreakawayProbe(params);
     (void)envelope_.setJointDisplacementLimit(
         probe_joint_, x7::gravity::kProbeExcursionRad);
   }
@@ -1206,7 +1256,8 @@ struct FloatLogObserver : arm::CycleObserver {
     char line[256];
     const std::size_t n =
         formatProbeTransition(line, sizeof line, *pd_spec_, probe_sign_,
-                              after, probe_.result(), t, bias_nm);
+                              probe_.params().ceiling_nm, after,
+                              probe_.result(), t, bias_nm);
     if (n > 0) say(line, n);
   }
 
@@ -1504,6 +1555,12 @@ void printProbeSummary(const ProbeOutcome& probe, const PdOutcome& pd,
       std::printf("never started (no release marker): no bias was "
                   "applied\n");
       break;
+  }
+  // A capped ceiling, said once more after the run.
+  if (run.breakaway_ceiling_capped) {
+    std::printf("  the ceiling you asked for (%.3f Nm) was capped at the "
+                "maximum: this run's ceiling was %.3f Nm\n",
+                run.breakaway_ceiling_requested_nm, run.breakaway_ceiling_nm);
   }
   if (pd.engaged) {
     std::printf("  probe started at t=%.4f s (the sample after the release "
@@ -1816,12 +1873,18 @@ void printInstructions(bool reply, bool feel, bool demonstration,
     std::printf("From your first ENTER on, %s keeps floating like every "
                 "other joint; once the whole arm has been still for %.0f s, "
                 "a bias torque is added to the %s in the %s direction of "
-                "joint %d, in steps of %.3f Nm every %.1f s up to %.1f Nm, "
+                "joint %d, in steps of %.3f Nm every %.1f s up to %.3f Nm, "
                 "and removed at the first motion of the %s.\n",
                 pdJointTitle(spec).c_str(), x7::gravity::kProbeStillWindowS,
                 spec.name, directionName(pd->breakaway_sign), spec.joint,
                 x7::gravity::kProbeStepNm, x7::gravity::kProbeStepS,
-                x7::gravity::kProbeCeilingNm, spec.name);
+                pd->breakaway_ceiling_nm, spec.name);
+    if (pd->breakaway_ceiling_capped) {
+      std::printf("NOTE: the ceiling you asked for (%.3f Nm) was capped at "
+                  "the maximum, %.3f Nm.\n",
+                  pd->breakaway_ceiling_requested_nm,
+                  pd->breakaway_ceiling_nm);
+    }
     std::printf("The run ends by itself, arm limp, if the %s moves more "
                 "than %.0f degrees or any other arm joint more than %.0f "
                 "degrees from where it is at your first ENTER, or any arm "
@@ -1954,16 +2017,21 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
         x7::gravity::kStopSpeedWindowS, x7::gravity::kStopJoints - 1);
     if (pd->breakaway()) {
       // x7_pd --breakaway: the probed joint's own displacement limit, and
-      // the probe's constants (gravity/breakaway_probe.hpp) on a line of
-      // their own.
+      // the probe's constants (gravity/breakaway_probe.hpp) with the run's
+      // ceiling and the ceiling asked for on a line of their own (%g: every
+      // valid ceiling has at most four significant digits, so the text
+      // round-trips; %.15g for the request, which may be any whole number
+      // of steps).
       log.appendf(" probe_joint=%d probe_displacement_rad=%.6f\n",
                   spec.joint, x7::gravity::kProbeExcursionRad);
       log.appendf(
           "# probe: joint=%d sign=%+d step_nm=%g step_s=%g ceiling_nm=%g "
+          "ceiling_requested_nm=%.15g "
           "still_window_s=%g still_counts=%d still_deadline_s=%g "
           "onset_counts=%d onset_sustain_s=%g other_counts=%d\n",
           spec.joint, pd->breakaway_sign, x7::gravity::kProbeStepNm,
-          x7::gravity::kProbeStepS, x7::gravity::kProbeCeilingNm,
+          x7::gravity::kProbeStepS, pd->breakaway_ceiling_nm,
+          pd->breakaway_ceiling_requested_nm,
           x7::gravity::kProbeStillWindowS, x7::gravity::kProbeStillCounts,
           x7::gravity::kProbeStillDeadlineS, x7::gravity::kProbeOnsetCounts,
           x7::gravity::kProbeOnsetSustainS, x7::gravity::kProbeOtherCounts);
@@ -2070,6 +2138,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   bool pd_joint_given = false;
   bool pd_feel_given = false;  // x7_pd refuses --feel once the joint is known
   bool pd_breakaway_given = false;  // --breakaway (x7_pd's breakaway probe)
+  bool pd_ceiling_given = false;    // --breakaway-ceiling (its ceiling)
+  std::string pd_ceiling_token;     // ... as given, for the messages
   const auto& rest = cli.rest;
   for (std::size_t i = 0; i < rest.size(); ++i) {
     if (std::strcmp(rest[i], "--feel") == 0) {
@@ -2135,6 +2205,29 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         return 1;
       }
       pd_breakaway_given = true;
+    } else if (wrist_pd_app &&
+               std::strcmp(rest[i], "--breakaway-ceiling") == 0) {
+      // As --log: a flag-looking next token is a missing value (a negative
+      // number is a value, refused below as a ceiling).
+      if (i + 1 >= rest.size() ||
+          std::strncmp(rest[i + 1], "--", 2) == 0) {
+        std::fprintf(stderr,
+                     "--breakaway-ceiling requires a value (the largest bias "
+                     "in Nm, e.g. 0.6)\n");
+        return 1;
+      }
+      if (pd_ceiling_given) {
+        std::fprintf(stderr, "--breakaway-ceiling given more than once\n");
+        return 1;
+      }
+      pd_ceiling_token = rest[++i];
+      if (!x7::parseStrictDouble(pd_ceiling_token.c_str(),
+                                 &pd_run.breakaway_ceiling_requested_nm)) {
+        std::fprintf(stderr, "--breakaway-ceiling: not a number: %s\n",
+                     pd_ceiling_token.c_str());
+        return 1;
+      }
+      pd_ceiling_given = true;
     } else if (wrist_pd_app && std::strcmp(rest[i], "--move") == 0) {
       pd_run.move = true;
     } else if (wrist_pd_app &&
@@ -2216,7 +2309,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "--velocity-hysteresis)\n"
                              "       x7_pd [--config path] [--port dev] "
                              "[--log out.csv] --joint elbow --breakaway "
-                             "positive|negative [--evaluation-time seconds] "
+                             "positive|negative [--breakaway-ceiling Nm] "
+                             "[--evaluation-time seconds] "
                              "--loop reply [--rt-priority N --rt-cpu C] "
                              "[seconds] (the breakaway probe: no --level, "
                              "--move or --velocity-hysteresis)\n");
@@ -2238,6 +2332,13 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   // x7_pd: the joint is known now (--joint, wrist by default), and the
   // options that depend on it are checked against its table.
   const PdJointSpec& pd_spec = *pd_run.spec;
+  // x7_pd --breakaway-ceiling: the breakaway probe's own setting.
+  if (wrist_pd_app && pd_ceiling_given && !pd_run.breakaway()) {
+    std::fprintf(stderr,
+                 "x7_pd --breakaway-ceiling applies to --breakaway only (the "
+                 "largest bias of the breakaway probe)\n");
+    return 1;
+  }
   // x7_pd --breakaway: the breakaway probe (no PD: no level, no motion, no
   // velocity estimate of its own) on the elbow, on the reply-paced loop.
   // Each refusal names its own reason, before any bus contact and before
@@ -2284,9 +2385,41 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                    "evidence\n");
       return 1;
     }
-    if (!duration_given) duration_s = kProbeDefaultDurationS;
+    if (!x7::gravity::probeCeilingWellFormed(
+            pd_run.breakaway_ceiling_requested_nm)) {
+      std::fprintf(stderr,
+                   "--breakaway-ceiling must be a multiple of %g Nm, at least "
+                   "%g Nm, not %s\n",
+                   x7::gravity::kProbeStepNm, x7::gravity::kProbeStepNm,
+                   pd_ceiling_token.c_str());
+      return 1;
+    }
+    // Above the maximum: capped, never refused, and said at once (before
+    // any bus contact; the instructions and the closing block say it too).
+    pd_run.breakaway_ceiling_nm = x7::gravity::probeCeilingCapped(
+        pd_run.breakaway_ceiling_requested_nm,
+        &pd_run.breakaway_ceiling_capped);
+    if (pd_run.breakaway_ceiling_capped) {
+      std::fprintf(stderr,
+                   "WARNING: --breakaway-ceiling %.3f Nm is above the "
+                   "maximum; this run's ceiling is capped at %.3f Nm\n",
+                   pd_run.breakaway_ceiling_requested_nm,
+                   pd_run.breakaway_ceiling_nm);
+    }
+    // The defaults follow the ceiling (probeDefaultWindowS); an explicit
+    // window is kept, with a warning when the staircase may not fit in it.
     if (!evaluation_window_given) {
-      evaluation_window_s = kProbeDefaultEvaluationWindowS;
+      evaluation_window_s = probeDefaultWindowS(pd_run.breakaway_ceiling_nm);
+    } else if (evaluation_window_s <
+               probeNeededWindowS(pd_run.breakaway_ceiling_nm)) {
+      std::fprintf(stderr,
+                   "WARNING: the window of %g s can end the run before the "
+                   "staircase reaches its ceiling (needs up to %g s)\n",
+                   evaluation_window_s,
+                   probeNeededWindowS(pd_run.breakaway_ceiling_nm));
+    }
+    if (!duration_given) {
+      duration_s = evaluation_window_s + kProbeDurationOverWindowS;
     }
   }
   if (wrist_pd_app && pd_feel_given) {
@@ -2648,7 +2781,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                                  session.arm->softLimitLo()[pd_spec.joint],
                                  session.arm->softLimitHi()[pd_spec.joint]);
         if (pd_run.breakaway()) {
-          reply_observer->attachProbe(pd_run.breakaway_sign);
+          reply_observer->attachProbe(pd_run.breakaway_sign,
+                                      pd_run.breakaway_ceiling_nm);
         }
         reply_control = &*reply_pd;
       } else {

@@ -9,8 +9,8 @@
 // (kProbeStepNm every kProbeStepS) and removes it at the first sustained
 // displacement in the bias direction. The result is an INTERVAL: the last
 // bias level held for a full step without motion, and the level at which
-// the motion began. At the ceiling without motion the result is a
-// one-sided bound.
+// the motion began. At the run's ceiling (Params::ceiling_nm) without
+// motion the result is a one-sided bound.
 //
 // Entry condition: the staircase starts only after every arm joint has
 // stayed within kProbeStillCounts encoder counts for kProbeStillWindowS
@@ -24,7 +24,8 @@
 // The probe ends, bias removed, on the first of:
 //   * onset: the joint is kProbeOnsetCounts counts from its still position
 //     in the bias direction for kProbeOnsetSustainS (one count is flicker);
-//   * the ceiling: every level up to kProbeCeilingNm was held for a step;
+//   * the ceiling: every level up to the run's ceiling was held for a
+//     step;
 //   * reverse: the same displacement against the bias (a hand, or a gravity
 //     error larger than the bias): not a measurement;
 //   * another arm joint more than kProbeOtherCounts from its still
@@ -48,8 +49,15 @@ inline constexpr double kEncoderCountRad = 2.0 * M_PI / 4096.0;
 
 inline constexpr double kProbeStepNm = 0.025;
 inline constexpr double kProbeStepS = 0.5;
-// The largest bias [Nm]: 40 steps, 20 s.
-inline constexpr double kProbeCeilingNm = 1.0;
+// The largest bias of a run [Nm] is the run's own setting (owner's
+// decisions, 2026-12-01): 0.6 Nm unless another is given (24 steps, 12 s;
+// one step beyond the 0.5 Nm the elbow had already held hands off), and
+// never above 2.0 Nm (80 steps, 40 s). A higher ceiling is a later run's
+// choice after a "no motion" result, along the ladder 0.6, 0.8, 1.0, ...
+// A request above the maximum is CAPPED at it by the app, with a warning
+// (probeCeilingCapped), not refused.
+inline constexpr double kProbeCeilingNm = 0.6;
+inline constexpr double kProbeMaxCeilingNm = 2.0;
 inline constexpr double kProbeStillWindowS = 2.0;
 inline constexpr int kProbeStillCounts = 2;
 inline constexpr double kProbeStillDeadlineS = 8.0;
@@ -62,6 +70,29 @@ inline constexpr int kProbeOtherCounts = 6;
 inline constexpr double kProbeExcursionRad = 5.0 * M_PI / 180.0;
 // The seven arm joints (canonical 0..6); the gripper is left out.
 inline constexpr int kProbeJoints = rtctrl::model::kCanonicalDof - 1;
+
+// A requested ceiling [Nm] is well formed when it is finite and a whole
+// number of steps, at least one.
+inline bool probeCeilingWellFormed(double ceiling_nm) {
+  if (!std::isfinite(ceiling_nm)) return false;
+  const double steps = ceiling_nm / kProbeStepNm;
+  const double whole = std::round(steps);
+  return whole >= 1.0 && std::fabs(steps - whole) <= 1e-6;
+}
+// A run's ceiling [Nm] is valid when it is well formed and at most
+// kProbeMaxCeilingNm.
+inline bool probeCeilingValid(double ceiling_nm) {
+  return probeCeilingWellFormed(ceiling_nm) &&
+         ceiling_nm <= kProbeMaxCeilingNm + 1e-9;
+}
+// The ceiling a run uses for a well-formed request: the request itself, or
+// the maximum when the request is above it (the caller warns: *capped).
+// A request that is not well formed has no ceiling: the caller refuses it.
+inline double probeCeilingCapped(double requested_nm, bool* capped) {
+  const bool over = requested_nm > kProbeMaxCeilingNm + 1e-9;
+  if (capped != nullptr) *capped = over;
+  return over ? kProbeMaxCeilingNm : requested_nm;
+}
 
 class BreakawayProbe {
  public:
@@ -111,7 +142,13 @@ class BreakawayProbe {
   };
 
   BreakawayProbe() = default;
-  explicit BreakawayProbe(const Params& params) : params_(params) {}
+  // A ceiling that is not valid (probeCeilingValid) becomes the default
+  // one: the probe never climbs past kProbeMaxCeilingNm.
+  explicit BreakawayProbe(const Params& params) : params_(params) {
+    if (!probeCeilingValid(params_.ceiling_nm)) {
+      params_.ceiling_nm = kProbeCeilingNm;
+    }
+  }
 
   const Params& params() const { return params_; }
 
@@ -175,8 +212,14 @@ class BreakawayProbe {
     return result_.state != State::kIdle && !running();
   }
   const Result& result() const { return result_; }
-  // The bias the last update() decided [Nm, signed].
-  double bias() const { return result_.sign * level_ * params_.step_nm; }
+  // The bias the last update() decided [Nm, signed]. Never above the
+  // run's ceiling: a level times the step can exceed it by rounding (24
+  // steps of 0.025 are 0.6000000000000001), and the controller refuses a
+  // bias beyond its limit.
+  double bias() const {
+    return result_.sign *
+           std::min(level_ * params_.step_nm, params_.ceiling_nm);
+  }
   // The staircase's current level (0 when not ramping).
   int level() const { return level_; }
 

@@ -90,6 +90,7 @@ struct Case {
   double fs = 0.56;       // elbow static friction [Nm]
   double fk = 0.40;       // elbow kinetic friction [Nm]
   int sign = 1;
+  double ceiling = kProbeCeilingNm;  // the run's ceiling [Nm]
   double rotor = 0.05;    // reflected inertia on the elbow alone [kg m^2]
   double bias_error = 0.0;  // constant torque on the elbow: a gravity-model
                             // error the compensation does not carry [Nm]
@@ -126,8 +127,14 @@ struct Result {
 
 struct Observer : CycleObserver {
   Observer(SimArm& sim, JointPd& pd, const Case& c, Result& r)
-      : sim_(sim), pd_(pd), case_(c), result_(r) {
+      : sim_(sim), pd_(pd), case_(c), result_(r), probe_(params(c)) {
     envelope_.setJointDisplacementLimit(kElbow, kProbeExcursionRad);
+  }
+
+  static BreakawayProbe::Params params(const Case& c) {
+    BreakawayProbe::Params p;
+    p.ceiling_nm = c.ceiling;
+    return p;
   }
 
   bool observe(double t, const JointState& state, const CommandSnapshot&,
@@ -249,7 +256,7 @@ Result runCase(const Case& c) {
   JointMap map{model};
   JointPd pd{model, map};
   pd.setJoint(kElbow, 0.0, 0.0, elbow::kTorqueCapNm);  // no feedback
-  pd.setBiasLimit(kElbow, kProbeCeilingNm);
+  pd.setBiasLimit(kElbow, c.ceiling);  // as the app: the run's ceiling
   pd.setDeferredEngage(true);
 
   Result r;
@@ -273,11 +280,13 @@ Result runCase(const Case& c) {
 
 void print(const char* what, const Case& c, const Result& r) {
   std::printf(
-      "breakaway sim %-10s Fs %.3f Fk %.3f sign %+d rotor %.3f err %+.2f "
-      "delay %d gaps %d flicker %.1f | %-11s still %.3f onset %.3f Nm "
+      "breakaway sim %-10s Fs %.3f Fk %.3f sign %+d ceil %.1f rotor %.3f "
+      "err %+.2f delay %d gaps %d flicker %.1f | %-11s still %.3f onset "
+      "%.3f Nm "
       "(ramp %.2f s, end %.2f s), true peak %.2f deg, moved while held "
       "%.4f mrad, final speed %.3f rad/s%s\n",
-      what, c.fs, c.fk, c.sign, c.rotor, c.bias_error, c.delay_cycles,
+      what, c.fs, c.fk, c.sign, c.ceiling, c.rotor, c.bias_error,
+      c.delay_cycles,
       c.gaps ? 1 : 0, c.flicker, x7::gravity::probeStateName(r.probe.state),
       r.probe.last_still_nm, r.probe.onset_nm, r.probe.t_ramp, r.probe.t_end,
       r.peak_true_deg, 1e3 * r.moved_while_held, r.final_speed,
@@ -312,6 +321,7 @@ TEST_CASE("breakaway probe: the interval brackets the planted static "
           c.fk = ratio * fs;
           c.rotor = rotor;
           c.sign = sign;
+          c.ceiling = 1.0;  // above both planted values
           const Result r = runCase(c);
           print("bracket", c, r);
           INFO("Fs " << fs << " ratio " << ratio << " rotor " << rotor
@@ -354,6 +364,7 @@ TEST_CASE("breakaway probe: a gravity-model error shifts the two directions "
       c.fk = 0.7 * fs;  // above |err|: the elbow stops after the onset
       c.sign = sign;
       c.bias_error = err;
+      c.ceiling = 1.0;  // the thresholds reach 0.76 Nm
       const Result r = runCase(c);
       print("model err", c, r);
       INFO("err " << err << " sign " << sign);
@@ -410,25 +421,70 @@ TEST_CASE("breakaway probe: when the residual gravity error exceeds the "
   }
 }
 
-TEST_CASE("breakaway probe: no motion up to the ceiling is a one-sided "
-          "bound, with the elbow exactly still",
+TEST_CASE("breakaway probe: no motion up to the run's ceiling is a "
+          "one-sided bound, with the elbow exactly still",
           "[sim][breakaway]") {
-  for (const int sign : {1, -1}) {
-    Case c;
-    c.fs = 1.2;
-    c.fk = 1.0;
-    c.sign = sign;
-    const Result r = runCase(c);
-    print("ceiling", c, r);
-    REQUIRE(r.ran);
-    CHECK(r.probe.state == State::kCeiling);
-    CHECK_THAT(r.probe.last_still_nm, WithinAbs(kProbeCeilingNm, 1e-9));
-    CHECK(r.probe.onset_nm == 0.0);
-    CHECK_THAT(r.max_bias, WithinAbs(kProbeCeilingNm, 1e-9));
-    CHECK(r.bias_after_end == 0.0);
-    CHECK(r.peak_true_deg == 0.0);
-    CHECK(r.moved_while_held == 0.0);
-    CHECK(r.stop.kind == MotionEnvelope::Kind::kNone);
+  struct Run {
+    double ceiling;
+    double fs;
+  };
+  // the default ceiling, and the maximum
+  for (const Run& run : {Run{kProbeCeilingNm, 1.2}, Run{2.0, 2.6}}) {
+    for (const int sign : {1, -1}) {
+      Case c;
+      c.fs = run.fs;
+      c.fk = 0.8 * run.fs;
+      c.sign = sign;
+      c.ceiling = run.ceiling;
+      c.duration = 50.0;
+      const Result r = runCase(c);
+      print("ceiling", c, r);
+      INFO("ceiling " << run.ceiling << " sign " << sign);
+      REQUIRE(r.ran);
+      CHECK(r.probe.state == State::kCeiling);
+      CHECK_THAT(r.probe.last_still_nm, WithinAbs(run.ceiling, 1e-9));
+      CHECK(r.probe.onset_nm == 0.0);
+      CHECK_THAT(r.max_bias, WithinAbs(run.ceiling, 1e-9));
+      CHECK(r.bias_after_end == 0.0);
+      CHECK(r.peak_true_deg == 0.0);
+      CHECK(r.moved_while_held == 0.0);
+      CHECK(r.stop.kind == MotionEnvelope::Kind::kNone);
+    }
+  }
+}
+
+TEST_CASE("breakaway probe: a breakaway just below the 2.0 Nm maximum",
+          "[sim][breakaway]") {
+  // The largest release the probe can cause: static friction 1.96 Nm,
+  // found on the level before the last. What the elbow does afterwards
+  // depends on the sliding friction; the motion stop's 5 degrees are the
+  // bound either way.
+  for (const double ratio : {1.0, 0.3, 0.1}) {
+    for (const double rotor : {0.005, 0.05}) {
+      Case c;
+      c.fs = 1.96;
+      c.fk = ratio * c.fs;
+      c.rotor = rotor;
+      c.ceiling = 2.0;
+      c.duration = 50.0;
+      const Result r = runCase(c);
+      print("maximum", c, r);
+      INFO("ratio " << ratio << " rotor " << rotor);
+      CHECK_THAT(r.probe.last_still_nm, WithinAbs(1.950, 1e-9));
+      CHECK_THAT(r.probe.onset_nm, WithinAbs(1.975, 1e-9));
+      CHECK(r.moved_while_held == 0.0);
+      CHECK(r.bias_after_end == 0.0);
+      // the true travel never passes the stop's limit by more than the
+      // samples it takes to act
+      CHECK(r.peak_true_deg < 5.5);
+      if (r.stop.kind != MotionEnvelope::Kind::kNone) {
+        CHECK(r.stop.kind == MotionEnvelope::Kind::kDisplacement);
+        CHECK(r.stop.joint == kElbow);
+        CHECK(r.stop.limit == kProbeExcursionRad);
+      } else {
+        CHECK(r.final_speed == 0.0);
+      }
+    }
   }
 }
 

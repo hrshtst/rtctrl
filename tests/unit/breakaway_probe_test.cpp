@@ -61,12 +61,15 @@ void startStill(BreakawayProbe& probe, int sign = 1) {
 
 }  // namespace
 
-TEST_CASE("the probe's constants: 0.025 Nm every 0.5 s up to 1 Nm, after 2 s "
-          "of an arm still within 2 counts",
+TEST_CASE("the probe's constants: 0.025 Nm every 0.5 s up to 0.6 Nm unless "
+          "the run says otherwise, never above 2.0 Nm, after 2 s of an arm "
+          "still within 2 counts",
           "[breakaway_probe]") {
   CHECK(kProbeStepNm == 0.025);
   CHECK(kProbeStepS == 0.5);
-  CHECK(kProbeCeilingNm == 1.0);
+  CHECK(kProbeCeilingNm == 0.6);
+  CHECK(x7::gravity::kProbeMaxCeilingNm == 2.0);
+  CHECK(BreakawayProbe().params().ceiling_nm == 0.6);
   CHECK(kProbeStillWindowS == 2.0);
   CHECK(x7::gravity::kProbeStillCounts == 2);
   CHECK(kProbeStillDeadlineS == 8.0);
@@ -114,8 +117,9 @@ TEST_CASE("the staircase starts after the still window and climbs one step "
     CHECK(probe.update(2.0, kStart.data()) == sign * kProbeStepNm);
     CHECK(probe.state() == State::kRamping);
     CHECK(probe.result().q_still[kElbow] == kStart[kElbow]);
-    // level k from (k-1) to k steps after the start of the staircase
-    for (int k = 1; k <= 40; ++k) {
+    // level k from (k-1) to k steps after the start of the staircase (24
+    // levels to the default ceiling)
+    for (int k = 1; k <= 24; ++k) {
       const double t_in = 2.0 + (k - 1) * kProbeStepS + 0.25;
       double bias = 0.0;
       for (double t = t_in - 0.25 + kDt; t <= t_in + 1e-9; t += kDt) {
@@ -134,23 +138,112 @@ TEST_CASE("the staircase starts after the still window and climbs one step "
   }
 }
 
-TEST_CASE("no motion up to the ceiling is a one-sided bound",
+TEST_CASE("no motion up to the run's ceiling is a one-sided bound",
           "[breakaway_probe]") {
+  struct Run {
+    double ceiling;
+    int levels;
+  };
+  // the default, a lower one, and the maximum
+  for (const Run& run : {Run{0.6, 24}, Run{0.3, 12}, Run{1.0, 40},
+                         Run{2.0, 80}}) {
+    BreakawayProbe::Params params;
+    params.ceiling_nm = run.ceiling;
+    BreakawayProbe probe{params};
+    REQUIRE(probe.params().ceiling_nm == run.ceiling);
+    startStill(probe);
+    double max_bias = 0.0;
+    const double end = feed(probe, 2.0, 50.0, still, kDt, &max_bias);
+    INFO("ceiling " << run.ceiling);
+    // half a second per level after the staircase began at 2 s
+    CHECK_THAT(end, WithinAbs(2.0 + run.levels * kProbeStepS, 2 * kDt));
+    CHECK(probe.state() == State::kCeiling);
+    CHECK(probe.result().steps_held == run.levels);
+    CHECK_THAT(probe.result().last_still_nm, WithinAbs(run.ceiling, 1e-12));
+    CHECK(probe.result().onset_nm == 0.0);
+    CHECK_THAT(max_bias, WithinAbs(run.ceiling, 1e-12));
+    // removed, and it stays removed
+    CHECK(probe.bias() == 0.0);
+    CHECK(probe.update(end + kDt, kStart.data()) == 0.0);
+    CHECK(probe.finished());
+  }
+  // a default-constructed probe runs to the default ceiling
   BreakawayProbe probe;
   startStill(probe);
   double max_bias = 0.0;
-  const double end = feed(probe, 2.0, 30.0, still, kDt, &max_bias);
-  // 40 levels of half a second after the staircase began at 2 s
-  CHECK_THAT(end, WithinAbs(22.0, 2 * kDt));
-  CHECK(probe.state() == State::kCeiling);
-  CHECK(probe.result().steps_held == 40);
-  CHECK_THAT(probe.result().last_still_nm, WithinAbs(kProbeCeilingNm, 1e-12));
-  CHECK(probe.result().onset_nm == 0.0);
+  CHECK_THAT(feed(probe, 2.0, 40.0, still, kDt, &max_bias),
+             WithinAbs(14.0, 2 * kDt));
   CHECK_THAT(max_bias, WithinAbs(kProbeCeilingNm, 1e-12));
-  // removed, and it stays removed
-  CHECK(probe.bias() == 0.0);
-  CHECK(probe.update(end + kDt, kStart.data()) == 0.0);
-  CHECK(probe.finished());
+}
+
+TEST_CASE("the bias never exceeds the run's ceiling, at any allowed "
+          "ceiling",
+          "[breakaway_probe]") {
+  // Found by the sim acceptance: 24 * 0.025 is 0.6000000000000001, which a
+  // controller limited to 0.6 Nm refuses. Every ceiling from 1 to 80 steps,
+  // written as a decimal the way an operator would give it.
+  for (int steps = 1; steps <= 80; ++steps) {
+    const double ceiling = std::round(steps * 25.0) / 1000.0;
+    REQUIRE(x7::gravity::probeCeilingValid(ceiling));
+    BreakawayProbe::Params params;
+    params.ceiling_nm = ceiling;
+    BreakawayProbe probe{params};
+    startStill(probe);
+    double max_bias = 0.0;
+    const double end = feed(probe, 2.0, 2.0 + steps * kProbeStepS + 1.0,
+                            still, 0.01, &max_bias);
+    INFO("ceiling " << ceiling);
+    REQUIRE(end > 0.0);
+    CHECK(probe.state() == State::kCeiling);
+    CHECK(probe.result().steps_held == steps);
+    CHECK(max_bias <= ceiling);                       // exactly, no epsilon
+    CHECK_THAT(max_bias, WithinAbs(ceiling, 1e-12));  // and it was reached
+    CHECK_THAT(probe.result().last_still_nm, WithinAbs(ceiling, 1e-12));
+  }
+}
+
+TEST_CASE("a run's ceiling is a whole number of steps up to 2.0 Nm; a "
+          "request above that is capped at it",
+          "[breakaway_probe]") {
+  using x7::gravity::kProbeMaxCeilingNm;
+  using x7::gravity::probeCeilingCapped;
+  using x7::gravity::probeCeilingValid;
+  using x7::gravity::probeCeilingWellFormed;
+  // the owner's ladder, and the ends of the range
+  for (double ok : {0.025, 0.3, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0}) {
+    INFO("ceiling " << ok);
+    CHECK(probeCeilingWellFormed(ok));
+    CHECK(probeCeilingValid(ok));
+    bool capped = true;
+    CHECK(probeCeilingCapped(ok, &capped) == ok);
+    CHECK_FALSE(capped);
+  }
+  // well formed but above the maximum: capped at it, and said so
+  for (double over : {2.025, 2.2, 2.5, 3.0, 10.0}) {
+    INFO("ceiling " << over);
+    CHECK(probeCeilingWellFormed(over));
+    CHECK_FALSE(probeCeilingValid(over));
+    bool capped = false;
+    CHECK(probeCeilingCapped(over, &capped) == kProbeMaxCeilingNm);
+    CHECK(capped);
+    CHECK(probeCeilingCapped(over, nullptr) == kProbeMaxCeilingNm);
+    // a probe handed the uncapped value never climbs past the maximum: it
+    // falls back to the default
+    BreakawayProbe::Params params;
+    params.ceiling_nm = over;
+    CHECK(BreakawayProbe{params}.params().ceiling_nm == kProbeCeilingNm);
+  }
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  // not well formed: no ceiling at all (the app refuses these)
+  for (double bad : {0.0, -0.6, 0.01, 0.61, 0.6125, 2.51, nan, inf, -inf}) {
+    INFO("ceiling " << bad);
+    CHECK_FALSE(probeCeilingWellFormed(bad));
+    CHECK_FALSE(probeCeilingValid(bad));
+    BreakawayProbe::Params params;
+    params.ceiling_nm = bad;
+    CHECK(BreakawayProbe{params}.params().ceiling_nm == kProbeCeilingNm);
+  }
 }
 
 TEST_CASE("a sustained displacement in the bias direction ends the probe "

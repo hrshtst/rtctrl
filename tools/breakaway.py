@@ -6,13 +6,18 @@ Per run, from the log's own records (its "# probe:" line, its
 "# probe_summary:" line and its rows):
 
   direction      the bias direction on the joint (positive or negative)
+  ceiling        the run's ceiling [Nm]: the "# probe:" line's ceiling_nm
+                 (x7_pd --breakaway-ceiling, 0.6 Nm by default), and the
+                 ceiling asked for (ceiling_requested_nm): a request above
+                 the maximum was capped at it, and the report says "capped
+                 from" the request
   outcome        the probe's end: onset (a measurement), ceiling (a lower
                  bound), or one of not_still, reverse, other_moved, aborted
                  (no measurement), or settling/ramping/idle (still running or
                  never started when the run ended)
   interval       onset: [last_still_nm, onset_nm], the last bias held for a
                  full step without motion and the bias at which the motion
-                 began; ceiling: > the ceiling (no motion up to it)
+                 began; ceiling: > the run's ceiling (no motion up to it)
   still position the elbow, forearm twist and wrist bend (canonical joints
                  3, 4, 5) at the still position the staircase started from,
                  in degrees
@@ -130,6 +135,8 @@ def analyse(path):
     sign = int(probe["sign"])
     step = float(probe["step_nm"])
     window = float(probe["still_window_s"])
+    ceiling = float(probe["ceiling_nm"])
+    requested = float(probe.get("ceiling_requested_nm", probe["ceiling_nm"]))
     t = [float(r[col["t"]]) for r in rows]
     q = [float(r[col[f"q{joint}"]]) for r in rows]
     bias = [float(r[col["probe_bias"]]) for r in rows]
@@ -145,10 +152,14 @@ def analyse(path):
         "log": path,
         "direction": "positive" if sign > 0 else "negative",
         "joint": joint,
+        "ceiling_nm": ceiling,
+        "ceiling_requested_nm": requested,
+        "ceiling_capped": requested > ceiling,
         "outcome": state,
         "measurement": state == "onset",
         "interval_nm": [last_still, onset] if state == "onset" else None,
-        "lower_bound_nm": last_still if state == "ceiling" else None,
+        # the bound is the run's own ceiling, as its header records it
+        "lower_bound_nm": ceiling if state == "ceiling" else None,
         "still_deg": ({name: math.degrees(q_still[j])
                        for name, j in STILL_JOINTS} if stilled else None),
         "gravity_at_ramp_nm": float(s["gravity_at_ramp_nm"]),
@@ -206,8 +217,11 @@ def render(results, repeat):
                     "to it: a lower bound)")
         else:
             what = f"{r['outcome']}: no measurement"
+        capped = (f" (capped from {r['ceiling_requested_nm']:.3f} Nm)"
+                  if r["ceiling_capped"] else "")
         lines.append(f"{r['log']}: joint {r['joint']}, {r['direction']} "
-                     f"direction, {what}")
+                     f"direction, ceiling {r['ceiling_nm']:.3f} Nm{capped}, "
+                     f"{what}")
         if r["still_deg"] is not None:
             still = ", ".join(f"{name.replace('_', ' ')} {deg:+.2f}"
                               for name, deg in r["still_deg"].items())

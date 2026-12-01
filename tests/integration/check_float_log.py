@@ -144,8 +144,15 @@ motion=hold), and:
     probe_displacement_rad=0.087266 (5 degrees), and the motion stop is
     recomputed with that limit on joint 3; a "# probe:" line follows it with
     the probe's constants (joint 3, sign +1 or -1, 0.025 Nm every 0.5 s up to
-    1 Nm, still within 2 counts for 2 s by 8 s, onset 3 counts for 5 ms,
-    other joints 6 counts); four columns follow the PD's (probe_gravity,
+    the run's ceiling_nm, still within 2 counts for 2 s by 8 s, onset 3
+    counts for 5 ms, other joints 6 counts); the ceiling is the run's own
+    setting (x7_pd --breakaway-ceiling, 0.6 Nm by default) and must be a
+    multiple of 0.025 Nm from 0.025 to 2.0 Nm, and the probe's rules below
+    climb to it; ceiling_requested_nm, right after ceiling_nm, is the
+    ceiling asked for: a multiple of 0.025 Nm, at least 0.025, and either
+    ceiling_nm itself or, above 2.0 Nm (the app caps such a request),
+    greater, with ceiling_nm exactly 2.0; four columns follow the PD's
+    (probe_gravity,
     probe_bias, probe_level, probe_state); a "# probe_summary:" line comes
     between the "# pd_summary:" and "# motion_stop_summary:" lines;
   * pd_tau and pd_clamped are 0 on every row; tau_request3 is probe_gravity
@@ -582,7 +589,10 @@ PD_LABELS = {"wrist-pd": "wrist-PD", "elbow-pd": "elbow-PD",
 PROBE_JOINT = 3
 PROBE_STEP_NM = 0.025
 PROBE_STEP_S = 0.5
-PROBE_CEILING_NM = 1.0
+# The largest ceiling a run may use (x7_pd --breakaway-ceiling; a request
+# above it is capped at it); each run's own is its "# probe:" line's
+# ceiling_nm (probe_ceiling_valid), the request its ceiling_requested_nm.
+PROBE_MAX_CEILING_NM = 2.0
 PROBE_STILL_WINDOW_S = 2.0
 PROBE_STILL_COUNTS = 2
 PROBE_STILL_DEADLINE_S = 8.0
@@ -592,13 +602,31 @@ PROBE_OTHER_COUNTS = 6
 PROBE_EXCURSION_RAD = math.radians(5.0)
 PROBE_JOINTS = 7
 ENCODER_COUNT_RAD = 2.0 * math.pi / 4096.0
-PROBE_LEVELS = math.floor(PROBE_CEILING_NM / PROBE_STEP_NM + 1e-9)
+
+
+def probe_ceiling_well_formed(ceiling_nm):
+    """apps/gravity/breakaway_probe.hpp's probeCeilingWellFormed: finite,
+    a whole number of steps, at least one."""
+    if not math.isfinite(ceiling_nm):
+        return False
+    steps = ceiling_nm / PROBE_STEP_NM
+    whole = round(steps)
+    return whole >= 1 and abs(steps - whole) <= 1e-6
+
+
+def probe_ceiling_valid(ceiling_nm):
+    """apps/gravity/breakaway_probe.hpp's probeCeilingValid: well formed
+    and at most PROBE_MAX_CEILING_NM."""
+    return (probe_ceiling_well_formed(ceiling_nm)
+            and ceiling_nm <= PROBE_MAX_CEILING_NM + 1e-9)
+
+
 PROBE_STATES = ("idle", "settling", "ramping", "onset", "ceiling",
                 "not_still", "reverse", "other_moved", "aborted")
 (P_IDLE, P_SETTLING, P_RAMPING, P_ONSET, P_CEILING, P_NOT_STILL, P_REVERSE,
  P_OTHER_MOVED, P_ABORTED) = range(len(PROBE_STATES))
 PROBE_KEYS = ("joint", "sign", "step_nm", "step_s", "ceiling_nm",
-              "still_window_s", "still_counts", "still_deadline_s",
+              "ceiling_requested_nm", "still_window_s", "still_counts", "still_deadline_s",
               "onset_counts", "onset_sustain_s", "other_counts")
 PROBE_STOP_KEYS = ("probe_joint", "probe_displacement_rad")
 PROBE_SUMMARY_KEYS = ("state", "sign", "t_start", "t_ramp", "t_end",
@@ -669,6 +697,10 @@ pd_motion_stopped = False  # ... and it says the motion stop ended the run
 # the breakaway probe's own on the probed joint.
 stop_limits = [STOP_DISPLACEMENT_RAD] * STOP_JOINTS
 probe_sign = 0  # x7_pd --breakaway: the header's direction
+probe_ceiling = 0.0  # ... its ceiling [Nm]
+probe_levels = 0  # ... and the staircase's number of levels
+probe_requested = 0.0  # ... the ceiling asked for [Nm]
+probe_capped = False  # ... and capped at the maximum
 probe_fields = {}  # ... and its "# probe_summary:" line
 if pd:
     pd_table = PD_TABLES[pd_run_mode]
@@ -866,13 +898,46 @@ if pd:
             probe_sign = int(probe_params["sign"])
             for key, value in (("step_nm", PROBE_STEP_NM),
                                ("step_s", PROBE_STEP_S),
-                               ("ceiling_nm", PROBE_CEILING_NM),
                                ("still_window_s", PROBE_STILL_WINDOW_S),
                                ("still_deadline_s", PROBE_STILL_DEADLINE_S),
                                ("onset_sustain_s", PROBE_ONSET_SUSTAIN_S)):
                 assert float(probe_params[key]) == value, (
                     f"--pd: probe {key}={probe_params[key]}, the constant "
                     f"is {value:g}")
+            # The run's ceiling: its own setting, within the rule; the
+            # staircase's levels follow it (as BreakawayProbe counts them).
+            probe_ceiling = float(probe_params["ceiling_nm"])
+            assert probe_ceiling_valid(probe_ceiling), (
+                f"--pd: probe ceiling_nm={probe_params['ceiling_nm']}: not a "
+                f"multiple of {PROBE_STEP_NM:g} Nm from {PROBE_STEP_NM:g} to "
+                f"{PROBE_MAX_CEILING_NM:g} Nm")
+            probe_levels = math.floor(probe_ceiling / PROBE_STEP_NM + 1e-9)
+            # The ceiling asked for: the ceiling itself, or a request above
+            # the maximum, which the app capped at the maximum exactly
+            # (probeCeilingCapped).
+            probe_requested = float(probe_params["ceiling_requested_nm"])
+            assert probe_ceiling_well_formed(probe_requested), (
+                f"--pd: probe ceiling_requested_nm="
+                f"{probe_params['ceiling_requested_nm']}: not a multiple of "
+                f"{PROBE_STEP_NM:g} Nm, at least {PROBE_STEP_NM:g} Nm")
+            assert probe_requested >= probe_ceiling, (
+                f"--pd: probe ceiling_requested_nm="
+                f"{probe_params['ceiling_requested_nm']} is below its "
+                f"ceiling_nm={probe_params['ceiling_nm']}")
+            probe_capped = probe_requested > PROBE_MAX_CEILING_NM + 1e-9
+            if probe_capped:
+                assert probe_ceiling == PROBE_MAX_CEILING_NM, (
+                    f"--pd: probe ceiling_requested_nm="
+                    f"{probe_params['ceiling_requested_nm']} is above the "
+                    f"maximum, so ceiling_nm must be the maximum "
+                    f"{PROBE_MAX_CEILING_NM:g}, not "
+                    f"{probe_params['ceiling_nm']}")
+            else:
+                assert probe_requested == probe_ceiling, (
+                    f"--pd: probe ceiling_requested_nm="
+                    f"{probe_params['ceiling_requested_nm']} is not above "
+                    f"the maximum, so ceiling_nm must be it, not "
+                    f"{probe_params['ceiling_nm']}")
             for key, value in (("still_counts", PROBE_STILL_COUNTS),
                                ("onset_counts", PROBE_ONSET_COUNTS),
                                ("other_counts", PROBE_OTHER_COUNTS)):
@@ -1292,8 +1357,8 @@ class ProbeRules:
         else:
             whole = math.floor(x)
         k = 1 + whole
-        if k > PROBE_LEVELS:
-            self.steps_held = PROBE_LEVELS
+        if k > probe_levels:
+            self.steps_held = probe_levels
             self.end(P_CEILING, t)
             return
         self.level = k
@@ -1336,7 +1401,7 @@ def check_probe(rows, k_engage, stopped):
         assert 0 <= state[k] < len(PROBE_STATES), (
             f"row {k} (t={r['t']}): probe_state {state[k]} is no state")
         if state[k] == P_RAMPING:
-            assert 1 <= level[k] <= PROBE_LEVELS, (
+            assert 1 <= level[k] <= probe_levels, (
                 f"row {k} (t={r['t']}): ramping at probe_level {level[k]}")
         else:
             assert level[k] == 0, (
@@ -1513,9 +1578,12 @@ def check_probe(rows, k_engage, stopped):
     else:
         outcome = (f"still {PROBE_STATES[h.state]} when the run ended; not a "
                    "measurement")
-    return (f"breakaway probe {direction}: {outcome}; probe recomputed on "
-            f"{n - k_engage} rows ({undecided_rows} with a comparison the "
-            "print cannot decide)")
+    capped = (f"; capped at the maximum from the {probe_requested:.3f} Nm "
+              "asked for" if probe_capped else "")
+    return (f"breakaway probe {direction}: {outcome}; ceiling "
+            f"{probe_ceiling:.3f} Nm ({probe_levels} levels{capped}); probe "
+            f"recomputed on {n - k_engage} rows ({undecided_rows} with a "
+            "comparison the print cannot decide)")
 
 
 def probe_summary_value(key):

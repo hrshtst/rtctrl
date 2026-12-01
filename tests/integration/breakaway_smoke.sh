@@ -15,10 +15,26 @@
 # Every run: no output once the run is live tells the operator to let go,
 # its log validates with check_float_log.py --pd (the probe recomputed from
 # the rows), every float mode refuses it, and the numbers are printed.
-#  1. ceiling: a still arm, --breakaway positive, --evaluation-time 24: the
-#     staircase starts 2 s after the engagement and climbs 40 steps to
-#     1 Nm, state ceiling, last_still_nm=1.000000, then the window ends the
-#     run (exit 0, 2 s after the ceiling);
+#  1. ceiling: a still arm, --breakaway positive at the default ceiling
+#     (0.6 Nm), --evaluation-time 16: the staircase starts 2 s after the
+#     engagement and climbs 24 steps to 0.6 Nm (12 s), state ceiling,
+#     last_still_nm=0.600000, then the window ends the run (exit 0, 2 s
+#     after the ceiling); the 16 s window is shorter than the 8 s settling
+#     deadline plus the 12 s staircase, so a WARNING says so (stderr);
+#  1b. --breakaway-ceiling 2.0 (the maximum), ended by the operator 5 s
+#     after the marker, a few levels into its 40 s staircase: the header
+#     (ceiling_nm=2 ceiling_requested_nm=2), the instructions and the
+#     staircase line say 2.000 Nm, the defaults that follow the ceiling are
+#     a 50 s window and a 60 s outer duration, the log validates, and the
+#     closing block says the probe was still running;
+#  1c. --breakaway-ceiling 0.1 on a still arm: 4 levels (2 s) to the
+#     ceiling, last_still_nm=0.100000, then a 6 s window ends the run;
+#  1d. --breakaway-ceiling 2.5, above the maximum: capped at 2.0 Nm, never
+#     refused, with a WARNING on stderr before any bus contact, a NOTE line
+#     right after the probe sentence of the instructions, and a sentence in
+#     the closing block; the header says ceiling_nm=2
+#     ceiling_requested_nm=2.5; ended by the operator early (exit 0), the
+#     log valid;
 #  2. onset: the elbow (id 5) ramped 13 counts (0.02 rad) over 0.2 s in the
 #     bias direction 7.25 s of emulator time after torque-on: state onset,
 #     onset_nm - last_still_nm = 0.025, no bias on any row after the end,
@@ -46,7 +62,10 @@
 #     comparison falls exactly on its limit and the print cannot decide it
 #     (the checker follows the log); with a two-count flicker the onset row
 #     is impossible and the copy is refused;
-# 10. the refusals before any bus contact (none opens the log);
+# 10. the refusals before any bus contact (none opens the log), those of
+#     --breakaway-ceiling among them (a request that is not a whole number
+#     of 0.025 Nm steps, at least one), and the too-short window's warning,
+#     first on stderr, before the port's error;
 # 11. tools/rate_limits.py reads probe logs (normal end) and
 #     tools/pd_phases.py reads one.
 # RUN_SERIAL in ctest, as the other reply-paced smokes. Run from the repo
@@ -69,7 +88,7 @@ LET_GO='release the arm|let go|RELEASED|\bNOW\b'
 START=$(date +%s)
 mkdir -p "$OUT"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
-for n in 1 2 3 4 5 6 7 8; do rm -f "$OUT/tty$n"; done
+for n in 1 2 3 4 5 6 7 8 9 10 11; do rm -f "$OUT/tty$n"; done
 rm -f "$OUT"/*.csv "$OUT"/*.check "$OUT"/*.txt
 EMU_PIDS=""
 trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
@@ -141,7 +160,7 @@ probe_run() {
   echo "$RUN" | grep -q "^elbow BREAKAWAY PROBE on the reply-paced loop, $direction direction (outer deadline [0-9]* s).$" || {
     echo "$name: missing the probe's headline"; exit 1;
   }
-  echo "$RUN" | grep -q "^From your first ENTER on, the elbow (joint 3, servo ID 5) keeps floating like every other joint; once the whole arm has been still for 2 s, a bias torque is added to the elbow in the $direction direction of joint 3, in steps of 0.025 Nm every 0.5 s up to 1.0 Nm, and removed at the first motion of the elbow.$" || {
+  echo "$RUN" | grep -q "^From your first ENTER on, the elbow (joint 3, servo ID 5) keeps floating like every other joint; once the whole arm has been still for 2 s, a bias torque is added to the elbow in the $direction direction of joint 3, in steps of 0.025 Nm every 0.5 s up to $CEIL Nm, and removed at the first motion of the elbow.$" || {
     echo "$name: missing the probe's instructions"; exit 1;
   }
   echo "$RUN" | grep -q "^The run ends by itself, arm limp, if the elbow moves more than 5 degrees or any other arm joint more than 30 degrees from where it is at your first ENTER, or any arm joint faster than 2 rad/s.$" || {
@@ -181,7 +200,7 @@ probe_run() {
     echo "$name: the motion stop's line (with the elbow's limit) does not follow the pd line"
     exit 1;
   }
-  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=1 still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6\$" || {
+  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6\$" || {
     echo "$name: the probe line does not follow the motion stop's"; exit 1;
   }
   grep -q '^t,.*,pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped,probe_gravity,probe_bias,probe_level,probe_state$' \
@@ -196,6 +215,12 @@ probe_run() {
 # The rows on which the limiter clamped the elbow's command, as every run
 # expects them: none, but in case 8 (the limiter's own case).
 CLAMPED=0
+# The run's ceiling as the texts print it (%.3f) and as the "# probe:" line
+# records it (ceiling_nm, %g), and the ceiling asked for as that line
+# records it (ceiling_requested_nm): the default, but in cases 1b to 1d.
+CEIL=0.600
+CEIL_G=0.6
+REQ_G=0.6
 
 # summary NAME KEY: a value of the log's "# probe_summary:" line.
 summary() {
@@ -241,51 +266,181 @@ print(f"{sys.argv[1].rsplit('/', 1)[-1]}: {len(rows)} rows; engaged t="
 EOF
 }
 
-# Case 1: ceiling. A still arm; the 24 s window ends the run 2 s after the
-# staircase's last step (marker + 2 s still + 40 x 0.5 s).
+# Case 1: ceiling at the default 0.6 Nm. A still arm; the 16 s window ends
+# the run 2 s after the staircase's last step (marker + 2 s still + 24 x
+# 0.5 s). It is shorter than the settling deadline plus the staircase
+# (8 + 12 s), which a warning says before the run.
 start_emu "$OUT/tty1" "$OUT/emu1.log"
-probe_run ceiling "$OUT/tty1" positive none --evaluation-time 24
+probe_run ceiling "$OUT/tty1" positive none --evaluation-time 16
 [ "$RC" -eq 0 ] || { echo "ceiling run failed (exit $RC)"; exit 1; }
-echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the positive direction of joint 3, 0.025 Nm every 0.5 s, up to 1.000 Nm$" || {
+echo "$RUN" | grep -q "^WARNING: the window of 16 s can end the run before the staircase reaches its ceiling (needs up to 20 s)$" || {
+  echo "missing the short window's warning"; exit 1;
+}
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the positive direction of joint 3, 0.025 Nm every 0.5 s, up to 0.600 Nm$" || {
   echo "missing the staircase's start line"; exit 1;
 }
-echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): no motion up to 1.000 Nm of bias; the bias is removed and the elbow floats$" || {
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): no motion up to 0.600 Nm of bias; the bias is removed and the elbow floats$" || {
   echo "missing the ceiling line"; exit 1;
 }
-echo "$RUN" | grep -q "^elbow breakaway probe, positive direction: no motion up to 1.000 Nm: a lower bound only (gravity term [-0-9.]* Nm when the staircase began at t=[0-9.]* s); the elbow then moved at most 0.00 degrees along the bias$" || {
+echo "$RUN" | grep -q "^elbow breakaway probe, positive direction: no motion up to 0.600 Nm: a lower bound only (gravity term [-0-9.]* Nm when the staircase began at t=[0-9.]* s); the elbow then moved at most 0.00 degrees along the bias$" || {
   echo "missing the ceiling's closing line"; exit 1;
 }
 echo "$RUN" | grep -q "^demonstration window complete (marker at .*NOT acceptance evidence) — done$" || {
   echo "the ceiling run did not end at its window"; exit 1;
 }
-grep -q "; breakaway probe positive: no motion up to 1.000 Nm (a lower bound only);" \
+grep -q "; breakaway probe positive: no motion up to 0.600 Nm (a lower bound only); ceiling 0.600 Nm (24 levels);" \
   "$OUT/ceiling.check"
 [ "$(summary ceiling state)" = ceiling ] || { echo "ceiling: state $(summary ceiling state)"; exit 1; }
-[ "$(summary ceiling last_still_nm)" = 1.000000 ] || { echo "ceiling: last_still_nm $(summary ceiling last_still_nm)"; exit 1; }
-[ "$(summary ceiling steps_held)" = 40 ] || { echo "ceiling: steps_held $(summary ceiling steps_held)"; exit 1; }
+[ "$(summary ceiling last_still_nm)" = 0.600000 ] || { echo "ceiling: last_still_nm $(summary ceiling last_still_nm)"; exit 1; }
+[ "$(summary ceiling steps_held)" = 24 ] || { echo "ceiling: steps_held $(summary ceiling steps_held)"; exit 1; }
 measure ceiling
-python3 - "$OUT/ceiling.csv" <<'EOF'
+# check_staircase LOG LEVELS: the staircase began 2 s after the engagement
+# and reached the ceiling LEVELS steps of 0.5 s later, every level and its
+# bias logged.
+check_staircase() {
+  python3 - "$OUT/$1.csv" "$2" <<'EOF'
 import csv
 import sys
 lines = open(sys.argv[1]).read().splitlines()
 rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
 s = dict(tok.split("=", 1) for tok in next(
     ln for ln in lines if ln.startswith("# probe_summary:")).split(":", 1)[1].split())
-k_engage = [r["probe_state"] for r in rows].index("1")
-t_engage, t_ramp, t_end = (float(rows[k_engage]["t"]), float(s["t_ramp"]),
+n = int(sys.argv[2])
+# The summary's times (%.6f) of the engaging sample, the staircase's first
+# and the ceiling's: the probe compares the unrounded times, so each
+# difference is its own within two %.6f roundings (1 us). (The row's t
+# column prints 0.1 ms and cannot be compared with them.)
+t_engage, t_ramp, t_end = (float(s["t_start"]), float(s["t_ramp"]),
                            float(s["t_end"]))
 # The staircase starts 2 s after the engagement on a still arm (the first
-# sample at least 2 s after it), and the ceiling 40 steps of 0.5 s later.
-assert 2.0 <= t_ramp - t_engage <= 2.0 + 0.012, (t_engage, t_ramp)
-assert 20.0 <= t_end - t_ramp <= 20.0 + 0.012, (t_ramp, t_end)
+# sample at least 2 s after it), and the ceiling n steps of 0.5 s later.
+assert 2.0 - 1e-6 <= t_ramp - t_engage <= 2.0 + 0.012, (t_engage, t_ramp)
+assert 0.5 * n - 1e-6 <= t_end - t_ramp <= 0.5 * n + 0.012, (t_ramp, t_end)
 levels = sorted({int(r["probe_level"]) for r in rows})
-assert levels == list(range(41)), levels
+assert levels == list(range(n + 1)), levels
 biases = sorted({round(float(r["probe_bias"]), 6) for r in rows})
-assert biases == [round(0.025 * k, 6) for k in range(41)], biases
-print(f"ceiling: staircase {t_ramp - t_engage:.4f} s after the engagement, "
-      f"ceiling {t_end - t_ramp:.4f} s after the staircase began; levels "
-      f"0..40 and biases 0..1.000 Nm all logged")
+assert biases == [round(0.025 * k, 6) for k in range(n + 1)], biases
+print(f"{sys.argv[1].rsplit('/', 1)[-1]}: staircase "
+      f"{t_ramp - t_engage:.4f} s after the engagement, ceiling "
+      f"{t_end - t_ramp:.4f} s after the staircase began; levels 0..{n} and "
+      f"biases 0..{0.025 * n:.3f} Nm all logged")
 EOF
+}
+check_staircase ceiling 24
+
+# Case 1b: the maximum ceiling, 2.0 Nm, ended by the operator 5 s after
+# the marker (the staircase about 3 s old, a few levels up): the run's
+# ceiling is in the header, the instructions and the staircase's line, the
+# defaults that follow it are a 50 s window and a 60 s outer duration, and
+# the closing block says the probe was still running (no measurement).
+CEIL=2.000
+CEIL_G=2
+REQ_G=2
+start_emu "$OUT/tty9" "$OUT/emu9.log"
+probe_run ceil20 "$OUT/tty9" positive 5 --breakaway-ceiling 2.0
+[ "$RC" -eq 0 ] || { echo "2.0 Nm run failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the positive direction of joint 3, 0.025 Nm every 0.5 s, up to 2.000 Nm$" || {
+  echo "2.0 Nm: missing the staircase's start line with 2.000 Nm"; exit 1;
+}
+echo "$RUN" | grep -q "^elbow breakaway probe, positive direction: the probe was still running when the run ended (the staircase at 0\.[0-9]* Nm since t=[0-9.]* s): the bias was removed by the shutdown (not a measurement)$" || {
+  echo "2.0 Nm: missing the still-running closing line"; exit 1;
+}
+echo "$RUN" | grep -q "^run ended by the operator at t=.*NOT acceptance evidence" || {
+  echo "2.0 Nm: missing the operator-end message"; exit 1;
+}
+# The defaults at the maximum: 8 s + 40 s staircase + 2 s = 50 s, plus 10.
+echo "$RUN" | grep -q "^elbow BREAKAWAY PROBE on the reply-paced loop, positive direction (outer deadline 60 s).$" || {
+  echo "2.0 Nm: the default outer deadline is not 60 s"; exit 1;
+}
+echo "$RUN" | grep -q "^Without a second ENTER the run ends 50.0 s after the first; " || {
+  echo "2.0 Nm: the default window is not 50 s"; exit 1;
+}
+grep -q '^# duration_s: 60.0$' "$OUT/ceil20.csv"
+grep -q '^# evaluation_window_s: 50$' "$OUT/ceil20.csv"
+if echo "$RUN" | grep -q "WARNING: the window\|capped\|NOTE:"; then
+  echo "2.0 Nm: a window or cap warning at the maximum itself"; exit 1
+fi
+[ "$(summary ceil20 state)" = ramping ] || { echo "2.0 Nm: state $(summary ceil20 state)"; exit 1; }
+grep -q "; breakaway probe positive: still ramping when the run ended; not a measurement; ceiling 2.000 Nm (80 levels);" \
+  "$OUT/ceil20.check"
+measure ceil20
+CEIL=0.600
+CEIL_G=0.6
+REQ_G=0.6
+
+# Case 1c: the ceiling 0.1 Nm: 4 levels (2 s), on a still arm; a 6 s window
+# ends the run 2 s after the ceiling.
+CEIL=0.100
+CEIL_G=0.1
+REQ_G=0.1
+start_emu "$OUT/tty10" "$OUT/emu10.log"
+probe_run ceil01 "$OUT/tty10" positive none --breakaway-ceiling 0.1 \
+  --evaluation-time 6
+[ "$RC" -eq 0 ] || { echo "0.1 Nm run failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): no motion up to 0.100 Nm of bias; the bias is removed and the elbow floats$" || {
+  echo "0.1 Nm: missing the ceiling line"; exit 1;
+}
+echo "$RUN" | grep -q "^demonstration window complete (marker at .*NOT acceptance evidence) — done$" || {
+  echo "0.1 Nm: the run did not end at its window"; exit 1;
+}
+[ "$(summary ceil01 state)" = ceiling ] || { echo "0.1 Nm: state $(summary ceil01 state)"; exit 1; }
+[ "$(summary ceil01 last_still_nm)" = 0.100000 ] || { echo "0.1 Nm: last_still_nm $(summary ceil01 last_still_nm)"; exit 1; }
+[ "$(summary ceil01 steps_held)" = 4 ] || { echo "0.1 Nm: steps_held $(summary ceil01 steps_held)"; exit 1; }
+grep -q "; breakaway probe positive: no motion up to 0.100 Nm (a lower bound only); ceiling 0.100 Nm (4 levels);" \
+  "$OUT/ceil01.check"
+echo "$RUN" | grep -q "^WARNING: the window of 6 s can end the run before the staircase reaches its ceiling (needs up to 10 s)$" || {
+  echo "0.1 Nm: missing the short window's warning"; exit 1;
+}
+measure ceil01
+check_staircase ceil01 4
+CEIL=0.600
+CEIL_G=0.6
+REQ_G=0.6
+
+# Case 1d: a ceiling above the maximum, 2.5 Nm: capped at 2.0 Nm with a
+# warning (three times), never refused; ended by the operator 5 s after the
+# marker.
+CEIL=2.000
+CEIL_G=2
+REQ_G=2.5
+start_emu "$OUT/tty11" "$OUT/emu11.log"
+probe_run ceilcap "$OUT/tty11" positive 5 --breakaway-ceiling 2.5
+[ "$RC" -eq 0 ] || { echo "capped run failed (exit $RC)"; exit 1; }
+# (a) at once, on stderr, before any bus contact (before the "bus:" line).
+echo "$RUN" | grep -q "^WARNING: --breakaway-ceiling 2.500 Nm is above the maximum; this run's ceiling is capped at 2.000 Nm$" || {
+  echo "capped: missing the WARNING line"; exit 1;
+}
+[ "$(echo "$RUN" | grep -n "^WARNING: --breakaway-ceiling" | cut -d: -f1)" -lt \
+  "$(echo "$RUN" | grep -n "^bus: " | cut -d: -f1)" ] || {
+  echo "capped: the WARNING came after the bus contact"; exit 1;
+}
+# (b) the instructions: its own line right after the probe sentence, which
+# says the capped ceiling.
+echo "$RUN" | grep -A 1 "^From your first ENTER on, the elbow" | sed -n 2p | grep -q "^NOTE: the ceiling you asked for (2.500 Nm) was capped at the maximum, 2.000 Nm.$" || {
+  echo "capped: the NOTE line does not follow the probe sentence"; exit 1;
+}
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the positive direction of joint 3, 0.025 Nm every 0.5 s, up to 2.000 Nm$" || {
+  echo "capped: missing the staircase's start line with 2.000 Nm"; exit 1;
+}
+# (c) the closing block.
+echo "$RUN" | grep -q "^  the ceiling you asked for (2.500 Nm) was capped at the maximum: this run's ceiling was 2.000 Nm$" || {
+  echo "capped: missing the closing block's sentence"; exit 1;
+}
+echo "$RUN" | grep -q "^elbow BREAKAWAY PROBE on the reply-paced loop, positive direction (outer deadline 60 s).$" || {
+  echo "capped: the default outer deadline is not 60 s"; exit 1;
+}
+[ "$(summary ceilcap state)" = ramping ] || { echo "capped: state $(summary ceilcap state)"; exit 1; }
+grep -q "; breakaway probe positive: still ramping when the run ended; not a measurement; ceiling 2.000 Nm (80 levels; capped at the maximum from the 2.500 Nm asked for);" \
+  "$OUT/ceilcap.check"
+# None of the three says to let go (the console's lines are checked by
+# probe_run; the WARNING is before the switch, so check it here).
+if echo "$RUN" | grep -i "capped\|WARNING" | grep -Eqi "$LET_GO"; then
+  echo "capped: a warning tells the operator to let go"; exit 1
+fi
+measure ceilcap
+CEIL=0.600
+CEIL_G=0.6
+REQ_G=0.6
 
 # The onset cases. Emulator time runs about 5 % slower than the run's, so
 # a ramp at T = 7.25 s starts about 7.65 s into the run, and the elbow
@@ -332,14 +487,15 @@ echo "$RUN" | grep -q "^elbow breakaway probe, positive direction: first motion 
 echo "$RUN" | grep -q "^run ended by the operator at t=.*NOT acceptance evidence" || {
   echo "missing the operator-end message"; exit 1;
 }
-# The probe's defaults: a 55 s outer deadline and a 40 s window.
-echo "$RUN" | grep -q "^elbow BREAKAWAY PROBE on the reply-paced loop, positive direction (outer deadline 55 s).$" || {
-  echo "the probe's default outer deadline is not 55 s"; exit 1;
+# The probe's defaults at the default ceiling (a 12 s staircase): a 40 s
+# window (its minimum) and an outer deadline 10 s more, 50 s.
+echo "$RUN" | grep -q "^elbow BREAKAWAY PROBE on the reply-paced loop, positive direction (outer deadline 50 s).$" || {
+  echo "the probe's default outer deadline is not 50 s"; exit 1;
 }
 echo "$RUN" | grep -q "^Without a second ENTER the run ends 40.0 s after the first; " || {
   echo "the probe's default window is not 40 s"; exit 1;
 }
-grep -q '^# duration_s: 55.0$' "$OUT/onset_pos.csv"
+grep -q '^# duration_s: 50.0$' "$OUT/onset_pos.csv"
 grep -q '^# evaluation_window_s: 40$' "$OUT/onset_pos.csv"
 grep -q "; breakaway probe positive: first motion between 0\.[0-9]* and 0\.[0-9]* Nm (staircase from t=" \
   "$OUT/onset_pos.check"
@@ -350,7 +506,7 @@ measure onset_pos
 start_emu "$OUT/tty3" "$OUT/emu3.log" --ramp "5:$ONSET_DELAY:-0.02:0.2"
 probe_run onset_neg "$OUT/tty3" negative 6
 [ "$RC" -eq 0 ] || { echo "negative onset run failed (exit $RC)"; exit 1; }
-echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the negative direction of joint 3, 0.025 Nm every 0.5 s, up to 1.000 Nm$" || {
+echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the arm has been still for 2 s; a bias on the elbow starts in the negative direction of joint 3, 0.025 Nm every 0.5 s, up to 0.600 Nm$" || {
   echo "missing the negative staircase's start line"; exit 1;
 }
 echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the elbow moved; first motion between " || {
@@ -498,7 +654,7 @@ print(f"limiter: clamped3 on rows {flagged} (t="
       f"{len(rows) - k_end - 1} rows after it")
 EOF
 measure limiter
-GOOD="ceiling onset_pos onset_neg reverse other not_still own_stop limiter"
+GOOD="ceiling ceil20 ceil01 ceilcap onset_pos onset_neg reverse other not_still own_stop limiter"
 
 # Case 9: tampered copies of the onset log. Rows are edited in place
 # (header and footer kept where they are).
@@ -579,7 +735,22 @@ bad_sed() {
   BAD="$BAD $name"
 }
 bad_sed bad_probe_step onset_pos 's/^\(# probe: .*\) step_nm=0.025 /\1 step_nm=0.03 /'
-bad_sed bad_probe_ceiling onset_pos 's/^\(# probe: .*\) ceiling_nm=1 /\1 ceiling_nm=2 /'
+# The ceiling (ceiling_nm with ceiling_requested_nm): above the maximum
+# (2.025) or between steps (0.61) on any log; 0.8 on the ceiling's log,
+# whose rows end the staircase at 0.6; 0.1 on the onset's, whose rows climb
+# past 4 levels. The request: removed, below the ceiling, not a whole
+# number of steps, and a capped request whose ceiling is not the maximum.
+bad_sed bad_ceiling_2025 onset_pos 's/ ceiling_nm=0.6 ceiling_requested_nm=0.6 / ceiling_nm=2.025 ceiling_requested_nm=2.025 /'
+bad_sed bad_ceiling_2025_on_20 ceil20 's/ ceiling_nm=2 ceiling_requested_nm=2 / ceiling_nm=2.025 ceiling_requested_nm=2.025 /'
+bad_sed bad_ceiling_061 ceiling 's/ ceiling_nm=0.6 ceiling_requested_nm=0.6 / ceiling_nm=0.61 ceiling_requested_nm=0.61 /'
+bad_sed bad_ceiling_061_on_01 ceil01 's/ ceiling_nm=0.1 ceiling_requested_nm=0.1 / ceiling_nm=0.61 ceiling_requested_nm=0.61 /'
+bad_sed bad_ceiling_08 ceiling 's/ ceiling_nm=0.6 ceiling_requested_nm=0.6 / ceiling_nm=0.8 ceiling_requested_nm=0.8 /'
+bad_sed bad_ceiling_01 onset_pos 's/ ceiling_nm=0.6 ceiling_requested_nm=0.6 / ceiling_nm=0.1 ceiling_requested_nm=0.1 /'
+bad_sed bad_requested_removed onset_pos 's/^\(# probe: .*\) ceiling_requested_nm=0.6 /\1 /'
+bad_sed bad_requested_below onset_pos 's/^\(# probe: .*\) ceiling_requested_nm=0.6 /\1 ceiling_requested_nm=0.5 /'
+bad_sed bad_requested_off onset_pos 's/^\(# probe: .*\) ceiling_requested_nm=0.6 /\1 ceiling_requested_nm=0.61 /'
+bad_sed bad_requested_above onset_pos 's/^\(# probe: .*\) ceiling_requested_nm=0.6 /\1 ceiling_requested_nm=0.8 /'
+bad_sed bad_capped_not_max ceilcap 's/ ceiling_nm=2 ceiling_requested_nm=2.5 / ceiling_nm=1.5 ceiling_requested_nm=2.5 /'
 bad_sed bad_probe_still onset_pos 's/^\(# probe: .*\) still_counts=2 /\1 still_counts=3 /'
 bad_sed bad_probe_line onset_pos '/^# probe: /d'
 bad_sed bad_probe_sign onset_pos -e 's/^\(# probe: .*\) sign=+1 /\1 sign=-1 /' \
@@ -603,7 +774,7 @@ bad_sed bad_gravity onset_pos 's/^\(# probe_summary: .*\) gravity_at_ramp_nm=\([
 bad_sed bad_q_still onset_pos 's/^\(# probe_summary: .*\) q_still=\([-0-9.]*\),/\1 q_still=0.100000,/'
 bad_sed bad_no_summary onset_pos '/^# probe_summary: /d'
 bad_sed bad_not_still_bias not_still 's/^\(# probe_summary: .*\) t_ramp=-1 /\1 t_ramp=5.000000 /'
-bad_sed bad_ceiling_steps ceiling 's/^\(# probe_summary: .*\) steps_held=40 /\1 steps_held=39 /'
+bad_sed bad_ceiling_steps ceiling 's/^\(# probe_summary: .*\) steps_held=24 /\1 steps_held=23 /'
 # A one-count flicker in the still window: the onset comparison sits on
 # its limit and the print cannot decide it; the log's choice is followed.
 tamper "$OUT/onset_pos.csv" "$OUT/flicker1.csv" flicker1
@@ -669,6 +840,26 @@ refuse "--breakaway requires a value (positive or negative)" \
 refuse "--breakaway must be positive or negative, not up" \
   "$PD" --joint elbow --loop reply --breakaway up
 refuse "unknown argument: --breakaway" "$FLOAT" --breakaway positive
+# --breakaway-ceiling: with --breakaway only, once, with a number that is a
+# multiple of 0.025 Nm, at least 0.025 Nm (above the 2.0 Nm maximum it is
+# capped, never refused: case 1d).
+CEILING_RULE="--breakaway-ceiling must be a multiple of 0.025 Nm, at least 0.025 Nm, not"
+refuse "x7_pd --breakaway-ceiling applies to --breakaway only" \
+  "$PD" --joint elbow --loop reply --level 1 --breakaway-ceiling 0.6
+refuse "--breakaway-ceiling given more than once" \
+  "$PD" --joint elbow --loop reply --breakaway positive \
+  --breakaway-ceiling 0.6 --breakaway-ceiling 0.8
+refuse "--breakaway-ceiling requires a value (the largest bias in Nm, e.g. 0.6)" \
+  "$PD" --joint elbow --loop reply --breakaway positive --breakaway-ceiling
+refuse "--breakaway-ceiling requires a value (the largest bias in Nm, e.g. 0.6)" \
+  "$PD" --joint elbow --breakaway positive --breakaway-ceiling --loop reply
+refuse "--breakaway-ceiling: not a number: abc" \
+  "$PD" --joint elbow --loop reply --breakaway positive --breakaway-ceiling abc
+for c in 0 -0.6 0.61 0.0249 2.51; do
+  refuse "$CEILING_RULE $c\$" \
+    "$PD" --joint elbow --loop reply --breakaway positive --breakaway-ceiling "$c"
+done
+refuse "unknown argument: --breakaway-ceiling" "$FLOAT" --breakaway-ceiling 0.6
 # --level stays required for every PD run; the probe's defaults (40 s
 # window) keep the duration rules, and its 10 s window is refused as a PD
 # run's is.
@@ -678,7 +869,34 @@ refuse "x7_pd refuses the 10 s evaluation window" \
   "$PD" --joint elbow --loop reply --breakaway positive --evaluation-time 10
 refuse "duration 45.0 s is shorter than the marker deadline + evaluation window + margin (50.0 s minimum)" \
   "$PD" --joint elbow --loop reply --breakaway positive 45
+# At the maximum ceiling the default window is 50 s: an explicit duration
+# below its 60 s minimum is refused as ever.
+refuse "duration 55.0 s is shorter than the marker deadline + evaluation window + margin (60.0 s minimum)" \
+  "$PD" --joint elbow --loop reply --breakaway positive \
+  --breakaway-ceiling 2.0 55
 echo "x7_pd --breakaway refusals before any bus contact OK"
+
+# The too-short window's warning, before any bus contact: an explicit 30 s
+# window at the maximum ceiling (8 s settling + 40 s staircase), on a port
+# that does not exist. Its stderr: the WARNING first, then the port's
+# error (the run never starts). Its log is created before the port is
+# opened, and removed with the others at the next run.
+set +e
+WHY=$("$PD" --config "$CONFIG" --port /nonexistent-rtctrl-port \
+  --log "$OUT/window_warning.csv" --joint elbow --loop reply \
+  --breakaway positive --breakaway-ceiling 2.0 --evaluation-time 30 \
+  2>&1 >/dev/null)
+RC=$?
+set -e
+[ "$RC" -ne 0 ] || { echo "the run on a missing port did not fail"; exit 1; }
+echo "$WHY" | sed -n 1p | grep -q "^WARNING: the window of 30 s can end the run before the staircase reaches its ceiling (needs up to 48 s)$" || {
+  echo "the short window's warning is not the first line on stderr:"
+  echo "$WHY"; exit 1;
+}
+echo "$WHY" | sed -n 2p | grep -q "^error: Port: cannot open /nonexistent-rtctrl-port$" || {
+  echo "the port's error does not follow the warning:"; echo "$WHY"; exit 1;
+}
+echo "short-window warning before any bus contact OK"
 
 # Case 11: the tools read probe logs.
 for log in ceiling onset_pos not_still; do

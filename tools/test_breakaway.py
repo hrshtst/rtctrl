@@ -10,8 +10,11 @@ interval, the still position of the three joints in degrees, the gravity
 term, the onset's time, the displacement after the end), the approach
 direction (from below, from above, none; a displacement of 9 counts is not
 an approach), the medians of the goal and present counts over the last
-held level and the onset level, a ceiling run (a lower bound, no onset
-level), a run that never became still, the repeatability per direction
+held level and the onset level, the run's ceiling (the "# probe:" line's
+ceiling_nm) in the report and the JSON with the ceiling asked for (a
+capped run says "capped from"), a ceiling run (a lower bound: the
+header's ceiling, 0.6, 1.5 or 1.475, never a constant; no onset level), a
+run that never became still, the repeatability per direction
 (two positive measurements give a line, one negative does not; a ceiling
 is no measurement), the JSON output, and the refusals (an x7_pd PD log,
 no rows, wrong arguments).
@@ -34,7 +37,8 @@ T_RAMP = 5.0  # the staircase begins; the still window is 3.0 .. 5.0 s
 def write_log(d, name, *, sign=1, approach_counts=-20, onset_level=5,
               still=True, run_mode="elbow-breakaway", rows=True,
               q_rest=(0.1, -0.2, 0.3, -1.2, 0.4, 0.5, -0.6),
-              gravity=0.837):
+              gravity=0.837, ceiling="0.6", summary_last_still=None,
+              requested=None):
     """One synthetic probe log at 100 Hz from t = 0 to 12 s. The elbow
     rests approach_counts counts from its still position until 2 s, then
     moves to it by 2.5 s; with still=False the forearm twist keeps
@@ -42,7 +46,9 @@ def write_log(d, name, *, sign=1, approach_counts=-20, onset_level=5,
     lines = [f"# run_mode: {run_mode}",
              "# pd: joint=3 level=0 kp=0 kd=0 cap_nm=0.5",
              f"# probe: joint=3 sign={sign:+d} step_nm=0.025 step_s=0.5 "
-             "ceiling_nm=1 still_window_s=2 still_counts=2 "
+             f"ceiling_nm={ceiling} "
+             f"ceiling_requested_nm={ceiling if requested is None else requested} "
+             "still_window_s=2 still_counts=2 "
              "still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 "
              "other_counts=6"]
     cols = (["t", "released"] + [f"q{j}" for j in range(8)]
@@ -57,7 +63,7 @@ def write_log(d, name, *, sign=1, approach_counts=-20, onset_level=5,
     elif onset_level:
         t_end = t_onset + 0.005
     else:
-        t_end = T_RAMP + 20.0  # past the run: the ceiling would be at 25 s
+        t_end = T_RAMP + 20.0  # past the synthetic run's 12 s
     peak_after = 0.0
     for i in range(n if rows else 0):
         t = i * DT
@@ -99,9 +105,12 @@ def write_log(d, name, *, sign=1, approach_counts=-20, onset_level=5,
                    f"t_onset={t_onset:.6f} other_joint=-1 "
                    f"peak_after_rad={peak_after:.6f}")
     elif still:
+        last = float(ceiling if summary_last_still is None
+                     else summary_last_still)
         summary = (f"state=ceiling sign={sign:+d} t_start=3.000000 "
-                   f"t_ramp={T_RAMP:.6f} t_end=25.000000 steps_held=40 "
-                   "last_still_nm=1.000000 onset_nm=0.000000 t_onset=-1 "
+                   f"t_ramp={T_RAMP:.6f} t_end=25.000000 "
+                   f"steps_held={round(last / STEP)} "
+                   f"last_still_nm={last:.6f} onset_nm=0.000000 t_onset=-1 "
                    "other_joint=-1 peak_after_rad=0.000000")
     else:
         summary = (f"state=not_still sign={sign:+d} t_start=3.000000 "
@@ -141,6 +150,8 @@ with tempfile.TemporaryDirectory() as d:
     out = result(up)
     r = out["runs"][0]
     assert r["direction"] == "positive" and r["joint"] == 3, r
+    assert r["ceiling_nm"] == 0.6, r["ceiling_nm"]
+    assert r["ceiling_requested_nm"] == 0.6 and not r["ceiling_capped"], r
     assert r["outcome"] == "onset" and r["measurement"], r
     assert r["interval_nm"] == [0.1, 0.125], r["interval_nm"]
     assert r["lower_bound_nm"] is None
@@ -172,24 +183,44 @@ with tempfile.TemporaryDirectory() as d:
     # The text form.
     t = run(up)
     assert t.returncode == 0, t.stderr
-    for words in ("positive direction, onset: first motion between 0.100 "
-                  "and 0.125 Nm", "approached from below",
+    for words in ("positive direction, ceiling 0.600 Nm, onset: first "
+                  "motion between 0.100 and 0.125 Nm", "approached from below",
                   "elbow -68.75", "last held level 4 (0.100 Nm, 50 rows): "
                   "goal 140, present 138", "onset level 5 (0.125 Nm, 21 "
                   "rows): goal 150, present 148",
                   "largest displacement after the end: +0.53 deg"):
         assert words in t.stdout, (words, t.stdout)
 
-    # A ceiling: a lower bound, no onset level, no measurement.
+    # A ceiling: a lower bound (the run's own ceiling, from its header), no
+    # onset level, no measurement.
     r = result(write_log(d, "ceiling.csv", onset_level=0))["runs"][0]
     assert r["outcome"] == "ceiling" and not r["measurement"], r
-    assert r["interval_nm"] is None and r["lower_bound_nm"] == 1.0, r
+    assert r["interval_nm"] is None and r["lower_bound_nm"] == 0.6, r
+    assert r["ceiling_nm"] == 0.6, r
     assert r["onset_level"] is None and r["t_onset"] is None, r
     # the last held level is the ceiling's (the synthetic run stops at 12 s,
-    # in level 15: that level has no rows of its own at 40)
+    # in level 15: level 24 has no rows of its own)
     assert r["held"] is None, r["held"]
-    assert "ceiling: > 1.000 Nm" in run(str(pathlib.Path(d) / "ceiling.csv")
-                                        ).stdout
+    t = run(str(pathlib.Path(d) / "ceiling.csv")).stdout
+    assert "ceiling 0.600 Nm, ceiling: > 0.600 Nm" in t, t
+    # The bound is the header's ceiling, never a constant: 1.5 Nm, and a
+    # header that says 1.475 while the summary says otherwise.
+    r = result(write_log(d, "ceiling15.csv", onset_level=0,
+                         ceiling="1.5"))["runs"][0]
+    assert r["lower_bound_nm"] == 1.5 and r["ceiling_nm"] == 1.5, r
+    assert "ceiling: > 1.500 Nm" in run(
+        str(pathlib.Path(d) / "ceiling15.csv")).stdout
+    r = result(write_log(d, "ceiling1475.csv", onset_level=0,
+                         ceiling="1.475", summary_last_still="1.0"))["runs"][0]
+    assert r["lower_bound_nm"] == 1.475, r
+    # A capped run: 2.5 Nm asked for, the maximum 2.0 used.
+    capped = write_log(d, "capped.csv", ceiling="2", requested="2.5")
+    r = result(capped)["runs"][0]
+    assert r["ceiling_nm"] == 2.0 and r["ceiling_requested_nm"] == 2.5, r
+    assert r["ceiling_capped"], r
+    t = run(capped).stdout
+    assert "ceiling 2.000 Nm (capped from 2.500 Nm), onset" in t, t
+    assert "capped" not in run(up).stdout
 
     # Never still: no still position, no approach, no currents.
     r = result(write_log(d, "moving.csv", still=False))["runs"][0]

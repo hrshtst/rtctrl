@@ -786,7 +786,9 @@ set_tests_properties(x7_pd_reply_smoke PROPERTIES
   RUN_SERIAL TRUE
   LABELS integration)
 # x7_pd --joint elbow --breakaway (the breakaway probe) over the pty
-# emulator, reply loop only: ceiling, onset both ways, reverse, another
+# emulator, reply loop only: the run's ceiling (the 0.6 Nm default, 0.1,
+# the 2.0 Nm maximum, a request above it capped), onset both ways, reverse,
+# another
 # joint, not still, the elbow's own 5-degree motion stop, the limiter's
 # clamp ending the probe (a lowered Current Limit register), tampered logs
 # check_float_log.py --pd refuses, the option refusals, and rate_limits.py
