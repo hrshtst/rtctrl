@@ -57,10 +57,23 @@
 #     joint 4 carried 40 degrees over 2 s (0.35 rad/s, far below the speed
 #     limit) stops the run on displacement at 30 degrees; joint 2 moved
 #     0.4 rad in 0.1 s (inside 30 degrees) stops it on speed. Each run
-#     prints one MOTION STOP line naming the joint and the closing block,
-#     exits 1, and its log validates with --pd (the timing section too)
-#     and says stopped=1 with that kind and joint. On the reply loop the
-#     displacement case runs the elbow PD, the speed case the wrist's;
+#     prints the closing block naming the joint (and, on the reply loop
+#     only, one MOTION STOP line in the tripping cycle: the grid loop
+#     writes none there), exits 1, and its log validates with --pd (the
+#     timing section too) and says stopped=1 with that kind and joint. On
+#     the reply loop the displacement case runs the elbow PD, the speed
+#     case the wrist's;
+#  L. a soft limit crossed between the startup posture check and the
+#     release marker (gate-2 review): the wrist carried as in A, its upper
+#     limit at 0.350 rad, so the anchor (0.523 rad) is outside it. The
+#     motion is REFUSED although the inward direction has room at its far
+#     end (its return leg would end outside the limit); the run completes
+#     as a hold;
+#  B. the motion stop with a stalled console (gate-2 review):
+#     stalled_reader.py stops reading at the marker's acknowledgement and
+#     fills the pipe; S's displacement then trips the stop. The log's
+#     closing summary, written after the verified shutdown, must appear
+#     while the console is still unread; no DEADMAN, no shutdown fault;
 #  4. tampered copies of the valid logs, each refused by --pd (including
 #     copies breaking the anchor=release rules, the motion stop's lines and
 #     its recomputation from the rows, the elbow's table, and copies of a
@@ -101,6 +114,8 @@ case "$MODE" in
     # The motion stop's runs: the wrist, the only joint the grid loop runs.
     STOP_DISP_PD=(--level 1)
     STOP_SPEED_PD=(--level 1)
+    # The grid loop writes no line in the tripping cycle.
+    STOP_LINES=0
     ;;
   reply)
     LOOP=(--loop reply)
@@ -113,6 +128,7 @@ case "$MODE" in
     # (speed).
     STOP_DISP_PD=(--joint elbow --level 2)
     STOP_SPEED_PD=(--level 3)
+    STOP_LINES=1
     ;;
   *) echo "usage: pd_smoke.sh grid|reply EMU X7_PD X7_FLOAT DXL_INSPECT OUT"
      exit 2 ;;
@@ -122,8 +138,12 @@ LINK="$OUT/tty"
 LINK2="$OUT/tty2"
 LINK3="$OUT/tty3"
 LINK4="$OUT/tty4"
+LINK5="$OUT/tty5"
+LINK6="$OUT/tty6"
+STALLED="$(dirname "$0")/stalled_reader.py"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
-rm -f "$LINK" "$LINK2" "$LINK3" "$LINK4" "$OUT"/*.csv "$OUT"/*.txt
+rm -f "$LINK" "$LINK2" "$LINK3" "$LINK4" "$LINK5" "$LINK6" "$OUT"/*.csv \
+  "$OUT"/*.txt
 EMU_PIDS=""
 trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
 
@@ -544,8 +564,15 @@ stop_run() {
   if echo "$RUN" | grep -q "window complete\|^run ended by the operator\|INCOMPLETE"; then
     echo "$name: the run ended otherwise than by the motion stop"; exit 1
   fi
-  [ "$(echo "$RUN" | grep -c "^MOTION STOP (t=")" -eq 1 ] || {
-    echo "$name: not exactly one MOTION STOP line"; exit 1;
+  # The line in the tripping cycle: once on the reply loop (the
+  # non-blocking console), never on the grid loop (whose stdio write could
+  # wait and hold back the stop); the closing block once on both.
+  [ "$(echo "$RUN" | grep -c "^MOTION STOP (t=")" -eq "$STOP_LINES" ] || {
+    echo "$name: not $STOP_LINES MOTION STOP line(s) in the tripping cycle"
+    exit 1;
+  }
+  [ "$(echo "$RUN" | grep -c "^MOTION STOP ended this run at t=")" -eq 1 ] || {
+    echo "$name: not exactly one closing MOTION STOP line"; exit 1;
   }
   no_let_go "$RUN"
   python3 "$CHECK" --pd "$OUT/$name.csv" >"$OUT/$name.check"
@@ -563,9 +590,11 @@ start_emu "$LINK3" "$OUT/emu3.log" --ramp 6:5.5:0.6981317008:2.0
 grep -q "^ramp on id 6: +0.6981 rad over 2.000 s, 5.500 s after torque-on in current mode" \
   "$OUT/emu3.log"
 stop_run pd_stop_disp "$LINK3" "${STOP_DISP_PD[@]}"
-echo "$RUN" | grep -q "^MOTION STOP (t=[0-9.]* s): joint 4 moved 30\.[0-9] degrees from where it was at the release marker (limit 30); the run ends and the arm goes limp.$" || {
-  echo "missing the displacement stop's line"; exit 1;
-}
+if [ "$MODE" = reply ]; then
+  echo "$RUN" | grep -q "^MOTION STOP (t=[0-9.]* s): joint 4 moved 30\.[0-9] degrees from where it was at the release marker (limit 30); the run ends and the arm goes limp.$" || {
+    echo "missing the displacement stop's line"; exit 1;
+  }
+fi
 echo "$RUN" | grep -q "^MOTION STOP ended this run at t=[0-9.]* s, [0-9.]* s after the release marker: joint 4 moved 30\.[0-9] degrees from where it was at the release posture (limit 30 degrees).$" || {
   echo "missing the displacement stop's closing line"; exit 1;
 }
@@ -577,14 +606,123 @@ start_emu "$LINK4" "$OUT/emu4.log" --ramp 4:5.5:0.4:0.1
 grep -q "^ramp on id 4: +0.4000 rad over 0.100 s, 5.500 s after torque-on in current mode" \
   "$OUT/emu4.log"
 stop_run pd_stop_speed "$LINK4" "${STOP_SPEED_PD[@]}"
-echo "$RUN" | grep -q "^MOTION STOP (t=[0-9.]* s): joint 2 moved at [0-9.]* rad/s over 50 ms (limit 2.0 rad/s); the run ends and the arm goes limp.$" || {
-  echo "missing the speed stop's line"; exit 1;
+if [ "$MODE" = reply ]; then
+  echo "$RUN" | grep -q "^MOTION STOP (t=[0-9.]* s): joint 2 moved at [0-9.]* rad/s over 50 ms (limit 2.0 rad/s); the run ends and the arm goes limp.$" || {
+    echo "missing the speed stop's line"; exit 1;
+  }
+fi
+echo "$RUN" | grep -q "^MOTION STOP ended this run at t=[0-9.]* s, [0-9.]* s after the release marker: joint 2 moved at [0-9.]* rad/s over at least 50 ms (limit 2.0 rad/s).$" || {
+  echo "missing the speed stop's closing line"; exit 1;
 }
 grep -q "; MOTION STOP ended the run (a valid log of an unsuccessful run): joint 2 speed [0-9.]* rad/s over the limit 2 at t=" \
   "$OUT/pd_stop_speed.check"
 stop_summary_of "$OUT/pd_stop_speed.csv" | grep -q "^# motion_stop_summary: stopped=1 kind=speed joint=2 value=[0-9.]* limit=2.000000 t=[0-9.]* armed=1 $STOP_MAX"
 echo "the motion stop ends the run on a floating joint's displacement and speed"
 GOOD="$GOOD pd_stop_disp pd_stop_speed"
+
+# Phase L: a soft limit crossed between the startup posture check and the
+# release marker (gate-2 review). As in phase A the wrist is carried 30
+# degrees (to 0.523 rad) while the arm is supported, but its upper limit is
+# 0.350 rad (2048 + 228 pulses): the start (0 rad) passes the posture
+# check, the anchor is outside the limit. The inward direction has room at
+# its far end (0.523 - 0.4 rad), yet the motion would return to the anchor,
+# outside the limit: it is refused and the wrist holds.
+start_emu "$LINK5" "$OUT/emu5.log" --ramp 8:0.3:0.5235987756:0.8
+"$INSPECT" --port "$LINK5" write 8 max_position_limit 2276 >/dev/null
+set +e
+RUN=$( (sleep 5; echo) | "$PD" --config "$CONFIG" --port "$LINK5" \
+  "${LOOP[@]}" --level 1 --move --log "$OUT/pd_crossed.csv" \
+  --evaluation-time 5 15 2>&1)
+RC=$?
+set -e
+echo "$RUN"
+[ "$RC" -eq 0 ] || { echo "crossed-limit run failed (exit $RC)"; exit 1; }
+echo "$RUN" | grep -q "^wrist motion refused (t=[0-9.]* s): at the release posture joint 6 is at 0.52[0-9] rad, outside its limits \[-3.14[0-9], 0.350\]; the wrist is held there, with no motion$" || {
+  echo "missing the refusal line for an anchor outside the limits"; exit 1;
+}
+if echo "$RUN" | grep -q "^wrist motion starts"; then
+  echo "a motion started from an anchor outside the soft limits"; exit 1
+fi
+echo "$RUN" | grep -q "^wrist PD level 1: .*; reference motion REFUSED " || {
+  echo "missing the PD summary"; exit 1;
+}
+no_let_go "$RUN"
+python3 "$CHECK" --pd "$OUT/pd_crossed.csv" >"$OUT/pd_crossed.check"
+cat "$OUT/pd_crossed.check"
+grep -q '(anchor at release, engaged at t=[0-9.]* s; move refused (no room either way at the anchor);' \
+  "$OUT/pd_crossed.check"
+pd_summary_of "$OUT/pd_crossed.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=1 $SUMMARY_TAIL"
+# From the log: the wrist was inside the limit on row 0 and outside it at
+# the engagement, and the reference never left the anchor.
+python3 - "$OUT/pd_crossed.csv" <<'EOF'
+import csv
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
+k_marker = next(k for k, r in enumerate(rows) if r["released"] == "1")
+e = k_marker + 1
+limit = 228 * 2 * 3.141592653589793 / 4096
+q0, anchor = float(rows[0]["q6"]), float(rows[e]["q6"])
+assert q0 < limit - 0.05, f"row 0: q6 {q0} not inside the limit {limit:.4f}"
+assert anchor > limit, f"the anchor {anchor} is not outside {limit:.4f}"
+moved = [r["t"] for r in rows[e:] if r["pd_q_ref"] != rows[e]["q6"]]
+assert not moved, f"the reference left the anchor at t={moved[:3]}"
+print(f"crossed-limit run: q6 {q0:.3f} rad on row 0, anchor {anchor:.6f} "
+      f"rad outside the upper limit {limit:.4f}; the reference stayed at "
+      f"the anchor on all {len(rows) - e} rows from the engagement")
+EOF
+echo "the motion is refused when the anchor is outside the soft limits"
+GOOD="$GOOD pd_crossed"
+
+# Phase B: the motion stop with a console nobody reads (gate-2 review).
+# stalled_reader.py reads the console up to the marker's acknowledgement,
+# then stops reading and fills the pipe, so that from then on a blocking
+# console write waits and a non-blocking one is refused. The same
+# displacement as S1 trips the stop about 3.5 s later. The log's closing
+# motion_stop_summary is written only after the verified shutdown has
+# returned: it must appear while the reader is still stalled. Only then is
+# the console read again, and the run's closing block follows.
+start_emu "$LINK6" "$OUT/emu6.log" --ramp 6:5.5:0.6981317008:2.0
+set +e
+RUN=$(python3 "$STALLED" --enter-after 4 \
+  --stall-at '^release marker recorded \(t=' \
+  --wait-file "$OUT/pd_stalled.csv" \
+  --wait-line '^# motion_stop_summary: stopped=1 kind=displacement joint=4 ' \
+  --timeout 15 -- "$PD" --config "$CONFIG" --port "$LINK6" "${LOOP[@]}" \
+  --level 1 --log "$OUT/pd_stalled.csv" --evaluation-time 25 35 2>&1)
+RC=$?
+set -e
+echo "$RUN"
+echo "$RUN" | grep -q "^stalled reader: PASS: " || {
+  echo "the verified shutdown did not complete while the console was stalled"
+  exit 1;
+}
+[ "$RC" -eq 1 ] || { echo "stalled-console run: expected exit 1, got $RC"; exit 1; }
+if echo "$RUN" | grep -q "DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE"; then
+  echo "stalled-console run: the run did not end by the verified shutdown"
+  exit 1
+fi
+echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+  echo "stalled-console run: missing the verified shutdown"; exit 1;
+}
+echo "$RUN" | grep -q "^MOTION STOP ended this run at t=[0-9.]* s, [0-9.]* s after the release marker: joint 4 moved 30\.[0-9] degrees from where it was at the release posture (limit 30 degrees).$" || {
+  echo "stalled-console run: missing the closing block"; exit 1;
+}
+# No line of the tripping cycle reached the console on either loop: the
+# grid loop writes none, the reply loop's was refused and counted.
+if echo "$RUN" | grep -q "^MOTION STOP (t="; then
+  echo "stalled-console run: a line was written into a full console"; exit 1
+fi
+python3 "$CHECK" --pd "$OUT/pd_stalled.csv" >"$OUT/pd_stalled.check"
+cat "$OUT/pd_stalled.check"
+grep -q ", ended by the motion stop [0-9.]* s later" "$OUT/pd_stalled.check"
+if [ "$MODE" = reply ]; then
+  grep -q "^# reply_paced: .* console_lines_dropped=1$" "$OUT/pd_stalled.csv" || {
+    echo "stalled-console run: the refused line was not counted"; exit 1;
+  }
+fi
+echo "the motion stop ends the run by the verified shutdown with the console stalled"
+GOOD="$GOOD pd_stalled"
 
 # Phase 4: tampered copies, each refused by --pd. Rows are edited in place
 # (header and footer kept where they are).

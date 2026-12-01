@@ -17,10 +17,15 @@ inline constexpr double kWristMoveClearanceRad = kMoveClearanceRad;
 // given the joint's soft limits [lo, hi]: +1 when
 // q + amplitude + clearance <= hi, else -1 when
 // q - amplitude - clearance >= lo, else 0: there is no room either way and
-// the motion is refused (the joint holds). Any non-finite input, a
-// negative amplitude or a negative clearance is 0 too. Nothing here
-// depends on the joint: the caller passes that joint's anchor, limits and
-// amplitude.
+// the motion is refused (the joint holds). An anchor outside [lo, hi] is 0
+// too, whatever the room on the other side: the motion ends where it
+// began, so its return leg would take the reference back outside the
+// limits (gate-2 review; the startup posture check runs before the
+// operator can carry the arm, so the anchor can be outside them). With the
+// anchor inside, the far end's clearance check covers the rest of the
+// motion. Any non-finite input, a negative amplitude or a negative
+// clearance is 0 as well. Nothing here depends on the joint: the caller
+// passes that joint's anchor, limits and amplitude.
 inline int moveDirection(double q, double lo, double hi, double amplitude,
                          double clearance = kMoveClearanceRad) {
   if (!std::isfinite(q) || !std::isfinite(lo) || !std::isfinite(hi) ||
@@ -28,9 +33,17 @@ inline int moveDirection(double q, double lo, double hi, double amplitude,
       amplitude < 0.0 || clearance < 0.0) {
     return 0;
   }
+  if (q < lo || q > hi) return 0;
   if (q + amplitude + clearance <= hi) return 1;
   if (q - amplitude - clearance >= lo) return -1;
   return 0;
+}
+
+// True when moveDirection refuses because the anchor itself is outside the
+// soft limits (the refusal's console line says which case it was).
+inline bool anchorOutsideLimits(double q, double lo, double hi) {
+  return std::isfinite(q) && std::isfinite(lo) && std::isfinite(hi) &&
+         (q < lo || q > hi);
 }
 
 // moveDirection under the name it had when the wrist was the only PD joint.

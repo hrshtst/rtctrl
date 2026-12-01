@@ -236,12 +236,19 @@
 //      joints (0..6), held or floating. From the next sample on, the first
 //      one on which any of them is more than kStopDisplacementRad (30
 //      degrees) from it, or moved faster than kStopSpeedRadS (2 rad/s) on
-//      average over at least kStopSpeedWindowS (50 ms), ends the run: one
-//      "MOTION STOP" console line, that sample's row logged as the last
-//      one, then the same verified shutdown as the operator's second ENTER
-//      (the arm goes limp). A run the motion stop ended is unsuccessful
-//      (exit status 1, as every other unsuccessful end). The instructions
-//      before the switch say so.
+//      average over at least kStopSpeedWindowS (50 ms), ends the run:
+//      that sample's row logged as the last one, then the same verified
+//      shutdown as the operator's second ENTER (the arm goes limp), then a
+//      closing "MOTION STOP ended this run" block. The reply loop also
+//      writes one "MOTION STOP" line in the tripping cycle, through the
+//      non-blocking console (droppable). The grid loop writes nothing to
+//      the console in that cycle: a stdio write there can wait on a
+//      console nobody reads and would hold back the stop (gate-2 review).
+//      Its other lines are still stdio; one of them blocking leaves the
+//      end of the run to the host deadman (250 ms) and the servos' bus
+//      watchdog, not to the verified shutdown. A run the motion stop ended
+//      is unsuccessful (exit status 1, as every other unsuccessful end).
+//      The instructions before the switch say so.
 //    * --velocity-hysteresis (wrist only) switches the PD's velocity
 //      estimate to the hysteresis variant (wrist_pd::kVelocityHysteresis
 //      and kVelocityResidualTau; JointPd explains it). The default is the
@@ -252,8 +259,10 @@
 //      checked from the posture the reference uses, and starts the motion
 //      (a minimum-jerk kMoveAmplitude out and back at kMovePeakSpeed)
 //      kMoveDelayS after the marker, once, saying when and which way on the
-//      console. With no room either way the motion is REFUSED: the run
-//      continues as a hold, and one console line says so.
+//      console. With no room either way, or with the anchor itself
+//      outside the soft limits (the joint carried there before the marker;
+//      the motion's return leg would end outside them), the motion is
+//      REFUSED: the run continues as a hold, and one console line says so.
 //    * the log header says "# run_mode: wrist-pd" (or "elbow-pd") and adds
 //      a "# pd:" line (joint, level, gains, cap, filter, ramp, motion and
 //      its unsigned amplitude, anchor=release) and a "# motion_stop:" line
@@ -625,27 +634,39 @@ std::size_t formatPdMotion(char* buf, std::size_t size,
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
-// x7_pd --move with too little room either way at the anchor: the motion
-// is refused and the joint holds. A statement only: it asks the operator
-// to do nothing.
+// x7_pd --move with too little room either way at the anchor, or with the
+// anchor itself outside the joint's soft limits (carried there before the
+// release marker): the motion is refused and the joint holds. A statement
+// only: it asks the operator to do nothing.
 std::size_t formatPdMotionRefused(char* buf, std::size_t size,
                                   const PdJointSpec& spec, double t,
                                   double anchor, double lo, double hi) {
-  const int n = std::snprintf(
-      buf, size,
-      "%s motion refused (t=%.2f s): at the release posture joint %d is "
-      "at %.3f rad, with less than the %.1f rad the motion needs to its "
-      "limits [%.3f, %.3f] either way; the %s is held there, with no "
-      "motion\n",
-      spec.name, t, spec.joint, anchor,
-      spec.move_amplitude + x7::gravity::kMoveClearanceRad, lo, hi,
-      spec.name);
+  const int n =
+      x7::gravity::anchorOutsideLimits(anchor, lo, hi)
+          ? std::snprintf(
+                buf, size,
+                "%s motion refused (t=%.2f s): at the release posture joint "
+                "%d is at %.3f rad, outside its limits [%.3f, %.3f]; the %s "
+                "is held there, with no motion\n",
+                spec.name, t, spec.joint, anchor, lo, hi, spec.name)
+          : std::snprintf(
+                buf, size,
+                "%s motion refused (t=%.2f s): at the release posture joint "
+                "%d is at %.3f rad, with less than the %.1f rad the motion "
+                "needs to its limits [%.3f, %.3f] either way; the %s is held "
+                "there, with no motion\n",
+                spec.name, t, spec.joint, anchor,
+                spec.move_amplitude + x7::gravity::kMoveClearanceRad, lo, hi,
+                spec.name);
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
-// x7_pd: the motion stop's line, written once, in the cycle whose sample
-// tripped it (that sample's row is the log's last). It states what
-// happened and what the program does; it asks the operator to do nothing.
+// x7_pd: the motion stop's line on the reply loop, written once, in the
+// cycle whose sample tripped it (that sample's row is the log's last),
+// through the non-blocking console. It states what happened and what the
+// program does; it asks the operator to do nothing. The grid loop writes
+// nothing in that cycle (see the observer): its account is the closing
+// block after the verified shutdown.
 std::size_t formatMotionStop(char* buf, std::size_t size,
                              const MotionEnvelope::Stop& stop,
                              const MotionEnvelope::Limits& limits) {
@@ -787,9 +808,17 @@ struct FloatLogObserver : arm::CycleObserver {
         if (envelope_.update(t, q) && !marker_->motionStopped()) {
           marker_->motion_stop = envelope_.stop();
           motion_stop = true;
-          char line[256];
-          say(line, formatMotionStop(line, sizeof line, envelope_.stop(),
-                                     envelope_.limits()));
+          // The line in this cycle only where writing it cannot wait: the
+          // reply loop's non-blocking console. The grid loop's stdio write
+          // could wait on a console nobody reads (a full pipe) and hold
+          // back the veto below and with it the verified shutdown (gate-2
+          // review). There the stop is recorded here and reported after
+          // the shutdown (printMotionStopEnd).
+          if (console_ != nullptr) {
+            char line[256];
+            say(line, formatMotionStop(line, sizeof line, envelope_.stop(),
+                                       envelope_.limits()));
+          }
         }
       } else {
         pd_engage_seen_ = true;

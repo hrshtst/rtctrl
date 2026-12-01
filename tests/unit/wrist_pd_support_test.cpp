@@ -80,3 +80,34 @@ TEST_CASE("x7_pd's motion direction is the same rule on the elbow",
           gravity::wristMoveDirection(q, -2.9, 2.9, a));
   }
 }
+
+TEST_CASE("x7_pd's motion is refused when the anchor is outside the soft "
+          "limits, whatever the room on the other side",
+          "[gravity][wrist_pd]") {
+  // Gate-2 review: limits [-0.25, 0.25], the joint carried to 0.35 rad
+  // between the startup posture check and the release marker. The inward
+  // direction has room at its far end (0.35 - 0.2 - 0.1 >= -0.25), but the
+  // motion ends where it began: the return leg would take the reference
+  // back to 0.35, outside the upper limit.
+  CHECK(gravity::moveDirection(0.35, -0.25, 0.25, 0.20) == 0);
+  CHECK(gravity::moveDirection(-0.35, -0.25, 0.25, 0.20) == 0);
+  CHECK(gravity::anchorOutsideLimits(0.35, -0.25, 0.25));
+  CHECK(gravity::anchorOutsideLimits(-0.35, -0.25, 0.25));
+  // Both joints' amplitudes, wide limits on the far side, a hair outside.
+  for (const double a : {wrist::kMoveAmplitude, elbow::kMoveAmplitude}) {
+    CHECK(gravity::moveDirection(1.0 + 1e-9, -2.9, 1.0, a) == 0);
+    CHECK(gravity::moveDirection(-1.0 - 1e-9, -1.0, 2.9, a) == 0);
+    CHECK(gravity::wristMoveDirection(1.0 + 1e-9, -2.9, 1.0, a) == 0);
+    // Exactly on a limit is inside: the inward motion stays inside.
+    CHECK(gravity::moveDirection(1.0, -2.9, 1.0, a) == -1);
+    CHECK(gravity::moveDirection(-1.0, -1.0, 2.9, a) == 1);
+    // Zero clearance does not let an outside anchor through either.
+    CHECK(gravity::moveDirection(1.5, -2.9, 1.0, a, 0.0) == 0);
+  }
+  // Inside the limits the refusal is the other kind (no room either way).
+  CHECK(gravity::moveDirection(0.0, -0.25, 0.25, 0.20) == 0);
+  CHECK_FALSE(gravity::anchorOutsideLimits(0.0, -0.25, 0.25));
+  CHECK_FALSE(gravity::anchorOutsideLimits(0.25, -0.25, 0.25));
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  CHECK_FALSE(gravity::anchorOutsideLimits(nan, -0.25, 0.25));
+}
