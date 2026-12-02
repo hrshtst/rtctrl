@@ -1906,6 +1906,35 @@ included) cannot fetch the pinned commit before that. And the install
 prefix is shared: every checkout on this workstation now runs on the
 fixed library, whatever its own pin says.
 
+**Side effects looked for** (2026-12-02, the owner's question). In the
+whole library stack only the geometry library's k-d tree is generated
+from the changed code. Its destroy is called in three places: the STL
+reader, a normal estimation and a point-cloud matching; this repository
+calls only the first, through the model load, and never touches the tree
+itself. The heap generated from the same header keeps the root's second
+child empty, so the new lines do nothing there. In all three callers
+nothing reads a tree node after the destroy, and each tree is
+initialised before use and destroyed at most once. Checked beyond reading:
+
+- A copy of the geometry library built with a memory-error checker (not
+  installed) ran all three callers over the arm's 24 mesh files, and the
+  small simulation test: no use after free, no double free, no tree node
+  left.
+- Every mesh read three times in a row gives byte-identical vertices,
+  faces and normals with the replaced and the new library, in the same
+  time (0.42 s for the 72 reads), at a peak of 8.5 MB against 22 MB.
+
+Not covered: the viewer tools, which read meshes through the same
+reader, were not run; and the powered apps have run on the rebuilt
+library only in the suite's emulator tests, not on the arm. The changed
+function runs once per mesh at model load, before any control cycle.
+
+The checker also reported something the fix did not cause and that was
+there before it: for the first vertex of every file the reader searches
+the still-empty tree, and that search reads one value in front of the
+vertex. No effect on the meshes was seen. It is reported to the owner
+and not changed.
+
 ### The stiffer candidates against the ladder's own checks (2026-12-02)
 
 An exploratory repeat, in simulation, of the checks the present ladder
