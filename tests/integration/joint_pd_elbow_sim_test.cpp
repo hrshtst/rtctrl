@@ -29,14 +29,21 @@
 // elbow gains grow on it, and NO level decays on a 4.5 Hz mode planted at
 // the elbow's inertia (which would need a 3 to 15 Nm/rad transmission).
 //
+// Part 3, hidden and not part of the suite: an exploratory screen of a
+// plain PD on the elbow against dry friction, displaced by hand and
+// released at rest (tag [elbow_pd_friction]; its section ends the file).
+//
 // A pass is necessary, never sufficient.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "common/gap_arm.hpp"
@@ -986,5 +993,685 @@ TEST_CASE("flexible joint: NO elbow level decays on a 4.5 Hz mode planted at "
       CHECK(r.stop.joint == elbow::kJoint);
       CHECK(r.stop_excursion < 0.105);
     }
+  }
+}
+
+// ---------------------------------------------- dry friction screen (hidden)
+//
+// An EXPLORATORY screen for the elbow PD's redesign, not an acceptance: a
+// plain PD on the elbow against dry friction, displaced by hand and
+// released at rest. Nothing is asserted about the outcome; the checks below
+// are the scenario's own preconditions (the hand let go of an arm at rest,
+// within half a degree of the asked displacement, and the run lasted 4 s
+// after that). Each case prints a line per run and its tables.
+//
+// MEMORY: run ONE case per process, by its name, never the whole tag in
+// one process, and cap the process (for example
+//   systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 \
+//     ./build/tests/integration_tests "elbow PD friction screen: the grid at Kp 8"
+// ). Every simulated run leaves about 10 MiB unreleased (measured
+// 2026-12-02: the process grows by about 13 MiB/s and gives nothing back;
+// the suite's other cases build a simulator a few dozen times and never
+// show it). A grid case is 540 runs and reaches about 6 GiB; the nine
+// cases together are about 4300 runs, and on 2026-12-02 running them
+// without a cap exhausted the workstation's 61 GiB.
+//
+//  * The posture of the raised-forearm elbow runs: shoulder tilt 0.73 rad,
+//    elbow -1.55 rad, every other joint at zero.
+//  * Every joint floats on exact gravity compensation (JointPd's gravity
+//    term on the measured positions); only the elbow has the PD, with the
+//    default velocity estimate, the 0.5 s gain ramp and the deferred
+//    engagement at the marker. The other arm joints carry
+//    breakaway_probe_sim_test's dry friction, which holds them. The
+//    elbow's simulator viscous damping is ZERO; the other joints keep the
+//    default ratio.
+//  * The loop of Part 1: one cycle of command dead time, the encoder in
+//    whole counts, missed feedback ticks, no flicker.
+//  * The hand is a torque on the elbow joint alone (setDisturbance), set
+//    once per sample: a spring and damper on the TRUE elbow position
+//    (300 Nm/rad, critically damped on the elbow's link and rotor inertia)
+//    plus, as a feedforward, the PD feedback torque the simulator is
+//    applying, so that the spring carries only friction and inertia and
+//    the elbow sticks within Fs / 300 rad (0.17 degree at most) of the
+//    hand's target. A torque on the joint, not a force on the link: the
+//    other joints feel the hand only through the coupled dynamics. The
+//    target moves from where the elbow is to D from the reference (the
+//    anchor) along a minimum-jerk profile over 1.5 s, from 0.1 s after the
+//    gain ramp has completed. The hand then holds for at least 0.5 s, until
+//    every arm joint has been exactly still (sticking) for 0.2 s, and lets
+//    go: its torque is zero from the next sample on. The run goes on for
+//    4 s.
+//  * The app's motion stop runs alongside as an observer only: the first
+//    sample at which it would have ended the run is reported, and the run
+//    goes on.
+// Not in this sim: gear flexibility, backlash, stiction that depends on
+// dwell time, load or temperature, presliding displacement.
+namespace {
+
+constexpr double kRadToDeg = 180.0 / M_PI;
+const std::vector<double> kFrictionPosture{0.0, 0.73, 0.0, -1.55,
+                                           0.0, 0.0,  0.0, 0.0};
+// breakaway_probe_sim_test's friction on the other arm joints [Nm]; the
+// elbow's entry is each case's own
+const std::vector<double> kOtherStatic{1.5, 1.5, 0.6, 0.0,
+                                       0.05, 0.2, 0.2, 0.0};
+const std::vector<double> kOtherKinetic{1.2, 1.2, 0.5, 0.0,
+                                        0.04, 0.15, 0.15, 0.0};
+constexpr double kOtherRotor = 0.05;       // [kg m^2], as in Part 1
+constexpr double kHandStiffness = 300.0;   // [Nm/rad]
+constexpr double kHandStartS = 0.1;        // after the gain ramp [s]
+constexpr double kHandMoveS = 1.5;         // the target's motion [s]
+constexpr double kHandHoldMinS = 0.5;      // after the motion [s]
+constexpr double kHandHoldMaxS = 3.0;      // let go anyway (flagged) [s]
+constexpr double kStillBeforeReleaseS = 0.2;
+constexpr double kAfterReleaseS = 4.0;
+constexpr double kRestTailS = 0.5;         // "at rest at the end" [s]
+constexpr long kMovedCounts = 2;           // "moved": more than this
+constexpr double kFrictionRunCapS = 20.0;  // a backstop only [s]
+
+// The grid.
+constexpr double kFrictionKd = 0.25;
+constexpr double kFrictionCaps[] = {0.5, 0.8, 1.0, 1.2, 1.5};
+constexpr double kBreakaways[] = {0.4, 0.65, 0.9};  // static [Nm]
+constexpr double kSlidingRatios[] = {1.0, 0.75, 0.5};  // kinetic / static
+constexpr double kDisplacementsDeg[] = {10.0, 20.0};
+constexpr int kSigns[] = {1, -1};
+
+struct FrictionCase {
+  double kp = 0.0;
+  double kd = kFrictionKd;
+  double cap = 0.5;    // [Nm]
+  double fs = 0.4;     // the elbow's static friction [Nm]
+  double ratio = 1.0;  // its kinetic friction over the static
+  double rotor = 0.05; // reflected inertia on the elbow alone [kg m^2]
+  double d_deg = 10.0; // the hand's displacement from the reference
+  int sign = 1;        // its direction: + the elbow angle increases
+};
+
+struct FrictionResult {
+  bool done = false;   // the run went on to 4 s after the release
+  RunEnd end = RunEnd::kCycleCap;
+  int gaps = 0;
+  // at the release
+  bool rest_at_release = false;  // every arm joint still for 0.2 s
+  double t_release = 0.0;        // [s] run time
+  double d_actual_deg = 0.0;     // sign * (q - q_ref)
+  double hand_other_deg = 0.0;   // largest other-joint displacement from
+                                 // the engagement to the release
+  // after the release (true positions unless said otherwise)
+  bool moved = false;            // encoder more than 2 counts away
+  double residual_deg = 0.0;     // sign * (q - q_ref) at the end: positive
+                                 // short of the reference, negative past it
+  double overshoot_deg = 0.0;    // largest -sign * (q - q_ref), >= 0
+  double peak_speed = 0.0;       // [rad/s] largest |dq| of the elbow
+  double settle_s = 0.0;         // the last sample with the encoder more
+                                 // than 2 counts from its final reading
+                                 // (0 when never)
+  bool rest_end = false;         // sticking over the last 0.5 s
+  double other_deg = 0.0;        // largest other-joint displacement
+  int other_joint = -1;
+  std::uint64_t clamped = 0;     // PD updates in which the cap acted
+  std::uint64_t samples = 0;     // PD updates
+  MotionEnvelope::Stop stop;     // the first, had the stop been running
+};
+
+struct FrictionProbe : CycleObserver {
+  FrictionProbe(SimArm& sim, JointPd& pd, const FrictionCase& c,
+                FrictionResult& r)
+      : sim_(sim),
+        pd_(pd),
+        case_(c),
+        result_(r),
+        hand_damping_(2.0 * std::sqrt(kHandStiffness *
+                                      (kElbowLinkInertia + c.rotor))) {
+    history_.reserve(static_cast<std::size_t>(kAfterReleaseS / 0.001) + 16);
+  }
+
+  bool observe(double t, const JointState& state, const CommandSnapshot&,
+               const JointCommand&, const CommandReceipt&) override {
+    JointState truth;
+    if (!sim_.readState(truth)) return false;
+    if (!engage_asked_ && t >= kEngageS) engage_asked_ = pd_.engage();
+    if (!pd_.engaged()) return true;
+    const int e = elbow::kJoint;
+    double measured[kCanonicalDof];
+    for (int i = 0; i < kCanonicalDof; ++i) measured[i] = state.q[i];
+    if (!envelope_.armed()) {
+      envelope_.arm(t, measured);
+      for (int i = 0; i < kCanonicalDof; ++i) q_engage_[i] = truth.q[i];
+    } else if (!envelope_.stopped() && envelope_.update(t, measured)) {
+      result_.stop = envelope_.stop();
+    }
+    // The PD torque the simulator applies until the next sample is the
+    // command written one cycle ago (one cycle of dead time).
+    const double applied_pd = last_tau_pd_;
+    last_tau_pd_ = pd_.telemetry(e).tau_pd;
+    const double q = truth.q[e];
+    const double v = truth.dq[e];
+    const double q_ref = pd_.anchor(e);
+    const double dev = case_.sign * (q - q_ref);  // [rad] along the push
+    const long counts = std::lround(state.q[e] / kPosLsb);
+    bool still = true;
+    for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
+      if (truth.dq[i] != 0.0) still = false;
+    }
+
+    if (phase_ == Phase::kRamp &&
+        t >= pd_.engageTime() + elbow::kRampS + kHandStartS) {
+      phase_ = Phase::kHand;
+      t_hand_ = t;
+      q_hand_ = q;
+      goal_ = q_ref + case_.sign * case_.d_deg / kRadToDeg;
+    }
+    if (phase_ == Phase::kHand) {
+      for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
+        if (i == e) continue;
+        result_.hand_other_deg =
+            std::max(result_.hand_other_deg,
+                     kRadToDeg * std::fabs(truth.q[i] - q_engage_[i]));
+      }
+      if (!still) {
+        still_since_ = -1.0;
+      } else if (still_since_ < 0.0) {
+        still_since_ = t;
+      }
+      const double held = t - (t_hand_ + kHandMoveS);
+      const bool rest = still_since_ >= 0.0 &&
+                        t - still_since_ >= kStillBeforeReleaseS - 1e-9;
+      if ((held >= kHandHoldMinS && rest) || held >= kHandHoldMaxS) {
+        // let go: no hand torque from this sample's step on
+        sim_.setDisturbance(e, 0.0);
+        phase_ = Phase::kReturn;
+        result_.rest_at_release = rest;
+        result_.t_release = t;
+        result_.d_actual_deg = kRadToDeg * dev;
+        t_release_ = t;
+        counts_release_ = counts;
+        clamped_release_ = pd_.clampedUpdates(e);
+        for (int i = 0; i < kCanonicalDof; ++i) q_release_[i] = truth.q[i];
+        history_.emplace_back(0.0, counts);
+        return true;
+      }
+      const double u = std::min(1.0, (t - t_hand_) / kHandMoveS);
+      const double s = u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
+      const double target = q_hand_ + (goal_ - q_hand_) * s;
+      sim_.setDisturbance(e, -applied_pd + kHandStiffness * (target - q) -
+                                 hand_damping_ * v);
+      return true;
+    }
+    if (phase_ != Phase::kReturn) return true;
+
+    const double since = t - t_release_;
+    ++result_.samples;
+    result_.overshoot_deg =
+        std::max(result_.overshoot_deg, -kRadToDeg * dev);
+    result_.peak_speed = std::max(result_.peak_speed, std::fabs(v));
+    if (std::labs(counts - counts_release_) > kMovedCounts) {
+      result_.moved = true;
+    }
+    for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
+      if (i == e) continue;
+      const double d = kRadToDeg * std::fabs(truth.q[i] - q_release_[i]);
+      if (d > result_.other_deg) {
+        result_.other_deg = d;
+        result_.other_joint = i;
+      }
+    }
+    history_.emplace_back(since, counts);
+    if (since >= kAfterReleaseS - kRestTailS && !sim_.stuck(e)) {
+      tail_still_ = false;
+    }
+    if (since < kAfterReleaseS - 1e-9) return true;
+    // the end: 4 s after the release
+    result_.residual_deg = kRadToDeg * dev;
+    result_.rest_end = tail_still_;
+    result_.clamped = pd_.clampedUpdates(e) - clamped_release_;
+    for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
+      if (std::labs(it->second - counts) > kMovedCounts) {
+        result_.settle_s = it->first;
+        break;
+      }
+    }
+    result_.done = true;
+    return false;
+  }
+
+  enum class Phase { kRamp, kHand, kReturn };
+
+  SimArm& sim_;
+  JointPd& pd_;
+  const FrictionCase& case_;
+  FrictionResult& result_;
+  const double hand_damping_;  // [Nm s/rad]
+  MotionEnvelope envelope_;
+  Phase phase_ = Phase::kRamp;
+  bool engage_asked_ = false;
+  double last_tau_pd_ = 0.0;
+  double q_engage_[kCanonicalDof] = {};
+  double t_hand_ = 0.0, q_hand_ = 0.0, goal_ = 0.0;
+  double still_since_ = -1.0;
+  double t_release_ = 0.0;
+  long counts_release_ = 0;
+  std::uint64_t clamped_release_ = 0;
+  double q_release_[kCanonicalDof] = {};
+  bool tail_still_ = true;
+  std::vector<std::pair<double, long>> history_;  // (since, counts)
+};
+
+FrictionResult runFriction(const FrictionCase& c) {
+  SimArm::Options opt;
+  opt.model_path = kModelPath;
+  opt.initial_q8 = kFrictionPosture;
+  opt.control_dt = 0.001;
+  opt.reflected_inertia8.assign(kCanonicalDof, kOtherRotor);
+  opt.reflected_inertia8[elbow::kJoint] = c.rotor;
+  opt.numeric_damping_ratio8.assign(kCanonicalDof,
+                                    opt.numeric_damping_ratio);
+  opt.numeric_damping_ratio8[elbow::kJoint] = 0.0;
+  opt.static_friction8 = kOtherStatic;
+  opt.kinetic_friction8 = kOtherKinetic;
+  opt.static_friction8[elbow::kJoint] = c.fs;
+  opt.kinetic_friction8[elbow::kJoint] = c.ratio * c.fs;
+  SimArm sim{opt};
+  x7::LaggedArmOptions lag;
+  lag.delay_cycles = 1;
+  lag.first_passthrough = false;
+  x7::LaggedArm lagged{sim, kVelTau, lag};
+  ChainModel model{opt.model_path};
+  JointMap map{model};
+  JointPd pd{model, map};
+  pd.setJoint(elbow::kJoint, c.kp, c.kd, c.cap);
+  pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  pd.setRampTime(elbow::kRampS);
+  pd.setDeferredEngage(true);
+
+  FrictionResult r;
+  REQUIRE(sim.setMode(ControlMode::Current));
+  REQUIRE(sim.activate());
+  FrictionProbe probe{sim, pd, c, r};
+  RunReport report;
+  const x7::RandomGaps frequent{20261130, 100.0, 1, 3};
+  x7::GapArm robot(lagged, frequent);
+  (void)rtctrl::arm::run(robot, pd, kFrictionRunCapS, &probe, &report,
+                         rtctrl::arm::replyPaced1kHzPolicy());
+  r.end = report.end;
+  r.gaps = static_cast<int>(robot.gaps());
+  return r;
+}
+
+// The scenario's preconditions, not its outcome.
+void checkScenario(const FrictionCase& c, const FrictionResult& r) {
+  INFO("kp " << c.kp << " kd " << c.kd << " cap " << c.cap << " Fs " << c.fs
+             << " ratio " << c.ratio << " rotor " << c.rotor << " D "
+             << c.sign * c.d_deg << ": " << rtctrl::arm::describe(r.end));
+  CHECK(r.done);
+  CHECK(r.rest_at_release);
+  CHECK(std::fabs(r.d_actual_deg - c.d_deg) < 0.5);
+}
+
+void printFrictionScenario(const char* what) {
+  ChainModel model{kModelPath};
+  JointMap map{model};
+  rtctrl::model::ZVector q8(kCanonicalDof);
+  rtctrl::model::ZVector tau8(kCanonicalDof);
+  std::printf(
+      "\nelbow PD friction screen, %s. Exploratory: nothing is asserted "
+      "about the outcome.\n",
+      what);
+  std::printf(
+      "  posture: shoulder tilt %.2f rad, elbow %.2f rad, every other joint "
+      "0. The elbow's gravity term at the elbow angle plus",
+      kFrictionPosture[1], kFrictionPosture[elbow::kJoint]);
+  for (double d : {-20.0, -10.0, 0.0, 10.0, 20.0}) {
+    for (int i = 0; i < kCanonicalDof; ++i) q8[i] = kFrictionPosture[i];
+    q8[elbow::kJoint] += d / kRadToDeg;
+    model.gravityTorque(map, q8.get(), tau8.get());
+    std::printf(" %+.0f deg: %.3f Nm;", d, tau8[elbow::kJoint]);
+  }
+  std::printf("\n");
+  std::printf(
+      "  elbow: simulator viscous damping ZERO; dry friction per run; PD "
+      "with Kd %.2f Nm s/rad unless stated, velocity filter %.0f ms, gain "
+      "ramp %.1f s, deferred engagement at %.1f s\n",
+      kFrictionKd, 1e3 * elbow::kVelocityFilterTau, elbow::kRampS, kEngageS);
+  std::printf("  other arm joints: static friction");
+  for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
+    if (i != elbow::kJoint) std::printf(" j%d %.2f", i, kOtherStatic[i]);
+  }
+  std::printf(" Nm, kinetic");
+  for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
+    if (i != elbow::kJoint) std::printf(" j%d %.2f", i, kOtherKinetic[i]);
+  }
+  std::printf(
+      " Nm; simulator damping ratio 0.05; reflected inertia %.2f kg m^2\n",
+      kOtherRotor);
+  std::printf(
+      "  loop: reply-paced 1 kHz, one cycle of command dead time, encoder "
+      "in whole counts (%.3f mrad), missed ticks (one per 100 cycles on "
+      "average, 1 to 3 ticks), no flicker\n",
+      1e3 * kPosLsb);
+  std::printf(
+      "  hand: a torque on the elbow joint, %.0f Nm/rad and critical "
+      "damping on the true position plus the applied PD torque as "
+      "feedforward; target from the elbow to D from the reference over "
+      "%.1f s (minimum jerk), held at least %.1f s and until every arm "
+      "joint has been still for %.1f s, then zero in one sample; %.0f s "
+      "follow\n",
+      kHandStiffness, kHandMoveS, kHandHoldMinS, kStillBeforeReleaseS,
+      kAfterReleaseS);
+  std::printf(
+      "  read: D + the elbow angle increases; residual + short of the "
+      "reference, - past it; moved: encoder more than %ld counts from its "
+      "reading at the release; settle: the last sample more than %ld "
+      "counts from the final reading [s after the release]; at rest: the "
+      "elbow sticking over the last %.1f s; others: largest displacement "
+      "of another arm joint after the release; capped: PD updates in which "
+      "the cap acted, of all after the release; motion stop: where the "
+      "app's stop would have ended the run (it ran as an observer only)\n",
+      kMovedCounts, kMovedCounts, kRestTailS);
+}
+
+void printFriction(const FrictionCase& c, const FrictionResult& r) {
+  char joint[16] = "-";  // no other joint moved at all
+  if (r.other_joint >= 0) {
+    std::snprintf(joint, sizeof joint, "j%d", r.other_joint);
+  }
+  char stop[96] = "";
+  if (r.stop.kind != MotionEnvelope::Kind::kNone) {
+    std::snprintf(stop, sizeof stop, " | motion stop: %s j%d %+.3f s",
+                  x7::gravity::motionStopKindName(r.stop.kind), r.stop.joint,
+                  r.stop.t - r.t_release);
+  }
+  std::printf(
+      "fric kp %4.1f kd %.2f cap %.1f Fs %.2f Fk %.4f rotor %.3f D %+3.0f | "
+      "release %.3f s at %+6.2f deg still %d others %.3f deg | moved %d "
+      "residual %+6.2f deg overshoot %5.2f deg peak %5.2f rad/s settle "
+      "%5.3f s rest %d | others %6.3f deg %s | capped %4llu of %4llu%s%s\n",
+      c.kp, c.kd, c.cap, c.fs, c.ratio * c.fs, c.rotor, c.sign * c.d_deg,
+      r.t_release, r.d_actual_deg, r.rest_at_release ? 1 : 0,
+      r.hand_other_deg, r.moved ? 1 : 0, r.residual_deg, r.overshoot_deg,
+      r.peak_speed, r.settle_s, r.rest_end ? 1 : 0, r.other_deg, joint,
+      static_cast<unsigned long long>(r.clamped),
+      static_cast<unsigned long long>(r.samples), stop,
+      r.done ? "" : " | INCOMPLETE");
+}
+
+FrictionResult runAndPrint(const FrictionCase& c) {
+  const FrictionResult r = runFriction(c);
+  printFriction(c, r);
+  checkScenario(c, r);
+  return r;
+}
+
+// Worst cases over a set of runs.
+struct FrictionSummary {
+  int runs = 0;
+  int not_started = 0;
+  int not_at_rest = 0;     // at the end
+  int stops = 0;           // the motion stop would have ended the run
+  int invalid = 0;         // a precondition failed (see checkScenario)
+  double res_lo = 0.0, res_hi = 0.0;  // [deg]
+  double overshoot = 0.0;  // [deg]
+  double peak = 0.0;       // [rad/s]
+  double settle = 0.0;     // [s]
+  double other = 0.0;      // [deg]
+  int other_joint = -1;
+  std::uint64_t clamped = 0;  // the largest count of one run
+
+  void add(const FrictionCase& c, const FrictionResult& r) {
+    if (runs == 0) res_lo = res_hi = r.residual_deg;
+    ++runs;
+    if (!r.moved) ++not_started;
+    if (!r.rest_end) ++not_at_rest;
+    if (r.stop.kind != MotionEnvelope::Kind::kNone) ++stops;
+    if (!r.done || !r.rest_at_release ||
+        !(std::fabs(r.d_actual_deg - c.d_deg) < 0.5)) {
+      ++invalid;
+    }
+    res_lo = std::min(res_lo, r.residual_deg);
+    res_hi = std::max(res_hi, r.residual_deg);
+    overshoot = std::max(overshoot, r.overshoot_deg);
+    peak = std::max(peak, r.peak_speed);
+    settle = std::max(settle, r.settle_s);
+    if (r.other_deg > other) {
+      other = r.other_deg;
+      other_joint = r.other_joint;
+    }
+    clamped = std::max(clamped, r.clamped);
+  }
+
+  void print(const char* label) const {
+    char started[16];
+    char joint[16] = "-";  // no other joint moved at all
+    std::snprintf(started, sizeof started, "%d/%d", not_started, runs);
+    if (other_joint >= 0) {
+      std::snprintf(joint, sizeof joint, "j%d", other_joint);
+    }
+    std::printf(
+        "%s | %7s %+8.2f %+8.2f %9.2f %7.2f %7.3f %7.3f %5s %7d %7llu %7d%s\n",
+        label, started, res_lo, res_hi, overshoot, peak, settle, other, joint,
+        not_at_rest, static_cast<unsigned long long>(clamped), stops,
+        invalid > 0 ? "  INVALID RUNS" : "");
+  }
+};
+
+// The summary's two header lines, after the caller's own label columns.
+void printSummaryColumns(const char* head1, const char* head2) {
+  std::printf("%s | %7s %8s %8s %9s %7s %7s %7s %5s %7s %7s %7s\n", head1,
+              "not", "residual", "residual", "overshoot", "peak", "settle",
+              "others", "", "not at", "capped", "motion");
+  std::printf("%s | %7s %8s %8s %9s %7s %7s %7s %5s %7s %7s %7s\n", head2,
+              "started", "lowest", "highest", "[deg]", "[rad/s]", "[s]",
+              "[deg]", "joint", "rest", "max", "stops");
+}
+
+void frictionGrid(double kp) {
+  char what[64];
+  std::snprintf(what, sizeof what, "the grid at Kp %.1f", kp);
+  printFrictionScenario(what);
+  struct Row {
+    double d_deg, cap;
+    FrictionSummary s;
+  };
+  std::vector<Row> rows;
+  for (double d_deg : kDisplacementsDeg) {
+    for (double cap : kFrictionCaps) {
+      Row row{d_deg, cap, {}};
+      for (double fs : kBreakaways) {
+        for (double ratio : kSlidingRatios) {
+          for (double rotor : kRotors) {
+            for (int sign : kSigns) {
+              FrictionCase c;
+              c.kp = kp;
+              c.cap = cap;
+              c.fs = fs;
+              c.ratio = ratio;
+              c.rotor = rotor;
+              c.d_deg = d_deg;
+              c.sign = sign;
+              row.s.add(c, runAndPrint(c));
+            }
+          }
+        }
+      }
+      rows.push_back(row);
+    }
+  }
+  std::printf(
+      "\ntable (a), Kp %.1f, Kd %.2f: per (D, Kp, cap), worst over the "
+      "elbow's static friction (0.4, 0.65, 0.9 Nm), sliding ratio (1.0, "
+      "0.75, 0.5), rotor inertia (0.005, 0.02, 0.05 kg m^2) and both "
+      "directions: 54 runs a row; residual, overshoot and others in "
+      "degrees, settle in seconds after the release, capped in PD "
+      "updates\n",
+      kp, kFrictionKd);
+  char head1[64];
+  char head2[64];
+  std::snprintf(head1, sizeof head1, "%7s %8s %5s", "D", "Kp", "cap");
+  std::snprintf(head2, sizeof head2, "%7s %8s %5s", "[deg]", "[Nm/rad]",
+                "[Nm]");
+  printSummaryColumns(head1, head2);
+  for (const Row& row : rows) {
+    char label[64];
+    std::snprintf(label, sizeof label, "%7.0f %8.1f %5.1f", row.d_deg, kp,
+                  row.cap);
+    row.s.print(label);
+  }
+}
+
+}  // namespace
+
+// Table (a): the grid, one case per Kp so that they can run in parallel
+// processes.
+TEST_CASE("elbow PD friction screen: the grid at Kp 1.5",
+          "[.][elbow_pd_friction]") {
+  frictionGrid(1.5);
+}
+TEST_CASE("elbow PD friction screen: the grid at Kp 3",
+          "[.][elbow_pd_friction]") {
+  frictionGrid(3.0);
+}
+TEST_CASE("elbow PD friction screen: the grid at Kp 5",
+          "[.][elbow_pd_friction]") {
+  frictionGrid(5.0);
+}
+TEST_CASE("elbow PD friction screen: the grid at Kp 8",
+          "[.][elbow_pd_friction]") {
+  frictionGrid(8.0);
+}
+TEST_CASE("elbow PD friction screen: the grid at Kp 12",
+          "[.][elbow_pd_friction]") {
+  frictionGrid(12.0);
+}
+TEST_CASE("elbow PD friction screen: the grid at Kp 17",
+          "[.][elbow_pd_friction]") {
+  frictionGrid(17.0);
+}
+TEST_CASE("elbow PD friction screen: the grid at Kp 25",
+          "[.][elbow_pd_friction]") {
+  frictionGrid(25.0);
+}
+
+// Table (b): the candidates at D = 10 degrees, per friction, worst over the
+// rotor inertia and the direction (the same runs as in the grid).
+TEST_CASE("elbow PD friction screen: the candidates at D 10",
+          "[.][elbow_pd_friction]") {
+  printFrictionScenario("the candidates at D 10");
+  struct Gain {
+    double kp, cap;
+  };
+  struct Row {
+    Gain g;
+    double fs, ratio;
+    FrictionSummary s;
+  };
+  std::vector<Row> rows;
+  for (const Gain& g : {Gain{8.0, 1.0}, Gain{12.0, 1.0}, Gain{17.0, 1.0},
+                        Gain{12.0, 1.2}}) {
+    for (double fs : kBreakaways) {
+      for (double ratio : kSlidingRatios) {
+        Row row{g, fs, ratio, {}};
+        for (double rotor : kRotors) {
+          for (int sign : kSigns) {
+            FrictionCase c;
+            c.kp = g.kp;
+            c.cap = g.cap;
+            c.fs = fs;
+            c.ratio = ratio;
+            c.rotor = rotor;
+            c.d_deg = 10.0;
+            c.sign = sign;
+            row.s.add(c, runAndPrint(c));
+          }
+        }
+        rows.push_back(row);
+      }
+    }
+  }
+  std::printf(
+      "\ntable (b): the candidates, D 10 deg, Kd %.2f: per (static "
+      "friction, sliding ratio), worst over the rotor inertia (0.005, 0.02, "
+      "0.05 kg m^2) and both directions: 6 runs a row\n",
+      kFrictionKd);
+  char head1[64];
+  char head2[64];
+  std::snprintf(head1, sizeof head1, "%8s %5s %7s %7s", "Kp", "cap",
+                "static", "sliding");
+  std::snprintf(head2, sizeof head2, "%8s %5s %7s %7s", "[Nm/rad]", "[Nm]",
+                "[Nm]", "ratio");
+  printSummaryColumns(head1, head2);
+  for (const Row& row : rows) {
+    char label[64];
+    std::snprintf(label, sizeof label, "%8.1f %5.1f %7.2f %7.2f", row.g.kp,
+                  row.g.cap, row.fs, row.ratio);
+    row.s.print(label);
+  }
+}
+
+// What damping the return's speed would need: Kd beyond the ripple and
+// flexible-mode limits of Part 1 and 2, at one candidate.
+// (No commas in the name: a Catch2 filter splits there.)
+TEST_CASE("elbow PD friction screen: the damping gain at Kp 12 and cap 1.0 "
+          "for D 10",
+          "[.][elbow_pd_friction]") {
+  printFrictionScenario(
+      "the damping gain at Kp 12, cap 1.0, D 10 (Kd above 0.25 is outside "
+      "the ripple and flexible-mode limits; this shows only what damping "
+      "the speed would need)");
+  struct Row {
+    double kd, fs, ratio;  // fs < 0: every friction
+    FrictionSummary s;
+  };
+  std::vector<Row> rows;
+  for (double kd : {0.25, 0.4, 0.6, 0.8, 1.0}) {
+    Row all{kd, -1.0, -1.0, {}};
+    std::vector<Row> per;
+    for (double fs : kBreakaways) {
+      for (double ratio : kSlidingRatios) {
+        Row row{kd, fs, ratio, {}};
+        for (double rotor : kRotors) {
+          for (int sign : kSigns) {
+            FrictionCase c;
+            c.kp = 12.0;
+            c.kd = kd;
+            c.cap = 1.0;
+            c.fs = fs;
+            c.ratio = ratio;
+            c.rotor = rotor;
+            c.d_deg = 10.0;
+            c.sign = sign;
+            const FrictionResult r = runAndPrint(c);
+            row.s.add(c, r);
+            all.s.add(c, r);
+          }
+        }
+        per.push_back(row);
+      }
+    }
+    rows.push_back(all);
+    rows.insert(rows.end(), per.begin(), per.end());
+  }
+  std::printf(
+      "\nthe damping gain at Kp 12, cap 1.0, D 10 deg: worst over the "
+      "static friction, sliding ratio, rotor inertia (0.005, 0.02, 0.05 kg "
+      "m^2) and both directions (\"all\", 54 runs), then per friction (6 "
+      "runs a row)\n");
+  char head1[64];
+  char head2[64];
+  std::snprintf(head1, sizeof head1, "%10s %7s %7s", "Kd", "static",
+                "sliding");
+  std::snprintf(head2, sizeof head2, "%10s %7s %7s", "[Nm s/rad]", "[Nm]",
+                "ratio");
+  printSummaryColumns(head1, head2);
+  for (const Row& row : rows) {
+    char label[64];
+    if (row.fs < 0.0) {
+      std::snprintf(label, sizeof label, "%10.2f %7s %7s", row.kd, "all",
+                    "all");
+    } else {
+      std::snprintf(label, sizeof label, "%10.2f %7.2f %7.2f", row.kd, row.fs,
+                    row.ratio);
+    }
+    row.s.print(label);
   }
 }
