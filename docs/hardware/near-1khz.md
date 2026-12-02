@@ -1886,6 +1886,26 @@ corrected destroy interposed. The fix is two lines in the library, which
 is the owner's fork and pinned for every checkout; it is not applied
 here.
 
+**The leak fixed** (2026-12-02, the owner's decision). The two lines are
+a commit on a branch of the owner's `zeda` fork, `fix/tree-destroy`,
+with a test in the library that fails without them (a tree with nodes on
+both children of the root: every node must be destroyed).
+`tools/milib_versions.lock` on this branch pins `zeda` to that commit.
+The geometry library, the only one that generates code from the changed
+header, was rebuilt from clean and installed; in it only the tree's
+functions changed, and the other installed libraries are byte for byte
+as before. With it the leak detector reports nothing over the same small
+test, and a 540-run case of the screen stays below 30 MiB instead of
+about 6 GiB while printing the same lines as before the fix. The memory
+cap is no longer needed for these cases; running them one per process
+stays the practice, since each takes minutes.
+
+Two things follow from where the commit lives. It is local until the
+owner pushes it to his fork, so a fresh bootstrap of this branch (CI
+included) cannot fetch the pinned commit before that. And the install
+prefix is shared: every checkout on this workstation now runs on the
+fixed library, whatever its own pin says.
+
 ### The stiffer candidates against the ladder's own checks (2026-12-02)
 
 An exploratory repeat, in simulation, of the checks the present ladder
