@@ -272,9 +272,15 @@ staircase joint 2 is compared against that limit (more than limit + 0.5
 counts from its still position ends it, the tie excluded) and every other
 joint against other_counts; under the wider limit the first row on which
 joint 2 is more than other_counts + 0.5 counts from its still position is
-recorded, with the level in force (the one decided on the row before), and
-the staircase goes on. Each summary line ends with that leg's
-twist_limit_counts, old_limit_t and old_limit_level, checked against the
+recorded, with the level in force (the one decided on the row before),
+before anything on that row can end the staircase, as the probe does it
+(the record does not depend on what ends it): a row beyond both limits at
+once, with no row between them before it, is recorded as the earlier
+limit's crossing and ends the staircase (other_moved, joint 2, old_limit_t
+its end time), and so is a row on which it ends for another reason
+(another joint, the elbow, the ceiling); otherwise the staircase goes on.
+Each summary line ends with that
+leg's twist_limit_counts, old_limit_t and old_limit_level, checked against the
 recomputation (old_limit_t within the tolerance of the summary's other
 times; 0, -1 and 0 for a leg whose still window never completed, -1 and 0
 when the earlier limit was not passed). Exactly one "# servo_temperature_c:"
@@ -282,8 +288,13 @@ line comes right before the "# motion_stop_summary:" line: start and end,
 in that order, eight whole numbers each (the servos' temperatures in
 degrees C, canonical order), each from 0 to 100. The summary line then
 ends the probe's part with "upper-arm twist limit 12 counts (earlier 6 not
-passed)", "... (earlier 6 passed at t=T s, level N)", "6 counts (still
-position outside 10 degrees)" or "none (no staircase)", for legs=2
+passed)", "... (earlier 6 passed at t=T s, level N)", "... (earlier 6
+passed at t=T s, level N, by the sample beyond 12 that ended the
+staircase)" (the row that passed the earlier limit ended the staircase as
+other_moved on joint 2), "... (earlier 6 passed at t=T s, level N, on the
+sample that ended the staircase for the reason above)" (it ended there for
+another reason, the one the outcome states), "6 counts (still position
+outside 10 degrees)" or "none (no staircase)", for legs=2
 "upper-arm twist limit: leg 1 ..., leg 2 ...".
 The summary line states the probe's outcome in the review's words
 ("breakaway probe positive: sustained displacement first detected at 0.150
@@ -1822,6 +1833,23 @@ class ProbeRules:
     def ramp(self, k, t, q, d):
         # the row's whole counts from the anchor (compare=counts)
         x = self.counts(k, q) if probe_counts else None
+        # Under the upper-arm twist's wider limit: where the earlier one
+        # would have ended the staircase (the first such row, recorded once,
+        # with the level in force). Looked at before anything on this row
+        # can end the staircase, as the probe does it, so that the record
+        # does not depend on what ends it: a twist beyond both limits at
+        # once (with no row between them before it), and a twist that
+        # passes the earlier limit on the very row the staircase ends for
+        # another reason (another joint, before the twist in the loop's
+        # order or after it, the elbow, the ceiling), are crossings too.
+        # (The probe records a finite sample only: every position of a log
+        # read here is finite, refused otherwise before the rules run.)
+        if (probe_twist and self.twist_limit_counts > PROBE_OTHER_COUNTS
+                and self.old_limit_t < 0.0):
+            j = PROBE_TWIST_JOINT
+            if abs(2 * x[j] - self.still2[j]) > 2 * PROBE_OTHER_COUNTS + 1:
+                self.old_limit_t = t
+                self.old_limit_level = self.level
         for j in range(PROBE_JOINTS):
             if j == self.joint:
                 continue
@@ -1830,16 +1858,6 @@ class ProbeRules:
                 self.steps_held = self.level - 1
                 self.end(P_OTHER_MOVED, t)
                 return
-            # Under the upper-arm twist's wider limit: where the earlier one
-            # would have ended the staircase (recorded once, with the level
-            # in force; the staircase goes on).
-            if (probe_twist and j == PROBE_TWIST_JOINT
-                    and self.twist_limit_counts > PROBE_OTHER_COUNTS
-                    and self.old_limit_t < 0.0
-                    and abs(2 * x[j] - self.still2[j])
-                    > 2 * PROBE_OTHER_COUNTS + 1):
-                self.old_limit_t = t
-                self.old_limit_level = self.level
         if self.displaced(1, x, q, d):
             if self.onset_since < 0.0:
                 self.onset_since = t
@@ -2090,7 +2108,11 @@ def probe_twist_defaults(f):
 def probe_twist_phrase(h):
     """With the twist keys: the upper-arm twist's limit in one leg's
     staircase, and whether it passed the earlier limit under the wider one
-    (the first sample's time and the level then), for the summary line."""
+    (the first sample's time and the level then), for the summary line;
+    when that sample also ended the staircase it says so, as the app's
+    closing block does: by the twist itself (other_moved on the twist: a
+    jump beyond both limits at once), or for the reason the outcome
+    states (another joint, the elbow)."""
     if h.t_ramp < 0.0:
         return "none (no staircase)"
     if h.twist_limit_counts <= PROBE_OTHER_COUNTS:
@@ -2099,8 +2121,19 @@ def probe_twist_phrase(h):
     if h.old_limit_t < 0.0:
         return (f"{h.twist_limit_counts} counts (earlier "
                 f"{PROBE_OTHER_COUNTS} not passed)")
+    same_sample = h.t_end == h.old_limit_t
+    if (same_sample and h.state == P_OTHER_MOVED
+            and h.other_joint == PROBE_TWIST_JOINT):
+        ended = (f", by the sample beyond {h.twist_limit_counts} that ended "
+                 "the staircase")
+    elif same_sample:
+        ended = (", on the sample that ended the staircase for the reason "
+                 "above")
+    else:
+        ended = ""
     return (f"{h.twist_limit_counts} counts (earlier {PROBE_OTHER_COUNTS} "
-            f"passed at t={h.old_limit_t:.4f} s, level {h.old_limit_level})")
+            f"passed at t={h.old_limit_t:.4f} s, level {h.old_limit_level}"
+            f"{ended})")
 
 
 def probe_recomputation(n_rows, undecided_rows, open_kinds):

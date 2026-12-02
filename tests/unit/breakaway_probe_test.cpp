@@ -1130,3 +1130,124 @@ TEST_CASE("the sitting of 2026-12-02 (rep6-np-08, lifting staircase): a "
   CHECK_THAT(end_before, WithinAbs(t_blip, kDt + 1e-9));
   CHECK(before.result().steps_held == 22);
 }
+
+// Reviewer, 2026-12-03: a twist that goes from within the old limit to
+// beyond the wider one in a single sample ended the staircase with no
+// crossing recorded, and the report then said it never exceeded 6.5 counts.
+TEST_CASE("a twist that jumps beyond the wider limit in one sample ends the "
+          "staircase and records the crossing of the old limit on that "
+          "sample",
+          "[breakaway_probe][twist]") {
+  SECTION("from the still position, either side, whole and half count") {
+    for (bool half : {false, true}) {
+      for (int side : {1, -1}) {
+        INFO("half " << half << " side " << side);
+        BreakawayProbe probe;
+        startWithTwist(probe, 2048, half);
+        CHECK(probe.result().twist_limit_counts == 12);
+        // level 4 runs from 3.5 to 4.0 s; the jump is its sample at 3.7 s
+        const auto at = [&](double t) {
+          if (t >= 3.7 - 1e-9) return withTwist(2048 + side * 14);
+          const bool up = half && std::lround(t / kDt) % 2 == 1;
+          return withTwist(2048 + (up ? 1 : 0));
+        };
+        const double end = feed(probe, 2.0, 8.0, at);
+        CHECK_THAT(end, WithinAbs(3.7, kDt + 1e-9));
+        // the stop and its reason are as before
+        CHECK(probe.state() == State::kOtherMoved);
+        CHECK(probe.result().other_joint == kTwist);
+        CHECK(probe.result().steps_held == 3);
+        CHECK(probe.bias() == 0.0);
+        // and the old limit's crossing is that sample, in its level
+        CHECK(probe.result().t_old_limit == end);
+        CHECK(probe.result().old_limit_level == 4);
+      }
+    }
+  }
+  SECTION("on the staircase's first sample") {
+    BreakawayProbe probe;
+    startWithTwist(probe, 2048);
+    const auto thirteen = [&](double) { return withTwist(2048 + 13); };
+    const double end = feed(probe, 2.0, 3.0, thirteen);
+    CHECK_THAT(end, WithinAbs(2.001, 1e-9));
+    CHECK(probe.state() == State::kOtherMoved);
+    CHECK(probe.result().t_old_limit == end);
+    CHECK(probe.result().old_limit_level == 1);
+  }
+  SECTION("an earlier crossing stays the recorded one") {
+    BreakawayProbe probe;
+    startWithTwist(probe, 2048);
+    const auto at = [&](double t) {
+      int d = 0;
+      if (t >= 3.2 - 1e-9) d = 8;    // level 3
+      if (t >= 4.7 - 1e-9) d = 20;   // level 6
+      return withTwist(2048 - d);
+    };
+    const double end = feed(probe, 2.0, 8.0, at);
+    CHECK_THAT(end, WithinAbs(4.7, kDt + 1e-9));
+    CHECK(probe.state() == State::kOtherMoved);
+    CHECK_THAT(probe.result().t_old_limit, WithinAbs(3.2, kDt + 1e-9));
+    CHECK(probe.result().old_limit_level == 3);
+  }
+  SECTION("a sample that is not a number ends the staircase and is no "
+          "crossing") {
+    BreakawayProbe probe;
+    startWithTwist(probe, 2048);
+    const auto at = [&](double t) {
+      Posture q = withTwist(2048);
+      if (t >= 3.7 - 1e-9) q[kTwist] = std::nan("");
+      return q;
+    };
+    feed(probe, 2.0, 8.0, at);
+    CHECK(probe.state() == State::kOtherMoved);
+    CHECK(probe.result().other_joint == kTwist);
+    CHECK(probe.result().t_old_limit == -1.0);
+    CHECK(probe.result().old_limit_level == 0);
+  }
+  SECTION("under the limit of 6 a jump records nothing, as before") {
+    BreakawayProbe probe;
+    startWithTwist(probe, 2048 + 300);
+    CHECK(probe.result().twist_limit_counts == 6);
+    const auto jump = [&](double) { return withTwist(2048 + 300 + 14); };
+    feed(probe, 2.0, 3.0, jump);
+    CHECK(probe.state() == State::kOtherMoved);
+    CHECK(probe.result().t_old_limit == -1.0);
+    CHECK(probe.result().old_limit_level == 0);
+  }
+  SECTION("the crossing does not depend on which joint ends the staircase") {
+    // the twist first reads 8 counts on the very sample another joint
+    // jumps: joint 1 comes before the twist in the joint order, joint 5
+    // after it
+    for (int other : {1, 5}) {
+      INFO("other joint " << other);
+      BreakawayProbe probe;
+      startWithTwist(probe, 2048);
+      const auto at = [&](double t) {
+        if (t < 3.7 - 1e-9) return withTwist(2048);
+        Posture q = withTwist(2048 + 8);
+        q[other] += 14 * kEncoderCountRad;
+        return q;
+      };
+      const double end = feed(probe, 2.0, 8.0, at);
+      CHECK_THAT(end, WithinAbs(3.7, kDt + 1e-9));
+      CHECK(probe.state() == State::kOtherMoved);
+      CHECK(probe.result().other_joint == other);
+      CHECK(probe.result().steps_held == 3);
+      CHECK(probe.result().t_old_limit == end);
+      CHECK(probe.result().old_limit_level == 4);
+    }
+  }
+  SECTION("another joint's jump is no crossing of the twist's old limit") {
+    BreakawayProbe probe;
+    startWithTwist(probe, 2048);
+    const auto at = [&](double) {
+      Posture q = withTwist(2048);
+      q[1] += 14 * x7::gravity::kEncoderCountRad;
+      return q;
+    };
+    feed(probe, 2.0, 3.0, at);
+    CHECK(probe.state() == State::kOtherMoved);
+    CHECK(probe.result().other_joint == 1);
+    CHECK(probe.result().t_old_limit == -1.0);
+  }
+}

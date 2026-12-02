@@ -96,6 +96,13 @@
 #  8e. the twist carried 130 counts (11.4 degrees) before the marker, its
 #     still position outside 10 degrees of zero, then 7 counts during the
 #     staircase: other_moved under the limit of 6, no old_limit_t;
+#  8f. the twist near zero carried 14 counts within one emulator tick (a
+#     0.1 ms ramp) during the staircase: no row between 6.5 and 12.5
+#     counts, the one row beyond the earlier limit beyond 12.5 too:
+#     other_moved, other_joint=2, and that row recorded as the earlier
+#     limit's crossing (old_limit_t the staircase's end time t_end,
+#     old_limit_level steps_held + 1); the closing block says the same
+#     sample ended the staircase, and the checker's verdict says so;
 #  9. tampered copies of the onset log, each refused by --pd (the release
 #     posture and the probe's renamed and new keys among them, and the
 #     compare key with another value, before legs, or twice; a copy with
@@ -124,12 +131,17 @@
 #     changed (twist_counts=13, twist_joint=1, twist_range_rad=0.2), one
 #     removed, repeated, the keys before compare= or without it; a
 #     summary's twist_limit_counts changed, old_limit_t moved and set to -1,
-#     old_limit_level changed; the temperature line removed, out of range,
-#     short of a value, given twice or out of its place; each refused for
-#     its own reason. The earlier format: case 1's log with the twist keys,
+#     old_limit_level changed; copies of case 8f's log with old_limit_t=-1
+#     and old_limit_level=0 (the crossing on the row that ended the
+#     staircase not recorded, as the probe wrote it before it recorded
+#     one there), old_limit_t one sample earlier, and old_limit_level one
+#     lower; the temperature line removed, out of range, short of a value,
+#     given twice or out of its place; each refused for its own reason.
+#     The earlier format: case 1's log with the twist keys,
 #     the summary keys and the temperature line stripped validates under
 #     the earlier rules with the same verdict (but for the twist's words),
-#     as does case 8e's (the limit of 6 is the earlier one); case 8c's
+#     as do case 8e's (the limit of 6 is the earlier one) and case 8f's
+#     (the earlier limit ends its staircase on the same row); case 8c's
 #     stripped alike is refused (the earlier limit ends its staircase where
 #     the log goes on); a stripped copy that keeps the temperature line, or
 #     the summary keys, is refused;
@@ -202,7 +214,7 @@ LET_GO='release the arm|let go|RELEASED|\bNOW\b'
 START=$(date +%s)
 mkdir -p "$OUT"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
-for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22; do
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23; do
   rm -f "$OUT/tty$n"
 done
 rm -f "$OUT"/*.csv "$OUT"/*.check "$OUT"/*.txt
@@ -976,7 +988,7 @@ grep -q "; probe recomputed on [0-9]* rows ([1-9][0-9]* with a comparison the pr
   echo "ties_radians: the ties left no undecided comparison under the radians rules"; exit 1;
 }
 
-# Cases 8c to 8e: the upper-arm twist's own limit (breakaway_probe.hpp, a
+# Cases 8c to 8f: the upper-arm twist's own limit (breakaway_probe.hpp, a
 # trial: the twist, servo id 4, canonical joint 2, may be 12 counts from its
 # still position when that is within 10 degrees of zero; 6 counts, the
 # earlier limit, otherwise). One count is 2 pi / 4096 rad.
@@ -991,7 +1003,13 @@ grep -q "; probe recomputed on [0-9]* rows ([1-9][0-9]* with a comparison the pr
 #   beyond: within the range; the staircase goes on past the earlier limit
 #     and ends as other_moved (joint 2) on the first row at 13 counts;
 #   outside: outside the range; it ends as other_moved (joint 2) on the
-#     first row at 7 counts, under the limit of 6, with no old_limit_t.
+#     first row at 7 counts, under the limit of 6, with no old_limit_t;
+#   jump: within the range; the twist at its still position on every row
+#     before the end, no row of the staircase more than 6.5 and at most
+#     12.5 counts from it, and the first row beyond 6.5 counts at 13 or
+#     more: that row ended the staircase as other_moved (joint 2) and is
+#     recorded as the earlier limit's crossing too (old_limit_t equal to
+#     t_end, old_limit_level the level in force there, steps_held + 1).
 check_twist() {
   python3 - "$OUT/$1.csv" "$2" <<'EOF'
 import csv
@@ -1033,6 +1051,35 @@ if kind == "outside":
         k7, k_end, state[k_end], s["other_joint"])
     assert s["old_limit_t"] == "-1" and s["old_limit_level"] == "0", (
         s["old_limit_t"], s["old_limit_level"])
+elif kind == "jump":
+    # Beyond both limits in one sample. In half-counts from the still
+    # position (the anchor, as asserted above: 0), a row of the staircase
+    # more than 13 and at most 25 before the end would be a crossing of the
+    # earlier limit the staircase went on past (the tie at 12.5 counts does
+    # not end it): none; the twist is at its still position on every row
+    # before the end.
+    a2 = [abs(2 * x) for x in n2]
+    between = [k for k in range(k_ramp, k_end) if 13 < a2[k] <= 25]
+    assert not between, (
+        f"rows {between[:5]} of the staircase between the limits before "
+        f"its end (t={[rows[k]['t'] for k in between[:5]]})")
+    assert set(n2[k_engage:k_end]) == {0}, sorted(set(n2[k_engage:k_end]))
+    # the first row beyond 6.5 counts is beyond 12.5 and ended the
+    # staircase: other_moved, joint 2
+    assert k7 == k_end and a2[k_end] > 25 and state[k_end] == 7 \
+        and s["other_joint"] == "2", (
+            k7, k_end, n2[k_end], state[k_end], s["other_joint"])
+    # recorded as the earlier limit's crossing too: at the end's time (the
+    # same summary value as t_end, never -1), the level in force there (the
+    # row before's), steps_held + 1
+    assert s["old_limit_t"] == s["t_end"] != "-1", (
+        s["old_limit_t"], s["t_end"])
+    t_end = fb[k_end] - fb[1]
+    assert abs(t_end - float(s["old_limit_t"])) <= 2e-6, (
+        t_end, s["old_limit_t"])
+    assert (int(s["old_limit_level"]) == int(s["steps_held"]) + 1
+            == level[k_end - 1] >= 1), (
+        s["old_limit_level"], s["steps_held"], level[k_end - 1])
 else:
     # past the earlier limit the staircase goes on, ramping, and the
     # summary records that row and the level in force on it
@@ -1146,7 +1193,69 @@ grep -q "; breakaway probe positive: ended at t=[0-9.]* s, joint 2 moved at 0\.[
 }
 check_twist twist_outside outside
 measure twist_outside
-GOOD="ceiling ceil20 ceil01 ceilcap onset_pos onset_neg reverse other not_still own_stop limiter ties twist_creep twist_beyond twist_outside"
+
+# Case 8f: the twist near zero carried 14 counts in one sample during the
+# staircase: from its still position straight to beyond 12.5 counts, no
+# sample between the limits. The emulator advances its clock 1 ms per poll
+# and moves a ramp's servo only in those ticks; this ramp lasts 0.1 ms and
+# starts half a tick off the tick grid (emulator time 6.2505 s, about 6.65
+# s into the run, level 3 or so), so the first tick past its start is half
+# a tick in and completes it: the twist reads 0 counts from the anchor on
+# every sample before that tick and 14 on every one after. That one sample
+# beyond the earlier limit is beyond the wider one too: other_moved, joint
+# 2, and it is recorded as the earlier limit's crossing (old_limit_t the
+# staircase's end time, old_limit_level the level in force, steps_held +
+# 1). The motion stop's speed, over 50 ms or more, sees at most 0.43 rad/s
+# of it (limit 2 rad/s).
+start_emu "$OUT/tty23" "$OUT/emu23.log" --ramp 4:6.2505:0.0214757310304:0.0001
+probe_run twist_jump "$OUT/tty23" positive 6
+[ "$RC" -eq 0 ] || { echo "twist_jump run failed (exit $RC)"; exit 1; }
+[ "$(summary twist_jump state)" = other_moved ] && [ "$(summary twist_jump other_joint)" = 2 ] \
+  && [ "$(summary twist_jump twist_limit_counts)" = 12 ] || {
+  echo "twist_jump: state $(summary twist_jump state), other joint $(summary twist_jump other_joint), twist limit $(summary twist_jump twist_limit_counts)"; exit 1;
+}
+# The summary: old_limit_t is the staircase's end time (the same value as
+# t_end, never -1), old_limit_level the level in force there (steps_held +
+# 1, at least 1).
+JUMP_T_END=$(summary twist_jump t_end)
+JUMP_LEVEL=$(summary twist_jump old_limit_level)
+JUMP_HELD=$(summary twist_jump steps_held)
+[ "$(summary twist_jump old_limit_t)" = "$JUMP_T_END" ] && [ "$JUMP_T_END" != -1 ] \
+  && [ "$JUMP_LEVEL" -eq $((JUMP_HELD + 1)) ] && [ "$JUMP_LEVEL" -ge 1 ] || {
+  echo "twist_jump: old_limit_t $(summary twist_jump old_limit_t) old_limit_level $JUMP_LEVEL, t_end $JUMP_T_END steps_held $JUMP_HELD"; exit 1;
+}
+# The bias in force there, as the app prints it (%.3f).
+JUMP_BIAS=$(python3 -c "import sys; print(f'{min(int(sys.argv[1]) * 0.025, 0.6):.3f}')" "$JUMP_LEVEL")
+JUMP_BIAS_RE=${JUMP_BIAS//./\\.}
+# The other-joint lines for joint 2 at that bias (the closing block's time
+# is t_end at %.2f; the live line and the earlier limit's line give the same
+# sample's).
+JUMP_T2=$(echo "$RUN" | sed -n "s/^elbow breakaway probe, positive direction: ended at t=\([0-9.]*\) s: joint 2 moved at $JUMP_BIAS_RE Nm of bias (no result)\$/\1/p")
+[ -n "$JUMP_T2" ] || {
+  echo "twist_jump: missing the other-joint closing line for joint 2 at $JUMP_BIAS Nm"; exit 1;
+}
+echo "$RUN" | grep -qxF "breakaway probe ended (t=$JUMP_T2 s): joint 2 moved at $JUMP_BIAS Nm of bias; the bias is removed; no result" || {
+  echo "twist_jump: missing the other-joint line for joint 2 at t=$JUMP_T2 s, $JUMP_BIAS Nm"; exit 1;
+}
+echo "$RUN" | grep -qxF "$TWIST_NEAR" || {
+  echo "twist_jump: missing the twist's limit in the closing block"; exit 1;
+}
+# The earlier limit's line: passed by the sample that ended the staircase.
+echo "$RUN" | grep -qxF "  the upper-arm twist passed the earlier limit of 6 counts at t=$JUMP_T2 s (level $JUMP_LEVEL, $JUMP_BIAS Nm of bias); the same sample was beyond the limit of 12 and ended the staircase" || {
+  echo "twist_jump: missing the closing block's line on the earlier limit passed by the ending sample"; exit 1;
+}
+if echo "$RUN" | grep -q "the staircase went on under the limit"; then
+  echo "twist_jump: the closing block says the staircase went on"; exit 1
+fi
+# The verdict: the end and the earlier limit's crossing at the same time
+# (%.4f), at the level in force there.
+grep -q "; breakaway probe positive: ended at t=\([0-9.]*\) s, joint 2 moved at $JUMP_BIAS_RE Nm of bias; no result; .*; upper-arm twist limit 12 counts (earlier 6 passed at t=\1 s, level $JUMP_LEVEL, by the sample beyond 12 that ended the staircase); zero gains: " \
+  "$OUT/twist_jump.check" || {
+  echo "twist_jump: not joint 2 ending the staircase where it passed the earlier limit, in the verdict"; exit 1;
+}
+check_twist twist_jump jump
+measure twist_jump
+GOOD="ceiling ceil20 ceil01 ceilcap onset_pos onset_neg reverse other not_still own_stop limiter ties twist_creep twist_beyond twist_outside twist_jump"
 
 # Case 9: tampered copies of the onset log. Rows are edited in place
 # (header and footer kept where they are).
@@ -1208,6 +1317,18 @@ elif what in ("flicker1", "flicker2"):
             keys[i] = "q_still=" + ",".join(q)
         elif tok.startswith("peak_after_rad="):
             keys[i] = f"peak_after_rad={peak:.6f}"
+    footer[k_probe] = " ".join(keys)
+elif what == "old_limit_row_before":
+    # The summary's old_limit_t one sample earlier: the run time (the
+    # feedback stamp less row 1's, as the probe's) of the row before the
+    # one that ended the staircase.
+    fb = [float(r[col["feedback_time"]]) for r in rows]
+    assert fb[k_end - 1] < fb[k_end], (fb[k_end - 1], fb[k_end])
+    keys = footer[k_probe].split(" ")
+    i = next(i for i, tok in enumerate(keys) if tok.startswith("old_limit_t="))
+    moved = f"old_limit_t={fb[k_end - 1] - fb[1]:.6f}"
+    assert keys[i] != moved, (keys[i], moved)
+    keys[i] = moved
     footer[k_probe] = " ".join(keys)
 else:
     raise SystemExit(f"unknown tampering {what}")
@@ -1326,6 +1447,36 @@ refused_for bad_twist_limit "probe_summary twist_limit_counts=6, the rows give 1
 refused_for bad_old_limit_t "probe_summary old_limit_t=5.0, the rows give "
 refused_for bad_old_limit_none "probe_summary old_limit_t=-1.0, the rows give "
 refused_for bad_old_limit_level "probe_summary old_limit_level=99, the rows give "
+# Case 8f's log (the twist beyond both limits in one sample): the summary
+# without the crossing (old_limit_t=-1 old_limit_level=0, what the probe
+# wrote before it recorded a crossing on the row that ends the staircase),
+# with old_limit_t one sample earlier (the run time of the row before the
+# end), and with old_limit_level one lower. Each refused: the rows put the
+# crossing on the end's own row (the time the refusal gives is t_end), at
+# the level in force there.
+bad_sed bad_jump_old_limit_none twist_jump 's/^\(# probe_summary: .*\) old_limit_t=[0-9.]* old_limit_level=[0-9]*$/\1 old_limit_t=-1 old_limit_level=0/'
+bad bad_jump_old_limit_earlier twist_jump old_limit_row_before
+bad_sed bad_jump_old_limit_level twist_jump "s/^\(# probe_summary: .*\) old_limit_level=$JUMP_LEVEL\$/\1 old_limit_level=$((JUMP_LEVEL - 1))/"
+# jump_refused NAME TEXT: refused_for NAME TEXT, the time the rows give
+# being the staircase's end (t_end, within the summary's rounding).
+jump_refused() {
+  local why given
+  if why=$(python3 "$CHECK" --pd "$OUT/$1.csv" 2>&1); then
+    echo "$1.csv validated with --pd"; exit 1
+  fi
+  why=$(echo "$why" | tail -n 1)
+  echo "$why" | grep -qF -- "$2" || {
+    echo "$1: refused for another reason: $why"; exit 1;
+  }
+  given=${why##*, the rows give }
+  python3 -c 'import sys; a, b = map(float, sys.argv[1:]); assert abs(a - b) <= 2e-6, (a, b)' \
+    "$given" "$JUMP_T_END" || {
+    echo "$1: the rows give old_limit_t $given, not the staircase's end $JUMP_T_END"; exit 1;
+  }
+}
+jump_refused bad_jump_old_limit_none "probe_summary old_limit_t=-1.0, the rows give "
+jump_refused bad_jump_old_limit_earlier "probe_summary old_limit_t=$(python3 -c 'import sys; print(float(sys.argv[1]))' "$(summary bad_jump_old_limit_earlier old_limit_t)"), the rows give "
+refused_for bad_jump_old_limit_level "probe_summary old_limit_level=$((JUMP_LEVEL - 1)), the rows give $JUMP_LEVEL"
 refused_for bad_temperature_removed "0 '# servo_temperature_c:' lines in a log with the twist keys, one expected"
 refused_for bad_temperature_hot "servo_temperature_c start=101,35,35,35,35,35,35,35: 8 whole numbers from 0 to 100 expected"
 refused_for bad_temperature_seven "servo_temperature_c end=35,35,35,35,35,35,35: 8 whole numbers from 0 to 100 expected"
@@ -1334,12 +1485,13 @@ refused_for bad_temperature_place "the '# servo_temperature_c:' line (a log with
 # The earlier format (the rules from before the twist's limit: other_counts
 # for every joint): a clean run's log stripped of the twist's keys and line
 # validates under them with its own verdict but for the twist's words (case
-# 1's; and case 8e's, whose limit of 6 is the earlier one); case 8c's,
+# 1's; case 8e's, whose limit of 6 is the earlier one; and case 8f's, whose
+# jump the earlier limit ends on the same row); case 8c's,
 # whose twist went past the earlier limit while the staircase went on, is
 # refused there (the earlier rules end the staircase on that row). A
 # stripped copy that keeps the temperature line, or the summary's twist
 # keys, is refused for it.
-for log in ceiling twist_outside; do
+for log in ceiling twist_outside twist_jump; do
   earlier_format "$OUT/$log.csv" "$OUT/${log}_earlier.csv"
   python3 "$CHECK" --pd "$OUT/${log}_earlier.csv" >"$OUT/${log}_earlier.check"
   cat "$OUT/${log}_earlier.check"
@@ -1748,7 +1900,7 @@ for b in $BAD; do
   for good in $GOOD flicker1 flicker1_radians ties_radians \
       ties_onset_late_radians ties_other_moved_radians inconclusive_up \
       inconclusive_down gap_stop held_row ceiling_earlier \
-      twist_outside_earlier; do
+      twist_outside_earlier twist_jump_earlier; do
     if cmp -s "$OUT/$good.csv" "$OUT/$b.csv"; then
       echo "$b.csv: the tampering changed nothing"; exit 1
     fi

@@ -1971,14 +1971,31 @@ void printProbeLeg(const ProbeLegOutcome& probe, int leg, const PdRun& run,
                     : "outside",
                 range_deg);
     if (r.t_old_limit >= 0.0) {
+      // The sample that passed the earlier limit can be the one that ended
+      // the staircase: by the twist itself (a jump beyond both limits at
+      // once), or for another reason (another joint, the elbow).
+      const bool same_sample = r.t_end == r.t_old_limit;
+      const bool by_twist =
+          same_sample &&
+          r.state == x7::gravity::BreakawayProbe::State::kOtherMoved &&
+          r.other_joint == twist;
       std::printf("  the %s passed the earlier limit of %d counts at t=%.2f "
-                  "s (level %d, %.3f Nm of bias); the staircase went on "
-                  "under the limit of %d\n",
+                  "s (level %d, %.3f Nm of bias); ",
                   armJointName(twist), x7::gravity::kProbeOtherCounts,
                   r.t_old_limit, r.old_limit_level,
                   std::min(r.old_limit_level * x7::gravity::kProbeStepNm,
-                           run.breakaway_ceiling_nm),
-                  r.twist_limit_counts);
+                           run.breakaway_ceiling_nm));
+      if (by_twist) {
+        std::printf("the same sample was beyond the limit of %d and ended "
+                    "the staircase\n",
+                    r.twist_limit_counts);
+      } else if (same_sample) {
+        std::printf("the staircase ended on the same sample for the reason "
+                    "above\n");
+      } else {
+        std::printf("the staircase went on under the limit of %d\n",
+                    r.twist_limit_counts);
+      }
     }
   }
 }

@@ -461,6 +461,26 @@ class BreakawayProbe {
     // is no longer the one the staircase started against.
     // In half-counts (see the top of this file): more than other_counts +
     // 0.5 counts, the tie excluded.
+    // Under the twist's wider limit: where the old one would have ended
+    // the staircase (the first such sample, recorded once). Looked at
+    // before anything on this sample can end the staircase, so that the
+    // record does not depend on what ends it: a twist beyond both limits at
+    // once, with no sample between them before it, and a twist that passes
+    // the old limit on the very sample another joint ends the staircase are
+    // crossings too. A sample that is not a number is none.
+    if (result_.twist_limit_counts > params_.other_counts &&
+        result_.t_old_limit < 0.0) {
+      const int j = params_.twist_joint;
+      long long n = 0;
+      if (toCount(j, q[j], &n)) {
+        const long long d2 = 2 * n - still2_[j];
+        const long long a2 = d2 < 0 ? -d2 : d2;
+        if (a2 > 2LL * params_.other_counts + 1) {
+          result_.t_old_limit = t;
+          result_.old_limit_level = level_;
+        }
+      }
+    }
     for (int j = 0; j < kProbeJoints; ++j) {
       if (j == result_.joint) continue;
       long long n = 0;
@@ -474,13 +494,6 @@ class BreakawayProbe {
         result_.steps_held = level_ - 1;
         end(State::kOtherMoved, t);
         return;
-      }
-      // Under the wider limit: where the old one would have ended the
-      // staircase (recorded once; the staircase goes on).
-      if (limit > params_.other_counts && result_.t_old_limit < 0.0 &&
-          a2 > 2LL * params_.other_counts + 1) {
-        result_.t_old_limit = t;
-        result_.old_limit_level = level_;
       }
     }
     long long n = 0;
