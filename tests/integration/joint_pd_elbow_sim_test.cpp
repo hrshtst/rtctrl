@@ -35,8 +35,14 @@
 //
 // Part 4, hidden and not part of the suite: an exploratory repeat of the
 // acceptance checks of Parts 1 and 2 at the two stiffer settings chosen
-// after the friction screen (tag [elbow_pd_candidate]; its section ends
-// the file).
+// after the friction screen (tag [elbow_pd_candidate]).
+//
+// Part 5, regular: candidate A (elbow::kCandidateA, the setting outside
+// the ladder that the owner chose) against the owner's acceptance figures:
+// the release from 10 degrees with dry friction, a sustained load and its
+// unloading, the motion stop, and the hands-off hold (tag [elbow_pd_a]),
+// and a hidden exploratory comparison of the flexible joint's hold at
+// other gains (tag [elbow_pd_a_hold]); its section ends the file.
 //
 // A pass is necessary, never sufficient.
 #include <catch2/catch_test_macros.hpp>
@@ -324,6 +330,67 @@ void print(const char* what, const Case& c, const Result& r) {
 
 constexpr double kRotors[] = {0.005, 0.02, 0.05};
 
+// Part 5's hands-off hold (H1 to H3), over the run time [t0, t0 + span):
+// the encoder reading the PD sees (the sample's measured position, in
+// whole counts) and the PD's feedback torque tau_pd (after the cap).
+// Defined here because the flexible joint's probe feeds it too.
+constexpr double kHoldRmsWindowS = 2.0;  // the first and the last 2 s
+
+struct HoldMeter {
+  double t0 = 0.0;    // [s]
+  double span = 6.0;  // [s]
+  long count_lo = 0;  // the lowest and the highest reading [counts]
+  long count_hi = 0;
+  // the readings seen (sorted) and the samples on each
+  std::vector<std::pair<long, int>> readings;
+  int changes = 0;       // samples whose reading differs from the last
+  double max_tau = 0.0;  // [Nm] largest |tau_pd|
+  double sq_first = 0.0;  // sums of tau_pd^2 [Nm^2]
+  double sq_last = 0.0;
+  int n = 0;
+  int n_first = 0;
+  int n_last = 0;
+
+  void add(double t, double q_measured, double tau_pd) {
+    if (t < t0 || t >= t0 + span) return;
+    const long count = std::lround(q_measured / kPosLsb);
+    if (n == 0) {
+      count_lo = count_hi = count;
+    } else if (count != last_) {
+      ++changes;
+    }
+    last_ = count;
+    ++n;
+    count_lo = std::min(count_lo, count);
+    count_hi = std::max(count_hi, count);
+    auto it = std::lower_bound(
+        readings.begin(), readings.end(), count,
+        [](const std::pair<long, int>& r, long c) { return r.first < c; });
+    if (it == readings.end() || it->first != count) {
+      it = readings.insert(it, {count, 0});
+    }
+    ++it->second;
+    max_tau = std::max(max_tau, std::fabs(tau_pd));
+    if (t < t0 + kHoldRmsWindowS) {
+      sq_first += tau_pd * tau_pd;
+      ++n_first;
+    }
+    if (t >= t0 + span - kHoldRmsWindowS) {
+      sq_last += tau_pd * tau_pd;
+      ++n_last;
+    }
+  }
+  double rmsFirst() const {
+    return n_first > 0 ? std::sqrt(sq_first / n_first) : 0.0;
+  }
+  double rmsLast() const {
+    return n_last > 0 ? std::sqrt(sq_last / n_last) : 0.0;
+  }
+
+ private:
+  long last_ = 0;
+};
+
 // ------------------------------------------------------------ flexible joint
 
 struct FlexCase {
@@ -360,12 +427,14 @@ struct FlexResult {
 };
 
 struct FlexProbe : CycleObserver {
-  FlexProbe(x7::TwoMassArm& plant, JointPd& pd, const FlexCase& c)
-      : plant_(plant), pd_(pd), case_(c) {}
+  FlexProbe(x7::TwoMassArm& plant, JointPd& pd, const FlexCase& c,
+            HoldMeter* hold = nullptr)
+      : plant_(plant), pd_(pd), case_(c), hold_(hold) {}
 
   bool observe(double t, const JointState& state, const CommandSnapshot&,
                const JointCommand&, const CommandReceipt&) override {
     const int j = case_.joint;
+    if (hold_ != nullptr) hold_->add(t, state.q[j], pd_.telemetry(j).tau_pd);
     const double d = plant_.motorPos(j) - plant_.linkPos(j);
     double measured[kCanonicalDof];
     for (int i = 0; i < kCanonicalDof; ++i) measured[i] = state.q[i];
@@ -428,9 +497,10 @@ struct FlexProbe : CycleObserver {
   std::vector<double> samples_;
   MotionEnvelope envelope_;
   double excursion_ = 0.0;
+  HoldMeter* hold_;  // Part 5's hold measures, when given
 };
 
-FlexResult runFlex(const FlexCase& c) {
+FlexResult runFlex(const FlexCase& c, HoldMeter* hold = nullptr) {
   x7::TwoMassArm::Options topt;
   topt.control_dt = 0.001;
   topt.joints[c.joint] =
@@ -457,7 +527,7 @@ FlexResult runFlex(const FlexCase& c) {
   REQUIRE(plant.setMode(ControlMode::Current));
   REQUIRE(plant.activate());
   plant.deflectGear(c.joint, c.deflect);
-  FlexProbe probe{plant, pd, c};
+  FlexProbe probe{plant, pd, c, hold};
   RunReport report;
   r.ran = rtctrl::arm::run(lagged, pd, c.duration, &probe, &report,
                            rtctrl::arm::replyPaced1kHzPolicy());
@@ -1079,6 +1149,7 @@ constexpr double kStillBeforeReleaseS = 0.2;
 constexpr double kAfterReleaseS = 4.0;
 constexpr double kRestTailS = 0.5;         // "at rest at the end" [s]
 constexpr long kMovedCounts = 2;           // "moved": more than this
+constexpr double kStartWindowS = 0.5;      // "started": within this [s]
 constexpr double kFrictionRunCapS = 20.0;  // a backstop only [s]
 
 // The grid.
@@ -1116,6 +1187,11 @@ struct FrictionResult {
                                  // the engagement to the release
   // after the release (true positions unless said otherwise)
   bool moved = false;            // encoder more than 2 counts away
+  // Started returning (Part 5's C1): at a sample within kStartWindowS
+  // (0.5 s) of the release, the encoder reading the PD sees was more than
+  // kMovedCounts (2) counts TOWARD the reference from its reading at the
+  // release. `moved` above counts either direction at any time.
+  bool started = false;
   double residual_deg = 0.0;     // sign * (q - q_ref) at the end: positive
                                  // short of the reference, negative past it
   double overshoot_deg = 0.0;    // largest -sign * (q - q_ref), >= 0
@@ -1225,6 +1301,11 @@ struct FrictionProbe : CycleObserver {
     result_.peak_speed = std::max(result_.peak_speed, std::fabs(v));
     if (std::labs(counts - counts_release_) > kMovedCounts) {
       result_.moved = true;
+    }
+    // toward the reference = against the push
+    if (since <= kStartWindowS + 1e-9 &&
+        -case_.sign * (counts - counts_release_) > kMovedCounts) {
+      result_.started = true;
     }
     for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
       if (i == e) continue;
@@ -1379,13 +1460,15 @@ void printFrictionScenario(const char* what) {
   std::printf(
       "  read: D + the elbow angle increases; residual + short of the "
       "reference, - past it; moved: encoder more than %ld counts from its "
-      "reading at the release; settle: the last sample more than %ld "
+      "reading at the release; started: more than that TOWARD the "
+      "reference within %.1f s of the release; settle: the last sample "
+      "more than %ld "
       "counts from the final reading [s after the release]; at rest: the "
       "elbow sticking over the last %.1f s; others: largest displacement "
       "of another arm joint after the release; capped: PD updates in which "
       "the cap acted, of all after the release; motion stop: where the "
       "app's stop would have ended the run (it ran as an observer only)\n",
-      kMovedCounts, kMovedCounts, kRestTailS);
+      kMovedCounts, kStartWindowS, kMovedCounts, kRestTailS);
 }
 
 void printFriction(const FrictionCase& c, const FrictionResult& r) {
@@ -1402,12 +1485,14 @@ void printFriction(const FrictionCase& c, const FrictionResult& r) {
   std::printf(
       "fric kp %4.1f kd %.2f cap %.1f Fs %.2f Fk %.4f rotor %.3f D %+3.0f "
       "load %+.2f | release %.3f s at %+6.2f deg still %d others %.3f deg | moved %d "
-      "residual %+6.2f deg overshoot %5.2f deg peak %5.2f rad/s settle "
-      "%5.3f s rest %d | others %6.3f deg %s | capped %4llu of %4llu%s%s\n",
+      "started %d residual %+6.2f deg overshoot %5.2f deg peak %5.2f rad/s "
+      "settle %5.3f s rest %d | others %6.3f deg %s | capped %4llu of "
+      "%4llu%s%s\n",
       c.kp, c.kd, c.cap, c.fs, c.ratio * c.fs, c.rotor, c.sign * c.d_deg,
       c.load_nm, r.t_release, r.d_actual_deg, r.rest_at_release ? 1 : 0,
-      r.hand_other_deg, r.moved ? 1 : 0, r.residual_deg, r.overshoot_deg,
-      r.peak_speed, r.settle_s, r.rest_end ? 1 : 0, r.other_deg, joint,
+      r.hand_other_deg, r.moved ? 1 : 0, r.started ? 1 : 0, r.residual_deg,
+      r.overshoot_deg, r.peak_speed, r.settle_s, r.rest_end ? 1 : 0,
+      r.other_deg, joint,
       static_cast<unsigned long long>(r.clamped),
       static_cast<unsigned long long>(r.samples), stop,
       r.done ? "" : " | INCOMPLETE");
@@ -1810,21 +1895,49 @@ struct Ring {
                              // to rest within two counts); -1 = none
   int swings = 0;            // times the error changed side beyond the band
   double peak_speed = 0.0;   // [rad/s] largest |dq| of the elbow after it
+  // Part 5's return measures, as in Part 3 (the push is the load's
+  // direction; the encoder is the reading the PD sees):
+  bool started = false;      // C1, FrictionResult::started's definition
+  double settle_s = 0.0;     // [s after the release] the last sample with
+                             // the encoder more than kMovedCounts counts
+                             // from its final reading (0 when never)
+  bool rest_end = false;     // sticking over the run's last kRestTailS
+  bool rest_loaded = false;  // sticking over the last kRestTailS before
+                             // the release (under the load)
+  double residual = 0.0;     // [rad] push x (q - q_ref) at the end: +
+                             // short of the reference, - past it
 };
 
 struct CandidateProbe : CycleObserver {
   CandidateProbe(SimArm& sim, JointPd& pd, const Case& c, Result& r,
-                 Ring& ring)
-      : inner(sim, pd, c, r), sim_(sim), pd_(pd), ring_(ring) {}
+                 Ring& ring, HoldMeter* hold = nullptr)
+      : inner(sim, pd, c, r), sim_(sim), pd_(pd), ring_(ring), hold_(hold) {
+    history_.reserve(static_cast<std::size_t>(c.duration / 0.001) + 16);
+  }
 
   bool observe(double t, const JointState& state, const CommandSnapshot& cmds,
                const JointCommand& cmd,
                const CommandReceipt& receipt) override {
+    const int j = elbow::kJoint;
+    // under the load (this sample included when it is the unloading one:
+    // its state is still the loaded motion's)
+    if (inner.loaded_ && !inner.unloaded_ &&
+        t >= inner.case_.load_end - kRestTailS) {
+      ++loaded_tail_n_;
+      if (!sim_.stuck(j)) loaded_tail_still_ = false;
+    }
     const bool go_on = inner.observe(t, state, cmds, cmd, receipt);
+    if (hold_ != nullptr && pd_.engaged()) {
+      hold_->add(t, state.q[j], pd_.telemetry(j).tau_pd);
+    }
     if (!inner.unloaded_) return go_on;
     JointState truth;
     if (!sim_.readState(truth)) return go_on;
-    if (ring_.t_release < 0.0) ring_.t_release = t;
+    const long counts = std::lround(state.q[j] / kPosLsb);
+    if (ring_.t_release < 0.0) {
+      ring_.t_release = t;
+      counts_release_ = counts;
+    }
     const double e =
         pd_.telemetry(elbow::kJoint).q_ref - truth.q[elbow::kJoint];
     const int side = e >= kTwoCounts ? 1 : (e <= -kTwoCounts ? -1 : 0);
@@ -1835,20 +1948,55 @@ struct CandidateProbe : CycleObserver {
     }
     ring_.peak_speed =
         std::max(ring_.peak_speed, std::fabs(truth.dq[elbow::kJoint]));
+    // Part 5's return measures
+    const double since = t - ring_.t_release;
+    const long push = inner.case_.load > 0.0 ? 1 : -1;
+    if (since <= kStartWindowS + 1e-9 &&
+        -push * (counts - counts_release_) > kMovedCounts) {
+      ring_.started = true;
+    }
+    ring_.residual = -static_cast<double>(push) * e;
+    history_.emplace_back(since, counts);
+    if (t >= inner.case_.duration - kRestTailS) {
+      ++tail_n_;
+      if (!sim_.stuck(j)) tail_still_ = false;
+    }
     return go_on;
+  }
+
+  // After the run: the settling time and the rest flags.
+  void finish() {
+    ring_.rest_loaded = loaded_tail_n_ > 0 && loaded_tail_still_;
+    ring_.rest_end = tail_n_ > 0 && tail_still_;
+    if (history_.empty()) return;
+    const long final_counts = history_.back().second;
+    for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
+      if (std::labs(it->second - final_counts) > kMovedCounts) {
+        ring_.settle_s = it->first;
+        break;
+      }
+    }
   }
 
   Probe inner;
   SimArm& sim_;
   JointPd& pd_;
   Ring& ring_;
+  HoldMeter* hold_;  // Part 5's hold measures, when given
   int side_ = 0;
+  long counts_release_ = 0;
+  int loaded_tail_n_ = 0;
+  bool loaded_tail_still_ = true;
+  int tail_n_ = 0;
+  bool tail_still_ = true;
+  std::vector<std::pair<double, long>> history_;  // (since, counts)
 };
 
 // runCase with the cap and the elbow's dry friction as parameters, and the
-// ringing measured; otherwise the same setup line for line.
+// ringing measured; otherwise the same setup line for line. `hold`, when
+// given, is fed every engaged sample (Part 5).
 Result runCandidate(const Case& c, double cap, const ElbowFriction& f,
-                    Ring* ring_out = nullptr) {
+                    Ring* ring_out = nullptr, HoldMeter* hold = nullptr) {
   SimArm::Options opt;
   opt.model_path = kModelPath;
   opt.initial_q8 = posture(c.posture);
@@ -1882,7 +2030,7 @@ Result runCandidate(const Case& c, double cap, const ElbowFriction& f,
   Ring ring;
   REQUIRE(sim.setMode(ControlMode::Current));
   REQUIRE(sim.activate());
-  CandidateProbe probe{sim, pd, c, r, ring};
+  CandidateProbe probe{sim, pd, c, r, ring, hold};
   RunReport report;
   const x7::RandomGaps frequent{20261130, 100.0, 1, 3};
   if (c.gaps) {
@@ -1896,6 +2044,7 @@ Result runCandidate(const Case& c, double cap, const ElbowFriction& f,
   }
   r.end = report.end;
   r.clamped = pd.clampedUpdates(elbow::kJoint);
+  probe.finish();
   if (ring_out != nullptr) *ring_out = ring;
   return r;
 }
@@ -2553,5 +2702,569 @@ TEST_CASE("elbow PD candidates: check 7 the out and back reference",
                     "the rotor inertia: 6 runs a column");
     }
     s.print(title);
+  }
+}
+
+// ------------------------------------------------ candidate A (regular)
+//
+// Part 5: regular regression cases for candidate A, the setting the owner
+// chose after the friction screen (Part 3) and the candidate checks (Part
+// 4): Kp 8 Nm/rad, Kd 0.25 Nm s/rad, feedback torque cap 1.0 Nm
+// (elbow::kCandidateA, elbow::kCandidateATorqueCapNm). The owner's
+// acceptance figures (fixed):
+//
+//   For a release from 10 degrees on the screen's friction assumptions
+//   (breakaway 0.4 to 0.9 Nm, sliding friction 0.5 to 1.0 of it, no extra
+//   load):
+//     C1 started returning, scored separately from "settled" (a joint that
+//        never moves must not pass as settled);
+//     C2 at rest within 2 s of the release;
+//     C3 peak speed at most 2.0 rad/s, and the motion stop never fires;
+//     C4 overshoot at most 5 degrees;
+//     C5 the residual angle is recorded (printed), no limit.
+//   Beyond the screen's assumptions (sliding friction a tenth of the
+//   breakaway level; a constant load of 0.12 Nm aiding or opposing the
+//   return): required only that the motion stop never fires; everything
+//   else is printed, not asserted. One known, accepted limit: A does not
+//   start where breakaway friction plus an opposing load reach the 1.0 Nm
+//   cap (0.9 + 0.12 Nm); that run is reported as "did not start".
+//   A clean hands-off hold (no hand, no load, the joint at its reference):
+//     H1 the encoder reading stays on two adjacent counts (a one-count
+//        toggle is allowed);
+//     H2 the PD's answer (its feedback torque tau_pd) stays within 0.12 Nm
+//        in magnitude;
+//     H3 the ripple does not grow over the hold.
+//
+// As coded (true positions unless said otherwise; "the encoder" is the
+// reading the PD sees, in whole counts):
+//   started (C1)    at a sample within 0.5 s of the release, the encoder
+//                   was more than 2 counts TOWARD the reference from its
+//                   reading at the release (FrictionResult::started,
+//                   Ring::started; the screen's `moved` counts either
+//                   direction at any time and is not used);
+//   at rest (C2)    the settling time (the last sample with the encoder
+//                   more than 2 counts from its final reading) is at most
+//                   2 s after the release, AND the simulator holds the
+//                   elbow sticking over the run's last 0.5 s (3.5 to 4 s
+//                   after the release);
+//   peak speed (C3) the largest |elbow velocity| after the release; the
+//                   motion stop is the app's (Part 3 runs it as an observer
+//                   only, Part 1 lets it end the run): it must not fire;
+//   overshoot (C4)  the largest excursion past the reference after the
+//                   release;
+//   hold (H1 to H3) over the hold window: the encoder's highest minus
+//                   lowest reading (H1: at most 1), the largest |tau_pd|
+//                   (H2), the RMS of tau_pd over the window's first and
+//                   last 2 s (H3).
+// Not met in this simulation (measured and printed, the assertion left
+// out; the values are in the hold case): H1 and H2 on the frictionless
+// rigid joint with encoder flicker, H1 on the 13 Hz flexible joint.
+//
+// The simulation's friction is two-level dry friction (a breakaway level
+// that holds a joint at rest and a constant sliding level at or below it;
+// SimArm::Options::static_friction8); what it does not model is listed in
+// Part 3's header. A pass is necessary, never sufficient.
+namespace {
+
+constexpr Gains kA{"A", elbow::kCandidateA.kp, elbow::kCandidateA.kd,
+                   elbow::kCandidateATorqueCapNm};
+// The owner's figures.
+constexpr double kAReleaseDeg = 10.0;
+constexpr double kASettleS = 2.0;           // C2 [s after the release]
+constexpr double kAPeakSpeed = 2.0;         // C3 [rad/s]
+constexpr double kAOvershootDeg = 5.0;      // C4
+constexpr double kAOffScreenRatio = 0.1;    // beyond the screen: sliding
+constexpr double kAOffScreenLoadNm = 0.12;  //   and the load
+constexpr double kAHoldTorqueNm = 0.12;     // H2
+// The rigid holds' window: from 0.5 s after the gain ramp has completed.
+constexpr double kAHoldStartS = kLoadStartS;
+constexpr double kAHoldS = 6.0;
+// The flexible joint's hold: the last 6 s of a 16 s run.
+constexpr double kAFlexRunS = 16.0;
+constexpr double kAFlexHoldStartS = kAFlexRunS - kAHoldS;
+
+// Part 3's release at candidate A.
+FrictionCase aRelease(double fs, double ratio, double rotor, int sign,
+                      double load_nm) {
+  FrictionCase c;
+  c.kp = kA.kp;
+  c.kd = kA.kd;
+  c.cap = kA.cap;
+  c.fs = fs;
+  c.ratio = ratio;
+  c.rotor = rotor;
+  c.d_deg = kAReleaseDeg;
+  c.sign = sign;
+  c.load_nm = load_nm;
+  return c;
+}
+
+// The worst figures over a set of returns, for the case's closing line.
+struct AWorst {
+  int runs = 0;
+  int not_started = 0;
+  int not_at_rest = 0;
+  int stops = 0;
+  double peak = 0.0;       // [rad/s]
+  double overshoot = 0.0;  // [deg]
+  double settle = 0.0;     // [s]
+  double res_lo = 0.0;     // [deg]
+  double res_hi = 0.0;
+
+  void add(bool started, bool rest, bool stop, double peak_speed,
+           double overshoot_deg, double settle_s, double residual_deg) {
+    if (runs == 0) res_lo = res_hi = residual_deg;
+    ++runs;
+    if (!started) ++not_started;
+    if (!rest) ++not_at_rest;
+    if (stop) ++stops;
+    peak = std::max(peak, peak_speed);
+    overshoot = std::max(overshoot, overshoot_deg);
+    settle = std::max(settle, settle_s);
+    res_lo = std::min(res_lo, residual_deg);
+    res_hi = std::max(res_hi, residual_deg);
+  }
+  void add(const FrictionResult& r) {
+    add(r.started, r.rest_end, r.stop.kind != MotionEnvelope::Kind::kNone,
+        r.peak_speed, r.overshoot_deg, r.settle_s, r.residual_deg);
+  }
+  void print(const char* what) const {
+    std::printf(
+        "elbow PD A %s, worst of %d runs: not started %d, peak %.2f rad/s, "
+        "overshoot %.2f deg, settle %.3f s, not at rest %d, residual "
+        "%+.2f..%+.2f deg, motion stops %d\n",
+        what, runs, not_started, peak, overshoot, settle, not_at_rest,
+        res_lo, res_hi, stops);
+  }
+};
+
+// C1 to C4 on one return (C5, the residual, is in the run's line).
+void checkReturn(bool started, double settle_s, bool rest, double peak_speed,
+                 const MotionEnvelope::Stop& stop, double overshoot_deg) {
+  CHECK(started);                          // C1
+  CHECK(settle_s <= kASettleS);            // C2
+  CHECK(rest);
+  CHECK(peak_speed <= kAPeakSpeed);        // C3
+  CHECK(stop.kind == MotionEnvelope::Kind::kNone);
+  CHECK(overshoot_deg <= kAOvershootDeg);  // C4
+}
+
+// `who` names the gain set (Part 5's regular cases: A).
+void printHold(const char* what, const HoldMeter& h, const char* who = "A") {
+  std::printf(
+      "elbow PD %s hold %-26s | %.1f..%.1f s: encoder %ld..%ld, %zu distinct "
+      "counts (samples on each:",
+      who, what, h.t0, h.t0 + h.span, h.count_lo, h.count_hi,
+      h.readings.size());
+  for (const auto& r : h.readings) std::printf(" %ld x%d", r.first, r.second);
+  std::printf(
+      "; %d changes), max |tau_pd| %5.1f mNm, tau_pd RMS first 2 s %5.1f "
+      "mNm, last 2 s %5.1f mNm (%d samples)\n",
+      h.changes, 1e3 * h.max_tau, 1e3 * h.rmsFirst(), 1e3 * h.rmsLast(), h.n);
+}
+
+// The hold (c) of the hands-off case at any gains: Part 4's check 5
+// (x7::TwoMassArm, the planted 13 Hz mode, zeta 0.05, one cycle of dead
+// time, the encoder in whole counts, no flicker, released from its 0.05
+// rad gear deflection), measured over the last 6 s of 16.
+HoldMeter flexHold(double kp, double kd, double cap, double j_m,
+                   FlexResult* result = nullptr) {
+  FlexCase c;
+  c.kp = kp;
+  c.kd = kd;
+  c.cap = cap;
+  c.j_m = j_m;
+  c.duration = kAFlexRunS;
+  HoldMeter h;
+  h.t0 = kAFlexHoldStartS;
+  h.span = kAHoldS;
+  const FlexResult r = runFlex(c, &h);
+  if (result != nullptr) *result = r;
+  return h;
+}
+
+}  // namespace
+
+// (No commas in Part 5's names: a Catch2 filter splits there.)
+TEST_CASE("elbow PD candidate A: from 10 degrees on the screen's friction the "
+          "elbow starts and rests within 2 s below 2 rad/s and at most 5 "
+          "degrees past the reference",
+          "[joint_pd][elbow][sim][1khz][elbow_pd_a]") {
+  // Part 3's scenario (the hand, the raised-forearm posture, friction on
+  // every arm joint) at the corners of the screen's friction: breakaway
+  // 0.4 and 0.9 Nm, sliding 1.0 and 0.5 times it, rotor inertia 0.005 and
+  // 0.05 kg m^2, both directions: 16 runs. The screen's 54 runs of A at
+  // D 10 (2026-12-02; with the middle levels 0.65 Nm, 0.75 and 0.02 kg m^2
+  // too) had every worst figure on these corners: peak speed 1.61 rad/s
+  // (0.4 Nm, 0.5, 0.005), overshoot 3.75 degrees and settling 0.60 s (0.4
+  // Nm, 0.5, 0.05), residual +5.28 degrees (0.9 Nm, 1.0, 0.005) and -2.62
+  // degrees (0.4 Nm, 0.5, 0.005).
+  AWorst worst;
+  for (double fs : {0.4, 0.9}) {
+    for (double ratio : {1.0, 0.5}) {
+      for (double rotor : {kRotors[0], kRotors[2]}) {
+        for (int sign : kSigns) {
+          const FrictionCase c = aRelease(fs, ratio, rotor, sign, 0.0);
+          const FrictionResult r = runAndPrint(c);
+          worst.add(r);
+          INFO("Fs " << fs << " ratio " << ratio << " rotor " << rotor
+                     << " D " << sign * kAReleaseDeg);
+          checkReturn(r.started, r.settle_s, r.rest_end, r.peak_speed, r.stop,
+                      r.overshoot_deg);
+        }
+      }
+    }
+  }
+  worst.print("release on the screen's friction");
+}
+
+TEST_CASE("elbow PD candidate A: beyond the screen's friction the motion stop "
+          "never fires and the elbow stays put only where breakaway and an "
+          "opposing load reach the cap",
+          "[joint_pd][elbow][sim][1khz][elbow_pd_a]") {
+  // Part 3's scenario, the lightest rotor inertia, both directions:
+  // breakaway 0.4 and 0.9 Nm, sliding a tenth of it with no load and with
+  // 0.12 Nm aiding or opposing the return, and sliding half of it with the
+  // load either way: 20 runs. Required: the motion stop never fires. The
+  // peak speed, overshoot, residual and settling time are printed only.
+  struct Variant {
+    double ratio, load;
+  };
+  const Variant variants[] = {{kAOffScreenRatio, 0.0},
+                              {kAOffScreenRatio, kAOffScreenLoadNm},
+                              {kAOffScreenRatio, -kAOffScreenLoadNm},
+                              {0.5, kAOffScreenLoadNm},
+                              {0.5, -kAOffScreenLoadNm}};
+  // By arithmetic: at 10 degrees the PD asks Kp x 0.175 rad = 1.40 Nm and
+  // is held at its 1.0 Nm cap; with the load the elbow feels 1.0 Nm + the
+  // load (positive aids the return). Where that does not pass the
+  // breakaway level (0.88 Nm against 0.9 Nm) the elbow stays where the
+  // hand left it, the PD at its cap on every update: the accepted limit,
+  // reported as "did not start". Everywhere else the margin is 0.1 Nm or
+  // more and the elbow starts.
+  const double pd_at_release =
+      std::min(kA.kp * kAReleaseDeg / kRadToDeg, kA.cap);
+  AWorst worst;  // the runs that start
+  int stays = 0;
+  for (double fs : {0.4, 0.9}) {
+    for (const Variant& v : variants) {
+      for (int sign : kSigns) {
+        const FrictionCase c =
+            aRelease(fs, v.ratio, kRotors[0], sign, v.load);
+        const FrictionResult r = runAndPrint(c);
+        INFO("Fs " << fs << " ratio " << v.ratio << " load " << v.load
+                   << " D " << sign * kAReleaseDeg);
+        CHECK(r.stop.kind == MotionEnvelope::Kind::kNone);
+        if (pd_at_release + c.load_nm <= c.fs) {
+          ++stays;
+          std::printf(
+              "    did not start (the accepted limit): breakaway %.2f Nm "
+              "against the PD's %.1f Nm cap and a load of %+.2f Nm\n",
+              c.fs, kA.cap, c.load_nm);
+          CHECK_FALSE(r.started);
+          CHECK(r.samples > 0);
+          CHECK(r.clamped == r.samples);
+        } else {
+          CHECK(r.started);
+          worst.add(r);
+        }
+      }
+    }
+  }
+  // breakaway 0.9 Nm with the opposing load, both sliding ratios, both
+  // directions
+  CHECK(stays == 4);
+  worst.print(
+      "beyond the screen's friction, the runs that start (printed, not "
+      "asserted)");
+}
+
+TEST_CASE("elbow PD candidate A: a load that breaks the elbow loose comes to "
+          "rest inside the cap and unloaded the elbow returns as from a "
+          "release",
+          "[joint_pd][elbow][sim][1khz][elbow_pd_a]") {
+  // The ladder's hold and release (Part 1: posture 0, the other joints
+  // floating without friction) with dry friction on the elbow alone and a
+  // load that moves it; the ladder's 0.15 Nm is below every breakaway
+  // level and moves nothing. The load is chosen from the friction: it must
+  // pass the breakaway level Fs, and the elbow, once loose, slides toward
+  // the equilibrium (load - Fk) / Kp (Fk the sliding level), swings past it
+  // and sticks; without damping the swing would end at most twice as far
+  // out. The cap acts beyond cap / Kp = 0.125 rad, so the equilibrium is
+  // set at half that, 0.0625 rad: load = Fk + Kp x 0.0625 rad (0.9 Nm at Fs
+  // = Fk = 0.4 Nm; 0.825 Nm at Fs 0.65, Fk 0.325 Nm). Unloaded, the PD's
+  // Kp x deflection must pass Fs to start the return: the equilibrium alone
+  // gives 0.5 Nm, so at Fs 0.65 Nm the start rests on the swing past it.
+  // Breakaway 0.9 Nm is left out: a start after unloading would need a
+  // deflection beyond 0.9 / Kp = 0.1125 rad, within 0.0125 rad of the cap.
+  // The load acts from 1.5 s to 4.5 s and the run goes on for 4 s after it
+  // (as the screen's release); rotor inertia 0.005 and 0.05 kg m^2, both
+  // directions: 8 runs. The deflection is below 10 degrees, so the
+  // release's figures C1 to C4 apply after the unloading.
+  struct Fric {
+    double fs, fk;
+  };
+  constexpr double kEquilibrium = 0.0625;  // [rad]
+  for (const Fric& f : {Fric{0.4, 0.4}, Fric{0.65, 0.325}}) {
+    const double load = f.fk + kA.kp * kEquilibrium;
+    REQUIRE(load > f.fs);  // it breaks loose
+    const ElbowFriction friction{f.fs, f.fk};
+    for (double rotor : {kRotors[0], kRotors[2]}) {
+      for (double sign : {1.0, -1.0}) {
+        Case c;
+        c.kp = kA.kp;
+        c.kd = kA.kd;
+        c.rotor = rotor;
+        c.damping = 0.0;
+        c.load = sign * load;
+        c.duration = c.load_end + kAfterReleaseS;
+        Ring ring;
+        const Result r = runCandidate(c, kA.cap, friction, &ring);
+        print("A load", c, r);
+        printCandidateRun(kA, friction, r, &ring);
+        const double deflection = -sign * r.error_loaded;  // [rad]
+        std::printf(
+            "    A load %+.3f Nm: deflection under it %.4f rad (%.2f deg), "
+            "at rest %d | unloaded: started %d, settle %.3f s, at rest %d, "
+            "peak %.2f rad/s, overshoot %.2f deg, residual %+.2f deg\n",
+            c.load, deflection, kRadToDeg * deflection,
+            ring.rest_loaded ? 1 : 0, ring.started ? 1 : 0, ring.settle_s,
+            ring.rest_end ? 1 : 0, ring.peak_speed, kRadToDeg * r.overshoot,
+            kRadToDeg * ring.residual);
+        INFO("Fs " << f.fs << " Fk " << f.fk << " rotor " << rotor
+                   << " load " << c.load << ": "
+                   << rtctrl::arm::describe(r.end));
+        CHECK(r.end == RunEnd::kCompleted);
+        CHECK(r.gaps > 0);
+        // under the load: at rest (it does not run away), inside the range
+        // in which the PD is not capped (the motion stop: checkReturn,
+        // over the whole run)
+        CHECK(ring.rest_loaded);
+        CHECK(deflection > 0.0);
+        CHECK(deflection < kA.cap / kA.kp);
+        // unloaded: C1 to C4
+        checkReturn(ring.started, ring.settle_s, ring.rest_end,
+                    ring.peak_speed, r.stop, kRadToDeg * r.overshoot);
+      }
+    }
+  }
+}
+
+TEST_CASE("elbow PD candidate A: the motion stop ends a run with good "
+          "communications when a load beyond the cap drives the elbow or a "
+          "floating joint away",
+          "[joint_pd][elbow][sim][1khz][motion_envelope][elbow_pd_a]") {
+  // The ladder's case (Part 1, which runs level 2) at A, without friction
+  // as there, with the ladder's bounds.
+  SECTION("the held elbow under 2 Nm against A's 1.0 Nm cap") {
+    for (double sign : {1.0, -1.0}) {
+      Case c;
+      c.kp = kA.kp;
+      c.kd = kA.kd;
+      c.damping = 0.0;
+      c.load = sign * 2.0;
+      c.load_end = 1e9;
+      const Result r = runCandidate(c, kA.cap, {});
+      print("A push elbow", c, r);
+      REQUIRE_FALSE(r.ran);
+      CHECK(r.end == RunEnd::kObserverVeto);  // no read, write or timing end
+      CHECK(r.gaps > 0);
+      REQUIRE(r.stop.kind != MotionEnvelope::Kind::kNone);
+      CHECK(r.stop.joint == elbow::kJoint);
+      CHECK(r.clamped > 0);  // the PD was at its cap on the way
+      // 1.0 Nm net or more on at most 0.081 kg m^2 once the elbow is past
+      // 0.125 rad: the stop comes within the ladder's half second of the
+      // load, by speed or by displacement, whichever first
+      CHECK(r.stop.t > kLoadStartS);
+      CHECK(r.stop.t < kLoadStartS + 0.5);
+      CHECK(r.max_error < x7::gravity::kStopDisplacementRad + 0.1);
+    }
+  }
+  SECTION("a floating joint under 1 Nm on the forearm twist") {
+    Case c;
+    c.kp = kA.kp;
+    c.kd = kA.kd;
+    c.damping = 0.0;
+    c.load = 1.0;
+    c.load_joint = 4;
+    c.load_end = 1e9;
+    const Result r = runCandidate(c, kA.cap, {});
+    print("A push twist", c, r);
+    REQUIRE_FALSE(r.ran);
+    CHECK(r.end == RunEnd::kObserverVeto);
+    REQUIRE(r.stop.kind != MotionEnvelope::Kind::kNone);
+    CHECK(r.stop.joint == 4);
+    CHECK(r.stop.t > kLoadStartS);
+    CHECK(r.stop.t < kLoadStartS + 0.5);
+  }
+}
+
+TEST_CASE("elbow PD candidate A: the hands-off hold with dry friction and "
+          "with encoder flicker and on the 13 Hz flexible joint",
+          "[joint_pd][elbow][sim][1khz][flex][elbow_pd_a]") {
+  // No hand and no load; the measures of HoldMeter over 6 s. Where H1 or
+  // H2 is not met the measurement is printed and the assertion is left
+  // out, with the measured value below (owner's rule: not loosened, not
+  // dropped). H3 has no margin in the owner's criterion; it is asserted
+  // only where the measured values need none ((a)), and printed elsewhere.
+  SECTION("(a) the rigid joint with dry friction on the elbow") {
+    // Part 1's setting (posture 0, the other joints floating without
+    // friction) with Part 4's friction on the elbow alone: the screen's
+    // least holding level (breakaway 0.4 Nm, sliding 0.2 Nm); rotor
+    // inertia 0.02 kg m^2; no flicker. The window opens 0.5 s after the
+    // gain ramp has completed.
+    Case c;
+    c.kp = kA.kp;
+    c.kd = kA.kd;
+    c.rotor = 0.02;
+    c.damping = 0.0;
+    c.duration = kAHoldStartS + kAHoldS;
+    HoldMeter h;
+    h.t0 = kAHoldStartS;
+    h.span = kAHoldS;
+    const Result r = runCandidate(c, kA.cap, {0.4, 0.2}, nullptr, &h);
+    print("A hold fric", c, r);
+    printHold("(a) rigid, dry friction", h);
+    REQUIRE(r.end == RunEnd::kCompleted);
+    REQUIRE(h.n > 0);
+    CHECK(h.count_hi - h.count_lo <= 1);  // H1
+    CHECK(h.max_tau <= kAHoldTorqueNm);   // H2
+    // H3 without a margin: the friction holds the elbow on one count and
+    // the PD's answer is exactly zero in both windows (measured
+    // 2026-12-03), so there is no ripple that could grow unnoticed.
+    CHECK(h.rmsLast() <= h.rmsFirst());
+  }
+  SECTION("(b) the rigid joint without friction and with encoder flicker") {
+    // The regular flicker case's setting (Part 1): every reading is one
+    // count high with probability 0.5, independently per reading
+    // (LaggedArmOptions::pos_flicker), rotor inertia 0.02 kg m^2.
+    Case c;
+    c.kp = kA.kp;
+    c.kd = kA.kd;
+    c.rotor = 0.02;
+    c.flicker = 0.5;
+    c.damping = 0.0;
+    c.duration = kAHoldStartS + kAHoldS;
+    HoldMeter h;
+    h.t0 = kAHoldStartS;
+    h.span = kAHoldS;
+    const Result r = runCandidate(c, kA.cap, {}, nullptr, &h);
+    print("A hold flick", c, r);
+    printHold("(b) rigid, flicker 0.5", h);
+    REQUIRE(r.end == RunEnd::kCompleted);
+    REQUIRE(h.n > 0);
+    // H1 and H2 NOT asserted: both fail (measured 2026-12-03). H1: the
+    // readings span three counts (-856, -855, -854 on 1736, 2954 and 1216
+    // of 5906 samples): the frictionless elbow's true position sits on two
+    // adjacent counts (about 59 and 41 percent) and the flicker adds a
+    // count on top of the upper one. H2: the largest |tau_pd| is 0.200 Nm:
+    // when the true count changes in the same sample as the flicker, the
+    // reading jumps by two counts and the velocity estimate answers 2 x Kd
+    // x 0.38 rad/s = 0.19 Nm (a one-count jump: about 0.11 Nm). Both come
+    // from the injected flicker on a joint free to cross a count; with the
+    // elbow's dry friction under the same flicker, Part 4's check 3
+    // measured 0.105 Nm.
+    std::printf(
+        "    H1 NOT ASSERTED (not met): %ld counts from lowest to highest; "
+        "H2 NOT ASSERTED (not met): max |tau_pd| %.3f Nm\n",
+        h.count_hi - h.count_lo, h.max_tau);
+    // H3 not asserted: the owner's criterion has no margin, and this hold
+    // already fails H1 and H2. Measured 73.6 mNm over the first 2 s and
+    // 72.9 mNm over the last (2026-12-03).
+    std::printf(
+        "    H3 NOT ASSERTED: tau_pd RMS first 2 s %.1f mNm, last 2 s %.1f "
+        "mNm\n",
+        1e3 * h.rmsFirst(), 1e3 * h.rmsLast());
+  }
+  SECTION("(c) the 13 Hz flexible joint") {
+    // Part 4's check 5 (x7::TwoMassArm, the planted 13 Hz mode, zeta 0.05,
+    // one cycle of dead time, no flicker, released from its 0.05 rad gear
+    // deflection) at every motor inertia; the window is the last 6 s of
+    // 16, long after the release's ringing has decayed.
+    for (double j_m : kRotors) {
+      FlexCase c;
+      c.kp = kA.kp;
+      c.kd = kA.kd;
+      c.cap = kA.cap;
+      c.j_m = j_m;
+      c.duration = kAFlexRunS;
+      HoldMeter h;
+      h.t0 = kAFlexHoldStartS;
+      h.span = kAHoldS;
+      const FlexResult r = runFlex(c, &h);
+      print("A 13 Hz", c, r);
+      char what[48];
+      std::snprintf(what, sizeof what, "(c) 13 Hz, J_m %.3f", j_m);
+      printHold(what, h);
+      INFO("J_m " << j_m);
+      REQUIRE(r.ran);
+      REQUIRE(h.n > 0);
+      // H1 NOT asserted: it fails at every motor inertia (measured
+      // 2026-12-03): the link reading visits both neighbours of the
+      // reference count (-1, 0, +1), a limit cycle the encoder's counts
+      // keep alive: steady at 13 Hz on J_m 0.005 (301 changes in 6 s),
+      // bursts on 0.02 (28) and 0.05 (14); the same at 24 to 30 s.
+      std::printf(
+          "    H1 NOT ASSERTED (not met): %ld counts from lowest to "
+          "highest\n",
+          h.count_hi - h.count_lo);
+      CHECK(h.max_tau <= kAHoldTorqueNm);  // H2
+      // H3 not asserted: RMS first and last 2 s 37.3 and 37.5 mNm (J_m
+      // 0.005), 10.5 and 11.8 (0.02), 7.4 and 7.4 (0.05). The 12 percent
+      // on 0.02 is the phase of a periodic burst pattern (the same counts
+      // at 24 to 30 s), not growth, but no small margin covers it.
+    }
+  }
+}
+
+// Hidden, exploratory, not part of the suite: the flexible joint's hold of
+// the case above ((c)) at other gains, to show which gain keeps its limit
+// cycle alive. Measurements only: the checks are the scenario's
+// preconditions (the run completed, the window was sampled). One line per
+// run, in the hold's format: the ladder's three levels with the ladder's
+// 0.5 Nm cap at every motor inertia (the top level has A's damping gain
+// and has run on the arm); A itself (the rows of (c), for comparison); A's
+// Kp with Kd 0.20 and 0.15 and A's cap on J_m 0.005. The fixture
+// (x7::TwoMassArm) has no friction, so the same hold with dry friction on
+// the elbow is not here.
+TEST_CASE("elbow PD candidate A: the flexible joint's hold at the ladder's "
+          "levels and at A's Kp with smaller damping gains",
+          "[.][elbow_pd_a_hold]") {
+  std::printf(
+      "\nelbow PD hold on the 13 Hz flexible joint (x7::TwoMassArm, zeta "
+      "0.05, one cycle of dead time, encoder in whole counts, no flicker, "
+      "released from a 0.05 rad gear deflection), window %.0f..%.0f s of "
+      "%.0f. Exploratory: nothing is asserted about the outcome.\n",
+      kAFlexHoldStartS, kAFlexHoldStartS + kAHoldS, kAFlexRunS);
+  struct Set {
+    std::string name;
+    double kp, kd, cap;
+    std::vector<double> j_ms;
+  };
+  const std::vector<double> every(std::begin(kRotors), std::end(kRotors));
+  std::vector<Set> sets;
+  for (int i = 0; i < elbow::kLevelCount; ++i) {
+    sets.push_back({"level " + std::to_string(i + 1), elbow::kLevels[i].kp,
+                    elbow::kLevels[i].kd, elbow::kTorqueCapNm, every});
+  }
+  sets.push_back({"A", kA.kp, kA.kd, kA.cap, every});
+  for (double kd : {0.20, 0.15}) {
+    sets.push_back({"A's Kp", kA.kp, kd, kA.cap, {kRotors[0]}});
+  }
+  for (const Set& s : sets) {
+    for (double j_m : s.j_ms) {
+      FlexResult r;
+      const HoldMeter h = flexHold(s.kp, s.kd, s.cap, j_m, &r);
+      FlexCase bound;
+      bound.j_m = j_m;
+      char what[96];
+      std::snprintf(what, sizeof what,
+                    "(c) J_m %.3f Kp %.1f Kd %.2f cap %.1f (Kd bound %.3f)",
+                    j_m, s.kp, s.kd, s.cap, flexKdBound(bound));
+      printHold(what, h, s.name.c_str());
+      INFO(s.name << " Kp " << s.kp << " Kd " << s.kd << " J_m " << j_m);
+      CHECK(r.ran);
+      CHECK(h.n > 0);
+    }
   }
 }
