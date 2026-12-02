@@ -379,6 +379,27 @@
 //      result with the excursion and the gate's finding; state=idle when it
 //      never started) follows the "# probe_summary:" line, which stays the
 //      first leg's.
+//    * the upper-arm twist's own limit (breakaway_probe.hpp: kProbeTwistJoint
+//      may be kProbeTwistCounts from its still position when that is within
+//      kProbeTwistRangeRad of zero, kProbeOtherCounts otherwise; each leg
+//      decides from its own still position). The "# probe:" line ends
+//      "compare=counts twist_joint=2 twist_counts=12 twist_range_rad=0.174533"
+//      (a log without the twist keys is from before that, its limit
+//      other_counts for every joint); each summary line ends with the leg's
+//      twist_limit_counts (0 when its still window never completed),
+//      old_limit_t and old_limit_level (the first sample at which the twist
+//      was beyond kProbeOtherCounts while the wider limit applied, where the
+//      earlier rule would have ended the staircase, and the level then; -1
+//      and 0 when none); and the closing block says, per leg whose
+//      staircase began, which limit the twist had and when it passed the
+//      earlier one. After the summary lines, before the motion stop's, a
+//      "# servo_temperature_c: start=... end=..." line records the eight
+//      servos' temperatures (whole degrees C, canonical order; the reviewer
+//      asked that the available temperature be recorded): start from the
+//      last feedback before the run's first cycle, end from the last
+//      feedback the run read, both taken on the main thread outside the
+//      run (nothing is taken in a cycle). The full feedback window, with
+//      the temperatures, is read at activation and every 100 ms of the run.
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -1625,6 +1646,14 @@ struct ProbeOutcome {
   // The release posture of the arm joints (the motion stop's anchor, the
   // engaging sample's positions); zeros when it was never armed.
   std::array<double, x7::gravity::kProbeJoints> q_release{};
+  // The servos' temperatures [deg C, canonical order]: at the start, the
+  // last feedback before the run's first cycle, and at the end, the last
+  // feedback the run read (servoTemperatures, both on the main thread);
+  // whether each was taken.
+  bool temp_start_taken = false;
+  std::array<double, model::kCanonicalDof> temp_start{};
+  bool temp_end_taken = false;
+  std::array<double, model::kCanonicalDof> temp_end{};
 };
 
 ProbeOutcome probeOutcome(const FloatLogObserver& observer,
@@ -1654,6 +1683,25 @@ ProbeOutcome probeOutcome(const FloatLogObserver& observer,
   return out;
 }
 
+// x7_pd --breakaway: the servos' temperatures in CraneX7's cached feedback
+// (the full feedback window, with the temperatures, is read at activation
+// and every 100 ms of the run; the motion-only reads in between keep its
+// values). Called on the MAIN thread only, never in a cycle: before the
+// run's first cycle (the start of the "# servo_temperature_c:" line) and
+// after the loop has returned and the verified shutdown is done (the end:
+// the last feedback the run read; the shutdown only writes). The control
+// thread takes nothing for this line: no copy, no allocation and no lock
+// in a cycle. False when there is no feedback of every joint.
+bool servoTemperatures(const hw::CraneX7& hw,
+                       std::array<double, model::kCanonicalDof>* out) {
+  const std::vector<rtctrl::dxl::Feedback> fb = hw.lastFeedback();
+  if (static_cast<int>(fb.size()) != model::kCanonicalDof) return false;
+  for (int i = 0; i < model::kCanonicalDof; ++i) {
+    (*out)[i] = fb[i].temperature;
+  }
+  return true;
+}
+
 // A time of the probe's for the summary line: -1 when not reached.
 void appendProbeTime(rtctrl::util::AsyncWriter& log, const char* key,
                      double t) {
@@ -1681,6 +1729,13 @@ void appendProbeTime(rtctrl::util::AsyncWriter& log, const char* key,
 // gate_diff (the posture gate's finding: BreakawayProbe::Result; -1 and 0
 // unless posture_changed). A second leg that never started writes
 // state=idle with every other key at its default.
+// Since the upper-arm twist's own limit (breakaway_probe.hpp; the "# probe:"
+// line's twist keys) each line ends with three more keys, the leg's own
+// (appendProbeTwistSummary): twist_limit_counts (the limit that applied to
+// the upper-arm twist, kProbeTwistCounts or kProbeOtherCounts; 0 when the
+// still window never completed), old_limit_t and old_limit_level (the first
+// sample at which the twist was beyond the earlier limit, kProbeOtherCounts,
+// while the wider one applied, and the level then; -1 and 0 when none).
 void appendProbeLegSummary(rtctrl::util::AsyncWriter& log, const char* tag,
                            const ProbeLegOutcome& probe,
                            const std::array<double, x7::gravity::kProbeJoints>&
@@ -1718,9 +1773,19 @@ void appendProbeValue(rtctrl::util::AsyncWriter& log, const char* key,
   }
 }
 
+// The upper-arm twist's limit in one leg, the last keys of its summary line
+// (see appendProbeLegSummary).
+void appendProbeTwistSummary(rtctrl::util::AsyncWriter& log,
+                             const BreakawayProbe::Result& r) {
+  log.appendf(" twist_limit_counts=%d", r.twist_limit_counts);
+  appendProbeTime(log, "old_limit_t", r.t_old_limit);
+  log.appendf(" old_limit_level=%d", r.old_limit_level);
+}
+
 bool appendProbeSummary(rtctrl::util::AsyncWriter& log,
                         const ProbeOutcome& probe) {
   appendProbeLegSummary(log, "probe_summary", probe.leg[0], probe.q_release);
+  appendProbeTwistSummary(log, probe.leg[0].result);
   log.appendf("\n");
   if (probe.legs == 2) {
     // The second leg's release posture is the run's once it started;
@@ -1732,8 +1797,40 @@ bool appendProbeSummary(rtctrl::util::AsyncWriter& log,
     appendProbeValue(log, "excursion_rad", probe.excursion_rad);
     log.appendf(" gate_joint=%d", second.result.gate_joint);
     appendProbeValue(log, "gate_diff", second.result.gate_diff);
+    appendProbeTwistSummary(log, second.result);
     log.appendf("\n");
   }
+  return log.commitRow();
+}
+
+// x7_pd --breakaway: the servos' temperatures (the external reviewer asked
+// that the available servo temperature be recorded), one line right after
+// the probe's summary lines and before the motion stop's (the log's last):
+// "# servo_temperature_c: start=... end=...", the eight joints in canonical
+// order, whole degrees C (the register's unit), start the last feedback
+// before the run's first cycle (some seconds before the release marker),
+// end the last feedback the run read (servoTemperatures). A value that was
+// not taken is written as
+// nan (no feedback of every joint: it does not happen after an activation).
+// Logs from before the upper-arm twist's own limit carry no such line.
+bool appendServoTemperature(rtctrl::util::AsyncWriter& log,
+                            const ProbeOutcome& probe) {
+  const auto values = [&log](const char* key, bool taken,
+                             const std::array<double, model::kCanonicalDof>&
+                                 temp) {
+    log.appendf(" %s=", key);
+    for (int i = 0; i < model::kCanonicalDof; ++i) {
+      if (taken && std::isfinite(temp[i])) {
+        log.appendf("%s%.0f", i > 0 ? "," : "", temp[i]);
+      } else {
+        log.appendf("%snan", i > 0 ? "," : "");
+      }
+    }
+  };
+  log.appendf("# servo_temperature_c:");
+  values("start", probe.temp_start_taken, probe.temp_start);
+  values("end", probe.temp_end_taken, probe.temp_end);
+  log.appendf("\n");
   return log.commitRow();
 }
 
@@ -1844,8 +1941,9 @@ void printProbeLeg(const ProbeLegOutcome& probe, int leg, const PdRun& run,
       break;
   }
   // Every staircase that began: the gravity term then, the travel after
-  // the end (an ended probe's), and how far the joint had settled from its
-  // release posture before the staircase began.
+  // the end (an ended probe's), how far the joint had settled from its
+  // release posture before the staircase began, and the upper-arm twist's
+  // limit in it.
   if (r.t_ramp >= 0.0) {
     std::printf("  gravity term %.3f Nm when the staircase began at t=%.2f "
                 "s",
@@ -1860,6 +1958,28 @@ void printProbeLeg(const ProbeLegOutcome& probe, int leg, const PdRun& run,
                 spec.name,
                 (r.q_still[spec.joint] - q_release[spec.joint]) * 180.0 /
                     M_PI);
+    // The limit the upper-arm twist had in this staircase
+    // (breakaway_probe.hpp: the wider one only from a still position near
+    // zero), and where the earlier limit would have ended the staircase.
+    const int twist = x7::gravity::kProbeTwistJoint;
+    const double range_deg = x7::gravity::kProbeTwistRangeRad * 180.0 / M_PI;
+    std::printf("  %s (joint %d): limit %d counts in this staircase (its "
+                "still position is %s %.0f degrees of zero)\n",
+                armJointName(twist), twist, r.twist_limit_counts,
+                r.twist_limit_counts > x7::gravity::kProbeOtherCounts
+                    ? "within"
+                    : "outside",
+                range_deg);
+    if (r.t_old_limit >= 0.0) {
+      std::printf("  the %s passed the earlier limit of %d counts at t=%.2f "
+                  "s (level %d, %.3f Nm of bias); the staircase went on "
+                  "under the limit of %d\n",
+                  armJointName(twist), x7::gravity::kProbeOtherCounts,
+                  r.t_old_limit, r.old_limit_level,
+                  std::min(r.old_limit_level * x7::gravity::kProbeStepNm,
+                           run.breakaway_ceiling_nm),
+                  r.twist_limit_counts);
+    }
   }
 }
 
@@ -2427,7 +2547,15 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
       // Logs from before that carry no compare key: their comparisons were
       // made in floating-point radians, and a sample exactly on a threshold
       // fell on either side.
-      log.appendf(" compare=counts\n");
+      // The upper-arm twist's own limit (breakaway_probe.hpp, the probe's
+      // default Params): the joint, its limit near zero, and the range
+      // around zero where that limit applies. Logs from before it carry no
+      // twist keys: their limit was other_counts for every joint.
+      log.appendf(" compare=counts twist_joint=%d twist_counts=%d "
+                  "twist_range_rad=%.6f\n",
+                  x7::gravity::kProbeTwistJoint,
+                  x7::gravity::kProbeTwistCounts,
+                  x7::gravity::kProbeTwistRangeRad);
     } else {
       log.appendf("\n");
     }
@@ -3283,6 +3411,12 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         shutdown.run();
         return 1;
       }
+      // x7_pd --breakaway: the servos' temperatures before the first cycle
+      // (on this thread; the "# servo_temperature_c:" line's start).
+      std::array<double, model::kCanonicalDof> probe_temp_start{};
+      const bool probe_temp_start_taken =
+          pd_run.breakaway() &&
+          servoTemperatures(*session.arm, &probe_temp_start);
       ran = arm::run(*reply_arm, *reply_control, duration_s,
                      &*reply_observer, &report, loop.policy);
       arm_end = x7::captureArmEnd(*session.arm);
@@ -3294,6 +3428,10 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       }
       if (pd_run.breakaway()) {
         probe_outcome = probeOutcome(*reply_observer, pd_run);
+        probe_outcome.temp_start_taken = probe_temp_start_taken;
+        probe_outcome.temp_start = probe_temp_start;
+        probe_outcome.temp_end_taken =
+            servoTemperatures(*session.arm, &probe_outcome.temp_end);
       }
       // The outcome, after the release: queued in memory like the rows.
       if (log != nullptr) {
@@ -3303,6 +3441,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
           (void)appendPdSummary(*log, pd_outcome);
           if (pd_run.breakaway()) {
             (void)appendProbeSummary(*log, probe_outcome);
+            (void)appendServoTemperature(*log, probe_outcome);
           }
           (void)appendMotionStopSummary(*log,
                                         reply_observer->motionEnvelope());

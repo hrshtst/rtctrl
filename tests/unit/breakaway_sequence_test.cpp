@@ -612,3 +612,51 @@ TEST_CASE("in leg 2 a further move along leg 1's direction is a move "
   CHECK(seq.finished());
   CHECK(seq.bias() == 0.0);
 }
+
+TEST_CASE("each leg decides the upper-arm twist's limit from its own still "
+          "position, and records its own crossing of the old limit",
+          "[breakaway_sequence][twist]") {
+  constexpr int kTwist = 2;
+  // Leg 1 stands with the twist at 9.5 degrees (inside the 10 degrees of
+  // the wider limit), leg 2 at 10.5 (outside; 1 degree is within the
+  // posture gate's 3). Whole counts: 108 and 119 counts from zero.
+  const double in_range = 108 * kCount;
+  const double out_of_range = 119 * kCount;
+  BreakawaySequence seq(shortCeiling(), 2);
+  Posture first = kStart;
+  first[kTwist] = in_range;
+  seq.start(0.0, kElbow, 1, first.data());
+  // leg 1: still for 2 s, then the twist 8 counts away for its staircase
+  // (levels of 0.5 s from 2.0 s; the ceiling at 4.0 s), then leg 2's
+  // posture
+  const auto at = [&](double t) {
+    Posture q = kStart;
+    q[kTwist] = in_range;
+    if (t > 2.6 - 1e-9) q[kTwist] = in_range + 8 * kCount;
+    if (t > 4.0 + 1e-9) q[kTwist] = out_of_range;
+    return q;
+  };
+  feed(seq, 0.0, 4.0, at);
+  CHECK(seq.first().state() == State::kCeiling);
+  CHECK(seq.first().result().twist_limit_counts == 12);
+  CHECK_THAT(seq.first().result().t_old_limit, WithinAbs(2.6, kDt + 1e-9));
+  CHECK(seq.first().result().old_limit_level == 2);
+  REQUIRE(seq.secondStarted());
+  CHECK(seq.second().result().twist_limit_counts == 0);
+  // leg 2 settles at the new twist and starts its staircase with the old
+  // limit: seven counts end it
+  feed(seq, 4.0, 6.3, at);
+  REQUIRE(seq.second().state() == State::kRamping);
+  CHECK(seq.second().result().twist_limit_counts == 6);
+  const auto seven = [&](double) {
+    Posture q = kStart;
+    q[kTwist] = out_of_range + 7 * kCount;
+    return q;
+  };
+  feed(seq, 6.3, 6.4, seven);
+  CHECK(seq.second().state() == State::kOtherMoved);
+  CHECK(seq.second().result().other_joint == kTwist);
+  CHECK(seq.second().result().t_old_limit == -1.0);
+  // leg 1's record is its own
+  CHECK(seq.first().result().twist_limit_counts == 12);
+}

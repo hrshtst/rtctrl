@@ -795,10 +795,13 @@ set_tests_properties(x7_pd_reply_smoke PROPERTIES
 # clamp ending the probe (a lowered Current Limit register), positions
 # exactly on the ties of the comparisons in encoder counts (the elbow 2.5
 # counts and the forearm twist 6.5 counts from a half-count still position),
-# tampered logs
-# check_float_log.py --pd refuses, the option refusals, and rate_limits.py
-# and pd_phases.py reading probe logs (through uv). RUN_SERIAL for the
-# reason x7_float_reply_smoke's is.
+# the upper-arm twist's own limit (12 counts near zero: a 10-count creep
+# that the staircase goes on past, recorded where the earlier 6 would have
+# ended it, and 14 counts ending it; 6 counts with its still position
+# outside 10 degrees), the servos' temperatures line, tampered logs
+# check_float_log.py --pd refuses, the earlier formats it still accepts,
+# the option refusals, and rate_limits.py and pd_phases.py reading probe
+# logs (through uv). RUN_SERIAL for the reason x7_float_reply_smoke's is.
 add_test(NAME x7_pd_breakaway_smoke
   COMMAND ${CMAKE_COMMAND} -E env
     UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache

@@ -11,10 +11,21 @@
 # DELTA rad over DUR s, T s of emulator time after torque-on in current
 # mode (given twice for one servo, two ramps one after the other). One-
 # direction logs carry legs=1 and the probe_leg column since the
-# two-direction probe. Every probe log's "# probe:" line ends with
-# compare=counts since the probe compares positions in whole encoder
-# half-counts (reviewer, 2026-12-02), and check_float_log.py --pd then
-# recomputes it in counts ("probe recomputed in encoder counts on N rows").
+# two-direction probe. Every probe log's "# probe:" line has compare=counts
+# since the probe compares positions in whole encoder half-counts (reviewer,
+# 2026-12-02), and check_float_log.py --pd then recomputes it in counts
+# ("probe recomputed in encoder counts on N rows"). Since the upper-arm
+# twist's own limit (breakaway_probe.hpp: joint 2 may be 12 counts from its
+# still position when that is within 10 degrees of zero, 6 otherwise) the
+# line ends "compare=counts twist_joint=2 twist_counts=12
+# twist_range_rad=0.174533", each summary line ends with the leg's
+# twist_limit_counts, old_limit_t and old_limit_level, a
+# "# servo_temperature_c:" line (the emulator's 35 degrees C on every servo,
+# start and end) comes right before the motion stop's summary, the closing
+# block says per staircase which limit the twist had (the emulated arm
+# starts at zero: 12 counts, but in case 8e), and the checker's verdict
+# ends the probe's part with the twist's limit ("upper-arm twist limit 12
+# counts (earlier 6 not passed)").
 # The ENTER comes 4 s after the launch (the marker about 3.5 s into
 # the run, the probe's start one sample later), so on a still arm the
 # staircase begins about 5.5 s into the run. Emulator time runs slower than
@@ -71,8 +82,20 @@
 #     tie excluded: the staircase goes on), then the elbow exactly 2.5
 #     counts from its own along the bias (the onset: at least 2.5, the tie
 #     included: detected on the first row there); the log validates in
-#     counts, and with the compare key removed under the radians rules,
-#     which cannot decide either tie from the print;
+#     counts, and with the compare key removed (with the twist's keys and
+#     line) under the radians rules, which cannot decide either tie from the
+#     print;
+#  8c. the upper-arm twist (id 4, joint 2) near zero creeps 10 counts during
+#     the staircase and stays: beyond the earlier limit (6.5 counts) but
+#     within its own (12.5), so the staircase goes on to the elbow's
+#     detection scripted after it; the summary says twist_limit_counts=12
+#     and the first row beyond 6.5 counts (old_limit_t, old_limit_level),
+#     the closing block says so, and the log validates;
+#  8d. the twist carried 14 counts: other_moved, other_joint=2, under the
+#     limit of 12 (the earlier limit's crossing recorded on the way);
+#  8e. the twist carried 130 counts (11.4 degrees) before the marker, its
+#     still position outside 10 degrees of zero, then 7 counts during the
+#     staircase: other_moved under the limit of 6, no old_limit_t;
 #  9. tampered copies of the onset log, each refused by --pd (the release
 #     posture and the probe's renamed and new keys among them, and the
 #     compare key with another value, before legs, or twice; a copy with
@@ -97,6 +120,19 @@
 #     other arm stop behind that end is refused), and the held row of the
 #     repeated initial control time (validates; refused when not held, and
 #     on any later row);
+#     and the twist's limit: copies of case 8c's log with a twist key
+#     changed (twist_counts=13, twist_joint=1, twist_range_rad=0.2), one
+#     removed, repeated, the keys before compare= or without it; a
+#     summary's twist_limit_counts changed, old_limit_t moved and set to -1,
+#     old_limit_level changed; the temperature line removed, out of range,
+#     short of a value, given twice or out of its place; each refused for
+#     its own reason. The earlier format: case 1's log with the twist keys,
+#     the summary keys and the temperature line stripped validates under
+#     the earlier rules with the same verdict (but for the twist's words),
+#     as does case 8e's (the limit of 6 is the earlier one); case 8c's
+#     stripped alike is refused (the earlier limit ends its staircase where
+#     the log goes on); a stripped copy that keeps the temperature line, or
+#     the summary keys, is refused;
 # 10. the refusals before any bus contact (none opens the log), those of
 #     --breakaway-ceiling among them (a request that is not a whole number
 #     of 0.025 Nm steps, at least one), and the too-short window's warning,
@@ -130,11 +166,13 @@
 # 18. the motion stop while the second leg settles (the elbow carried past
 #     5 degrees): MOTION STOP, exit status 1, the second leg aborted;
 # 19. tampered copies of those logs, each refused by --pd (the bias and
-#     leg changes by the rules themselves);
+#     leg changes by the rules themselves, the second summary's twist limit
+#     changed);
 # 20. a log of the earlier one-direction format (no legs key, no compare
-#     key, no probe_leg column) made from case 1's: valid with the same
-#     verdict (but for the words of the radians rules), read by the tools;
-#     with compare=counts added to it, refused (compare comes after legs);
+#     key, no twist keys, no probe_leg column, no temperature line) made
+#     from case 1's: valid with the same verdict (but for the words of the
+#     radians rules and the twist's), read by the tools; with compare=counts
+#     added to it, refused (compare comes after legs);
 # 21. the two-direction refusals before any bus contact (a bad --breakaway
 #     value, every probe refusal with a pair, a default window above the
 #     reviewed 50 s) and the second staircase's too-short window warning;
@@ -164,7 +202,7 @@ LET_GO='release the arm|let go|RELEASED|\bNOW\b'
 START=$(date +%s)
 mkdir -p "$OUT"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
-for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22; do
   rm -f "$OUT/tty$n"
 done
 rm -f "$OUT"/*.csv "$OUT"/*.check "$OUT"/*.txt
@@ -269,10 +307,11 @@ probe_run() {
   cat "$OUT/$name.check"
   grep -q "^elbow breakaway-probe log ok: .*, elbow breakaway probe verified (anchor at release, engaged at t=[0-9.]* s; breakaway probe $direction: .*; zero gains: pd_tau 0 on every row; limiter on joint 3: $CLAMPED clamped rows, 0 gated rows; .*); NEVER acceptance evidence$" \
     "$OUT/$name.check"
-  # compare=counts: the positions compared in counts, only times left open
-  grep -q "; probe recomputed in encoder counts on [0-9]* rows ([0-9]* with a time comparison the print cannot decide); zero gains: " \
+  # compare=counts: the positions compared in counts, only times left open;
+  # then the upper-arm twist's limit
+  grep -q "; probe recomputed in encoder counts on [0-9]* rows ([0-9]* with a time comparison the print cannot decide); upper-arm twist limit [^;]*; zero gains: " \
     "$OUT/$name.check" || {
-    echo "$name: the probe was not recomputed in encoder counts"; exit 1;
+    echo "$name: the probe was not recomputed in encoder counts (with the twist's limit)"; exit 1;
   }
   grep -q '^# run_mode: elbow-breakaway$' "$OUT/$name.csv"
   grep -q '^# pd: joint=3 level=0 kp=0 kd=0 cap_nm=0.5 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.3 move_delay_s=2 anchor=release$' \
@@ -283,14 +322,19 @@ probe_run() {
     echo "$name: the motion stop's line (with the elbow's limit) does not follow the pd line"
     exit 1;
   }
-  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6 legs=1 compare=counts\$" || {
+  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6 legs=1 compare=counts twist_joint=2 twist_counts=12 twist_range_rad=0.174533\$" || {
     echo "$name: the probe line does not follow the motion stop's"; exit 1;
   }
   grep -q '^t,.*,pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped,probe_gravity,probe_bias,probe_level,probe_state,probe_leg$' \
     "$OUT/$name.csv"
-  # The last three lines: the PD's summary, the probe's, the motion stop's.
-  tail -n 3 "$OUT/$name.csv" | sed -n 1p | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 limiter_clamped_rows=$CLAMPED limiter_gated_rows=0\$"
-  tail -n 3 "$OUT/$name.csv" | sed -n 2p | grep -q "^# probe_summary: state=[a-z_]* sign=$sign t_start=[0-9.]* t_ramp=[-0-9.]* t_end=[-0-9.]* steps_held=[0-9]* undetected_nm=[0-9.]* detected_nm=[0-9.]* t_onset=[-0-9.]* pending=\(-1\|0\|1\) t_pending=[-0-9.]* other_joint=-\?[0-9] peak_after_rad=[-0-9.]* gravity_at_ramp_nm=[-0-9.]* q_still=[-0-9.]*\(,[-0-9.]*\)\{6\} q_release=[-0-9.]*\(,[-0-9.]*\)\{6\}\$"
+  # The last four lines: the PD's summary, the probe's (ending with the
+  # twist's limit), the servos' temperatures, the motion stop's.
+  tail -n 4 "$OUT/$name.csv" | sed -n 1p | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 limiter_clamped_rows=$CLAMPED limiter_gated_rows=0\$"
+  tail -n 4 "$OUT/$name.csv" | sed -n 2p | grep -q "^# probe_summary: state=[a-z_]* sign=$sign t_start=[0-9.]* t_ramp=[-0-9.]* t_end=[-0-9.]* steps_held=[0-9]* undetected_nm=[0-9.]* detected_nm=[0-9.]* t_onset=[-0-9.]* pending=\(-1\|0\|1\) t_pending=[-0-9.]* other_joint=-\?[0-9] peak_after_rad=[-0-9.]* gravity_at_ramp_nm=[-0-9.]* q_still=[-0-9.]*\(,[-0-9.]*\)\{6\} q_release=[-0-9.]*\(,[-0-9.]*\)\{6\} twist_limit_counts=\(0\|6\|12\) old_limit_t=[-0-9.]* old_limit_level=[0-9]*\$"
+  tail -n 4 "$OUT/$name.csv" | sed -n 3p | grep -q "^$TEMPERATURE\$" || {
+    echo "$name: the temperature line is not the emulator's, right before the motion stop's summary"
+    tail -n 4 "$OUT/$name.csv" | sed -n 3p; exit 1;
+  }
   tail -n 1 "$OUT/$name.csv" | grep -q '^# motion_stop_summary: '
   refused_by_float_modes "$OUT/$name.csv"
 }
@@ -304,6 +348,12 @@ CLAMPED=0
 CEIL=0.600
 CEIL_G=0.6
 REQ_G=0.6
+# The servos' temperatures every probe log records: the emulator's Present
+# Temperature (35 degrees C) on all eight, at the start and at the end.
+TEMPERATURE="# servo_temperature_c: start=35,35,35,35,35,35,35,35 end=35,35,35,35,35,35,35,35"
+# The upper-arm twist's limit as the closing block states it, near zero
+# (every run but case 8e's).
+TWIST_NEAR="  upper-arm twist (joint 2): limit 12 counts in this staircase (its still position is within 10 degrees of zero)"
 
 # summary NAME KEY: a value of the log's "# probe_summary:" line.
 summary() {
@@ -366,7 +416,7 @@ echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): the arm has been still fo
 echo "$RUN" | grep -q "^breakaway probe (t=[0-9.]* s): no sustained displacement detected through 0.600 Nm of bias, the ceiling; the bias is removed and the elbow floats$" || {
   echo "missing the ceiling line"; exit 1;
 }
-echo "$RUN" | grep -A 2 "^elbow breakaway probe, positive direction: no sustained displacement detected through 0.600 Nm, the ceiling (each level held 0.5 s; detection: 3 counts for 5 ms): not a lower bound on the friction$" > "$OUT/ceiling.closing" || {
+echo "$RUN" | grep -A 4 "^elbow breakaway probe, positive direction: no sustained displacement detected through 0.600 Nm, the ceiling (each level held 0.5 s; detection: 3 counts for 5 ms): not a lower bound on the friction$" > "$OUT/ceiling.closing" || {
   echo "missing the ceiling's closing line"; exit 1;
 }
 sed -n 2p "$OUT/ceiling.closing" | grep -q "^  gravity term [-0-9.]* Nm when the staircase began at t=[0-9.]* s; the elbow then moved at most 0.00 degrees along the bias$" || {
@@ -374,6 +424,22 @@ sed -n 2p "$OUT/ceiling.closing" | grep -q "^  gravity term [-0-9.]* Nm when the
 }
 sed -n 3p "$OUT/ceiling.closing" | grep -q "^  the elbow settled 0.00 degrees from its release posture before the staircase$" || {
   echo "missing the ceiling's settled line"; exit 1;
+}
+# The upper-arm twist's limit (the emulated arm starts at zero), and no
+# passing of the earlier limit (the twist never moved).
+[ "$(sed -n 4p "$OUT/ceiling.closing")" = "$TWIST_NEAR" ] || {
+  echo "missing the ceiling's twist line after the settled line"; exit 1;
+}
+if sed -n 5p "$OUT/ceiling.closing" | grep -q "passed the earlier limit"; then
+  echo "the ceiling: the twist passed the earlier limit"; exit 1
+fi
+grep -q "; upper-arm twist limit 12 counts (earlier 6 not passed); zero gains: " \
+  "$OUT/ceiling.check" || {
+  echo "the ceiling: not the twist's limit of 12 counts, not passed, in the verdict"; exit 1;
+}
+[ "$(summary ceiling twist_limit_counts)" = 12 ] && [ "$(summary ceiling old_limit_t)" = -1 ] \
+  && [ "$(summary ceiling old_limit_level)" = 0 ] || {
+  echo "ceiling: the twist's summary keys $(summary ceiling twist_limit_counts) $(summary ceiling old_limit_t) $(summary ceiling old_limit_level)"; exit 1;
 }
 if echo "$RUN" | grep -qi "lower bound only\|no motion up to"; then
   echo "the ceiling is worded as a lower bound"; exit 1
@@ -782,6 +848,33 @@ print(f"limiter: clamped3 on rows {flagged} (t="
 EOF
 measure limiter
 
+# earlier_format SRC DST: SRC (a log of the upper-arm twist's own limit) in
+# the format from before that limit: the "# probe:" line's twist keys, each
+# summary line's twist keys and the temperature line removed (compare=counts
+# kept). Each must have been there, and nothing of them may be left.
+earlier_format() {
+  grep -q ' compare=counts twist_joint=2 twist_counts=12 twist_range_rad=0\.174533$' "$1" \
+    && grep -q ' twist_limit_counts=[0-9]* old_limit_t=[-0-9.]* old_limit_level=[0-9]*$' "$1" \
+    && grep -q '^# servo_temperature_c: ' "$1" || {
+    echo "earlier_format: $1 has no twist keys or temperature line"; exit 1;
+  }
+  sed -e 's/ twist_joint=2 twist_counts=12 twist_range_rad=0\.174533$//' \
+    -e 's/^\(# probe_summary2\?: .*\) twist_limit_counts=[0-9]* old_limit_t=[-0-9.]* old_limit_level=[0-9]*$/\1/' \
+    -e '/^# servo_temperature_c: /d' "$1" >"$2"
+  if grep -q 'twist_\|old_limit_\|servo_temperature' "$2"; then
+    echo "earlier_format: $2 still has a twist key or the temperature line"; exit 1
+  fi
+}
+# radians_format SRC DST: earlier_format, and without compare=counts: the
+# format of the logs from before the comparisons in counts (radians rules).
+radians_format() {
+  earlier_format "$1" "$2"
+  sed -i 's/^\(# probe: .*\) compare=counts$/\1/' "$2"
+  if grep -q 'compare=' "$2"; then
+    echo "radians_format: $2 still has the compare key"; exit 1
+  fi
+}
+
 # Case 8b: positions exactly on the ties of the probe's comparisons, which
 # it makes in whole encoder half-counts (reviewer, 2026-12-02: on the arm
 # the elbow stood exactly 2.5 counts from a half-count still position, and
@@ -871,17 +964,189 @@ print(f"ties: forearm twist 6.5 counts from its half-count still position "
       f"{s['detected_nm']}")
 EOF
 measure ties
-# The same log without the compare key: the radians rules of the logs from
-# before it, which cannot decide either tie from the print (the margins are
-# within its rounding): it validates with the log's choices followed.
-sed 's/ compare=counts$//' "$OUT/ties.csv" >"$OUT/ties_radians.csv"
+# The same log without the compare key (and the twist's keys and line): the
+# radians rules of the logs from before it, which cannot decide either tie
+# from the print (the margins are within its rounding): it validates with
+# the log's choices followed.
+radians_format "$OUT/ties.csv" "$OUT/ties_radians.csv"
 python3 "$CHECK" --pd "$OUT/ties_radians.csv" >"$OUT/ties_radians.check"
 cat "$OUT/ties_radians.check"
 grep -q "; probe recomputed on [0-9]* rows ([1-9][0-9]* with a comparison the print cannot decide); " \
   "$OUT/ties_radians.check" || {
   echo "ties_radians: the ties left no undecided comparison under the radians rules"; exit 1;
 }
-GOOD="ceiling ceil20 ceil01 ceilcap onset_pos onset_neg reverse other not_still own_stop limiter ties"
+
+# Cases 8c to 8e: the upper-arm twist's own limit (breakaway_probe.hpp, a
+# trial: the twist, servo id 4, canonical joint 2, may be 12 counts from its
+# still position when that is within 10 degrees of zero; 6 counts, the
+# earlier limit, otherwise). One count is 2 pi / 4096 rad.
+# check_twist NAME KIND: what the rows show of the twist (asserted, and
+# printed): its whole counts from the probe's anchor (the engaging row),
+# still through the still window, its still position within 10 degrees of
+# zero or not, the limit the summary records, and the first row beyond the
+# earlier limit (more than 6.5 counts: 7) against old_limit_t and
+# old_limit_level (the level in force there: the row before's). KIND:
+#   creep: within the range; the twist rests at 10 counts; the staircase
+#     goes on past the earlier limit to the elbow's detection;
+#   beyond: within the range; the staircase goes on past the earlier limit
+#     and ends as other_moved (joint 2) on the first row at 13 counts;
+#   outside: outside the range; it ends as other_moved (joint 2) on the
+#     first row at 7 counts, under the limit of 6, with no old_limit_t.
+check_twist() {
+  python3 - "$OUT/$1.csv" "$2" <<'EOF'
+import csv
+import math
+import sys
+path, kind = sys.argv[1:3]
+lines = open(path).read().splitlines()
+rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
+s = dict(tok.split("=", 1) for tok in next(
+    ln for ln in lines if ln.startswith("# probe_summary:")).split(":", 1)[1].split())
+count = 2 * math.pi / 4096
+n = len(rows)
+state = [int(r["probe_state"]) for r in rows]
+level = [int(r["probe_level"]) for r in rows]
+fb = [float(r["feedback_time"]) for r in rows]
+k_engage, k_ramp = state.index(1), state.index(2)
+k_end = next(k for k in range(n) if state[k] > 2)
+anchor = float(rows[k_engage]["q2"])
+n2 = []
+for r in rows:
+    x = (float(r["q2"]) - anchor) / count
+    assert abs(x - round(x)) < 0.01, (r["t"], x)
+    n2.append(round(x))
+# still through the still window: its still position is the anchor
+assert set(n2[k_engage:k_ramp + 1]) == {0}, sorted(set(n2[k_engage:k_ramp + 1]))
+q_still2 = float(s["q_still"].split(",")[2])
+assert abs(q_still2 - anchor) <= 1e-6, (q_still2, anchor)
+within = abs(q_still2) <= math.radians(10.0)
+assert within == (kind != "outside"), (kind, q_still2)
+limit = 12 if within else 6
+assert s["twist_limit_counts"] == str(limit), s["twist_limit_counts"]
+# (from the engaging row on: before it the twist may have been elsewhere,
+# case 8e)
+k7 = next(k for k in range(k_engage, n) if abs(n2[k]) >= 7)
+assert k_ramp < k7 <= k_end, (k_ramp, k7, k_end)
+if kind == "outside":
+    # the earlier limit is the limit: the staircase ends on that row
+    assert k7 == k_end and state[k_end] == 7 and s["other_joint"] == "2", (
+        k7, k_end, state[k_end], s["other_joint"])
+    assert s["old_limit_t"] == "-1" and s["old_limit_level"] == "0", (
+        s["old_limit_t"], s["old_limit_level"])
+else:
+    # past the earlier limit the staircase goes on, ramping, and the
+    # summary records that row and the level in force on it
+    assert k7 < k_end and set(state[k7:k_end]) == {2}, (
+        k7, k_end, sorted(set(state[k7:k_end])))
+    t7 = fb[k7] - fb[1]
+    assert abs(t7 - float(s["old_limit_t"])) <= 2e-6, (t7, s["old_limit_t"])
+    assert int(s["old_limit_level"]) == level[k7 - 1] >= 1, (
+        s["old_limit_level"], level[k7 - 1])
+    if kind == "creep":
+        # it rests at 10 counts, never further; the elbow's detection
+        # ends the staircase
+        k10 = n2.index(10, k_engage)
+        assert max(map(abs, n2)) == 10 and set(n2[k10:]) == {10}, sorted(
+            set(n2[k10:]))
+        assert k10 < k_end and state[k_end] == 3, (k10, k_end, state[k_end])
+    else:
+        # beyond 12.5 counts on its first row at 13: other_moved there
+        k13 = next(k for k in range(k_engage, n) if abs(n2[k]) >= 13)
+        assert k13 == k_end and state[k_end] == 7 and s["other_joint"] == "2", (
+            k13, k_end, state[k_end], s["other_joint"])
+print(f"{path.rsplit('/', 1)[-1]}: upper-arm twist still at "
+      f"{math.degrees(q_still2):+.2f} degrees (limit {limit} counts); "
+      f"7 counts from it on row {k7} (t={rows[k7]['t']}, level "
+      f"{level[k7 - 1]}); old_limit_t={s['old_limit_t']} "
+      f"old_limit_level={s['old_limit_level']}; the staircase ended "
+      f"{s['state']} on row {k_end} (t={rows[k_end]['t']})")
+EOF
+}
+
+# Case 8c: the twist near zero (the emulated arm starts at zero) creeps 10
+# counts over 0.5 s during the staircase (emulator time 6.25 s, about 6.65
+# s into the run, level 3 or so) and stays there: past the earlier limit on
+# the way, within its own. The staircase goes on; the elbow, carried 13
+# counts along the bias later (8.25 s, about 8.65 s into the run, level 7
+# or so), ends it as a detection, well before the operator's end (7.5 s
+# after the marker, about 10.95 s into the run).
+start_emu "$OUT/tty20" "$OUT/emu20.log" --ramp 4:6.25:0.0153398078788564:0.5 \
+  --ramp 5:8.25:0.02:0.2
+probe_run twist_creep "$OUT/tty20" positive 7.5
+[ "$RC" -eq 0 ] || { echo "twist_creep run failed (exit $RC)"; exit 1; }
+[ "$(summary twist_creep state)" = onset ] && [ "$(summary twist_creep twist_limit_counts)" = 12 ] || {
+  echo "twist_creep: state $(summary twist_creep state), twist limit $(summary twist_creep twist_limit_counts)"; exit 1;
+}
+LEVEL=$(summary twist_creep old_limit_level)
+echo "$RUN" | grep -qxF "$TWIST_NEAR" || {
+  echo "twist_creep: missing the twist's limit in the closing block"; exit 1;
+}
+echo "$RUN" | grep -q "^  the upper-arm twist passed the earlier limit of 6 counts at t=[0-9.]* s (level $LEVEL, 0\.[0-9][0-9][0-9] Nm of bias); the staircase went on under the limit of 12$" || {
+  echo "twist_creep: missing the closing block's line on the earlier limit"; exit 1;
+}
+grep -q "; breakaway probe positive: sustained displacement first detected at .*; upper-arm twist limit 12 counts (earlier 6 passed at t=[0-9.]* s, level $LEVEL); zero gains: " \
+  "$OUT/twist_creep.check" || {
+  echo "twist_creep: not the detection with the earlier limit passed in the verdict"; exit 1;
+}
+check_twist twist_creep creep
+measure twist_creep
+
+# Case 8d: the twist near zero carried 14 counts over 0.2 s during the
+# staircase: past the earlier limit (recorded), then more than 12.5 counts:
+# other_moved, joint 2, under the limit of 12.
+start_emu "$OUT/tty21" "$OUT/emu21.log" --ramp 4:6.25:0.0214757310304:0.2
+probe_run twist_beyond "$OUT/tty21" positive 6
+[ "$RC" -eq 0 ] || { echo "twist_beyond run failed (exit $RC)"; exit 1; }
+[ "$(summary twist_beyond state)" = other_moved ] && [ "$(summary twist_beyond other_joint)" = 2 ] \
+  && [ "$(summary twist_beyond twist_limit_counts)" = 12 ] || {
+  echo "twist_beyond: state $(summary twist_beyond state), other joint $(summary twist_beyond other_joint), twist limit $(summary twist_beyond twist_limit_counts)"; exit 1;
+}
+echo "$RUN" | grep -q "^breakaway probe ended (t=[0-9.]* s): joint 2 moved at 0\.[0-9]* Nm of bias; the bias is removed; no result$" || {
+  echo "twist_beyond: missing the other-joint line for joint 2"; exit 1;
+}
+echo "$RUN" | grep -q "^elbow breakaway probe, positive direction: ended at t=[0-9.]* s: joint 2 moved at 0\.[0-9]* Nm of bias (no result)$" || {
+  echo "twist_beyond: missing the other-joint closing line for joint 2"; exit 1;
+}
+echo "$RUN" | grep -qxF "$TWIST_NEAR" || {
+  echo "twist_beyond: missing the twist's limit in the closing block"; exit 1;
+}
+echo "$RUN" | grep -q "^  the upper-arm twist passed the earlier limit of 6 counts at t=[0-9.]* s (level $(summary twist_beyond old_limit_level), 0\.[0-9][0-9][0-9] Nm of bias); the staircase went on under the limit of 12$" || {
+  echo "twist_beyond: missing the closing block's line on the earlier limit"; exit 1;
+}
+grep -q "; breakaway probe positive: ended at t=[0-9.]* s, joint 2 moved at 0\.[0-9]* Nm of bias; no result; .*; upper-arm twist limit 12 counts (earlier 6 passed at t=[0-9.]* s, level [0-9]*); zero gains: " \
+  "$OUT/twist_beyond.check" || {
+  echo "twist_beyond: not joint 2 under the limit of 12 in the verdict"; exit 1;
+}
+check_twist twist_beyond beyond
+measure twist_beyond
+
+# Case 8e: the twist carried 130 counts (11.4 degrees) over 1 s right after
+# the switch to current mode (emulator time 0.3 s, done about 2 s before
+# the marker), so its still position is outside 10 degrees of zero; then 7
+# counts during the staircase: other_moved, joint 2, under the earlier
+# limit of 6, and no old_limit_t.
+start_emu "$OUT/tty22" "$OUT/emu22.log" --ramp 4:0.3:0.199417502425133:1.0 \
+  --ramp 4:6.25:0.0107378655152:0.2
+probe_run twist_outside "$OUT/tty22" positive 6
+[ "$RC" -eq 0 ] || { echo "twist_outside run failed (exit $RC)"; exit 1; }
+[ "$(summary twist_outside state)" = other_moved ] && [ "$(summary twist_outside other_joint)" = 2 ] \
+  && [ "$(summary twist_outside twist_limit_counts)" = 6 ] \
+  && [ "$(summary twist_outside old_limit_t)" = -1 ] || {
+  echo "twist_outside: state $(summary twist_outside state), other joint $(summary twist_outside other_joint), twist limit $(summary twist_outside twist_limit_counts), old_limit_t $(summary twist_outside old_limit_t)"; exit 1;
+}
+echo "$RUN" | grep -qxF "  upper-arm twist (joint 2): limit 6 counts in this staircase (its still position is outside 10 degrees of zero)" || {
+  echo "twist_outside: missing the twist's limit of 6 in the closing block"; exit 1;
+}
+if echo "$RUN" | grep -q "passed the earlier limit"; then
+  echo "twist_outside: an earlier limit passed under the earlier limit itself"; exit 1
+fi
+grep -q "; breakaway probe positive: ended at t=[0-9.]* s, joint 2 moved at 0\.[0-9]* Nm of bias; no result; .*; upper-arm twist limit 6 counts (still position outside 10 degrees); zero gains: " \
+  "$OUT/twist_outside.check" || {
+  echo "twist_outside: not joint 2 under the limit of 6 in the verdict"; exit 1;
+}
+check_twist twist_outside outside
+measure twist_outside
+GOOD="ceiling ceil20 ceil01 ceilcap onset_pos onset_neg reverse other not_still own_stop limiter ties twist_creep twist_beyond twist_outside"
 
 # Case 9: tampered copies of the onset log. Rows are edited in place
 # (header and footer kept where they are).
@@ -1014,17 +1279,83 @@ refused_for() {
   }
 }
 # The compare key: another value, the key before legs, the key given twice;
-# each refused for the key itself. A copy with the key REMOVED is not
-# refused for that alone: the checker reads it as a log from before the
-# key and checks it under the radians rules, which admit every decision the
-# counts make (on a tie they follow the log), so such a copy of a valid log
-# validates (flicker1_radians, ties_radians).
-bad_sed bad_compare_radians onset_pos 's/ compare=counts$/ compare=radians/'
-bad_sed bad_compare_before_legs onset_pos 's/ legs=1 compare=counts$/ compare=counts legs=1/'
-bad_sed bad_compare_twice onset_pos 's/ compare=counts$/ compare=counts compare=counts/'
+# each refused for the key itself. A copy with the key REMOVED (and the
+# twist's keys and line with it, radians_format) is not refused for that
+# alone: the checker reads it as a log from before the key and checks it
+# under the radians rules, which admit every decision the counts make (on a
+# tie they follow the log), so such a copy of a valid log validates
+# (flicker1_radians, ties_radians).
+bad_sed bad_compare_radians onset_pos 's/^\(# probe: .*\) compare=counts /\1 compare=radians /'
+bad_sed bad_compare_before_legs onset_pos 's/^\(# probe: .*\) legs=1 compare=counts /\1 compare=counts legs=1 /'
+bad_sed bad_compare_twice onset_pos 's/^\(# probe: .*\) compare=counts /\1 compare=counts compare=counts /'
 refused_for bad_compare_radians "probe compare=radians, not counts"
-refused_for bad_compare_before_legs "'other_counts', 'compare', 'legs'], expected"
+refused_for bad_compare_before_legs "'other_counts', 'compare', 'legs', 'twist_joint', 'twist_counts', 'twist_range_rad'], expected"
 refused_for bad_compare_twice "key compare repeated"
+# The upper-arm twist's limit, on case 8c's log (the twist past the earlier
+# limit, within its own): a twist key with another value, one removed, one
+# repeated, the keys before compare=counts, the keys without it; the first
+# summary's twist_limit_counts, old_limit_t (another time, and none) and
+# old_limit_level changed; the temperature line removed, out of range,
+# short of a value, given twice (one in the header) or before the probe's
+# summary. Each refused for its own reason.
+bad_sed bad_twist_counts twist_creep 's/^\(# probe: .*\) twist_counts=12 /\1 twist_counts=13 /'
+bad_sed bad_twist_joint twist_creep 's/^\(# probe: .*\) twist_joint=2 /\1 twist_joint=1 /'
+bad_sed bad_twist_range twist_creep 's/^\(# probe: .*\) twist_range_rad=0\.174533$/\1 twist_range_rad=0.2/'
+bad_sed bad_twist_key_removed twist_creep 's/^\(# probe: .*\) twist_counts=12 /\1 /'
+bad_sed bad_twist_repeated twist_creep 's/^\(# probe: .*\) twist_counts=12 /\1 twist_counts=12 twist_counts=12 /'
+bad_sed bad_twist_before_compare twist_creep 's/^\(# probe: .*\) compare=counts \(twist_.*\)$/\1 \2 compare=counts/'
+bad_sed bad_twist_no_compare twist_creep 's/^\(# probe: .*\) compare=counts /\1 /'
+bad_sed bad_twist_limit twist_creep 's/^\(# probe_summary: .*\) twist_limit_counts=12 /\1 twist_limit_counts=6 /'
+bad_sed bad_old_limit_t twist_creep 's/^\(# probe_summary: .*\) old_limit_t=[0-9.]* /\1 old_limit_t=5.000000 /'
+bad_sed bad_old_limit_none twist_creep 's/^\(# probe_summary: .*\) old_limit_t=[0-9.]* /\1 old_limit_t=-1 /'
+bad_sed bad_old_limit_level twist_creep 's/^\(# probe_summary: .*\) old_limit_level=[0-9]*$/\1 old_limit_level=99/'
+bad_sed bad_temperature_removed twist_creep '/^# servo_temperature_c: /d'
+bad_sed bad_temperature_hot twist_creep 's/^\(# servo_temperature_c: start=\)[0-9]*,/\1101,/'
+bad_sed bad_temperature_seven twist_creep 's/^\(# servo_temperature_c: .* end=\)[0-9]*,/\1/'
+bad_sed bad_temperature_twice twist_creep "/^# probe: /a $TEMPERATURE"
+bad_sed bad_temperature_place twist_creep -e '/^# servo_temperature_c: /d' \
+  -e "/^# probe_summary: /i $TEMPERATURE"
+refused_for bad_twist_counts "probe twist_counts=13, the constant is 12"
+refused_for bad_twist_joint "probe twist_joint=1, the constant is 2"
+refused_for bad_twist_range "probe twist_range_rad=0.2, the constant is 0.174533 (10 degrees)"
+refused_for bad_twist_key_removed "'compare', 'twist_joint', 'twist_range_rad'], expected"
+refused_for bad_twist_repeated "key twist_counts repeated"
+refused_for bad_twist_before_compare "'legs', 'twist_joint', 'twist_counts', 'twist_range_rad', 'compare'], expected"
+refused_for bad_twist_no_compare "probe twist keys in a '# probe:' line without compare=counts"
+refused_for bad_twist_limit "probe_summary twist_limit_counts=6, the rows give 12"
+refused_for bad_old_limit_t "probe_summary old_limit_t=5.0, the rows give "
+refused_for bad_old_limit_none "probe_summary old_limit_t=-1.0, the rows give "
+refused_for bad_old_limit_level "probe_summary old_limit_level=99, the rows give "
+refused_for bad_temperature_removed "0 '# servo_temperature_c:' lines in a log with the twist keys, one expected"
+refused_for bad_temperature_hot "servo_temperature_c start=101,35,35,35,35,35,35,35: 8 whole numbers from 0 to 100 expected"
+refused_for bad_temperature_seven "servo_temperature_c end=35,35,35,35,35,35,35: 8 whole numbers from 0 to 100 expected"
+refused_for bad_temperature_twice "2 '# servo_temperature_c:' lines in a log with the twist keys, one expected"
+refused_for bad_temperature_place "the '# servo_temperature_c:' line (a log with the twist keys) does not come right before the '# motion_stop_summary:' line"
+# The earlier format (the rules from before the twist's limit: other_counts
+# for every joint): a clean run's log stripped of the twist's keys and line
+# validates under them with its own verdict but for the twist's words (case
+# 1's; and case 8e's, whose limit of 6 is the earlier one); case 8c's,
+# whose twist went past the earlier limit while the staircase went on, is
+# refused there (the earlier rules end the staircase on that row). A
+# stripped copy that keeps the temperature line, or the summary's twist
+# keys, is refused for it.
+for log in ceiling twist_outside; do
+  earlier_format "$OUT/$log.csv" "$OUT/${log}_earlier.csv"
+  python3 "$CHECK" --pd "$OUT/${log}_earlier.csv" >"$OUT/${log}_earlier.check"
+  cat "$OUT/${log}_earlier.check"
+  diff <(sed 's/; upper-arm twist limit [^;]*; zero gains: /; zero gains: /' "$OUT/$log.check") \
+    "$OUT/${log}_earlier.check" || {
+    echo "${log}_earlier: another verdict than its own under the earlier rules"; exit 1;
+  }
+done
+earlier_format "$OUT/twist_creep.csv" "$OUT/bad_twist_creep_earlier.csv"
+BAD="$BAD bad_twist_creep_earlier"
+refused_for bad_twist_creep_earlier "the probe's rules give other_moved at level 0, the log says ramping at level"
+bad_sed bad_temperature_earlier ceiling_earlier "/^# motion_stop_summary: /i $TEMPERATURE"
+refused_for bad_temperature_earlier "a '# servo_temperature_c:' line in a log without the twist keys"
+bad_sed bad_summary_twist_earlier ceiling -e 's/ twist_joint=2 twist_counts=12 twist_range_rad=0\.174533$//' \
+  -e '/^# servo_temperature_c: /d'
+refused_for bad_summary_twist_earlier "'q_release', 'twist_limit_counts', 'old_limit_t', 'old_limit_level'], expected"
 # A one-count flicker in the still window puts the elbow's still position on
 # a half count, and the onset's comparison exactly on its limit on the
 # first row the elbow stands 3 counts out. In counts the checker decides it
@@ -1039,7 +1370,7 @@ cmp -s "$OUT/onset_pos.check" "$OUT/flicker1.check" || {
   echo "flicker1: not the onset log's verdict in counts"
   diff "$OUT/onset_pos.check" "$OUT/flicker1.check"; exit 1;
 }
-sed 's/ compare=counts$//' "$OUT/flicker1.csv" >"$OUT/flicker1_radians.csv"
+radians_format "$OUT/flicker1.csv" "$OUT/flicker1_radians.csv"
 python3 "$CHECK" --pd "$OUT/flicker1_radians.csv" >"$OUT/flicker1_radians.check"
 cat "$OUT/flicker1_radians.check"
 grep -q "probe recomputed on [0-9]* rows ([1-9][0-9]* with a comparison the print cannot decide)" \
@@ -1388,7 +1719,7 @@ synth_tie "$OUT/ties.csv" "$OUT/bad_ties_onset_late.csv" onset_late
 synth_tie "$OUT/ties.csv" "$OUT/bad_ties_other_moved.csv" other_moved
 BAD="$BAD bad_ties_onset_late bad_ties_other_moved"
 for copy in onset_late other_moved; do
-  sed 's/ compare=counts$//' "$OUT/bad_ties_$copy.csv" >"$OUT/ties_${copy}_radians.csv"
+  radians_format "$OUT/bad_ties_$copy.csv" "$OUT/ties_${copy}_radians.csv"
   python3 "$CHECK" --pd "$OUT/ties_${copy}_radians.csv" >"$OUT/ties_${copy}_radians.check" || {
     echo "ties_${copy}_radians: refused under the radians rules"; exit 1;
   }
@@ -1416,7 +1747,8 @@ refused_for bad_ties_other_moved "the log says other_moved at level 0"
 for b in $BAD; do
   for good in $GOOD flicker1 flicker1_radians ties_radians \
       ties_onset_late_radians ties_other_moved_radians inconclusive_up \
-      inconclusive_down gap_stop held_row; do
+      inconclusive_down gap_stop held_row ceiling_earlier \
+      twist_outside_earlier; do
     if cmp -s "$OUT/$good.csv" "$OUT/$b.csv"; then
       echo "$b.csv: the tampering changed nothing"; exit 1
     fi
@@ -1665,22 +1997,27 @@ probe_run2() {
   no_let_go "$RUN"
   python3 "$CHECK" --pd "$OUT/$name.csv" >"$OUT/$name.check"
   cat "$OUT/$name.check"
-  grep -q "^elbow breakaway-probe log ok: .*, elbow breakaway probe verified (anchor at release, engaged at t=[0-9.]* s; breakaway probe $first then $second: leg 1 .*; leg 2 .*; ceiling $CEIL Nm (4 levels); probe recomputed in encoder counts on [0-9]* rows ([0-9]* with a time or posture-gate comparison the print cannot decide); zero gains: pd_tau 0 on every row; limiter on joint 3: 0 clamped rows, 0 gated rows; .*); NEVER acceptance evidence$" \
+  grep -q "^elbow breakaway-probe log ok: .*, elbow breakaway probe verified (anchor at release, engaged at t=[0-9.]* s; breakaway probe $first then $second: leg 1 .*; leg 2 .*; ceiling $CEIL Nm (4 levels); probe recomputed in encoder counts on [0-9]* rows ([0-9]* with a time or posture-gate comparison the print cannot decide); upper-arm twist limit: leg 1 [^;]*, leg 2 [^;]*; zero gains: pd_tau 0 on every row; limiter on joint 3: 0 clamped rows, 0 gated rows; .*); NEVER acceptance evidence$" \
     "$OUT/$name.check"
   grep -q '^# run_mode: elbow-breakaway$' "$OUT/$name.csv"
-  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6 legs=2 match_posture_rad=0.052360 match_gravity_nm=0.05 match_joints=1-5 compare=counts\$" || {
+  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6 legs=2 match_posture_rad=0.052360 match_gravity_nm=0.05 match_joints=1-5 compare=counts twist_joint=2 twist_counts=12 twist_range_rad=0.174533\$" || {
     echo "$name: the two-direction probe line does not follow the motion stop's"; exit 1;
   }
   grep -q '^t,.*,probe_gravity,probe_bias,probe_level,probe_state,probe_leg$' \
     "$OUT/$name.csv"
-  # The last four lines: the PD's summary, the first leg's, the second's
-  # (the other direction, with the excursion and the gate's finding), the
+  # The last five lines: the PD's summary, the first leg's, the second's
+  # (the other direction, with the excursion and the gate's finding; each
+  # leg's ending with its twist limit), the servos' temperatures, the
   # motion stop's.
   local sign2=-1
   [ "$sign" = -1 ] && sign2=+1
-  tail -n 4 "$OUT/$name.csv" | sed -n 1p | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* "
-  tail -n 4 "$OUT/$name.csv" | sed -n 2p | grep -q "^# probe_summary: state=[a-z_]* sign=$sign t_start=[0-9.]* "
-  tail -n 4 "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe_summary2: state=[a-z_]* sign=$sign2 t_start=[-0-9.]* t_ramp=[-0-9.]* t_end=[-0-9.]* steps_held=[0-9]* undetected_nm=[0-9.]* detected_nm=[0-9.]* t_onset=[-0-9.]* pending=\(-1\|0\|1\) t_pending=[-0-9.]* other_joint=-\?[0-9] peak_after_rad=[-0-9.]* gravity_at_ramp_nm=[-0-9.]* q_still=[-0-9.]*\(,[-0-9.]*\)\{6\} q_release=[-0-9.]*\(,[-0-9.]*\)\{6\} excursion_rad=\(nan\|[-0-9.]*\) gate_joint=-\?[0-9] gate_diff=[-0-9.]*\$"
+  tail -n 5 "$OUT/$name.csv" | sed -n 1p | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* "
+  tail -n 5 "$OUT/$name.csv" | sed -n 2p | grep -q "^# probe_summary: state=[a-z_]* sign=$sign t_start=[0-9.]* .* q_release=[-0-9.]*\(,[-0-9.]*\)\{6\} twist_limit_counts=\(0\|6\|12\) old_limit_t=[-0-9.]* old_limit_level=[0-9]*\$"
+  tail -n 5 "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe_summary2: state=[a-z_]* sign=$sign2 t_start=[-0-9.]* t_ramp=[-0-9.]* t_end=[-0-9.]* steps_held=[0-9]* undetected_nm=[0-9.]* detected_nm=[0-9.]* t_onset=[-0-9.]* pending=\(-1\|0\|1\) t_pending=[-0-9.]* other_joint=-\?[0-9] peak_after_rad=[-0-9.]* gravity_at_ramp_nm=[-0-9.]* q_still=[-0-9.]*\(,[-0-9.]*\)\{6\} q_release=[-0-9.]*\(,[-0-9.]*\)\{6\} excursion_rad=\(nan\|[-0-9.]*\) gate_joint=-\?[0-9] gate_diff=[-0-9.]* twist_limit_counts=\(0\|6\|12\) old_limit_t=[-0-9.]* old_limit_level=[0-9]*\$"
+  tail -n 5 "$OUT/$name.csv" | sed -n 4p | grep -q "^$TEMPERATURE\$" || {
+    echo "$name: the temperature line is not the emulator's, right before the motion stop's summary"
+    tail -n 5 "$OUT/$name.csv" | sed -n 4p; exit 1;
+  }
   tail -n 1 "$OUT/$name.csv" | grep -q '^# motion_stop_summary: '
   refused_by_float_modes "$OUT/$name.csv"
   check_legs "$name"
@@ -1773,11 +2110,23 @@ for words in \
 done
 grep -q "; breakaway probe positive then negative: leg 1 none detected through 0.100 Nm, the ceiling (not a lower bound); leg 2 none detected through 0.100 Nm, the ceiling (not a lower bound); leg 2's still position +0.00 degrees from leg 1's; ceiling 0.100 Nm (4 levels);" \
   "$OUT/legs_ceil_pn.check"
+# Each leg decides the twist's limit from its own still position (both at
+# zero here: 12 counts), each staircase's part of the closing block says
+# so, and the verdict names both.
+[ "$(echo "$RUN" | grep -cxF "$TWIST_NEAR")" = 2 ] || {
+  echo "legs_ceil_pn: the twist's limit is not in both legs' closing parts"; exit 1;
+}
+grep -q "; upper-arm twist limit: leg 1 12 counts (earlier 6 not passed), leg 2 12 counts (earlier 6 not passed); zero gains: " \
+  "$OUT/legs_ceil_pn.check" || {
+  echo "legs_ceil_pn: not both legs' twist limits in the verdict"; exit 1;
+}
 [ "$(summary legs_ceil_pn state)" = ceiling ] && [ "$(summary2 legs_ceil_pn state)" = ceiling ] \
   && [ "$(summary2 legs_ceil_pn steps_held)" = 4 ] \
   && [ "$(summary2 legs_ceil_pn excursion_rad)" = 0.000000 ] \
-  && [ "$(summary2 legs_ceil_pn gate_joint)" = -1 ] || {
-  echo "legs_ceil_pn: summaries $(tail -n 3 "$OUT/legs_ceil_pn.csv" | head -n 2)"; exit 1;
+  && [ "$(summary2 legs_ceil_pn gate_joint)" = -1 ] \
+  && [ "$(summary legs_ceil_pn twist_limit_counts)" = 12 ] \
+  && [ "$(summary2 legs_ceil_pn twist_limit_counts)" = 12 ] || {
+  echo "legs_ceil_pn: summaries $(tail -n 4 "$OUT/legs_ceil_pn.csv" | head -n 2)"; exit 1;
 }
 # The second leg settles afresh: its staircase 2 s after the first leg's
 # end (still arm), its ceiling 4 steps later.
@@ -1868,8 +2217,12 @@ fi
 echo "$RUN" | grep -q "^  second direction not run: the first ended without a completed observation$" || {
   echo "legs_reverse: missing the second direction's line"; exit 1;
 }
-tail -n 2 "$OUT/legs_reverse.csv" | sed -n 1p | grep -q "^# probe_summary2: state=idle sign=-1 t_start=-1 t_ramp=-1 t_end=-1 steps_held=0 undetected_nm=0.000000 detected_nm=0.000000 t_onset=-1 pending=0 t_pending=-1 other_joint=-1 peak_after_rad=0.000000 gravity_at_ramp_nm=0.000000 q_still=0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000 q_release=0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000 excursion_rad=nan gate_joint=-1 gate_diff=0.000000$" || {
+tail -n 3 "$OUT/legs_reverse.csv" | sed -n 1p | grep -q "^# probe_summary2: state=idle sign=-1 t_start=-1 t_ramp=-1 t_end=-1 steps_held=0 undetected_nm=0.000000 detected_nm=0.000000 t_onset=-1 pending=0 t_pending=-1 other_joint=-1 peak_after_rad=0.000000 gravity_at_ramp_nm=0.000000 q_still=0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000 q_release=0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000 excursion_rad=nan gate_joint=-1 gate_diff=0.000000 twist_limit_counts=0 old_limit_t=-1 old_limit_level=0$" || {
   echo "legs_reverse: the second summary is not idle at its defaults"; exit 1;
+}
+grep -q "; upper-arm twist limit: leg 1 12 counts (earlier 6 not passed), leg 2 none (no staircase); zero gains: " \
+  "$OUT/legs_reverse.check" || {
+  echo "legs_reverse: not leg 1's twist limit and none for leg 2 in the verdict"; exit 1;
 }
 grep -q "; breakaway probe positive then negative: leg 1 ended at t=[0-9.]* s, the joint moved against the bias at 0\.[0-9]* Nm; no result; leg 2 not run (leg 1 ended without a completed observation); ceiling" \
   "$OUT/legs_reverse.check"
@@ -1890,9 +2243,15 @@ echo "$RUN" | grep -q "^elbow breakaway probe 2/2, negative direction: not start
 if echo "$RUN" | grep -q "^breakaway probe 2/2 (t=[0-9.]* s): the arm has been still"; then
   echo "legs_posture: a second staircase"; exit 1
 fi
+# The second leg decided the twist's limit when its still window completed
+# (its still position at zero: 12), though no staircase followed.
 [ "$(summary2 legs_posture state)" = posture_changed ] && [ "$(summary2 legs_posture gate_joint)" = 4 ] \
-  && [ "$(summary2 legs_posture t_ramp)" = -1 ] || {
-  echo "legs_posture: summary2 $(tail -n 2 "$OUT/legs_posture.csv" | head -n 1)"; exit 1;
+  && [ "$(summary2 legs_posture t_ramp)" = -1 ] \
+  && [ "$(summary2 legs_posture twist_limit_counts)" = 12 ] || {
+  echo "legs_posture: summary2 $(tail -n 3 "$OUT/legs_posture.csv" | head -n 1)"; exit 1;
+}
+[ "$(echo "$RUN" | grep -cxF "$TWIST_NEAR")" = 1 ] || {
+  echo "legs_posture: the twist's limit not in the first staircase's closing part alone"; exit 1;
 }
 grep -q "; breakaway probe positive then negative: leg 1 none detected through 0.100 Nm, the ceiling (not a lower bound); leg 2 posture_changed at t=[0-9.]* s, not started (the posture changed between the two directions: forearm twist +4\.0[0-9] degrees); no result;" \
   "$OUT/legs_posture.check"
@@ -1910,8 +2269,9 @@ echo "$RUN" | grep -q "^breakaway probe 2/2 not started (t=[0-9.]* s): the arm w
 echo "$RUN" | grep -q "^  second direction started at t=[0-9.]* s (the first direction's end); it took no still position (no excursion)$" || {
   echo "legs_not_still: missing the no-excursion line"; exit 1;
 }
-[ "$(summary2 legs_not_still state)" = not_still ] && [ "$(summary2 legs_not_still excursion_rad)" = nan ] || {
-  echo "legs_not_still: summary2 $(tail -n 2 "$OUT/legs_not_still.csv" | head -n 1)"; exit 1;
+[ "$(summary2 legs_not_still state)" = not_still ] && [ "$(summary2 legs_not_still excursion_rad)" = nan ] \
+  && [ "$(summary2 legs_not_still twist_limit_counts)" = 0 ] || {
+  echo "legs_not_still: summary2 $(tail -n 3 "$OUT/legs_not_still.csv" | head -n 1)"; exit 1;
 }
 grep -q "; breakaway probe negative then positive: leg 1 none detected through 0.100 Nm, the ceiling (not a lower bound); leg 2 not started (the arm was not still for 2 s within 8 s of the first leg's end); no result;" \
   "$OUT/legs_not_still.check"
@@ -2028,8 +2388,11 @@ bad2_sed bad2_gate_joint legs_posture 's/^\(# probe_summary2: .*\) gate_joint=4 
 bad2_sed bad2_match_posture legs_ceil_pn 's/ match_posture_rad=0.052360 / match_posture_rad=0.069813 /'
 bad2_sed bad2_match_gravity legs_ceil_pn 's/ match_gravity_nm=0.05 / match_gravity_nm=0.1 /'
 bad2_sed bad2_match_joints legs_ceil_pn 's/ match_joints=1-5 / match_joints=1-6 /'
-# the compare key moved before the posture tolerances (it is the last key)
-bad2_sed bad2_compare_before_match legs_ceil_pn 's/ legs=2 \(.*\) compare=counts$/ legs=2 compare=counts \1/'
+# the compare key moved before the posture tolerances (it comes after them,
+# right before the twist keys)
+bad2_sed bad2_compare_before_match legs_ceil_pn 's/^\(# probe: .*\) legs=2 \(.*\) compare=counts \(twist_.*\)$/\1 legs=2 compare=counts \2 \3/'
+# the second leg's twist limit changed (its still position is at zero: 12)
+bad2_sed bad2_twist_limit2 legs_ceil_pn 's/^\(# probe_summary2: .*\) twist_limit_counts=12 /\1 twist_limit_counts=6 /'
 bad2_sed bad2_legs1 legs_ceil_pn 's/^\(# probe: .*\) legs=2 /\1 legs=1 /'
 bad2_sed bad2_no_summary2 legs_ceil_pn '/^# probe_summary2: /d'
 bad2_sed bad2_excursion legs_onset 's/^\(# probe_summary2: .*\) excursion_rad=[-0-9.]* /\1 excursion_rad=0.050000 /'
@@ -2053,7 +2416,8 @@ for pair in "bad2_bias_flipped:probe_bias -\?0\.[0-9]*, the probe decided [-0-9.
             "bad2_posture_bias:probe_bias -0.025000, the probe decided 0.000000 on the row before (leg 2)" \
             "bad2_leg_while_settling:the probe's rules give leg 2 settling at level 0, the log says leg 1 settling" \
             "bad2_leg_switch_early:the probe's rules give leg 1 ceiling at level 0, the log says leg 2 ceiling" \
-            "bad2_compare_before_match:'legs', 'compare', 'match_posture_rad', 'match_gravity_nm', 'match_joints'], expected"; do
+            "bad2_compare_before_match:'legs', 'compare', 'match_posture_rad', 'match_gravity_nm', 'match_joints', 'twist_joint', 'twist_counts', 'twist_range_rad'], expected" \
+            "bad2_twist_limit2:probe_summary2 twist_limit_counts=6, the rows give 12"; do
   name=${pair%%:*}
   python3 "$CHECK" --pd "$OUT/$name.csv" 2>&1 | tail -n 1 | grep -q "${pair#*:}" || {
     echo "$name: refused for another reason"; exit 1;
@@ -2062,13 +2426,14 @@ done
 echo "tampered two-direction probe logs correctly refused"
 
 # Case 20: a log of the earlier format (one direction, no legs key, no
-# compare key, no probe_leg column, the events line without its probe_leg
-# sentence) made from the ceiling log: archived hardware logs have that
-# format, and it validates as before, with the same verdict but for the
-# column count and the words of the radians rules (the same number of rows
-# with an undecided comparison: on a still arm no position comparison is
-# near its limit).
-python3 - "$OUT/ceiling.csv" "$OUT/old_format.csv" <<'EOF'
+# compare key, no twist keys or temperature line, no probe_leg column, the
+# events line without its probe_leg sentence) made from the ceiling log
+# (its copy without the twist's keys and line, case 9): archived hardware
+# logs have that format, and it validates as before, with the same verdict
+# but for the column count, the words of the radians rules (the same number
+# of rows with an undecided comparison: on a still arm no position
+# comparison is near its limit) and the twist's.
+python3 - "$OUT/ceiling_earlier.csv" "$OUT/old_format.csv" <<'EOF'
 import sys
 src, dst = sys.argv[1:3]
 lines = open(src).read().splitlines()
@@ -2092,6 +2457,7 @@ python3 "$CHECK" --pd "$OUT/old_format.csv" >"$OUT/old_format.check"
 cat "$OUT/old_format.check"
 if ! diff <(sed -e 's/ 94 columns, / N columns, /' \
               -e 's/; probe recomputed in encoder counts on \([0-9]*\) rows (\([0-9]*\) with a time comparison /; probe recomputed on \1 rows (\2 with a comparison /' \
+              -e 's/; upper-arm twist limit [^;]*; zero gains: /; zero gains: /' \
               "$OUT/ceiling.check") \
           <(sed 's/ 93 columns, / N columns, /' "$OUT/old_format.check"); then
   echo "old_format: another verdict than the ceiling log's"; exit 1

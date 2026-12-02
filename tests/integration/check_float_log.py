@@ -253,6 +253,38 @@ line then says "probe recomputed in encoder counts on N rows (M with a time
 comparison the print cannot decide)" ("a time or posture-gate comparison"
 with legs=2) where a log without the key says "probe recomputed on N rows
 (M with a comparison the print cannot decide)".
+Since the upper-arm twist's own limit (reviewer and owner, 2026-12-02) the
+"# probe:" line ends with twist_joint=2 twist_counts=12
+twist_range_rad=0.174533, the constants of apps/gravity/breakaway_probe.hpp
+(kProbeTwistJoint, kProbeTwistCounts, kProbeTwistRangeRad): the three keys
+together, in that order, as the line's last keys after compare=counts. A key
+alone, in another order or place, repeated or with another value, and the
+keys in a line without compare=counts, are refused. A log without the twist
+keys (every earlier format) is checked exactly as above, its limit
+other_counts for every joint, and its summary lines must not carry the
+summary keys below nor the log a "# servo_temperature_c:" line. With the
+twist keys the probe's rules decide each leg's limit for joint 2 as the
+probe does when its still window completes: twist_counts when its
+recomputed still position is within twist_range_rad of zero (in radians, as
+the posture gate's comparisons: undecided within 2 urad, which a position a
+whole number of counts from zero never is), other_counts otherwise. In the
+staircase joint 2 is compared against that limit (more than limit + 0.5
+counts from its still position ends it, the tie excluded) and every other
+joint against other_counts; under the wider limit the first row on which
+joint 2 is more than other_counts + 0.5 counts from its still position is
+recorded, with the level in force (the one decided on the row before), and
+the staircase goes on. Each summary line ends with that leg's
+twist_limit_counts, old_limit_t and old_limit_level, checked against the
+recomputation (old_limit_t within the tolerance of the summary's other
+times; 0, -1 and 0 for a leg whose still window never completed, -1 and 0
+when the earlier limit was not passed). Exactly one "# servo_temperature_c:"
+line comes right before the "# motion_stop_summary:" line: start and end,
+in that order, eight whole numbers each (the servos' temperatures in
+degrees C, canonical order), each from 0 to 100. The summary line then
+ends the probe's part with "upper-arm twist limit 12 counts (earlier 6 not
+passed)", "... (earlier 6 passed at t=T s, level N)", "6 counts (still
+position outside 10 degrees)" or "none (no staircase)", for legs=2
+"upper-arm twist limit: leg 1 ..., leg 2 ...".
 The summary line states the probe's outcome in the review's words
 ("breakaway probe positive: sustained displacement first detected at 0.150
 Nm (none through 0.125 Nm)", "none detected through 0.600 Nm, the ceiling
@@ -353,6 +385,14 @@ pd_probe = False  # x7_pd --breakaway: the breakaway probe's log
 # x7_pd --breakaway: the "# probe:" line's legs key (None in the logs from
 # before it: one direction, no probe_leg column, one summary line).
 probe_legs_key = None
+# x7_pd --breakaway: the upper-arm twist's own limit (since 2026-12-02): the
+# "# probe:" line's twist keys (any of them makes the log one with the
+# limit: its summary keys and its "# servo_temperature_c:" line), mirroring
+# apps/gravity/breakaway_probe.hpp's kProbeTwistJoint, kProbeTwistCounts and
+# kProbeTwistRangeRad.
+PROBE_TWIST_KEYS = ("twist_joint", "twist_counts", "twist_range_rad")
+probe_twist = False
+SERVO_TEMPERATURE_TAG = "# servo_temperature_c:"
 if pd:
     assert len(declared_modes) == 1 and declared_modes[0] in PD_RUN_MODES, (
         f"--pd: not an x7_pd log (run_mode {declared_modes})")
@@ -363,30 +403,53 @@ if pd:
         # below.
         for c in comments:
             if c.startswith("# probe:"):
-                legs_tokens = [tok.partition("=")[2]
-                               for tok in c.split(":", 1)[1].split()
+                tokens = c.split(":", 1)[1].split()
+                legs_tokens = [tok.partition("=")[2] for tok in tokens
                                if tok.startswith("legs=")]
                 if legs_tokens:
                     probe_legs_key = legs_tokens[0]
+                probe_twist = any(tok.partition("=")[0] in PROBE_TWIST_KEYS
+                                  for tok in tokens)
                 break
+    # The servos' temperatures: one line in a log with the twist keys (its
+    # place below), none in any other.
+    temperature_lines = [c for c in comments + footer
+                         if c.startswith(SERVO_TEMPERATURE_TAG)]
+    if not probe_twist:
+        assert not temperature_lines, (
+            "--pd: a '# servo_temperature_c:' line in a log without the "
+            "twist keys on its '# probe:' line (the line came with them)")
     if pd_motion_stop_gen:
         # The motion stop's summary is the last line, after the PD's.
         assert footer and footer[-1].startswith("# motion_stop_summary:"), (
             "--pd: the '# motion_stop_summary:' line does not end the log")
         motion_stop_summary_line = footer.pop()
+    if probe_twist:
+        # Right before the motion stop's summary, after the probe's.
+        assert len(temperature_lines) == 1, (
+            f"--pd: {len(temperature_lines)} '# servo_temperature_c:' lines "
+            "in a log with the twist keys, one expected")
+        assert footer and footer[-1].startswith(SERVO_TEMPERATURE_TAG), (
+            "--pd: the '# servo_temperature_c:' line (a log with the twist "
+            "keys) does not come right before the '# motion_stop_summary:' "
+            "line")
+        servo_temperature_line = footer.pop()
     if pd_probe:
         # The breakaway probe's summary, between the PD's and the motion
-        # stop's; with both directions in one launch (legs=2) the second
+        # stop's (the servos' temperatures in between, with the twist
+        # keys); with both directions in one launch (legs=2) the second
         # leg's summary right after the first's.
+        follows = ("the '# servo_temperature_c:' line" if probe_twist
+                   else "the '# motion_stop_summary:' line")
         if probe_legs_key == "2":
             assert footer and footer[-1].startswith("# probe_summary2:"), (
                 "--pd: the '# probe_summary2:' line (legs=2) does not come "
-                "right before the '# motion_stop_summary:' line")
+                f"right before {follows}")
             probe_summary2_line = footer.pop()
         assert footer and footer[-1].startswith("# probe_summary:"), (
             "--pd: the '# probe_summary:' line does not come right before "
             + ("the '# probe_summary2:' line" if probe_legs_key == "2"
-               else "the '# motion_stop_summary:' line"))
+               else follows))
         probe_summary_line = footer.pop()
     # Its last line (but the motion stop's), after the reply loop's footer
     # when there is one.
@@ -754,6 +817,19 @@ PROBE_MATCH_KEYS = ("match_posture_rad", "match_gravity_nm", "match_joints")
 # Since the comparisons in encoder counts (2026-12-02): compare=counts, the
 # line's last key.
 PROBE_COMPARE_KEYS = ("compare",)
+# Since the upper-arm twist's own limit (2026-12-02): the twist keys
+# (PROBE_TWIST_KEYS, above) after compare=counts, at the constants of
+# apps/gravity/breakaway_probe.hpp: joint 2 may be 12 counts from its still
+# position when that is within 10 degrees of zero (other_counts otherwise);
+# each summary line's last keys; and the servos' temperatures line (start
+# and end, eight whole degrees C each, from 0 to 100).
+PROBE_TWIST_JOINT = 2
+PROBE_TWIST_COUNTS = 12
+PROBE_TWIST_RANGE_RAD = math.radians(10.0)
+PROBE_SUMMARY_TWIST_KEYS = ("twist_limit_counts", "old_limit_t",
+                            "old_limit_level")
+SERVO_TEMPERATURE_KEYS = ("start", "end")
+SERVO_TEMPERATURE_MAX_C = 100
 PROBE_STOP_KEYS = ("probe_joint", "probe_displacement_rad")
 PROBE_SUMMARY_KEYS = ("state", "sign", "t_start", "t_ramp", "t_end",
                       "steps_held", "undetected_nm", "detected_nm", "t_onset",
@@ -1057,9 +1133,31 @@ if pd:
                     "the legs key (compare is the last key, after legs)")
                 probe_counts = True
                 probe_keys += PROBE_COMPARE_KEYS
+            # The twist keys (since the upper-arm twist's own limit; the
+            # logs from before it have none, and their limit is other_counts
+            # for every joint): the three together, in that order, as the
+            # line's last keys after compare=counts. A key alone, misplaced
+            # or in another order is refused by the order below, a repeated
+            # one by key_values, another value below.
+            if probe_twist:
+                assert probe_counts, (
+                    "--pd: probe twist keys in a '# probe:' line without "
+                    "compare=counts (the twist keys come last, after it)")
+                probe_keys += PROBE_TWIST_KEYS
             assert tuple(probe_params) == probe_keys, (
                 f"--pd: '# probe:' keys {list(probe_params)}, expected "
                 f"{list(probe_keys)} in that order")
+            if probe_twist:
+                for key, value in (("twist_joint", PROBE_TWIST_JOINT),
+                                   ("twist_counts", PROBE_TWIST_COUNTS)):
+                    assert probe_params[key] == str(value), (
+                        f"--pd: probe {key}={probe_params[key]}, the "
+                        f"constant is {value}")
+                assert abs(float(probe_params["twist_range_rad"])
+                           - PROBE_TWIST_RANGE_RAD) <= PROBE_SUMMARY_TOL, (
+                    f"--pd: probe twist_range_rad="
+                    f"{probe_params['twist_range_rad']}, the constant is "
+                    f"{PROBE_TWIST_RANGE_RAD:.6f} (10 degrees)")
             if probe_legs == 2:
                 assert abs(float(probe_params["match_posture_rad"])
                            - PROBE_MATCH_POSTURE_RAD) <= PROBE_SUMMARY_TOL, (
@@ -1182,16 +1280,46 @@ if pd:
                     fields["gate_diff"] = float(raw_probe["gate_diff"])
                     assert math.isfinite(fields["gate_diff"]), (
                         f"--pd: {tag} gate_diff is not finite")
+                if probe_twist:
+                    # The leg's twist limit and its first sample beyond the
+                    # earlier limit (-1 and 0 when none).
+                    for key in ("twist_limit_counts", "old_limit_level"):
+                        fields[key] = int(raw_probe[key])
+                    fields["old_limit_t"] = float(raw_probe["old_limit_t"])
+                    assert math.isfinite(fields["old_limit_t"]), (
+                        f"--pd: {tag} old_limit_t is not finite")
                 return fields
 
+            # With the twist keys each summary line ends with the leg's
+            # twist limit (PROBE_SUMMARY_TWIST_KEYS); without them it must
+            # not carry those keys.
+            twist_keys = PROBE_SUMMARY_TWIST_KEYS if probe_twist else ()
             probe_fields = probe_summary_fields(
-                probe_summary_line, "probe_summary", PROBE_SUMMARY_KEYS,
-                probe_params["sign"])
+                probe_summary_line, "probe_summary",
+                PROBE_SUMMARY_KEYS + twist_keys, probe_params["sign"])
             if probe_legs == 2:
                 probe_fields2 = probe_summary_fields(
                     probe_summary2_line, "probe_summary2",
-                    PROBE_SUMMARY2_KEYS,
+                    PROBE_SUMMARY2_KEYS + twist_keys,
                     "-1" if probe_params["sign"] == "+1" else "+1")
+            if probe_twist:
+                # The servos' temperatures: start and end, in that order,
+                # eight whole degrees C each (canonical order), each from 0
+                # to 100.
+                temperatures = key_values(servo_temperature_line)
+                assert tuple(temperatures) == SERVO_TEMPERATURE_KEYS, (
+                    f"--pd: '# servo_temperature_c:' keys "
+                    f"{list(temperatures)}, expected "
+                    f"{list(SERVO_TEMPERATURE_KEYS)} in that order")
+                for key in SERVO_TEMPERATURE_KEYS:
+                    values = temperatures[key].split(",")
+                    assert len(values) == DOF and all(
+                        v.isascii() and v.isdigit()
+                        and int(v) <= SERVO_TEMPERATURE_MAX_C
+                        for v in values), (
+                        f"--pd: servo_temperature_c {key}="
+                        f"{temperatures[key]}: {DOF} whole numbers from 0 "
+                        f"to {SERVO_TEMPERATURE_MAX_C} expected")
         else:
             assert not probe_lines, (
                 "--pd: a '# probe:' line in a log that is no breakaway "
@@ -1516,6 +1644,13 @@ class ProbeRules:
         self.anchor = [0.0] * PROBE_JOINTS
         self.anchor_row = -1
         self.still2 = [0] * PROBE_JOINTS
+        # With the twist keys: the limit that applied to the upper-arm twist
+        # (0 until the still window completed), and under the wider one the
+        # first sample beyond the earlier limit and the level then (-1 and 0
+        # when none). Named as the summary's keys.
+        self.twist_limit_counts = 0
+        self.old_limit_t = -1.0
+        self.old_limit_level = 0
 
     def copy(self):
         other = ProbeRules.__new__(ProbeRules)
@@ -1535,7 +1670,8 @@ class ProbeRules:
                 self.pending, self.t_pending,
                 self.other_joint, self.gravity_still, self.gate_joint,
                 self.gate_diff, tuple(self.anchor), self.anchor_row,
-                tuple(self.still2))
+                tuple(self.still2), self.twist_limit_counts,
+                self.old_limit_t, self.old_limit_level)
 
     def running(self):
         return self.state in (P_SETTLING, P_RAMPING)
@@ -1590,10 +1726,13 @@ class ProbeRules:
     def other_moved(self, j, x, q, d):
         """Joint j more than other_counts + 0.5 counts from its still
         position: in half-counts, the tie excluded (compare=counts, x the
-        row's counts), or in radians."""
+        row's counts), or in radians. With the twist keys the upper-arm
+        twist's limit is its own (twist_limit_counts) instead."""
         if probe_counts:
-            return abs(2 * x[j] - self.still2[j]) \
-                > 2 * PROBE_OTHER_COUNTS + 1
+            limit = (self.twist_limit_counts
+                     if probe_twist and j == PROBE_TWIST_JOINT
+                     else PROBE_OTHER_COUNTS)
+            return abs(2 * x[j] - self.still2[j]) > 2 * limit + 1
         other_band = (PROBE_OTHER_COUNTS + 0.5) * ENCODER_COUNT_RAD
         return d.holds(abs(q[j] - self.q_still[j]) - other_band, PROBE_Q_TOL)
 
@@ -1655,6 +1794,19 @@ class ProbeRules:
                 self.q_still = [0.5 * (a + b)
                                 for a, b in zip(self.lo, self.hi)]
             self.gravity_still = g
+            if probe_twist:
+                # Which limit applies to the upper-arm twist in this probe:
+                # the wider one only from a still position within the
+                # declared range of zero (in radians, as BreakawayProbe
+                # decides it, and as the gate's: a margin within the print
+                # rounding is undecided).
+                self.twist_limit_counts = PROBE_OTHER_COUNTS
+                if (PROBE_TWIST_JOINT != self.joint
+                        and PROBE_TWIST_COUNTS > PROBE_OTHER_COUNTS
+                        and not d.holds(
+                            abs(self.q_still[PROBE_TWIST_JOINT])
+                            - PROBE_TWIST_RANGE_RAD, PROBE_Q_TOL)):
+                    self.twist_limit_counts = PROBE_TWIST_COUNTS
             if self.gate is not None and not self.gate_open(d):
                 # Not the reference posture: no staircase, no bias.
                 self.end(P_POSTURE_CHANGED, t)
@@ -1678,6 +1830,16 @@ class ProbeRules:
                 self.steps_held = self.level - 1
                 self.end(P_OTHER_MOVED, t)
                 return
+            # Under the upper-arm twist's wider limit: where the earlier one
+            # would have ended the staircase (recorded once, with the level
+            # in force; the staircase goes on).
+            if (probe_twist and j == PROBE_TWIST_JOINT
+                    and self.twist_limit_counts > PROBE_OTHER_COUNTS
+                    and self.old_limit_t < 0.0
+                    and abs(2 * x[j] - self.still2[j])
+                    > 2 * PROBE_OTHER_COUNTS + 1):
+                self.old_limit_t = t
+                self.old_limit_level = self.level
         if self.displaced(1, x, q, d):
             if self.onset_since < 0.0:
                 self.onset_since = t
@@ -1814,7 +1976,8 @@ def check_probe(rows, k_engage, stopped):
             and f["pending"] == 0 and f["t_pending"] == -1.0 \
             and f["other_joint"] == -1 and f["peak_after_rad"] == 0.0 \
             and f["gravity_at_ramp_nm"] == 0.0 \
-            and not any(f["q_still"]) and not any(f["q_release"]), (
+            and not any(f["q_still"]) and not any(f["q_release"]) \
+            and probe_twist_defaults(f), (
             "probe_summary: a probe that never started reports a result")
         return (f"breakaway probe {direction}: never started (no engaging "
                 "row)")
@@ -1908,9 +2071,36 @@ def check_probe(rows, k_engage, stopped):
                             stopped and k_end == n - 1)
     capped = (f"; capped at the maximum from the {probe_requested:.3f} Nm "
               "asked for" if probe_capped else "")
+    twist = (f"; {PROBE_JOINT_NAMES[PROBE_TWIST_JOINT]} limit "
+             f"{probe_twist_phrase(h)}" if probe_twist else "")
     return (f"breakaway probe {direction}: {outcome}; ceiling "
             f"{probe_ceiling:.3f} Nm ({probe_levels} levels{capped}); "
-            + probe_recomputation(n - k_engage, undecided_rows, "a time"))
+            + probe_recomputation(n - k_engage, undecided_rows, "a time")
+            + twist)
+
+
+def probe_twist_defaults(f):
+    """A summary of a leg that never started: with the twist keys, its twist
+    limit, old_limit_t and old_limit_level at their defaults (0, -1, 0)."""
+    return not probe_twist or (f["twist_limit_counts"] == 0
+                               and f["old_limit_t"] == -1.0
+                               and f["old_limit_level"] == 0)
+
+
+def probe_twist_phrase(h):
+    """With the twist keys: the upper-arm twist's limit in one leg's
+    staircase, and whether it passed the earlier limit under the wider one
+    (the first sample's time and the level then), for the summary line."""
+    if h.t_ramp < 0.0:
+        return "none (no staircase)"
+    if h.twist_limit_counts <= PROBE_OTHER_COUNTS:
+        return (f"{h.twist_limit_counts} counts (still position outside "
+                f"{math.degrees(PROBE_TWIST_RANGE_RAD):g} degrees)")
+    if h.old_limit_t < 0.0:
+        return (f"{h.twist_limit_counts} counts (earlier "
+                f"{PROBE_OTHER_COUNTS} not passed)")
+    return (f"{h.twist_limit_counts} counts (earlier {PROBE_OTHER_COUNTS} "
+            f"passed at t={h.old_limit_t:.4f} s, level {h.old_limit_level})")
 
 
 def probe_recomputation(n_rows, undecided_rows, open_kinds):
@@ -1964,6 +2154,15 @@ def probe_leg_mismatch(f, h, sign, qs, peak_rows):
     if abs(abs(peak) - largest) > tol or (
             largest > tol and not any(abs(x - peak) <= tol for x in ds)):
         return "peak_after_rad"
+    if probe_twist:
+        # The upper-arm twist's limit and where the earlier one was passed
+        # (old_limit_t within the tolerance of the summary's other times).
+        if f["twist_limit_counts"] != h.twist_limit_counts:
+            return "twist_limit_counts"
+        if not probe_time_ok(f["old_limit_t"], h.old_limit_t):
+            return "old_limit_t"
+        if f["old_limit_level"] != h.old_limit_level:
+            return "old_limit_level"
     return None
 
 
@@ -2184,7 +2383,8 @@ def check_probe_sequence(rows, k_engage, stopped):
                 and f["pending"] == 0 and f["t_pending"] == -1.0 \
                 and f["other_joint"] == -1 and f["peak_after_rad"] == 0.0 \
                 and f["gravity_at_ramp_nm"] == 0.0 \
-                and not any(f["q_still"]) and not any(f["q_release"]), (
+                and not any(f["q_still"]) and not any(f["q_release"]) \
+                and probe_twist_defaults(f), (
                 f"{tag}: a probe that never started reports a result")
         assert f2["excursion_rad"] is None and f2["gate_joint"] == -1 \
             and f2["gate_diff"] == 0.0, (
@@ -2353,10 +2553,14 @@ def check_probe_sequence(rows, k_engage, stopped):
         excursion = f"; leg 2's still position {deg:+.2f} degrees from leg 1's"
     capped = (f"; capped at the maximum from the {probe_requested:.3f} Nm "
               "asked for" if probe_capped else "")
+    twist = (f"; {PROBE_JOINT_NAMES[PROBE_TWIST_JOINT]} limit: leg 1 "
+             f"{probe_twist_phrase(h.first)}, leg 2 "
+             f"{probe_twist_phrase(h.second)}" if probe_twist else "")
     return (f"{head}: leg 1 {outcome1}; leg 2 {outcome2}{excursion}; ceiling "
             f"{probe_ceiling:.3f} Nm ({probe_levels} levels{capped}); "
             + probe_recomputation(n - k_engage, undecided_rows,
-                                  "a time or posture-gate"))
+                                  "a time or posture-gate")
+            + twist)
 
 
 def probe_summary_value(key, fields=None):

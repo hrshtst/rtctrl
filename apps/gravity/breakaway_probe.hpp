@@ -42,7 +42,8 @@
 //   * reverse: the same displacement against the bias (a hand, or a gravity
 //     error larger than the bias): not a measurement;
 //   * another arm joint more than kProbeOtherCounts from its still
-//     position: not a measurement;
+//     position (the upper-arm twist: kProbeTwistCounts when it is near
+//     zero, see below): not a measurement;
 //   * abort(): the caller's reason (the current limiter clamped the
 //     joint's command, so the bias was not delivered).
 // It never ends the run: the app's motion stop (with its own, tighter
@@ -64,9 +65,34 @@
 //     of one or two counts that is two counts beyond the band's edge; for a
 //     band of none, three counts from the position;
 //   * another joint: MORE THAN kProbeOtherCounts + 0.5 counts from its
-//     still position, the tie excluded.
+//     still position, the tie excluded (kProbeTwistCounts + 0.5 for the
+//     upper-arm twist near zero, below).
 // The posture gate and the displacement after the end stay in radians:
 // neither has a threshold a count can stand on.
+//
+// The upper-arm twist's own limit (a trial; reviewer and owner,
+// 2026-12-02). In the sitting of 2026-12-02 the upper-arm twist crept 6
+// counts during a staircase and one sample at 7 ended it, while the
+// elbow's modeled gravity term had moved by under 1 mNm (a step is 25).
+// With the twist near zero the elbow's load hardly depends on it: over
+// the still postures of that sitting 12 counts of twist change the
+// modeled term by at most 0.36 mNm (the repository's full gravity model,
+// the reviewer's computation). So for kProbeTwistJoint only, and only
+// when its still position is within kProbeTwistRangeRad of zero, the
+// limit is kProbeTwistCounts counts instead of kProbeOtherCounts: more
+// than kProbeTwistCounts + 0.5 counts ends the staircase, the tie
+// excluded, on the first such sample (no hold time: a hold would hide a
+// drift, not resolve it). Outside that range, and for every other joint,
+// kProbeOtherCounts stays. Each leg decides this from its own still
+// position and records which limit applied (twist_limit_counts) and the
+// first sample at which the twist was beyond the OLD limit while the
+// wider one applied (t_old_limit, old_limit_level): the report compares
+// the elbow before and after the point where the old rule would have
+// ended the run. The range is a declared one: at 10 degrees of twist
+// 12.5 counts change the elbow's gravity term by at most about 5 mNm in
+// the worst posture of the other joints (1.31 Nm * sin(10 deg) * 12.5
+// counts), less than the 9 mNm that the 6.5 counts allowed on the
+// shoulder tilt can.
 //
 // The posture gate (the second direction of a two-direction launch,
 // breakaway_sequence.hpp; reviewer, 2026-12-01). A probe given a gate
@@ -109,6 +135,11 @@ inline constexpr double kProbeStillDeadlineS = 8.0;
 inline constexpr int kProbeOnsetCounts = 3;
 inline constexpr double kProbeOnsetSustainS = 0.005;
 inline constexpr int kProbeOtherCounts = 6;
+// The upper-arm twist's own limit (see the top of this file): canonical
+// joint 2, 12 counts, when its still position is within 10 degrees of 0.
+inline constexpr int kProbeTwistJoint = 2;
+inline constexpr int kProbeTwistCounts = 12;
+inline constexpr double kProbeTwistRangeRad = 10.0 * M_PI / 180.0;
 // The motion stop's displacement limit on the probed joint during a probe
 // run [rad]: 5 degrees from the release posture, well inside the 30 degrees
 // of every other joint.
@@ -192,6 +223,13 @@ class BreakawayProbe {
     int onset_counts = kProbeOnsetCounts;
     double onset_sustain_s = kProbeOnsetSustainS;
     int other_counts = kProbeOtherCounts;
+    // The upper-arm twist's own limit: joint twist_joint may be
+    // twist_counts from its still position when that still position is
+    // within twist_range_rad of zero. twist_joint < 0, or twist_counts
+    // not above other_counts, turns it off (other_counts for every joint).
+    int twist_joint = kProbeTwistJoint;
+    int twist_counts = kProbeTwistCounts;
+    double twist_range_rad = kProbeTwistRangeRad;
   };
 
   struct Result {
@@ -213,6 +251,16 @@ class BreakawayProbe {
     double detected_nm = 0.0;
     double t_onset = -1.0;
     int other_joint = -1;          // kOtherMoved: which joint
+    // The limit that applied to Params::twist_joint in this probe [counts]:
+    // twist_counts when its still position was within the range,
+    // other_counts otherwise; 0 until the still window completed.
+    int twist_limit_counts = 0;
+    // With the wider limit applied: the first sample at which the twist
+    // joint was more than other_counts + 0.5 counts from its still
+    // position (where the old limit would have ended the staircase), and
+    // the level then; -1 and 0 when it never was.
+    double t_old_limit = -1.0;
+    int old_limit_level = 0;
     // kInconclusive: the displacement pending when the staircase ended, +1
     // along the bias or -1 against it, and its first sample's time
     int pending = 0;
@@ -382,6 +430,14 @@ class BreakawayProbe {
                              kEncoderCountRad;
       }
       result_.gravity_still_nm = gravity_;
+      // Which limit applies to the twist joint in this probe: the wider
+      // one only from a still position within the declared range.
+      result_.twist_limit_counts = params_.other_counts;
+      if (twistWide() &&
+          std::fabs(result_.q_still[params_.twist_joint]) <=
+              params_.twist_range_rad) {
+        result_.twist_limit_counts = params_.twist_counts;
+      }
       if (gate_.enabled && !gateOpen()) {
         // Not the reference posture: no staircase, no bias.
         end(State::kPostureChanged, t);
@@ -410,11 +466,21 @@ class BreakawayProbe {
       long long n = 0;
       const bool finite = toCount(j, q[j], &n);
       const long long d2 = 2 * n - still2_[j];
-      if (!finite || (d2 < 0 ? -d2 : d2) > 2LL * params_.other_counts + 1) {
+      const long long a2 = d2 < 0 ? -d2 : d2;
+      const int limit = j == params_.twist_joint ? result_.twist_limit_counts
+                                                 : params_.other_counts;
+      if (!finite || a2 > 2LL * limit + 1) {
         result_.other_joint = j;
         result_.steps_held = level_ - 1;
         end(State::kOtherMoved, t);
         return;
+      }
+      // Under the wider limit: where the old one would have ended the
+      // staircase (recorded once; the staircase goes on).
+      if (limit > params_.other_counts && result_.t_old_limit < 0.0 &&
+          a2 > 2LL * params_.other_counts + 1) {
+        result_.t_old_limit = t;
+        result_.old_limit_level = level_;
       }
     }
     long long n = 0;
@@ -475,6 +541,14 @@ class BreakawayProbe {
       return;
     }
     level_ = k;
+  }
+
+  // Whether the twist joint has a wider limit at all (not the probed
+  // joint, a joint of the arm, and wider than the others').
+  bool twistWide() const {
+    return params_.twist_joint >= 0 && params_.twist_joint < kProbeJoints &&
+           params_.twist_joint != result_.joint &&
+           params_.twist_counts > params_.other_counts;
   }
 
   // The still posture just taken against the gate's reference.

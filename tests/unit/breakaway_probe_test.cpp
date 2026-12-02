@@ -437,7 +437,9 @@ TEST_CASE("a displacement against the bias ends the probe without a "
 TEST_CASE("another joint leaving its still position ends the probe without "
           "a measurement",
           "[breakaway_probe]") {
-  for (int other : {0, 1, 2, 4, 5, 6}) {
+  // (the upper-arm twist, joint 2, has a limit of its own near zero: the
+  // [twist] cases below)
+  for (int other : {0, 1, 4, 5, 6}) {
     BreakawayProbe probe;
     startStill(probe);
     // six counts are inside, seven are not
@@ -878,4 +880,253 @@ TEST_CASE("a floating-point residue on a position does not move a count",
     INFO("residue " << residue);
     CHECK(probe.state() == State::kOnset);
   }
+}
+
+// ---------------------------------------------------------------------------
+// The upper-arm twist's own limit (a trial; reviewer and owner, 2026-12-02):
+// 12 counts instead of 6 when its still position is within 10 degrees of
+// zero, the tie at 12.5 counts excluded, no hold time; which limit applied
+// and the first crossing of the old one are recorded.
+
+namespace {
+
+constexpr int kTwist = 2;
+
+// The arm at raw pulses with the upper-arm twist at `twist` (2048 is zero).
+Posture withTwist(int twist) {
+  Posture q = pulses(1070);
+  q[kTwist] = pulseRad(twist);
+  return q;
+}
+
+// Starts a probe on the elbow with the twist still at `twist` (flickering
+// to the next pulse when `half`: a half-count still position). The
+// staircase begins at 2.0 s.
+void startWithTwist(BreakawayProbe& probe, int twist, bool half = false) {
+  const auto at = [&](double t) {
+    const bool up = half && std::lround(t / kDt) % 2 == 1;
+    return withTwist(twist + (up ? 1 : 0));
+  };
+  probe.start(0.0, kElbow, 1, at(0.0).data());
+  REQUIRE(feed(probe, 0.0, kProbeStillWindowS, at) < 0.0);
+  REQUIRE(probe.state() == State::kRamping);
+}
+
+}  // namespace
+
+TEST_CASE("the upper-arm twist's own limit: joint 2, 12 counts, within 10 "
+          "degrees of zero",
+          "[breakaway_probe][twist]") {
+  CHECK(x7::gravity::kProbeTwistJoint == 2);
+  CHECK(x7::gravity::kProbeTwistCounts == 12);
+  CHECK_THAT(x7::gravity::kProbeTwistRangeRad, WithinAbs(0.1745329, 1e-6));
+  const BreakawayProbe::Params params;
+  CHECK(params.twist_joint == 2);
+  CHECK(params.twist_counts == 12);
+  CHECK(params.twist_range_rad == x7::gravity::kProbeTwistRangeRad);
+  // not decided before the still window completes
+  BreakawayProbe probe;
+  CHECK(probe.result().twist_limit_counts == 0);
+  probe.start(0.0, kElbow, 1, withTwist(2048).data());
+  CHECK(probe.result().twist_limit_counts == 0);
+  CHECK(probe.result().t_old_limit == -1.0);
+  CHECK(probe.result().old_limit_level == 0);
+}
+
+TEST_CASE("near zero the upper-arm twist may be 12 counts from its still "
+          "position; 13 end the staircase on the first sample",
+          "[breakaway_probe][twist]") {
+  for (int twist : {2048, 2048 - 50, 2048 + 50, 2048 - 113, 2048 + 113}) {
+    for (int side : {1, -1}) {
+      INFO("twist pulse " << twist << " side " << side);
+      {
+        BreakawayProbe probe;
+        startWithTwist(probe, twist);
+        CHECK(probe.result().twist_limit_counts == 12);
+        const auto twelve = [&](double) { return withTwist(twist + side * 12); };
+        CHECK(feed(probe, 2.0, 3.0, twelve) < 0.0);
+        CHECK(probe.state() == State::kRamping);
+      }
+      {
+        BreakawayProbe probe;
+        startWithTwist(probe, twist);
+        const auto thirteen = [&](double) {
+          return withTwist(twist + side * 13);
+        };
+        const double end = feed(probe, 2.0, 3.0, thirteen);
+        CHECK_THAT(end, WithinAbs(2.001, 1e-9));
+        CHECK(probe.state() == State::kOtherMoved);
+        CHECK(probe.result().other_joint == kTwist);
+        CHECK(probe.bias() == 0.0);
+      }
+    }
+  }
+}
+
+TEST_CASE("the twist's tie: exactly 12.5 counts from a half-count still "
+          "position is allowed at every position in the range, a count "
+          "more is not",
+          "[breakaway_probe][twist][counts]") {
+  // the band is {twist, twist + 1}; its middle stays within 10 degrees
+  // (113.8 counts) of zero
+  for (int twist = 2048 - 113; twist <= 2048 + 112; ++twist) {
+    for (int side : {1, -1}) {
+      const int at_tie = side > 0 ? twist + 13 : twist - 12;
+      {
+        BreakawayProbe probe;
+        startWithTwist(probe, twist, true);
+        const auto tie = [&](double) { return withTwist(at_tie); };
+        const double end = feed(probe, 2.0, 2.3, tie);
+        if (end >= 0.0 || probe.state() != State::kRamping ||
+            probe.result().twist_limit_counts != 12) {
+          INFO("twist pulse " << twist << " side " << side);
+          CHECK(probe.result().twist_limit_counts == 12);
+          CHECK(probe.state() == State::kRamping);
+        }
+      }
+      {
+        BreakawayProbe probe;
+        startWithTwist(probe, twist, true);
+        const auto over = [&](double) { return withTwist(at_tie + side); };
+        feed(probe, 2.0, 2.3, over);
+        if (probe.state() != State::kOtherMoved) {
+          INFO("twist pulse " << twist << " side " << side);
+          CHECK(probe.state() == State::kOtherMoved);
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("outside 10 degrees of zero the upper-arm twist keeps the limit "
+          "of 6 counts",
+          "[breakaway_probe][twist]") {
+  // 113 counts are 9.93 degrees, 114 are 10.02
+  for (int side : {1, -1}) {
+    for (int off : {114, 150, 300, 1000}) {
+      const int twist = 2048 + side * off;
+      INFO("twist pulse " << twist);
+      BreakawayProbe probe;
+      startWithTwist(probe, twist);
+      CHECK(probe.result().twist_limit_counts == 6);
+      const auto six = [&](double) { return withTwist(twist + 6); };
+      CHECK(feed(probe, 2.0, 2.5, six) < 0.0);
+      const auto seven = [&](double) { return withTwist(twist - 7); };
+      const double end = feed(probe, 2.5, 3.0, seven);
+      CHECK_THAT(end, WithinAbs(2.501, 1e-9));
+      CHECK(probe.state() == State::kOtherMoved);
+      CHECK(probe.result().other_joint == kTwist);
+      // the old limit applied: there is no crossing of it to record
+      CHECK(probe.result().t_old_limit == -1.0);
+      CHECK(probe.result().old_limit_level == 0);
+    }
+    // the last still position inside the range
+    BreakawayProbe probe;
+    startWithTwist(probe, 2048 + side * 113);
+    CHECK(probe.result().twist_limit_counts == 12);
+  }
+  // a half-count still position: 113.5 counts (9.98 degrees) is inside,
+  // 114.5 is not
+  {
+    BreakawayProbe probe;
+    startWithTwist(probe, 2048 + 113, true);
+    CHECK(probe.result().twist_limit_counts == 12);
+  }
+  {
+    BreakawayProbe probe;
+    startWithTwist(probe, 2048 + 114, true);
+    CHECK(probe.result().twist_limit_counts == 6);
+  }
+}
+
+TEST_CASE("under the wider limit the first crossing of the old one is "
+          "recorded, once, and the staircase goes on",
+          "[breakaway_probe][twist]") {
+  SECTION("six counts and the 6.5-count tie are no crossing") {
+    BreakawayProbe probe;
+    startWithTwist(probe, 2048);
+    const auto six = [&](double) { return withTwist(2048 - 6); };
+    CHECK(feed(probe, 2.0, 3.0, six) < 0.0);
+    CHECK(probe.result().t_old_limit == -1.0);
+    BreakawayProbe half;
+    startWithTwist(half, 2048, true);  // still position 2048.5
+    const auto tie = [&](double) { return withTwist(2048 + 7); };
+    CHECK(feed(half, 2.0, 3.0, tie) < 0.0);
+    CHECK(half.result().t_old_limit == -1.0);
+    CHECK(half.result().old_limit_level == 0);
+  }
+  SECTION("seven counts are, at their first sample and its level") {
+    BreakawayProbe probe;
+    startWithTwist(probe, 2048);
+    // level 4 runs from 3.5 to 4.0 s; seven counts from 3.7 s, ten from
+    // 5.2 s (level 7), back to zero from 6.0 s
+    const auto at = [&](double t) {
+      int d = 0;
+      if (t >= 3.7 - 1e-9) d = 7;
+      if (t >= 5.2 - 1e-9) d = 10;
+      if (t >= 6.0 - 1e-9) d = 0;
+      if (t >= 6.5 - 1e-9) d = -8;
+      return withTwist(2048 + d);
+    };
+    CHECK(feed(probe, 2.0, 8.0, at) < 0.0);
+    CHECK(probe.state() == State::kRamping);
+    CHECK_THAT(probe.result().t_old_limit, WithinAbs(3.7, kDt + 1e-9));
+    CHECK(probe.result().old_limit_level == 4);
+    CHECK(probe.result().other_joint == -1);
+  }
+  SECTION("it is not recorded when the wider limit is turned off") {
+    BreakawayProbe::Params params;
+    params.twist_joint = -1;
+    BreakawayProbe probe(params);
+    startWithTwist(probe, 2048);
+    CHECK(probe.result().twist_limit_counts == 6);
+    const auto seven = [&](double) { return withTwist(2048 + 7); };
+    feed(probe, 2.0, 3.0, seven);
+    CHECK(probe.state() == State::kOtherMoved);
+    CHECK(probe.result().t_old_limit == -1.0);
+    BreakawayProbe::Params same;
+    same.twist_counts = same.other_counts;
+    BreakawayProbe probe2(same);
+    startWithTwist(probe2, 2048);
+    CHECK(probe2.result().twist_limit_counts == 6);
+    feed(probe2, 2.0, 3.0, seven);
+    CHECK(probe2.state() == State::kOtherMoved);
+  }
+}
+
+TEST_CASE("the sitting of 2026-12-02 (rep6-np-08, lifting staircase): a "
+          "twist that creeps to 6 counts, reads 7 for one sample and creeps "
+          "on to 10 no longer ends the staircase",
+          "[breakaway_probe][twist]") {
+  BreakawayProbe::Params params;
+  params.ceiling_nm = 0.8;
+  BreakawayProbe probe(params);
+  const int still = 2048 - 23;  // the twist's still position then
+  startWithTwist(probe, still);
+  CHECK(probe.result().twist_limit_counts == 12);
+  // one count more every two levels up to 6 at level 22; one sample at 7
+  // in level 23 (11.3 s after the staircase began); then on, to 10
+  const double t_blip = 2.0 + 11.342;
+  const auto at = [&](double t) {
+    const double since = t - 2.0;
+    int d = std::min(6, 1 + static_cast<int>(since / 2.0));
+    if (std::fabs(t - t_blip) < 0.4 * kDt) d = 7;
+    if (since > 12.0) d = std::min(10, 7 + static_cast<int>(since - 12.0));
+    return withTwist(still + d);
+  };
+  const double end = feed(probe, 2.0, 30.0, at);
+  CHECK(probe.state() == State::kCeiling);
+  CHECK_THAT(end, WithinAbs(2.0 + 16.0, 2 * kDt));
+  CHECK(probe.result().steps_held == 32);
+  CHECK_THAT(probe.result().t_old_limit, WithinAbs(t_blip, kDt + 1e-9));
+  CHECK(probe.result().old_limit_level == 23);
+  // with the old limit the same motion ends the staircase at that sample
+  BreakawayProbe::Params old = params;
+  old.twist_joint = -1;
+  BreakawayProbe before(old);
+  startWithTwist(before, still);
+  const double end_before = feed(before, 2.0, 30.0, at);
+  CHECK(before.state() == State::kOtherMoved);
+  CHECK_THAT(end_before, WithinAbs(t_blip, kDt + 1e-9));
+  CHECK(before.result().steps_held == 22);
 }
