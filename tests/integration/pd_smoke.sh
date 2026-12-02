@@ -74,22 +74,68 @@
 #     fills the pipe; S's displacement then trips the stop. The log's
 #     closing summary, written after the verified shutdown, must appear
 #     while the console is still unread; no DEADMAN, no shutdown fault;
+#  C. (reply only) the elbow's candidate A (--joint elbow --level A:
+#     elbow_pd::kCandidateA, Kp 8 and Kd 0.25 outside the ladder, with its
+#     own 1.0 Nm cap), each run on a fresh emulator:
+#     C1. a hold ended by the operator's second ENTER (exit 0, the verified
+#         shutdown), with the arm placed where the elbow's gravity term is
+#         large: before the run the elbow (id 5) is driven in position mode
+#         (dxl_inspect) to -pi/2 (the forearm horizontal, every other joint
+#         at 0; a gravity term of 1.16 to 1.33 Nm). A hand carries the
+#         FLOATING elbow from 1.5 s after torque-on (dxl_emu --ramp, +0.5
+#         rad over 5 s, through the release marker and the gain ramp), and
+#         then back, -0.65 rad over 2 s from 7.5 s: from the anchor (the
+#         engaging row's q3, about 0.18 rad along the first ramp) the elbow
+#         is carried beyond +-0.125 rad, where Kp times the error passes the
+#         cap, on either side. The console's headline, gains, cap and A's
+#         two sentences, the "# pd:" line (level=A kp=8 kd=0.25 cap_nm=1)
+#         and the checker's verdict name candidate A (the ladder's elbow
+#         hold above still says 0.50 Nm and cap 0.5). From the rows: no
+#         feedback through the engaging row, the reference at the engaging
+#         row's q3 from then on, the feedback scaled in over the 0.5 s ramp,
+#         pd_tau exactly +1.0000 and -1.0000 with pd_clamped where Kp x
+#         error + Kd x velocity passes 1.0 Nm and that law between, the
+#         gravity term (tau_request3 - pd_tau) at least 1.0 Nm on every
+#         saturated row, and the limiter leaving g +- 1.0 alone: clamped3
+#         and gated3 0 on every row, limiter_clamped_rows=0
+#         limiter_gated_rows=0, and each goal_cnt3 the wire's conversion of
+#         the total request it applies, below the elbow's configured
+#         current limit (config/crane_x7_vendor_scale.toml and the servo's
+#         Current Limit register, as CraneX7::limitCurrents applies them);
+#         the elbow stays inside its position limits (-161 to 0 degrees);
+#     C2. the motion stop at A, as S2 does it with the ladder: the elbow
+#         itself moved 0.4 rad in 0.1 s after the release (4 rad/s) stops
+#         the run on speed, with the MOTION STOP line, the closing block,
+#         the verified shutdown and exit 1;
+#     C3. C1's run and row checks with the elbow's gravity term NEGATIVE
+#         (the headroom with the gravity compensation added in either
+#         direction): the shoulder tilt (id 3) placed at +pi/2 and the
+#         elbow at -0.199 rad, so the forearm points the other way (a
+#         gravity term of -1.10 to -1.32 Nm), the ramps mirrored (-0.4 rad
+#         over 4 s from 2.0 s, then +0.55 rad over 2 s from 7.5 s), q3
+#         within -0.60 and -0.05 rad;
 #  4. tampered copies of the valid logs, each refused by --pd (including
 #     copies breaking the anchor=release rules, the motion stop's lines and
-#     its recomputation from the rows, the elbow's table, and copies of a
-#     legacy header), and legacy copies (the three earlier header
-#     generations) still validating: "anchor at start" for the first two,
-#     "anchor at release" without the motion stop for the third;
+#     its recomputation from the rows, the elbow's table, candidate A's
+#     header (cap_nm=0.5, kp=1.5, joint 6 as the elbow's and as the wrist's
+#     log, motion=move, level=4, and a ladder log relabelled level=A), and
+#     copies of a legacy header), and legacy copies (the three earlier
+#     header generations) still validating: "anchor at start" for the first
+#     two, "anchor at release" without the motion stop for the third;
 #  5. (grid only) the refusals before any bus contact: x7_pd without
 #     --level, with --level 0 or 4, with --feel, with the 10 s acceptance
 #     window, without --loop, and on --loop grid with --level 2 or 3 or
 #     --velocity-hysteresis; --joint with another value, without one or
 #     twice; --joint elbow on the grid loop or without a loop, with
-#     --velocity-hysteresis, with --level 4 or with --feel; x7_float with
-#     --level, --move or --joint (unknown options). None opens the log (and
-#     so never the port, which is opened after it);
+#     --velocity-hysteresis, with --level 4 or with --feel; --level A on the
+#     wrist (named or by default), with --move, with --breakaway, or on the
+#     grid loop, and --level a or AA on the elbow; x7_float with --level,
+#     --move or --joint (unknown options). None opens the log (and so never
+#     the port, which is opened after it);
 #  6. (reply only) tools/rate_limits.py reads the reply-paced PD logs (the
-#     elbow's too) and calls their ends normal.
+#     elbow's and candidate A's holds too) and calls their ends normal, and
+#     tools/pd_phases.py reads candidate A's C1 and C2 logs (the stopped
+#     one's MOTION STOP line).
 # The reply-paced phases run alone (RUN_SERIAL in ctest), as the float's do.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
@@ -140,10 +186,13 @@ LINK3="$OUT/tty3"
 LINK4="$OUT/tty4"
 LINK5="$OUT/tty5"
 LINK6="$OUT/tty6"
+LINK7="$OUT/tty7"
+LINK8="$OUT/tty8"
+LINK9="$OUT/tty9"
 STALLED="$(dirname "$0")/stalled_reader.py"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
-rm -f "$LINK" "$LINK2" "$LINK3" "$LINK4" "$LINK5" "$LINK6" "$OUT"/*.csv \
-  "$OUT"/*.txt
+rm -f "$LINK" "$LINK2" "$LINK3" "$LINK4" "$LINK5" "$LINK6" "$LINK7" \
+  "$LINK8" "$LINK9" "$OUT"/*.csv "$OUT"/*.txt
 EMU_PIDS=""
 trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
 
@@ -481,6 +530,9 @@ if [ "$MODE" = reply ]; then
   cat "$OUT/elbow_hold.check"
   grep -q '^elbow-PD log ok: .*, elbow PD level 1 verified (anchor at release, engaged at t=[0-9.]* s; hold; velocity estimate default;.*; limiter on joint 3: .*; motion stop armed, not tripped' \
     "$OUT/elbow_hold.check"
+  # The ladder keeps its 0.5 Nm cap (candidate A's own is phase C's).
+  grep -q '; max |pd_tau| [0-9.]* Nm, cap 0.5 Nm acted on [0-9]* rows;' \
+    "$OUT/elbow_hold.check"
   grep -q '^# run_mode: elbow-pd$' "$OUT/elbow_hold.csv"
   grep -q '^# pd: joint=3 level=1 kp=0.6 kd=0.15 cap_nm=0.5 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.3 move_delay_s=2 anchor=release$' \
     "$OUT/elbow_hold.csv"
@@ -724,6 +776,381 @@ fi
 echo "the motion stop ends the run by the verified shutdown with the console stalled"
 GOOD="$GOOD pd_stalled"
 
+if [ "$MODE" = reply ]; then
+  # Phase C: the elbow's candidate A (--level A: Kp 8, Kd 0.25, its own
+  # 1.0 Nm cap; elbow_pd::kCandidateA), on the reply-paced loop (the elbow's
+  # only loop), each run on a fresh emulator.
+  A_HEADER='^# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.3 move_delay_s=2 anchor=release$'
+  A_SUMMARY='^elbow PD candidate A: the 1.00 Nm cap acted in [0-9]* updates; hold (no reference motion)$'
+  # place_servo LINK ID PULSES: before a run, servo ID driven in position
+  # mode to PULSES (dxl_inspect), then torque off; the emulator keeps a
+  # position with torque off, so the run starts from it.
+  place_servo() {
+    local link="$1" id="$2" goal="$3" now=""
+    "$INSPECT" --port "$link" write "$id" torque_enable 1 >/dev/null
+    "$INSPECT" --port "$link" write "$id" goal_position "$goal" >/dev/null
+    for _ in $(seq 1 30); do
+      now=$("$INSPECT" --port "$link" read "$id" present_position)
+      [ "$now" = "$goal" ] && break
+      sleep 0.1
+    done
+    "$INSPECT" --port "$link" write "$id" torque_enable 0 >/dev/null
+    [ "$now" = "$goal" ] || {
+      echo "servo id $id did not reach $goal before the run (at $now)"
+      exit 1;
+    }
+  }
+  # a_rows LOG REGISTER P3 P5 GSIGN: (b), (c) and (d) from the rows of a
+  # candidate A hold whose shoulder tilt (id 3) was placed at P3 pulses and
+  # elbow (id 5) at P5, every other joint at 0, so that the elbow's gravity
+  # term has the sign GSIGN (+1 or -1) and a magnitude of at least 1 Nm;
+  # REGISTER is the elbow servo's Current Limit register.
+  a_rows() {
+    python3 - "$1" "$CONFIG" "$2" "$3" "$4" "$5" <<'EOF'
+import csv
+import math
+import sys
+import tomllib
+
+log, config, register = sys.argv[1], sys.argv[2], int(sys.argv[3])
+p3, p5, gsign = int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6])
+lines = open(log).read().splitlines()
+rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
+# The PD's summary, the last line but the motion stop's.
+summary = dict(tok.split("=") for tok in lines[-2].split(":", 1)[1].split())
+scales = next(ln for ln in lines if ln.startswith("# command_torque_scale:"))
+scale = float(scales.split(":", 1)[1].split()[3])
+KP, KD, CAP, RAMP_S = 8.0, 0.25, 1.0, 0.5  # elbow_pd::kCandidateA, its cap
+LAW_TOL = 3e-4  # check_float_log.py's PD_LAW_TOL
+# The wire's conversion (check_float_log.py's KT_NOMINAL[3], CURRENT_LSB_A
+# and CNT_TOL; dxl::torqueConstant and kCurrentUnitAmps): goal counts =
+# scale * tau_request / (kt * LSB), rounded to a count.
+KT, LSB, CNT_TOL = 1.783, 0.00269, 0.52
+REPLY_TORQUE_TOL = 2e-4  # check_float_log.py's: two %.4f roundings
+# The elbow's current limit as CraneX7::limitCurrents applies it: the
+# smaller of effort_limit / kt and the servo's Current Limit register, less
+# current_limit_margin.
+joint = next(j for j in tomllib.load(open(config, "rb"))["joint"]
+             if j["id"] == 5)
+assert joint["model"] == "XM430-W350", joint["model"]
+imax = min(joint["effort_limit"] / KT, register * LSB) \
+    - joint["current_limit_margin"]
+limit_cnt = imax / LSB
+# The elbow's position limits (models/crane_x7/crane_x7.ztk: -161 to 0.001
+# degrees): its travel on the emulator stays inside them.
+Q3_MIN, Q3_MAX = math.radians(-161.0), math.radians(0.001)
+
+
+def pulses_to_rad(p):
+    """dxl::pulseToRad: 4096 counts per turn, 0 rad at 2048."""
+    return (p - 2048) * 2.0 * math.pi / 4096.0
+
+
+# The placed posture: the shoulder tilt (q1) and the elbow (q3) as placed,
+# every other arm joint at 0.
+placed = {1: pulses_to_rad(p3), 3: pulses_to_rad(p5)}
+for j in range(7):
+    assert abs(float(rows[0][f"q{j}"]) - placed.get(j, 0.0)) <= 1e-6, (
+        f"row 0: q{j} {rows[0][f'q{j}']}, placed {placed.get(j, 0.0):.6f}")
+outside = [r["t"] for r in rows if not Q3_MIN <= float(r["q3"]) <= Q3_MAX]
+assert not outside, f"the elbow outside its position limits at t={outside[:3]}"
+k_marker = next(k for k, r in enumerate(rows) if r["released"] == "1")
+e = k_marker + 1
+t_e = float(summary["engage_t"])
+assert abs(float(rows[e]["t"]) - t_e) <= 1e-4, (rows[e]["t"], t_e)
+anchor = rows[e]["q3"]
+# (b) Deferred engagement: through the engaging row no feedback, the
+# reference the row's own q3, and the elbow floating on its gravity term
+# alone (large at this posture) while the hand carries it.
+early = [k for k in range(e + 1)
+         if float(rows[k]["pd_tau"]) != 0.0 or rows[k]["pd_clamped"] != "0"
+         or float(rows[k]["pd_dq_ref"]) != 0.0
+         or rows[k]["pd_q_ref"] != rows[k]["q3"]]
+assert not early, f"PD feedback or a reference before engaging: {early[:5]}"
+weak = [k for k in range(e + 1)
+        if gsign * float(rows[k]["tau_request3"]) < 1.0]
+assert not weak, (
+    f"the elbow's gravity term not {gsign:+d} Nm or beyond at rows {weak[:5]}")
+carried = float(anchor) - float(rows[0]["q3"])
+assert abs(carried) > 0.02, (
+    f"the elbow moved only {carried} rad before engaging")
+# The reference stays at the engaging row's q3 (a hold).
+stale = [k for k in range(e, len(rows)) if rows[k]["pd_q_ref"] != anchor
+         or float(rows[k]["pd_dq_ref"]) != 0.0]
+assert not stale, f"the reference left the anchor at rows {stale[:5]}"
+
+
+def law(r):
+    """The unramped, uncapped law on a row: Kp x error + Kd x velocity."""
+    return KP * (float(anchor) - float(r["q3"])) + KD * (0.0 - float(r["pd_v"]))
+
+
+# The gain ramp: over 0.5 s from the engaging sample the feedback is the
+# law scaled by the elapsed fraction.
+scaled = 0
+probe = {}
+for r in rows[e + 1:]:
+    s = float(r["t"]) - t_e
+    if s >= RAMP_S:
+        break
+    want = max(-CAP, min(CAP, s / RAMP_S * law(r)))
+    assert abs(float(r["pd_tau"]) - want) <= LAW_TOL, (
+        f"t={r['t']}: pd_tau {r['pd_tau']} is not the ramped law's "
+        f"{want:.4f}")
+    if abs(law(r)) >= 0.05 and abs(float(r["pd_tau"])) <= abs(law(r)) - 0.01:
+        scaled += 1
+    for mark in (0.1, 0.25, 0.4):
+        if mark not in probe and s >= mark:
+            probe[mark] = (s, float(r["pd_tau"]), law(r))
+assert scaled >= 100, f"only {scaled} visibly scaled rows in the ramp"
+# (c) After the ramp: the cap where the law passes it (exactly +-1.0000,
+# pd_clamped set), the law itself where it does not.
+sat = {1: [], -1: []}
+for k in range(e + 1, len(rows)):
+    r = rows[k]
+    if float(r["t"]) - t_e < RAMP_S:
+        continue
+    full = law(r)
+    if abs(full) > CAP + LAW_TOL:
+        sign = 1 if full > 0 else -1
+        assert r["pd_tau"] == ("1.0000" if sign > 0 else "-1.0000") \
+            and r["pd_clamped"] == "1", (
+            f"t={r['t']}: law {full:.4f}, pd_tau {r['pd_tau']} pd_clamped "
+            f"{r['pd_clamped']}")
+        sat[sign].append(k)
+    elif abs(full) < CAP - LAW_TOL:
+        assert abs(float(r["pd_tau"]) - full) <= LAW_TOL \
+            and r["pd_clamped"] == "0", (
+            f"t={r['t']}: pd_tau {r['pd_tau']} is not the law's {full:.4f}")
+for sign in (1, -1):
+    assert len(sat[sign]) >= 500, (
+        f"only {len(sat[sign])} rows at {sign:+d}.0 Nm")
+error = {s: max(abs(float(anchor) - float(rows[k]["q3"])) for k in sat[s])
+         for s in (1, -1)}
+assert min(error.values()) > CAP / KP, error
+# (d) The gravity term (tau_request3 - pd_tau) on the saturated rows, and
+# the limiter: never on the elbow, and each applied goal current the wire's
+# conversion of the saturated total it applies.
+gravity = [float(rows[k]["tau_request3"]) - float(rows[k]["pd_tau"])
+           for s in (1, -1) for k in sat[s]]
+assert min(gsign * g for g in gravity) >= 1.0, (
+    f"a gravity term of {min(gravity, key=abs)} Nm on a saturated row, not "
+    f"{gsign:+d} Nm or beyond")
+flagged = [k for k, r in enumerate(rows)
+           if r["clamped3"] != "0" or r["gated3"] != "0"]
+assert not flagged, f"the limiter flagged the elbow at rows {flagged[:5]}"
+assert summary["limiter_clamped_rows"] == "0" \
+    and summary["limiter_gated_rows"] == "0", summary
+by_seq = {r["submitted_seq"]: r for r in rows}
+applied = {1: 0, -1: 0}
+largest = 0
+total = {1: [], -1: []}
+for r in rows:
+    src = by_seq.get(r["applied_seq"]) if r["applied_valid"] == "1" else None
+    if src is None or src["pd_clamped"] != "1":
+        continue
+    sign = 1 if float(src["pd_tau"]) > 0 else -1
+    request = float(src["tau_request3"])
+    assert abs(float(r["tau_applied3"]) - scale * request) \
+        <= REPLY_TORQUE_TOL, (r["t"], r["tau_applied3"], request)
+    want = scale * request / (KT * LSB)
+    assert abs(int(r["goal_cnt3"]) - want) <= CNT_TOL, (
+        f"t={r['t']}: goal_cnt3 {r['goal_cnt3']}, the conversion of "
+        f"{request} Nm is {want:.2f}")
+    applied[sign] += 1
+    total[sign].append(request)
+    largest = max(largest, abs(int(r["goal_cnt3"])))
+assert min(applied.values()) >= 500, applied
+assert largest < limit_cnt, (largest, limit_cnt)
+ramp_text = "; ".join(f"{s:.3f} s: pd_tau {tau:+.4f} of the law's {full:+.4f}"
+                      for s, tau, full in probe.values())
+q3s = [float(r["q3"]) for r in rows]
+print(f"candidate A, placed posture q1 = {placed[1]:.6f}, q3 = "
+      f"{placed[3]:.6f} rad (others 0): the elbow's gravity term "
+      f"{min(gravity):.4f}..{max(gravity):.4f} Nm on the saturated rows; "
+      f"q3 within {min(q3s):.4f}..{max(q3s):.4f} rad; carried {carried:+.4f} "
+      f"rad before the engagement (t={rows[e]['t']}), anchor {anchor}; gain "
+      f"ramp ({scaled} visibly scaled rows): {ramp_text}")
+print(f"candidate A, cap: pd_tau +1.0000 on {len(sat[1])} rows (error up to "
+      f"{error[1]:.4f} rad), -1.0000 on {len(sat[-1])} rows (error up to "
+      f"{error[-1]:.4f} rad), all with pd_clamped; total request "
+      f"{min(total[1]):.4f}..{max(total[1]):.4f} Nm (g + 1) and "
+      f"{min(total[-1]):.4f}..{max(total[-1]):.4f} Nm (g - 1)")
+print(f"candidate A, limiter: clamped3 and gated3 0 on all {len(rows)} rows; "
+      f"{applied[1]} + {applied[-1]} applied saturated goals equal the "
+      f"conversion (scale {scale}); largest |goal_cnt3| {largest} counts "
+      f"({largest * LSB:.4f} A), under the limit {limit_cnt:.1f} counts "
+      f"(min({joint['effort_limit']} Nm / {KT} Nm/A, {register} x {LSB} A) "
+      f"- {joint['current_limit_margin']} A = {imax:.4f} A)")
+EOF
+  }
+
+  # C1: a hold at A ended by the operator, the elbow placed at -pi/2 (1024
+  # pulses: the forearm horizontal), carried +0.5 rad over 5 s from 1.5 s
+  # after torque-on (through the marker and the gain ramp: the anchor is
+  # about 0.18 rad along it), then -0.65 rad over 2 s from 7.5 s. The second
+  # ENTER comes 10 s after the first, well after the last ramp.
+  start_emu "$LINK7" "$OUT/emu7.log" --ramp 5:1.5:0.5:5.0 \
+    --ramp 5:7.5:-0.65:2.0
+  grep -q "^ramp on id 5: +0.5000 rad over 5.000 s, 1.500 s after torque-on in current mode" \
+    "$OUT/emu7.log"
+  grep -q "^ramp on id 5: -0.6500 rad over 2.000 s, 7.500 s after torque-on in current mode" \
+    "$OUT/emu7.log"
+  place_servo "$LINK7" 5 1024
+  # The elbow servo's Current Limit register, which CraneX7 reads at
+  # activation (the emulator's XM430-W350 default).
+  CURRENT_LIMIT5=$("$INSPECT" --port "$LINK7" read 5 current_limit)
+  set +e
+  RUN=$( (sleep 4; echo; sleep 10; echo) | "$PD" --config "$CONFIG" \
+    --port "$LINK7" "${LOOP[@]}" --joint elbow --level A \
+    --log "$OUT/elbow_a.csv" --evaluation-time 25 35 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  [ "$RC" -eq 0 ] || { echo "candidate A hold run failed (exit $RC)"; exit 1; }
+  # (a) the selection, by name, with its gains and cap, and A's two
+  # sentences; the motion stop's sentence as on the ladder.
+  echo "$RUN" | grep -q "^elbow PD DEMONSTRATION on the reply-paced loop, candidate A (outer deadline 35 s).$" || {
+    echo "missing candidate A's headline"; exit 1;
+  }
+  echo "$RUN" | grep -q "^From your first ENTER on, the elbow (joint 3, servo ID 5) is held where it is at that moment by a PD controller (candidate A: Kp 8.00 Nm/rad, Kd 0.25 Nm s/rad, its torque capped at 1.00 Nm); until then, and on every other joint throughout, the arm floats.$" || {
+    echo "missing candidate A's PD instructions"; exit 1;
+  }
+  echo "$RUN" | grep -q "^Unlike the gain levels, candidate A's feedback can reach 1.00 Nm and returns the forearm quickly once it moves (up to about 2 rad/s in simulation).$" || {
+    echo "missing candidate A's first sentence"; exit 1;
+  }
+  echo "$RUN" | grep -q "^A return that fast can trip the motion stop (2 rad/s averaged over 50 ms, 30 degrees), which ends the run with the whole arm limp.$" || {
+    echo "missing candidate A's second sentence"; exit 1;
+  }
+  echo "$RUN" | grep -q "$STOP_SENTENCE" || {
+    echo "missing the motion stop's sentence in candidate A's instructions"
+    exit 1;
+  }
+  if echo "$RUN" | grep -q "PD level\|, level [0-9]\|(level [0-9]"; then
+    echo "candidate A's run named a ladder level"; exit 1
+  fi
+  echo "$RUN" | grep -q "$A_SUMMARY" || {
+    echo "missing candidate A's PD summary"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  limiter on joint 3 (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$" || {
+    echo "candidate A: the limiter acted on the elbow"; exit 1;
+  }
+  # (e) the normal end: the operator's second ENTER, the verified shutdown.
+  echo "$RUN" | grep -q "^run ended by the operator at t=.*NOT acceptance evidence" || {
+    echo "missing the operator-end message"; exit 1;
+  }
+  echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+    echo "candidate A: missing the verified shutdown"; exit 1;
+  }
+  if echo "$RUN" | grep -q "MOTION STOP\|DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE"; then
+    echo "candidate A's hold run did not end cleanly"; exit 1
+  fi
+  no_let_go "$RUN"
+  python3 "$CHECK" --pd "$OUT/elbow_a.csv" >"$OUT/elbow_a.check"
+  cat "$OUT/elbow_a.check"
+  grep -q '^elbow-PD log ok: .*, ended by the operator [0-9.]* s later, .*, elbow PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; hold; velocity estimate default; max |pd_tau| 1.0000 Nm, cap 1 Nm acted on [0-9]* rows; limiter on joint 3: 0 clamped rows, 0 gated rows; motion stop armed, not tripped' \
+    "$OUT/elbow_a.check"
+  grep -q '^# run_mode: elbow-pd$' "$OUT/elbow_a.csv"
+  grep -q "$A_HEADER" "$OUT/elbow_a.csv"
+  grep -q '^# reply_paced: .* operator_end=1 ' "$OUT/elbow_a.csv"
+  pd_summary_of "$OUT/elbow_a.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 limiter_clamped_rows=0 limiter_gated_rows=0$"
+  stop_summary_of "$OUT/elbow_a.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
+  refused_by_float_modes "$OUT/elbow_a.csv" elbow
+  # (b), (c) and (d) from the rows.
+  a_rows "$OUT/elbow_a.csv" "$CURRENT_LIMIT5" 2048 1024 1
+  echo "candidate A: selected by name, engaged at the release, ramped in, capped at 1.0 Nm both ways, unclamped by the limiter on a gravity term over 1 Nm"
+
+  # C2: the motion stop at A: the elbow itself moved 0.4 rad in 0.1 s after
+  # the release (4 rad/s), as S2 moves joint 2; it stops the run on speed.
+  start_emu "$LINK8" "$OUT/emu8.log" --ramp 5:5.5:0.4:0.1
+  grep -q "^ramp on id 5: +0.4000 rad over 0.100 s, 5.500 s after torque-on in current mode" \
+    "$OUT/emu8.log"
+  stop_run elbow_a_stop "$LINK8" --joint elbow --level A
+  echo "$RUN" | grep -q "^elbow PD DEMONSTRATION on the reply-paced loop, candidate A (outer deadline 35 s).$" || {
+    echo "missing candidate A's headline"; exit 1;
+  }
+  echo "$RUN" | grep -q "^MOTION STOP (t=[0-9.]* s): joint 3 moved at [0-9.]* rad/s over 50 ms (limit 2.0 rad/s); the run ends and the arm goes limp.$" || {
+    echo "missing the elbow's speed stop line"; exit 1;
+  }
+  echo "$RUN" | grep -q "^MOTION STOP ended this run at t=[0-9.]* s, [0-9.]* s after the release marker: joint 3 moved at [0-9.]* rad/s over at least 50 ms (limit 2.0 rad/s).$" || {
+    echo "missing the elbow's speed stop closing line"; exit 1;
+  }
+  echo "$RUN" | grep -q "$A_SUMMARY" || {
+    echo "missing candidate A's PD summary"; exit 1;
+  }
+  grep -q "$A_HEADER" "$OUT/elbow_a_stop.csv"
+  grep -q ", elbow PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; hold; " \
+    "$OUT/elbow_a_stop.check"
+  grep -q "; MOTION STOP ended the run (a valid log of an unsuccessful run): joint 3 speed [0-9.]* rad/s over the limit 2 at t=" \
+    "$OUT/elbow_a_stop.check"
+  stop_summary_of "$OUT/elbow_a_stop.csv" | grep -q "^# motion_stop_summary: stopped=1 kind=speed joint=3 value=[0-9.]* limit=2.000000 t=[0-9.]* armed=1 $STOP_MAX"
+  echo "the motion stop ends a candidate A run by the verified shutdown, exit 1"
+
+  # C3: as C1 with the elbow's gravity term NEGATIVE (the headroom with the
+  # gravity compensation added in either direction). The shoulder tilt
+  # (id 3) is placed at +pi/2 (3072 pulses: the upper arm horizontal, inside
+  # its 92-degree limit) and the elbow near straight at -0.199 rad (1918
+  # pulses), so the forearm points the other way from C1's: a gravity term
+  # of about -1.30 Nm. The ramps mirror C1's within the elbow's limits (-161
+  # to 0 degrees): -0.4 rad over 4 s from 2.0 s (through the marker and the
+  # gain ramp), then +0.55 rad over 2 s from 7.5 s; q3 stays within -0.60
+  # and -0.05 rad, and the elbow is carried beyond +-0.125 rad from the
+  # anchor on either side.
+  start_emu "$LINK9" "$OUT/emu9.log" --ramp 5:2.0:-0.4:4.0 \
+    --ramp 5:7.5:0.55:2.0
+  grep -q "^ramp on id 5: -0.4000 rad over 4.000 s, 2.000 s after torque-on in current mode" \
+    "$OUT/emu9.log"
+  grep -q "^ramp on id 5: +0.5500 rad over 2.000 s, 7.500 s after torque-on in current mode" \
+    "$OUT/emu9.log"
+  place_servo "$LINK9" 3 3072
+  place_servo "$LINK9" 5 1918
+  CURRENT_LIMIT5=$("$INSPECT" --port "$LINK9" read 5 current_limit)
+  set +e
+  RUN=$( (sleep 4; echo; sleep 10; echo) | "$PD" --config "$CONFIG" \
+    --port "$LINK9" "${LOOP[@]}" --joint elbow --level A \
+    --log "$OUT/elbow_a_neg.csv" --evaluation-time 25 35 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  [ "$RC" -eq 0 ] || {
+    echo "candidate A hold run (negative gravity term) failed (exit $RC)"
+    exit 1;
+  }
+  echo "$RUN" | grep -q "^elbow PD DEMONSTRATION on the reply-paced loop, candidate A (outer deadline 35 s).$" || {
+    echo "missing candidate A's headline"; exit 1;
+  }
+  echo "$RUN" | grep -q "$A_SUMMARY" || {
+    echo "missing candidate A's PD summary"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  limiter on joint 3 (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$" || {
+    echo "candidate A (negative gravity term): the limiter acted on the elbow"
+    exit 1;
+  }
+  echo "$RUN" | grep -q "^run ended by the operator at t=.*NOT acceptance evidence" || {
+    echo "missing the operator-end message"; exit 1;
+  }
+  echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+    echo "candidate A (negative gravity term): missing the verified shutdown"
+    exit 1;
+  }
+  if echo "$RUN" | grep -q "MOTION STOP\|DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE"; then
+    echo "candidate A's hold run (negative gravity term) did not end cleanly"
+    exit 1
+  fi
+  no_let_go "$RUN"
+  python3 "$CHECK" --pd "$OUT/elbow_a_neg.csv" >"$OUT/elbow_a_neg.check"
+  cat "$OUT/elbow_a_neg.check"
+  grep -q '^elbow-PD log ok: .*, ended by the operator [0-9.]* s later, .*, elbow PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; hold; velocity estimate default; max |pd_tau| 1.0000 Nm, cap 1 Nm acted on [0-9]* rows; limiter on joint 3: 0 clamped rows, 0 gated rows; motion stop armed, not tripped' \
+    "$OUT/elbow_a_neg.check"
+  grep -q "$A_HEADER" "$OUT/elbow_a_neg.csv"
+  grep -q '^# reply_paced: .* operator_end=1 ' "$OUT/elbow_a_neg.csv"
+  pd_summary_of "$OUT/elbow_a_neg.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 limiter_clamped_rows=0 limiter_gated_rows=0$"
+  stop_summary_of "$OUT/elbow_a_neg.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
+  a_rows "$OUT/elbow_a_neg.csv" "$CURRENT_LIMIT5" 3072 1918 -1
+  echo "candidate A: capped at 1.0 Nm both ways, unclamped by the limiter on a gravity term below -1 Nm"
+  GOOD="$GOOD elbow_a elbow_a_neg elbow_a_stop"
+fi
+
 # Phase 4: tampered copies, each refused by --pd. Rows are edited in place
 # (header and footer kept where they are).
 tamper() {
@@ -950,7 +1377,34 @@ if [ "$MODE" = reply ]; then
     's/^\(# pd: .*\) vel_hyst_rad=0 vel_res_tau_s=0 /\1 vel_hyst_rad=0.00154932064 vel_res_tau_s=0.03 /'
   bad_sed bad_elbow_old_generation elbow_hold \
     -e '/^# motion_stop: /d' -e '/^# motion_stop_summary: /d'
+  # candidate A's header (level=A: kp=8 kd=0.25 cap_nm=1 and a hold, on the
+  # elbow only): the ladder's cap, the ladder's top kp, joint 6 (in the
+  # elbow's log, and read as the wrist's), a move, a level of no ladder, and
+  # the ladder's elbow hold relabelled level=A. Each is refused for its own
+  # reason (expected_reason, below).
+  bad_sed bad_a_cap elbow_a 's/^\(# pd: .*\) cap_nm=1 /\1 cap_nm=0.5 /'
+  bad_sed bad_a_kp elbow_a 's/^\(# pd: .*\) kp=8 /\1 kp=1.5 /'
+  bad_sed bad_a_joint6 elbow_a 's/^# pd: joint=3 level=A /# pd: joint=6 level=A /'
+  bad_sed bad_a_wrist elbow_a -e 's/^# run_mode: elbow-pd$/# run_mode: wrist-pd/' \
+    -e 's/^# pd: joint=3 level=A /# pd: joint=6 level=A /'
+  bad_sed bad_a_move elbow_a \
+    's/^\(# pd: .*\) motion=hold amplitude_rad=0 /\1 motion=move amplitude_rad=0.2 /'
+  bad_sed bad_a_level4 elbow_a 's/^# pd: joint=3 level=A /# pd: joint=3 level=4 /'
+  bad_sed bad_ladder_as_a elbow_hold 's/^# pd: joint=3 level=1 /# pd: joint=3 level=A /'
 fi
+# The reason each candidate A copy must be refused for (empty: any).
+expected_reason() {
+  case "$1" in
+    bad_a_cap) echo "--pd: candidate A declares cap_nm=0.5, the tuning table says 1" ;;
+    bad_a_kp) echo "--pd: candidate A declares kp=1.5, the tuning table says 8" ;;
+    bad_a_joint6) echo "--pd: the PD is on joint 6, not the elbow joint 3" ;;
+    bad_a_wrist) echo "--pd: level=A (candidate A) on the wrist rotation joint 6: candidate A is offered on the elbow (joint 3) only" ;;
+    bad_a_move) echo "--pd: a candidate-A log with motion=move (candidate A runs as a hold only)" ;;
+    bad_a_level4) echo "--pd: unknown gain level 4" ;;
+    bad_ladder_as_a) echo "--pd: candidate A declares kp=0.6, the tuning table says 8" ;;
+    *) echo "" ;;
+  esac
+}
 
 # The three earlier header generations, made from the hold log: without the
 # motion stop's two lines (the third: anchor=release), and further without
@@ -1007,6 +1461,10 @@ for b in $BAD; do
     echo "$b.csv validated with --pd"; exit 1
   fi
   echo "$b.csv refused: $(echo "$WHY" | tail -n 1)"
+  REASON=$(expected_reason "$b")
+  if [ -n "$REASON" ] && ! echo "$WHY" | grep -qF -- "$REASON"; then
+    echo "$b.csv refused for another reason than: $REASON"; exit 1
+  fi
 done
 echo "tampered PD logs correctly refused"
 
@@ -1072,6 +1530,26 @@ if [ "$MODE" = grid ]; then
     "$PD" --joint elbow --loop reply
   refuse "x7_pd has no feel-check mode (--feel is x7_float's): an elbow PD run is a demonstration" \
     "$PD" --joint elbow --loop reply --level 1 --feel
+  # --level A (candidate A): the capital letter only, on the elbow only, as
+  # a hold, never with --breakaway, and the elbow's reply-paced loop only.
+  refuse "x7_pd --level A (candidate A) is offered on the elbow only (--joint elbow), not on the wrist" \
+    "$PD" --loop reply --level A
+  refuse "x7_pd --level A (candidate A) is offered on the elbow only (--joint elbow), not on the wrist" \
+    "$PD" --joint wrist --loop reply --level A
+  refuse "x7_pd --level A (candidate A) is offered on the elbow only (--joint elbow), not on the wrist" \
+    "$PD" --loop grid --level A
+  refuse "--level must be one of the elbow PD's gain levels 1..3, not a (candidate A is --level A, the capital letter only)" \
+    "$PD" --joint elbow --loop reply --level a
+  refuse "--level must be one of the elbow PD's gain levels 1..3, not AA (candidate A is --level A, the capital letter only)" \
+    "$PD" --joint elbow --loop reply --level AA
+  refuse "x7_pd --level A refuses --move: candidate A's first trial is a hold, with no reference motion" \
+    "$PD" --joint elbow --loop reply --level A --move
+  refuse "x7_pd --breakaway refuses --level: the breakaway probe has no gain level" \
+    "$PD" --joint elbow --loop reply --level A --breakaway positive
+  refuse "x7_pd --joint elbow requires --loop reply" "$PD" --joint elbow \
+    --loop grid --level A
+  refuse "x7_pd requires --level N, one of the elbow PD's gain levels 1..3 (softest first), or --level A (candidate A)" \
+    "$PD" --joint elbow --loop reply --move
   refuse "unknown argument: --level" "$FLOAT" --level 1
   refuse "unknown argument: --move" "$FLOAT" --move
   refuse "unknown argument: --velocity-hysteresis" "$FLOAT" \
@@ -1080,8 +1558,10 @@ if [ "$MODE" = grid ]; then
   echo "x7_pd and x7_float option refusals before any bus contact OK"
 else
   # Phase 6: rate_limits.py reads the reply-paced PD logs (five more
-  # columns, the summary lines after the footer), the elbow's too.
-  for log in pd_hold pd_move pd_refused pd_carried elbow_hold elbow_move; do
+  # columns, the summary lines after the footer), the elbow's and candidate
+  # A's too (neither tool reads the "# pd:" line's level).
+  for log in pd_hold pd_move pd_refused pd_carried elbow_hold elbow_move \
+      elbow_a elbow_a_neg; do
     uv run --project tools python tools/rate_limits.py "$OUT/$log.csv" \
       >"$OUT/rate_$log.txt" 2>&1 || {
       cat "$OUT/rate_$log.txt"; echo "rate_limits.py refused $log.csv"
@@ -1093,5 +1573,22 @@ else
     }
   done
   cat "$OUT/rate_pd_move.txt"
+  # pd_phases.py on candidate A's two logs: the elbow's phases, and the
+  # motion stop's line on the stopped run.
+  for log in elbow_a elbow_a_stop; do
+    uv run --project tools python tools/pd_phases.py "$OUT/$log.csv" \
+      >"$OUT/phases_$log.txt" 2>&1 || {
+      cat "$OUT/phases_$log.txt"; echo "pd_phases.py refused $log.csv"
+      exit 1;
+    }
+    grep -q "PD on joint 3" "$OUT/phases_$log.txt"
+    grep -q "^  released " "$OUT/phases_$log.txt"
+  done
+  cat "$OUT/phases_elbow_a.txt"
+  grep -q "^  MOTION STOP ended the run at t=[0-9.]* s: joint 3 moved at [0-9.]* rad/s" \
+    "$OUT/phases_elbow_a_stop.txt"
+  if grep -q "MOTION STOP" "$OUT/phases_elbow_a.txt"; then
+    echo "pd_phases.py reported a motion stop on candidate A's hold"; exit 1
+  fi
 fi
 echo "pd smoke OK ($MODE)"

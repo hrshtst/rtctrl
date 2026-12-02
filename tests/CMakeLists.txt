@@ -766,7 +766,11 @@ set_tests_properties(x7_float_reply_smoke PROPERTIES
 # that check_float_log.py --pd refuses, every float mode refusing a PD log;
 # on the grid loop the option refusals before any bus contact, on the reply
 # loop the elbow (hold and move) and rate_limits.py reading the PD logs
-# (through uv, as the float's reply smoke). The reply
+# (through uv, as the float's reply smoke). The reply mode also covers the
+# elbow's candidate A (--level A): its selection, deferred engagement and
+# ramp, its 1.0 Nm cap both ways with the elbow's gravity term positive and
+# negative and the limiter leaving the totals alone, its motion stop and its
+# normal end. The reply
 # loop's test is RUN_SERIAL for the reason x7_float_reply_smoke's is.
 add_test(NAME x7_pd_log_smoke
   COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh grid

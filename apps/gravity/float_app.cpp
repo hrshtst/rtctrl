@@ -76,7 +76,7 @@
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
 //                 [--joint wrist|elbow]
-//                 --level N [--move] [--velocity-hysteresis]
+//                 --level N|A [--move] [--velocity-hysteresis]
 //                 [--evaluation-time seconds]
 //                 --loop grid|reply [--rt-priority N --rt-cpu C]
 //                 [seconds]
@@ -213,6 +213,22 @@
 //      gains; --move asks for one reference motion; --feel is refused;
 //      --joint takes wrist or elbow, once. Each is refused before any bus
 //      contact when invalid.
+//    * --level A (the capital letter only) selects the elbow's candidate A
+//      (elbow_pd::kCandidateA: one stiffer setting OUTSIDE the ladder, with
+//      its own cap, kCandidateATorqueCapNm; PdJointSpec::candidate_a)
+//      instead of a ladder level. Refused before the log is created and
+//      before any bus contact: on the wrist, with --move (the reference
+//      motion is not part of A's first trial), and, as every level, with
+//      --breakaway; any other token (a lower-case a too) is refused as an
+//      unknown level. Everything below holds for A unchanged, with the
+//      run's cap (PdRun::capNm) where the ladder's stands: configurePd, the
+//      "# pd:" line (level=A, A's kp, kd and cap_nm), the instructions and
+//      the closing summary ("candidate A" where a ladder run says
+//      "level N"). The instructions add two sentences for A: its feedback
+//      can reach the larger cap and returns the forearm quickly once it
+//      moves, and such a return can trip the motion stop. The motion stop,
+//      the release protocol, the backstops and the shutdown are the
+//      ladder's.
 //    * --loop grid|reply is REQUIRED (x7_float keeps its default), and
 //      --loop grid runs the wrist at --level 1 only, without
 //      --velocity-hysteresis: levels 2 and 3 and the hysteresis are
@@ -233,7 +249,8 @@
 //      cycle's observer asks for the engagement, so the NEXT cycle's sample
 //      (the engaging sample) anchors the reference where the joint is at
 //      that moment and starts the gain ramp; its own feedback is zero. The
-//      feedback torque is capped at kTorqueCapNm; nothing stops or trips
+//      feedback torque is capped at kTorqueCapNm (candidate A: at
+//      kCandidateATorqueCapNm); nothing stops or trips
 //      the run on tracking error or on the PD's saturation (a nudge by hand
 //      saturates it by design).
 //    * the motion stop (gravity/motion_envelope.hpp; gate-2 review, owner
@@ -489,6 +506,12 @@ using ReportingGravityComp = Reporting<arm::GravityComp>;
 // [s].
 constexpr double kMoveDelayS = 2.0;
 
+// x7_pd --level A: the forearm's return speed seen in simulation, for the
+// instructions [rad/s] (crane_x7_tuning.hpp, elbow_pd::kCandidateA: up to
+// 1.6 rad/s on the dry-friction screen's assumptions, about 2 rad/s with
+// easier sliding).
+constexpr double kCandidateAReturnSpeedSimRadS = 2.0;
+
 // x7_pd's joint (--joint): its tuning table (crane_x7_tuning.hpp, one
 // source for the app, the sim acceptance and the tests) and how the console
 // names it. Every use of the joint's constants goes through one of these.
@@ -524,6 +547,12 @@ struct PdJointSpec {
   // --breakaway (the breakaway probe, gravity/breakaway_probe.hpp) is
   // offered: the elbow, not the wrist.
   bool breakaway_offered;
+  // --level A (candidate A: one setting outside the ladder, with its own
+  // bound on the feedback torque) is offered: the elbow's
+  // (elbow_pd::kCandidateA, kCandidateATorqueCapNm), not the wrist's (null
+  // and 0).
+  const arm::tuning::PdLevel* candidate_a;
+  double candidate_a_torque_cap_nm;
 };
 
 constexpr PdJointSpec kWristPdSpec{
@@ -547,6 +576,8 @@ constexpr PdJointSpec kWristPdSpec{
     wrist_pd::kMoveAmplitude,        // move_amplitude
     wrist_pd::kMovePeakSpeed,        // move_peak_speed
     false,                           // breakaway_offered
+    nullptr,                         // candidate_a
+    0.0,                             // candidate_a_torque_cap_nm
 };
 
 constexpr PdJointSpec kElbowPdSpec{
@@ -570,6 +601,8 @@ constexpr PdJointSpec kElbowPdSpec{
     elbow_pd::kMoveAmplitude,      // move_amplitude
     elbow_pd::kMovePeakSpeed,      // move_peak_speed
     true,                          // breakaway_offered
+    &elbow_pd::kCandidateA,        // candidate_a
+    elbow_pd::kCandidateATorqueCapNm,  // candidate_a_torque_cap_nm
 };
 
 // "the wrist rotation joint (joint 6)", "the elbow (joint 3, servo ID 5)".
@@ -590,9 +623,18 @@ std::string pdJointTitle(const PdJointSpec& spec) {
 // is not: it is chosen from the anchor, at the release marker.
 struct PdRun {
   const PdJointSpec* spec = &kWristPdSpec;  // --joint (wrist by default)
-  int level = 0;  // 1..spec->level_count
+  int level = 0;  // 1..spec->level_count; 0 with candidate A
+  // --level A: candidate A (spec->candidate_a), outside the ladder.
+  bool candidate_a = false;
   double kp = 0.0;
   double kd = 0.0;
+  // The bound on the PD's feedback torque in this run [Nm]: candidate A's
+  // own, or the joint's ladder cap (a breakaway probe run keeps the
+  // ladder's, as before).
+  double capNm() const {
+    return candidate_a ? spec->candidate_a_torque_cap_nm
+                       : spec->torque_cap_nm;
+  }
   bool move = false;
   bool velocity_hysteresis = false;  // --velocity-hysteresis (wrist only)
   // --breakaway: the bias direction on the joint, +1 or -1 (the first
@@ -612,6 +654,17 @@ struct PdRun {
   bool breakaway_ceiling_capped = false;
 };
 
+// The console's name of a PD run's gains: "level 2", or "candidate A".
+std::string pdSettingName(const PdRun& run) {
+  if (run.candidate_a) return "candidate A";
+  return "level " + std::to_string(run.level);
+}
+
+// The "# pd:" line's level value: the ladder's index, or A.
+std::string pdLevelToken(const PdRun& run) {
+  return run.candidate_a ? std::string("A") : std::to_string(run.level);
+}
+
 // "positive" or "negative": the console's and the instructions' name of a
 // direction on a joint.
 const char* directionName(int sign) {
@@ -620,12 +673,13 @@ const char* directionName(int sign) {
 
 // The feedback engages at the release marker (FloatLogObserver), never at
 // the first cycle: the operator may move the joint while supporting the
-// arm. A breakaway probe run (zero gains: no feedback at all) also accepts a
-// bias up to the run's ceiling on the joint.
+// arm. The feedback is capped at the run's cap (candidate A's own, or the
+// ladder's). A breakaway probe run (zero gains: no feedback at all) also
+// accepts a bias up to the run's ceiling on the joint.
 void configurePd(arm::JointPd& pd, const PdRun& run) {
   const PdJointSpec& spec = *run.spec;
   pd.setDeferredEngage(true);
-  pd.setJoint(spec.joint, run.kp, run.kd, spec.torque_cap_nm);
+  pd.setJoint(spec.joint, run.kp, run.kd, run.capNm());
   pd.setVelocityFilterTau(spec.velocity_filter_tau);
   if (run.velocity_hysteresis) {
     pd.setVelocityHysteresis(spec.velocity_hysteresis_rad);
@@ -1584,14 +1638,15 @@ bool appendMotionStopSummary(rtctrl::util::AsyncWriter& log,
   return log.commitRow();
 }
 
-// x7_pd: the console's account of the PD after the run. The limiter's
-// counts are the joint's clamped/gated columns, not the PD's cap.
+// x7_pd: the console's account of the PD after the run (the run's setting
+// and cap: a ladder level's, or candidate A's). The limiter's counts are the
+// joint's clamped/gated columns, not the PD's cap.
 void printPdSummary(const PdOutcome& pd, const PdRun& run) {
   const PdJointSpec& spec = *run.spec;
-  std::printf("%s PD level %d%s: the %.2f Nm cap acted in %llu updates",
-              spec.name, run.level,
+  std::printf("%s PD %s%s: the %.2f Nm cap acted in %llu updates",
+              spec.name, pdSettingName(run).c_str(),
               run.velocity_hysteresis ? " (velocity hysteresis on)" : "",
-              spec.torque_cap_nm,
+              run.capNm(),
               static_cast<unsigned long long>(pd.clamped_updates));
   if (!run.move) {
     std::printf("; hold (no reference motion)\n");
@@ -2338,9 +2393,8 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 pd->spec->name, loop, directionName(pd->breakaway_sign),
                 duration_s);
   } else if (pd != nullptr) {
-    std::printf("%s PD DEMONSTRATION%s, level %d (outer deadline %.0f "
-                "s).\n",
-                pd->spec->name, loop, pd->level, duration_s);
+    std::printf("%s PD DEMONSTRATION%s, %s (outer deadline %.0f s).\n",
+                pd->spec->name, loop, pdSettingName(*pd).c_str(), duration_s);
   } else if (feel) {
     std::printf("FEEL-CHECK session%s (outer deadline %.0f s).\n", loop,
                 duration_s);
@@ -2406,11 +2460,26 @@ void printInstructions(bool reply, bool feel, bool demonstration,
   } else if (pd != nullptr) {
     const PdJointSpec& spec = *pd->spec;
     std::printf("From your first ENTER on, %s is held where it is at that "
-                "moment by a PD controller (level %d: Kp %.2f Nm/rad, Kd "
-                "%.2f Nm s/rad, its torque capped at %.2f Nm); until then, "
-                "and on every other joint throughout, the arm floats.\n",
-                pdJointTitle(spec).c_str(), pd->level, pd->kp, pd->kd,
-                spec.torque_cap_nm);
+                "moment by a PD controller (%s: Kp %.2f Nm/rad, Kd %.2f Nm "
+                "s/rad, its torque capped at %.2f Nm); until then, and on "
+                "every other joint throughout, the arm floats.\n",
+                pdJointTitle(spec).c_str(), pdSettingName(*pd).c_str(),
+                pd->kp, pd->kd, pd->capNm());
+    if (pd->candidate_a) {
+      // What differs from the ladder (crane_x7_tuning.hpp, elbow_pd): the
+      // larger cap, the fast return seen in simulation, and the motion stop
+      // (gravity/motion_envelope.hpp) that such a return can reach.
+      std::printf("Unlike the gain levels, candidate A's feedback can reach "
+                  "%.2f Nm and returns the forearm quickly once it moves (up "
+                  "to about %g rad/s in simulation).\n"
+                  "A return that fast can trip the motion stop (%g rad/s "
+                  "averaged over %.0f ms, %.0f degrees), which ends the run "
+                  "with the whole arm limp.\n",
+                  pd->capNm(), kCandidateAReturnSpeedSimRadS,
+                  x7::gravity::kStopSpeedRadS,
+                  1e3 * x7::gravity::kStopSpeedWindowS,
+                  x7::gravity::kStopDisplacementRad * 180.0 / M_PI);
+    }
     if (pd->move) {
       std::printf("%.0f s after your first ENTER %s about %.0f degrees "
                   "(%.1f rad) out and back, slowly (at most %.1f rad/s), "
@@ -2500,18 +2569,18 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
   }
   if (pd != nullptr) {
     const PdJointSpec& spec = *pd->spec;
-    // The tuning in force (crane_x7_tuning.hpp, the joint's table), and the
-    // motion: its UNSIGNED amplitude, 0 for a hold (the direction is chosen
-    // at the release marker; the summary records the signed amplitude
-    // started). anchor=release: the reference is anchored at the sample
-    // after the release marker, not at the first cycle (earlier logs carry
-    // no key).
+    // The tuning in force (crane_x7_tuning.hpp, the joint's table: a ladder
+    // level, or level=A for candidate A with its own cap), and the motion:
+    // its UNSIGNED amplitude, 0 for a hold (the direction is chosen at the
+    // release marker; the summary records the signed amplitude started).
+    // anchor=release: the reference is anchored at the sample after the
+    // release marker, not at the first cycle (earlier logs carry no key).
     log.appendf(
-        "# pd: joint=%d level=%d kp=%.9g kd=%.9g cap_nm=%.9g "
+        "# pd: joint=%d level=%s kp=%.9g kd=%.9g cap_nm=%.9g "
         "vel_tau_s=%.9g vel_hyst_rad=%.9g vel_res_tau_s=%.9g ramp_s=%.9g "
         "motion=%s amplitude_rad=%.9g "
         "peak_speed_rad_s=%.9g move_delay_s=%.9g anchor=release\n",
-        spec.joint, pd->level, pd->kp, pd->kd, spec.torque_cap_nm,
+        spec.joint, pdLevelToken(*pd).c_str(), pd->kp, pd->kd, pd->capNm(),
         spec.velocity_filter_tau,
         pd->velocity_hysteresis ? spec.velocity_hysteresis_rad : 0.0,
         pd->velocity_hysteresis ? spec.velocity_residual_tau : 0.0,
@@ -2852,14 +2921,15 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       if (wrist_pd_app) {
         std::fprintf(stderr, "usage: x7_pd [--config path] [--port dev] "
                              "[--log out.csv] [--joint wrist|elbow] "
-                             "--level N [--move] "
+                             "--level N|A [--move] "
                              "[--velocity-hysteresis] "
                              "[--evaluation-time seconds] --loop "
                              "grid|reply [--rt-priority N --rt-cpu C] "
                              "[seconds] (--loop grid: the wrist at --level 1 "
                              "only, no --velocity-hysteresis; --joint elbow: "
                              "--loop reply only, no "
-                             "--velocity-hysteresis)\n"
+                             "--velocity-hysteresis; --level A: candidate A, "
+                             "--joint elbow only, no --move)\n"
                              "       x7_pd [--config path] [--port dev] "
                              "[--log out.csv] --joint elbow --breakaway "
                              "positive|negative|positive-negative|"
@@ -3003,20 +3073,47 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   if (wrist_pd_app && !pd_run.breakaway() && !pd_level_given) {
     std::fprintf(stderr,
                  "x7_pd requires --level N, one of the %s PD's gain "
-                 "levels 1..%d (softest first)\n",
-                 pd_spec.name, pd_spec.level_count);
+                 "levels 1..%d (softest first)%s\n",
+                 pd_spec.name, pd_spec.level_count,
+                 pd_spec.candidate_a != nullptr
+                     ? ", or --level A (candidate A)"
+                     : "");
     return 1;
   }
-  // A breakaway probe run keeps level 0 and zero gains (PdRun).
-  if (wrist_pd_app && !pd_run.breakaway()) {
+  // A breakaway probe run keeps level 0 and zero gains (PdRun). --level A,
+  // the capital letter only, selects candidate A (level 0, its own gains
+  // and cap): on the elbow only, and as a hold (the reference motion is not
+  // part of its first trial).
+  if (wrist_pd_app && !pd_run.breakaway() && pd_level_token == "A") {
+    if (pd_spec.candidate_a == nullptr) {
+      std::fprintf(stderr,
+                   "x7_pd --level A (candidate A) is offered on the elbow "
+                   "only (--joint elbow), not on the %s\n",
+                   pd_spec.name);
+      return 1;
+    }
+    if (pd_run.move) {
+      std::fprintf(stderr,
+                   "x7_pd --level A refuses --move: candidate A's first "
+                   "trial is a hold, with no reference motion\n");
+      return 1;
+    }
+    pd_run.candidate_a = true;
+    pd_run.kp = pd_spec.candidate_a->kp;
+    pd_run.kd = pd_spec.candidate_a->kd;
+  } else if (wrist_pd_app && !pd_run.breakaway()) {
     long value = 0;
     if (!x7::parseStrictLong(pd_level_token.c_str(), &value) || value < 1 ||
         value > pd_spec.level_count) {
       std::fprintf(stderr,
                    "--level must be one of the %s PD's gain levels "
-                   "1..%d, not %s\n",
+                   "1..%d, not %s%s\n",
                    pd_spec.name, pd_spec.level_count,
-                   pd_level_token.c_str());
+                   pd_level_token.c_str(),
+                   pd_spec.candidate_a != nullptr
+                       ? " (candidate A is --level A, the capital letter "
+                         "only)"
+                       : "");
       return 1;
     }
     pd_run.level = static_cast<int>(value);

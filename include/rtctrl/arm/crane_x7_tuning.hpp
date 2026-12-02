@@ -130,6 +130,26 @@ inline constexpr PdLevel kLevels[] = {{0.6, 0.15}, {1.0, 0.20}, {1.5, 0.25}};
 inline constexpr int kLevelCount = 3;
 // Bound on the feedback torque [Nm] (the gravity term is not capped).
 inline constexpr double kTorqueCapNm = 0.5;
+// Candidate A: one stiffer setting OUTSIDE the ladder, with its own bound
+// on the feedback torque, selected by name and never by a ladder index
+// (owner's choice after the dry-friction screen, reviewer 2026-12-03;
+// docs/hardware/near-1khz.md). The ladder cannot start a return against the
+// elbow's friction: at 10 degrees its top level asks for 0.26 Nm, and the
+// arm showed breakaway levels of 0.4 Nm and more. A asks for 1.4 Nm there
+// and its cap passes 1.0 Nm. The price, accepted by the owner:
+//  * a fast return (up to 1.6 rad/s on the screen's friction assumptions,
+//    about 2 rad/s with easier sliding), against the motion stop's 2 rad/s
+//    over 50 ms;
+//  * no return at all where breakaway friction plus an opposing load reach
+//    the cap;
+//  * without friction the rigid joint is lightly damped (ratio 0.16 to
+//    0.23 over the rotor inertia range, against the ladder's 0.34 to 0.54);
+//  * the damping gain is the ladder's largest, so the ripple and
+//    flexible-mode bounds above are unchanged, but a one-count toggle of
+//    the encoder is answered with about 0.11 Nm.
+// NOT yet run on the arm.
+inline constexpr PdLevel kCandidateA = {8.0, 0.25};
+inline constexpr double kCandidateATorqueCapNm = 1.0;
 // Low-pass on the host velocity estimate [s]: the default estimate, as on
 // the wrist. The velocity hysteresis is not offered on this joint.
 inline constexpr double kVelocityFilterTau = 0.003;

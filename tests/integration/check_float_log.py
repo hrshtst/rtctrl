@@ -131,6 +131,14 @@ its own ladder, amplitude and peak speed, no velocity hysteresis); it
 exists only on the reply-paced loop and in the newest generation, and every
 mode but --pd refuses it as the wrist's is refused. Every PD check above
 reads the selected joint's columns (q3, clamped3 and gated3 on the elbow).
+An elbow-PD log may also say level=A (x7_pd --joint elbow --level A:
+candidate A, elbow_pd::kCandidateA, one setting outside the ladder with its
+own cap): accepted on joint 3 only, with exactly kp=8 kd=0.25 cap_nm=1 and
+motion=hold (refused on the wrist, with other gains or another cap, or with
+motion=move), and checked as a ladder log with A's gains and with A's cap
+wherever the ladder's applies (the law recomputed, pd_tau never above it,
+pd_clamped when it acted). The summary line names the setting: "elbow PD
+candidate A verified" where a ladder log says "elbow PD level N verified".
 The summary line says "anchor at release" or "anchor at start", and ends
 with "NEVER acceptance evidence".
 
@@ -740,7 +748,12 @@ ELBOW_PD_VEL_TAU_S = 0.003
 ELBOW_PD_RAMP_S = 0.5
 ELBOW_PD_AMPLITUDE_RAD = 0.2
 ELBOW_PD_PEAK_SPEED = 0.3
-# Each run mode's table.
+# x7_pd --joint elbow --level A (level=A): candidate A, one setting outside
+# the ladder with its own cap, mirroring elbow_pd::kCandidateA and
+# kCandidateATorqueCapNm; a hold only (x7_pd refuses --level A with --move).
+ELBOW_PD_CANDIDATE_A = (8.0, 0.25)
+ELBOW_PD_CANDIDATE_A_CAP_NM = 1.0
+# Each run mode's table (candidate_a: (kp, kd) and its cap, or None).
 PD_TABLES = {
     "wrist-pd": {
         "name": "wrist", "title": "the wrist rotation joint",
@@ -748,14 +761,17 @@ PD_TABLES = {
         "cap": WRIST_PD_CAP_NM, "vel_tau": WRIST_PD_VEL_TAU_S,
         "hysteresis": True, "ramp": WRIST_PD_RAMP_S,
         "amplitude": WRIST_PD_AMPLITUDE_RAD,
-        "peak_speed": WRIST_PD_PEAK_SPEED},
+        "peak_speed": WRIST_PD_PEAK_SPEED,
+        "candidate_a": None, "candidate_a_cap": None},
     "elbow-pd": {
         "name": "elbow", "title": "the elbow joint",
         "joint": ELBOW_PD_JOINT, "levels": ELBOW_PD_LEVELS,
         "cap": ELBOW_PD_CAP_NM, "vel_tau": ELBOW_PD_VEL_TAU_S,
         "hysteresis": False, "ramp": ELBOW_PD_RAMP_S,
         "amplitude": ELBOW_PD_AMPLITUDE_RAD,
-        "peak_speed": ELBOW_PD_PEAK_SPEED},
+        "peak_speed": ELBOW_PD_PEAK_SPEED,
+        "candidate_a": ELBOW_PD_CANDIDATE_A,
+        "candidate_a_cap": ELBOW_PD_CANDIDATE_A_CAP_NM},
 }
 # x7_pd --breakaway (run_mode elbow-breakaway): the elbow's table, run with
 # zero gains (level 0) and the breakaway probe on top.
@@ -988,11 +1004,29 @@ if pd:
         assert pd_params["motion"] == "hold", (
             f"--pd: a breakaway-probe log with motion={pd_params['motion']} "
             "(the probe has no reference motion: hold)")
+    elif pd_params["level"] == "A":
+        # Candidate A: the elbow's only, with its own gains and cap, and a
+        # hold (its first trial has no reference motion).
+        assert pd_table["candidate_a"] is not None, (
+            f"--pd: level=A (candidate A) on {pd_table['title']} "
+            f"{pd_joint}: candidate A is offered on the elbow (joint "
+            f"{ELBOW_PD_JOINT}) only")
+        assert pd_params["motion"] == "hold", (
+            f"--pd: a candidate-A log with motion={pd_params['motion']} "
+            "(candidate A runs as a hold only)")
+        pd_level = "A"
+        level_kp, level_kd = pd_table["candidate_a"]
+        pd_cap = pd_table["candidate_a_cap"]
     else:
         assert pd_params["level"] in ("1", "2", "3"), (
             f"--pd: unknown gain level {pd_params['level']}")
         pd_level = int(pd_params["level"])
         level_kp, level_kd = pd_table["levels"][pd_level - 1]
+    if pd_level != "A":
+        pd_cap = pd_table["cap"]
+    # The verdict's and the messages' name of the setting.
+    pd_setting = ("candidate A" if pd_level == "A"
+                  else f"level {pd_level}")
     declared = {k: float(pd_params[k]) for k in pd_expected_keys
                 if k not in ("joint", "level", "motion", "anchor")}
     for key, value in declared.items():
@@ -1018,13 +1052,13 @@ if pd:
                 f"({WRIST_PD_VEL_HYST_RAD:.9g}, {WRIST_PD_VEL_RES_TAU_S:g})")
             pd_hysteresis = True
     for key, value in (("kp", level_kp), ("kd", level_kd),
-                       ("cap_nm", pd_table["cap"]),
+                       ("cap_nm", pd_cap),
                        ("vel_tau_s", pd_table["vel_tau"]),
                        ("ramp_s", pd_table["ramp"]),
                        ("peak_speed_rad_s", pd_table["peak_speed"]),
                        ("move_delay_s", WRIST_PD_MOVE_DELAY_S)):
         assert abs(declared[key] - value) <= 1e-12, (
-            f"--pd: level {pd_level} declares {key}={pd_params[key]}, the "
+            f"--pd: {pd_setting} declares {key}={pd_params[key]}, the "
             f"tuning table says {value:g}")
     pd_motion = pd_params["motion"]
     assert pd_motion in ("hold", "move"), f"--pd: unknown motion {pd_motion}"
@@ -3023,7 +3057,7 @@ else:
 
 pd_summary = ""
 if pd:
-    cap = pd_table["cap"]
+    cap = pd_cap  # the run's: candidate A's own, or the ladder's
     q_col = f"q{pd_joint}"
     k_engage = None  # the engaging row (anchor at release)
     move_started = pd_fields["move_started"] == 1
@@ -3311,7 +3345,7 @@ if pd:
             f"{limiter}{motion_stop}); NEVER acceptance evidence")
     else:
         pd_summary = (
-            f", {pd_table['name']} PD level {pd_level} verified "
+            f", {pd_table['name']} PD {pd_setting} verified "
             f"({engagement}; "
             f"{motion}; velocity estimate "
             f"{'with hysteresis' if pd_hysteresis else 'default'}; "

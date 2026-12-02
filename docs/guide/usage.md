@@ -1186,8 +1186,9 @@ too. Nothing else is printed during the run.
 `x7_pd` is the same program as `x7_float` with one addition: one joint, the
 wrist rotation (canonical joint 6) or the elbow (canonical joint 3), runs
 `arm::JointPd`, a PD with gravity feedforward, while every other joint
-floats. The wrist has run on the arm; the elbow has not yet. It takes the
-float's options except `--feel`, plus:
+floats. The wrist and the elbow's gain ladder have run on the arm; the
+elbow's candidate A (below) has not yet. It takes the float's options
+except `--feel`, plus:
 
 - `--joint wrist|elbow` (default `wrist`): the joint under the PD. Each
   has its own gain ladder and reference motion. The elbow runs on the
@@ -1195,6 +1196,13 @@ float's options except `--feel`, plus:
 - `--loop grid|reply` (required here; there is no default): on the 100 Hz
   loop only the wrist's level 1 runs, without `--velocity-hysteresis`.
 - `--level N` (required, 1 to 3): the gain level, softest first.
+- `--level A` (elbow only, the capital letter): candidate A, one stiffer
+  setting outside the ladder (8 Nm/rad, 0.25 Nm s/rad) with its own cap
+  of 1.0 Nm on the feedback torque. It runs as a hold only (`--move` is
+  refused). Once the elbow's friction lets go it returns the forearm
+  fast, up to about 2 rad/s in simulation, which is where the motion
+  stop acts; where friction plus an opposing load reach the cap it does
+  not return at all. The instructions printed before the switch say so.
 - `--move`: one reference motion out and back, slowly (wrist 0.3 rad,
   elbow 0.2 rad), starting 2 s after the release marker. The direction is
   chosen at the marker from the room to the joint's limits; with too
@@ -1215,7 +1223,7 @@ The release procedure is the float's: support the arm, wait for `READY`,
 press ENTER as you let go, and press ENTER again, holding the arm, to end
 the run. The joint floats with the rest of the arm until that first ENTER;
 from then on the PD holds it where it was at that moment. Its feedback
-torque is capped at 0.5 Nm. After the first ENTER the run ends by itself,
+torque is capped at 0.5 Nm (candidate A: 1.0 Nm). After the first ENTER the run ends by itself,
 with the arm limp, if any arm joint moves more than 30 degrees from where
 it was at that ENTER or faster than 2 rad/s (`MOTION STOP`); nothing stops
 it on tracking error, so the power cutoff stays within reach. Runs are demonstrations (default window
