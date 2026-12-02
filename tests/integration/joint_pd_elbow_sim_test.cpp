@@ -1098,6 +1098,10 @@ struct FrictionCase {
   double rotor = 0.05; // reflected inertia on the elbow alone [kg m^2]
   double d_deg = 10.0; // the hand's displacement from the reference
   int sign = 1;        // its direction: + the elbow angle increases
+  // A constant torque on the elbow from the release on [Nm]: positive
+  // toward the reference (aiding the return), negative against it. A
+  // sensitivity to an error of the gravity term, not a claim about the arm.
+  double load_nm = 0.0;
 };
 
 struct FrictionResult {
@@ -1191,8 +1195,9 @@ struct FrictionProbe : CycleObserver {
       const bool rest = still_since_ >= 0.0 &&
                         t - still_since_ >= kStillBeforeReleaseS - 1e-9;
       if ((held >= kHandHoldMinS && rest) || held >= kHandHoldMaxS) {
-        // let go: no hand torque from this sample's step on
-        sim_.setDisturbance(e, 0.0);
+        // let go: no hand torque from this sample's step on (the case's
+        // constant load, if any, stays)
+        sim_.setDisturbance(e, -case_.sign * case_.load_nm);
         phase_ = Phase::kReturn;
         result_.rest_at_release = rest;
         result_.t_release = t;
@@ -1395,12 +1400,12 @@ void printFriction(const FrictionCase& c, const FrictionResult& r) {
                   r.stop.t - r.t_release);
   }
   std::printf(
-      "fric kp %4.1f kd %.2f cap %.1f Fs %.2f Fk %.4f rotor %.3f D %+3.0f | "
-      "release %.3f s at %+6.2f deg still %d others %.3f deg | moved %d "
+      "fric kp %4.1f kd %.2f cap %.1f Fs %.2f Fk %.4f rotor %.3f D %+3.0f "
+      "load %+.2f | release %.3f s at %+6.2f deg still %d others %.3f deg | moved %d "
       "residual %+6.2f deg overshoot %5.2f deg peak %5.2f rad/s settle "
       "%5.3f s rest %d | others %6.3f deg %s | capped %4llu of %4llu%s%s\n",
       c.kp, c.kd, c.cap, c.fs, c.ratio * c.fs, c.rotor, c.sign * c.d_deg,
-      r.t_release, r.d_actual_deg, r.rest_at_release ? 1 : 0,
+      c.load_nm, r.t_release, r.d_actual_deg, r.rest_at_release ? 1 : 0,
       r.hand_other_deg, r.moved ? 1 : 0, r.residual_deg, r.overshoot_deg,
       r.peak_speed, r.settle_s, r.rest_end ? 1 : 0, r.other_deg, joint,
       static_cast<unsigned long long>(r.clamped),
@@ -1617,6 +1622,35 @@ TEST_CASE("elbow PD friction screen: the candidates at D 10",
     std::snprintf(label, sizeof label, "%8.1f %5.1f %7.2f %7.2f", row.g.kp,
                   row.g.cap, row.fs, row.ratio);
     row.s.print(label);
+  }
+}
+
+// Candidate A (8 Nm/rad, cap 1.0 Nm) from 10 degrees, where the screen's
+// assumptions are varied (reviewer, 2026-12-03): sliding friction down to a
+// tenth of the breakaway level, and a constant load of 0.12 Nm on the elbow
+// from the release on, toward the reference or against it. The lightest
+// rotor inertia of the screen. Exploratory; nothing is asserted about the
+// outcome.
+TEST_CASE("elbow PD friction screen: candidate A release sensitivity",
+          "[.][elbow_pd_friction]") {
+  printFrictionScenario("candidate A release sensitivity");
+  for (double fs : {0.4, 0.9}) {
+    for (double ratio : {0.5, 0.1}) {
+      for (double load : {0.0, 0.12, -0.12}) {
+        for (int sign : kSigns) {
+          FrictionCase c;
+          c.kp = 8.0;
+          c.cap = 1.0;
+          c.fs = fs;
+          c.ratio = ratio;
+          c.rotor = kRotors[0];
+          c.d_deg = 10.0;
+          c.sign = sign;
+          c.load_nm = load;
+          runAndPrint(c);
+        }
+      }
+    }
   }
 }
 
