@@ -31,7 +31,12 @@
 //
 // Part 3, hidden and not part of the suite: an exploratory screen of a
 // plain PD on the elbow against dry friction, displaced by hand and
-// released at rest (tag [elbow_pd_friction]; its section ends the file).
+// released at rest (tag [elbow_pd_friction]).
+//
+// Part 4, hidden and not part of the suite: an exploratory repeat of the
+// acceptance checks of Parts 1 and 2 at the two stiffer settings chosen
+// after the friction screen (tag [elbow_pd_candidate]; its section ends
+// the file).
 //
 // A pass is necessary, never sufficient.
 #include <catch2/catch_test_macros.hpp>
@@ -43,6 +48,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1007,8 +1013,9 @@ TEST_CASE("flexible joint: NO elbow level decays on a 4.5 Hz mode planted at "
 //
 // MEMORY: run ONE case per process, by its name, never the whole tag in
 // one process, and cap the process (for example
-//   systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 \
+//   systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0
 //     ./build/tests/integration_tests "elbow PD friction screen: the grid at Kp 8"
+// on one line
 // ). Every simulated run leaves about 10 MiB unreleased (measured
 // 2026-12-02: the process grows by about 13 MiB/s and gives nothing back;
 // the suite's other cases build a simulator a few dozen times and never
@@ -1673,5 +1680,838 @@ TEST_CASE("elbow PD friction screen: the damping gain at Kp 12 and cap 1.0 "
                     row.ratio);
     }
     row.s.print(label);
+  }
+}
+
+// --------------------------------------- stiffer candidates (hidden)
+//
+// Part 4: an EXPLORATORY repeat of the acceptance checks of Parts 1 and 2
+// at the two stiffer settings the owner chose after the friction screen,
+// with the present top level beside them for comparison:
+//   top: Kp 1.5 Nm/rad, Kd 0.25 Nm s/rad, cap 0.5 Nm (the ladder's level 3)
+//   A:   Kp 8,          Kd 0.25,          cap 1.0 Nm (the first choice)
+//   B:   Kp 12,         Kd 0.25,          cap 1.0 Nm
+// Nothing is asserted about the outcome. The checks are the scenario's own
+// preconditions only: the loop ran (a rigid run ended by completing or by
+// the motion stop, never by a read, write or timing failure; a flexible
+// run completed) and missed feedback ticks occurred. Each case prints a
+// line per run and then tables: per criterion of the regular case (its
+// threshold quoted from that case), per gain set, the range of the figure
+// over the runs and how many runs meet the criterion. Rows marked "info"
+// have no criterion in the regular case.
+//
+// runCase fixes the cap at elbow::kTorqueCapNm and has no friction, so
+// runCandidate is a parameterised copy of it: it takes the cap and dry
+// friction on the elbow alone (set as in Part 3; the other joints float
+// without friction, as in Part 1), and wraps Probe in an observer that
+// also times the ringing after the release. Probe, print, runFlex,
+// flexKdBound and the flexible print are reused unchanged.
+//
+// MEMORY: as in Part 3, run one case per process, by its name, under a
+// memory cap: systemd-run --user --scope -q -p MemoryMax=16G
+// -p MemorySwapMax=0 ./build/tests/integration_tests "<the case's name>".
+// The largest case here is 108 runs, about 1.1 GiB.
+namespace {
+
+struct Gains {
+  const char* name;
+  double kp;   // [Nm/rad]
+  double kd;   // [Nm s/rad]
+  double cap;  // [Nm]
+};
+constexpr Gains kCandidateGains[] = {
+    {"top", elbow::kLevels[elbow::kLevelCount - 1].kp,
+     elbow::kLevels[elbow::kLevelCount - 1].kd, elbow::kTorqueCapNm},
+    {"A", 8.0, 0.25, 1.0},
+    {"B", 12.0, 0.25, 1.0}};
+constexpr int kGainSets = 3;
+constexpr double kHoldLoadNm = 0.15;           // the regular hold case's load
+constexpr double kTwoCounts = 2.05 * kPosLsb;  // the regular rest band [rad]
+constexpr double kCandidateRatios[] = {1.0, 0.5};  // kinetic over static
+
+std::string gainLabel(const char* prefix, const Gains& g, double scale) {
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "%s%s Kp %g Kd %g cap %g", prefix, g.name,
+                scale * g.kp, scale * g.kd, g.cap);
+  return buf;
+}
+
+std::vector<std::string> gainColumns(const char* prefix = "",
+                                     double scale = 1.0) {
+  std::vector<std::string> columns;
+  for (const Gains& g : kCandidateGains) {
+    columns.push_back(gainLabel(prefix, g, scale));
+  }
+  return columns;
+}
+
+// Dry friction on the elbow alone [Nm]; a static level of 0 = no friction
+// on any joint (Part 1's arithmetic).
+struct ElbowFriction {
+  double fs = 0.0;
+  double fk = 0.0;
+};
+
+// The elbow's static levels of Part 3, sliding at 1.0 and 0.5 times them.
+std::vector<ElbowFriction> candidateFrictions() {
+  std::vector<ElbowFriction> out;
+  for (double fs : kBreakaways) {
+    for (double ratio : kCandidateRatios) out.push_back({fs, ratio * fs});
+  }
+  return out;
+}
+
+// The ringing after the release of the load, on the TRUE elbow position
+// against the reference, with the regular cases' band of two counts.
+struct Ring {
+  double t_release = -1.0;   // [s] the unloading sample; -1 = never reached
+  double last_out_s = -1.0;  // [s after the release] the last sample with
+                             // the error at or beyond two counts (the time
+                             // to rest within two counts); -1 = none
+  int swings = 0;            // times the error changed side beyond the band
+  double peak_speed = 0.0;   // [rad/s] largest |dq| of the elbow after it
+};
+
+struct CandidateProbe : CycleObserver {
+  CandidateProbe(SimArm& sim, JointPd& pd, const Case& c, Result& r,
+                 Ring& ring)
+      : inner(sim, pd, c, r), sim_(sim), pd_(pd), ring_(ring) {}
+
+  bool observe(double t, const JointState& state, const CommandSnapshot& cmds,
+               const JointCommand& cmd,
+               const CommandReceipt& receipt) override {
+    const bool go_on = inner.observe(t, state, cmds, cmd, receipt);
+    if (!inner.unloaded_) return go_on;
+    JointState truth;
+    if (!sim_.readState(truth)) return go_on;
+    if (ring_.t_release < 0.0) ring_.t_release = t;
+    const double e =
+        pd_.telemetry(elbow::kJoint).q_ref - truth.q[elbow::kJoint];
+    const int side = e >= kTwoCounts ? 1 : (e <= -kTwoCounts ? -1 : 0);
+    if (side != 0) {
+      ring_.last_out_s = t - ring_.t_release;
+      if (side_ != 0 && side != side_) ++ring_.swings;
+      side_ = side;
+    }
+    ring_.peak_speed =
+        std::max(ring_.peak_speed, std::fabs(truth.dq[elbow::kJoint]));
+    return go_on;
+  }
+
+  Probe inner;
+  SimArm& sim_;
+  JointPd& pd_;
+  Ring& ring_;
+  int side_ = 0;
+};
+
+// runCase with the cap and the elbow's dry friction as parameters, and the
+// ringing measured; otherwise the same setup line for line.
+Result runCandidate(const Case& c, double cap, const ElbowFriction& f,
+                    Ring* ring_out = nullptr) {
+  SimArm::Options opt;
+  opt.model_path = kModelPath;
+  opt.initial_q8 = posture(c.posture);
+  opt.control_dt = 0.001;
+  opt.reflected_inertia8.assign(kCanonicalDof, c.others);
+  opt.reflected_inertia8[elbow::kJoint] = c.rotor;
+  opt.numeric_damping_ratio8.assign(kCanonicalDof,
+                                    opt.numeric_damping_ratio);
+  opt.numeric_damping_ratio8[elbow::kJoint] = c.damping;
+  if (f.fs > 0.0) {
+    opt.static_friction8.assign(kCanonicalDof, 0.0);
+    opt.kinetic_friction8.assign(kCanonicalDof, 0.0);
+    opt.static_friction8[elbow::kJoint] = f.fs;
+    opt.kinetic_friction8[elbow::kJoint] = f.fk;
+  }
+  SimArm sim{opt};
+  x7::LaggedArmOptions lag;
+  lag.delay_cycles = c.delay_cycles;
+  lag.first_passthrough = false;
+  lag.pos_flicker = c.flicker;
+  x7::LaggedArm lagged{sim, kVelTau, lag};
+  ChainModel model{opt.model_path};
+  JointMap map{model};
+  JointPd pd{model, map};
+  pd.setJoint(elbow::kJoint, c.kp, c.kd, cap);
+  pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  pd.setRampTime(elbow::kRampS);
+  pd.setDeferredEngage(true);
+
+  Result r;
+  Ring ring;
+  REQUIRE(sim.setMode(ControlMode::Current));
+  REQUIRE(sim.activate());
+  CandidateProbe probe{sim, pd, c, r, ring};
+  RunReport report;
+  const x7::RandomGaps frequent{20261130, 100.0, 1, 3};
+  if (c.gaps) {
+    x7::GapArm robot(lagged, frequent);
+    r.ran = rtctrl::arm::run(robot, pd, c.duration, &probe, &report,
+                             rtctrl::arm::replyPaced1kHzPolicy());
+    r.gaps = static_cast<int>(robot.gaps());
+  } else {
+    r.ran = rtctrl::arm::run(lagged, pd, c.duration, &probe, &report,
+                             rtctrl::arm::replyPaced1kHzPolicy());
+  }
+  r.end = report.end;
+  r.clamped = pd.clampedUpdates(elbow::kJoint);
+  if (ring_out != nullptr) *ring_out = ring;
+  return r;
+}
+
+// The scenario's preconditions, not its outcome: the loop ran (the run
+// ended by completing or by the motion stop, never by a read, write or
+// timing failure) and missed feedback ticks occurred.
+void checkLoop(const Result& r) {
+  INFO("run end: " << rtctrl::arm::describe(r.end));
+  const bool by_stop = r.end == RunEnd::kObserverVeto &&
+                       r.stop.kind != MotionEnvelope::Kind::kNone;
+  CHECK((r.end == RunEnd::kCompleted || by_stop));
+  CHECK(r.gaps > 0);
+}
+
+void printCandidateRun(const Gains& g, const ElbowFriction& f,
+                       const Result& r, const Ring* ring) {
+  std::printf(
+      "    set %s cap %.1f Nm, elbow friction static %.2f kinetic %.3f Nm, "
+      "%s, %d missed ticks",
+      g.name, g.cap, f.fs, f.fk, rtctrl::arm::describe(r.end), r.gaps);
+  if (ring != nullptr && ring->t_release >= 0.0) {
+    std::printf(
+        " | after the release at %.3f s: last beyond two counts %.3f s "
+        "later, %d swings past the reference, peak speed %.3f rad/s",
+        ring->t_release, ring->last_out_s, ring->swings, ring->peak_speed);
+  }
+  std::printf("\n");
+}
+
+void printCandidateScenario(const char* what, bool rigid) {
+  std::printf(
+      "\nelbow PD candidates, %s. Exploratory: nothing is asserted about "
+      "the outcome; each figure stands beside the regular case's "
+      "criterion.\n",
+      what);
+  std::printf("  gain sets:");
+  for (const Gains& g : kCandidateGains) {
+    std::printf(" %s Kp %g Nm/rad, Kd %g Nm s/rad, cap %g Nm;", g.name, g.kp,
+                g.kd, g.cap);
+  }
+  std::printf("\n");
+  if (rigid) {
+    std::printf(
+        "  as in Part 1: posture 0 unless stated, the elbow's simulator "
+        "damping ZERO, the other joints' at the default ratio (0.05) and "
+        "without friction, reply-paced 1 kHz, one cycle of command dead "
+        "time unless stated, the encoder in whole counts, missed ticks, "
+        "velocity estimate %.0f ms, gain ramp %.1f s, deferred engagement "
+        "at %.1f s, the motion stop running (it ends the run)\n",
+        1e3 * elbow::kVelocityFilterTau, elbow::kRampS, kEngageS);
+  }
+  std::printf(
+      "  read: lo..hi = the range of the figure over the runs; m/n met = "
+      "runs that meet the regular case's criterion; info = no criterion; "
+      "two counts = 2.05 x %.4f mrad = %.3f mrad; time to rest -1 = never "
+      "beyond two counts after the release\n",
+      1e3 * kPosLsb, 1e3 * kTwoCounts);
+}
+
+// Per criterion of a regular case (a row) and per gain set (a column):
+// the range of the figure over the runs and how many runs meet it.
+class Summary {
+ public:
+  explicit Summary(std::vector<std::string> columns)
+      : columns_(std::move(columns)) {}
+
+  // a figure with the regular case's criterion
+  void add(const char* row, int column, double value, bool meets) {
+    record(row, column, true, value, true, meets);
+  }
+  // a figure without a criterion
+  void info(const char* row, int column, double value) {
+    record(row, column, true, value, false, false);
+  }
+  // a criterion without a figure
+  void flag(const char* row, int column, bool meets) {
+    record(row, column, false, 0.0, true, meets);
+  }
+
+  void print(const char* title) const {
+    std::printf("\n%s\n", title);
+    std::printf("  %-58s", "criterion of the regular case [unit]");
+    for (const std::string& c : columns_) std::printf(" | %-27s", c.c_str());
+    std::printf("\n");
+    for (const Row& row : rows_) {
+      std::printf("  %-58s", row.label.c_str());
+      for (const Cell& cell : row.cells) {
+        char figure[48] = "";
+        char text[80] = "-";
+        if (cell.runs > 0) {
+          if (cell.has_value && cell.lo == cell.hi) {
+            std::snprintf(figure, sizeof figure, "%.4g", cell.lo);
+          } else if (cell.has_value) {
+            std::snprintf(figure, sizeof figure, "%.4g..%.4g", cell.lo,
+                          cell.hi);
+          }
+          if (row.criterion) {
+            std::snprintf(text, sizeof text, "%s%s%d/%d met", figure,
+                          figure[0] != '\0' ? "  " : "", cell.met,
+                          cell.runs);
+          } else {
+            std::snprintf(text, sizeof text, "%s info", figure);
+          }
+        }
+        std::printf(" | %-27s", text);
+      }
+      std::printf("\n");
+    }
+  }
+
+ private:
+  struct Cell {
+    int runs = 0;
+    int met = 0;
+    bool has_value = false;
+    double lo = 0.0;
+    double hi = 0.0;
+  };
+  struct Row {
+    std::string label;
+    bool criterion = false;
+    std::vector<Cell> cells;
+  };
+
+  void record(const char* label, int column, bool has_value, double value,
+              bool criterion, bool meets) {
+    Row* row = nullptr;
+    for (Row& r : rows_) {
+      if (r.label == label) row = &r;
+    }
+    if (row == nullptr) {
+      rows_.push_back({label, criterion, std::vector<Cell>(columns_.size())});
+      row = &rows_.back();
+    }
+    Cell& cell = row->cells.at(static_cast<std::size_t>(column));
+    ++cell.runs;
+    if (meets) ++cell.met;
+    if (!has_value) return;
+    if (!cell.has_value) {
+      cell.lo = cell.hi = value;
+      cell.has_value = true;
+    } else {
+      cell.lo = std::min(cell.lo, value);
+      cell.hi = std::max(cell.hi, value);
+    }
+  }
+
+  std::vector<std::string> columns_;
+  std::vector<Row> rows_;
+};
+
+// The regular hold case's criteria (with `margin`, the subset the regular
+// dead-time case checks), and the ringing after the release.
+void addHold(Summary& s, int col, const Case& c, const Result& r,
+             const Ring& ring, bool margin) {
+  const double expected = c.load / c.kp;  // [rad]
+  s.flag("run completed", col, r.end == RunEnd::kCompleted);
+  s.flag("no motion stop", col, r.stop.kind == MotionEnvelope::Kind::kNone);
+  if (!margin) {
+    s.add("missed ticks > 20", col, r.gaps, r.gaps > 20);
+    s.add("capped PD updates == 0", col, static_cast<double>(r.clamped),
+          r.clamped == 0);
+    s.add("deflection / (load / Kp) within 0.90..1.10", col,
+          -r.error_loaded / expected,
+          std::fabs(-r.error_loaded - expected) <= 0.10 * expected);
+  }
+  s.info("deflection under the load [mrad]", col, -1e3 * r.error_loaded);
+  s.info("deflection under the load [counts]", col,
+         -r.error_loaded / kPosLsb);
+  s.add("overshoot / (load / Kp) < 0.45", col, r.overshoot / expected,
+        r.overshoot < 0.45 * expected);
+  s.add("final |error| [mrad] < 2.05 counts (3.145 mrad)", col,
+        1e3 * r.final_error, r.final_error < kTwoCounts);
+  s.add("q peak-to-peak over the last 0.5 s [mrad] < 3.145", col,
+        1e3 * r.settle_ripple, r.settle_ripple < kTwoCounts);
+  s.flag("rests within two counts after 6 s (both rows above)", col,
+         r.final_error < kTwoCounts && r.settle_ripple < kTwoCounts);
+  if (ring.t_release >= 0.0) {
+    s.info("time to rest within two counts [s after release]", col,
+           ring.last_out_s);
+    s.info("swings past the reference beyond two counts", col,
+           ring.swings);
+    s.info("peak elbow speed after the release [rad/s]", col,
+           ring.peak_speed);
+  }
+  if (!margin) {
+    s.add("floating joints' peak [rad] < 0.1", col, r.max_other_peak,
+          r.max_other_peak < 0.1);
+    s.add("motion stop's largest displacement [deg] < 30", col,
+          kRadToDeg * r.env_max_displacement,
+          r.env_max_displacement < x7::gravity::kStopDisplacementRad);
+    s.add("motion stop's largest speed [rad/s] < 2", col, r.env_max_speed,
+          r.env_max_speed < x7::gravity::kStopSpeedRadS);
+  }
+}
+
+// The rigid joint without friction, by formula: the ladder case's damping
+// ratio and ripple budget, and how long the ringing should last.
+void printAnalytic() {
+  std::printf(
+      "  analytic, the rigid joint without friction, J = %.3f kg m^2 of "
+      "link inertia + the rotor's: zeta = Kd / (2 sqrt(Kp J)) (the ladder "
+      "case asks 0.33 to 1.0); f_n = sqrt(Kp / J) / (2 pi); the ringing's "
+      "envelope time constant 2 J / Kd, and the time it takes to shrink "
+      "from the load's deflection to two counts; one count through the "
+      "velocity estimate gives Kd x %.3f rad/s (the ladder case asks at "
+      "most %.2f Nm)\n",
+      kElbowLinkInertia, kCountPulse, kRippleBudgetNm);
+  for (const Gains& g : kCandidateGains) {
+    for (double rotor : kRotors) {
+      const double j = kElbowLinkInertia + rotor;
+      const double zeta = g.kd / (2.0 * std::sqrt(g.kp * j));
+      const double wn = std::sqrt(g.kp / j);
+      const double tau = 2.0 * j / g.kd;
+      const double deflection = kHoldLoadNm / g.kp;
+      std::printf(
+          "    %-3s Kp %4.1f Kd %.2f rotor %.3f: zeta %.3f (%s 0.33..1.0), "
+          "f_n %.2f Hz, damped %.2f Hz, envelope %.3f s, %.2f s from %.1f "
+          "mrad (%.1f counts) to two counts; pulse per count %.3f Nm (%s "
+          "%.2f)\n",
+          g.name, g.kp, g.kd, rotor, zeta,
+          zeta >= 0.33 && zeta <= 1.0 ? "inside" : "outside",
+          wn / (2.0 * M_PI),
+          wn * std::sqrt(std::max(0.0, 1.0 - zeta * zeta)) / (2.0 * M_PI),
+          tau, tau * std::log(std::max(1.0, deflection / kTwoCounts)),
+          1e3 * deflection, deflection / kPosLsb, g.kd * kCountPulse,
+          g.kd * kCountPulse <= kRippleBudgetNm ? "within" : "beyond",
+          kRippleBudgetNm);
+    }
+  }
+}
+
+// The regular hold case's setting at one gain set (times `scale`).
+Case holdCase(const Gains& g, double scale, double rotor, double others,
+              int delay) {
+  Case c;
+  c.kp = scale * g.kp;
+  c.kd = scale * g.kd;
+  c.rotor = rotor;
+  c.others = others;
+  c.damping = 0.0;
+  c.delay_cycles = delay;
+  c.load = kHoldLoadNm;
+  return c;
+}
+
+// One hold-and-release run: run, print, check the preconditions, tabulate.
+void runHold(Summary& s, int col, const Gains& g, const Case& c,
+             const ElbowFriction& f, bool margin, const char* what) {
+  Ring ring;
+  const Result r = runCandidate(c, g.cap, f, &ring);
+  print(what, c, r);
+  printCandidateRun(g, f, r, &ring);
+  checkLoop(r);
+  addHold(s, col, c, r, ring, margin);
+}
+
+}  // namespace
+
+TEST_CASE("elbow PD candidates: check 1 the rigid hold and release",
+          "[.][elbow_pd_candidate]") {
+  printCandidateScenario(
+      "check 1: the rigid hold against 0.15 Nm for 3 s, then released, "
+      "without friction (the regular hold case: every rotor inertia, the "
+      "other joints' inertia 0.05 and 0.005)",
+      true);
+  printAnalytic();
+  Summary s{gainColumns()};
+  for (double others : {0.05, 0.005}) {
+    for (double rotor : kRotors) {
+      for (int i = 0; i < kGainSets; ++i) {
+        const Gains& g = kCandidateGains[i];
+        runHold(s, i, g, holdCase(g, 1.0, rotor, others, 1), {}, false,
+                "hold+load");
+      }
+    }
+  }
+  s.print(
+      "check 1 table: the rigid hold and release without friction, over "
+      "the rotor inertia (0.005, 0.02, 0.05 kg m^2) and the other joints' "
+      "(0.05, 0.005): 6 runs a column");
+}
+
+TEST_CASE("elbow PD candidates: check 2 the hold and release with dry "
+          "friction",
+          "[.][elbow_pd_candidate]") {
+  printCandidateScenario(
+      "check 2: check 1 with dry friction on the elbow alone (static 0.4, "
+      "0.65, 0.9 Nm; kinetic 1.0 and 0.5 times it); the 0.15 Nm load of "
+      "the regular case is kept",
+      true);
+  for (const ElbowFriction& f : candidateFrictions()) {
+    Summary s{gainColumns()};
+    for (double others : {0.05, 0.005}) {
+      for (double rotor : kRotors) {
+        for (int i = 0; i < kGainSets; ++i) {
+          const Gains& g = kCandidateGains[i];
+          runHold(s, i, g, holdCase(g, 1.0, rotor, others, 1), f, false,
+                  "hold+fric");
+        }
+      }
+    }
+    char title[200];
+    std::snprintf(
+        title, sizeof title,
+        "check 2 table: the hold and release with the elbow's static "
+        "friction %.2f Nm and kinetic %.3f Nm, over the rotor inertia and "
+        "the other joints' inertia: 6 runs a column",
+        f.fs, f.fk);
+    s.print(title);
+  }
+}
+
+TEST_CASE("elbow PD candidates: check 3 encoder flicker",
+          "[.][elbow_pd_candidate]") {
+  printCandidateScenario(
+      "check 3: a hands-off hold for 4 s with encoder flicker 0.5 (the "
+      "regular flicker case: a coin toss on every reading, rotor 0.02 kg "
+      "m^2), without friction and with the elbow's dry friction of check 2",
+      true);
+  std::printf(
+      "  the regular case's reference: the wrist's level 3 (Kd 0.25, which "
+      "ran cleanly on the arm) gives 0.20 Nm peak and 0.068 Nm standard "
+      "deviation in the same simulation (joint_pd_1khz_sim_test, quoted "
+      "from the regular case)\n");
+  std::vector<ElbowFriction> frictions{ElbowFriction{}};
+  for (const ElbowFriction& f : candidateFrictions()) frictions.push_back(f);
+  for (const ElbowFriction& f : frictions) {
+    Summary s{gainColumns()};
+    for (int i = 0; i < kGainSets; ++i) {
+      const Gains& g = kCandidateGains[i];
+      Case c;
+      c.kp = g.kp;
+      c.kd = g.kd;
+      c.rotor = 0.02;
+      c.flicker = 0.5;
+      c.duration = 4.0;
+      const Result r = runCandidate(c, g.cap, f);
+      print("flicker", c, r);
+      printCandidateRun(g, f, r, nullptr);
+      checkLoop(r);
+      const double bound = 2.0 * g.kd * kCountPulse + g.kp * 10.0 * kPosLsb;
+      s.flag("run completed", i, r.end == RunEnd::kCompleted);
+      s.add("peak |tau_pd| [mNm] < 2 Kd x count pulse + Kp x 10 counts", i,
+            1e3 * r.max_feedback, r.max_feedback < bound);
+      s.info("  that bound for this gain set [mNm]", i, 1e3 * bound);
+      s.add("peak |tau_pd| [mNm] < 0.4 x kTorqueCapNm (200, as written)", i,
+            1e3 * r.max_feedback, r.max_feedback < 0.4 * elbow::kTorqueCapNm);
+      s.add("peak |tau_pd| [mNm] < 0.4 x this set's own cap", i,
+            1e3 * r.max_feedback, r.max_feedback < 0.4 * g.cap);
+      s.add("tau_pd std, last 0.5 s [mNm] < 68 / 0.25 x Kd (68)", i,
+            1e3 * r.torque_std, r.torque_std < 0.068 / 0.25 * g.kd);
+      s.info("tau_pd peak-to-peak, last 0.5 s [mNm]", i,
+             1e3 * r.torque_ripple);
+      s.add("capped PD updates == 0", i, static_cast<double>(r.clamped),
+            r.clamped == 0);
+      s.add("q peak-to-peak over the last 0.5 s [mrad] < 3.145", i,
+            1e3 * r.settle_ripple, r.settle_ripple < kTwoCounts);
+      s.info("largest |error| once engaged, true position [mrad]", i,
+             1e3 * r.max_error);
+    }
+    char title[200];
+    if (f.fs > 0.0) {
+      std::snprintf(title, sizeof title,
+                    "check 3 table: flicker with the elbow's static friction "
+                    "%.2f Nm and kinetic %.3f Nm: 1 run a column",
+                    f.fs, f.fk);
+    } else {
+      std::snprintf(title, sizeof title,
+                    "check 3 table: flicker without friction (the regular "
+                    "case's setting): 1 run a column");
+    }
+    s.print(title);
+  }
+}
+
+TEST_CASE("elbow PD candidates: check 4 dead time",
+          "[.][elbow_pd_candidate]") {
+  printCandidateScenario(
+      "check 4: the hold and release without friction (a) at twice the "
+      "gains with 5 ms of extra dead time (the regular dead-time case, "
+      "6 cycles in all; the cap stays the set's own), (b) at the gains "
+      "themselves with 1, 2 and 3 cycles of dead time; every rotor "
+      "inertia, the other joints' 0.05",
+      true);
+  {
+    Summary s{gainColumns("2x ", 2.0)};
+    for (double rotor : kRotors) {
+      for (int i = 0; i < kGainSets; ++i) {
+        const Gains& g = kCandidateGains[i];
+        runHold(s, i, g, holdCase(g, 2.0, rotor, 0.05, 6), {}, true,
+                "margin");
+      }
+    }
+    s.print(
+        "check 4 table (a): twice the gains, 6 cycles of dead time, over "
+        "the rotor inertia (0.005, 0.02, 0.05 kg m^2): 3 runs a column");
+  }
+  for (int delay : {1, 2, 3}) {
+    Summary s{gainColumns()};
+    for (double rotor : kRotors) {
+      for (int i = 0; i < kGainSets; ++i) {
+        const Gains& g = kCandidateGains[i];
+        runHold(s, i, g, holdCase(g, 1.0, rotor, 0.05, delay), {}, true,
+                "delay");
+      }
+    }
+    char title[200];
+    std::snprintf(title, sizeof title,
+                  "check 4 table (b): the gains themselves, %d cycle(s) of "
+                  "dead time, over the rotor inertia: 3 runs a column",
+                  delay);
+    s.print(title);
+  }
+}
+
+TEST_CASE("elbow PD candidates: check 5 the flexible joint",
+          "[.][elbow_pd_candidate]") {
+  printCandidateScenario(
+      "check 5: the flexible joint (x7::TwoMassArm, motor-side torque, "
+      "link-side position, no gravity, the encoder in whole counts, no "
+      "ramp), released from a 0.05 rad gear deflection; the regular "
+      "cases' planted modes",
+      false);
+  std::printf(
+      "  the regular 13 Hz case asks (per run): Kd < 2 zeta omega (J_m + "
+      "J_l); decay rate < -0.3 1/s; no motion stop; link peak-to-peak in "
+      "the last second < 2.05 counts; with Kd <= 0.75 x the bound, link "
+      "speed < 0.02 rad/s and |tau_pd| < 10 mNm in the last second, "
+      "otherwise (allowed only for the top level on J_m 0.005) < 0.2 rad/s "
+      "and <= 110 mNm.\n"
+      "  the regular 4.5 Hz case PINS GROWTH for the ladder (meeting its "
+      "criteria means growing as the ladder does): Kd > the bound; "
+      "|tau_pd| at most the cap, link peak-to-peak > 0.3 rad and speed > 4 "
+      "rad/s in the last second; the motion stop by speed on the elbow "
+      "with the link within 0.105 rad.\n");
+  for (double j_m : kRotors) {
+    FlexCase b;
+    b.j_m = j_m;
+    std::printf(
+        "  13 Hz, zeta 0.05, J_l %.3f, J_m %.3f: Kd bound %.3f Nm s/rad, "
+        "0.75 x bound %.3f\n",
+        b.j_l, j_m, flexKdBound(b), 0.75 * flexKdBound(b));
+  }
+  for (double j_m : {0.005, 0.02}) {
+    FlexCase b;
+    b.j_m = j_m;
+    b.f_hz = 4.5;
+    b.zeta = 0.03;
+    std::printf("  4.5 Hz, zeta 0.03, J_l %.3f, J_m %.3f: Kd bound %.3f Nm "
+                "s/rad\n",
+                b.j_l, j_m, flexKdBound(b));
+  }
+  for (double j_m : kRotors) {
+    for (int delay : {1, 3}) {
+      Summary s{gainColumns()};
+      for (int i = 0; i < kGainSets; ++i) {
+        const Gains& g = kCandidateGains[i];
+        FlexCase c;
+        c.kp = g.kp;
+        c.kd = g.kd;
+        c.cap = g.cap;
+        c.j_m = j_m;
+        c.delay_cycles = delay;
+        const FlexResult r = runFlex(c);
+        print("13 Hz", c, r);
+        std::printf("    set %s cap %.1f Nm\n", g.name, g.cap);
+        CHECK(r.ran);
+        const double bound = flexKdBound(c);
+        s.add("Kd < the bound [the bound, Nm s/rad]", i, bound, c.kd < bound);
+        s.add("decay rate [1/s] < -0.3", i, r.rate, r.rate < -0.3);
+        s.info("frequency in the second window [Hz]", i, r.freq_hz);
+        s.flag("no motion stop", i, r.stop.kind == MotionEnvelope::Kind::kNone);
+        s.add("link peak-to-peak, last second [mrad] < 3.145", i,
+              1e3 * r.late_link_pp, r.late_link_pp < kTwoCounts);
+        if (c.kd <= 0.75 * bound) {
+          s.add("link speed, last second [rad/s] < 0.02", i,
+                r.late_link_speed, r.late_link_speed < 0.02);
+          s.add("|tau_pd|, last second [mNm] < 10", i, 1e3 * r.late_torque,
+                r.late_torque < 0.01);
+        } else {
+          s.add("link speed, last second [rad/s] < 0.2 (Kd > 0.75 bound)", i,
+                r.late_link_speed, r.late_link_speed < 0.2);
+          s.add("|tau_pd|, last second [mNm] <= 110 (Kd > 0.75 bound)", i,
+                1e3 * r.late_torque, r.late_torque <= 1.1 * kRippleBudgetNm);
+        }
+        s.info("capped PD updates", i, static_cast<double>(r.clamped));
+      }
+      char title[200];
+      std::snprintf(title, sizeof title,
+                    "check 5 table: the planted 13 Hz mode (zeta 0.05), J_m "
+                    "%.3f kg m^2, %d cycle(s) of dead time: 1 run a column",
+                    j_m, delay);
+      s.print(title);
+    }
+  }
+  for (double j_m : {0.005, 0.02}) {
+    Summary s{gainColumns()};
+    for (int i = 0; i < kGainSets; ++i) {
+      const Gains& g = kCandidateGains[i];
+      FlexCase c;
+      c.kp = g.kp;
+      c.kd = g.kd;
+      c.cap = g.cap;
+      c.j_m = j_m;
+      c.f_hz = 4.5;
+      c.zeta = 0.03;
+      c.duration = 20.0;
+      const FlexResult r = runFlex(c);
+      print("4.5 Hz", c, r);
+      std::printf("    set %s cap %.1f Nm\n", g.name, g.cap);
+      CHECK(r.ran);
+      const double bound = flexKdBound(c);
+      s.add("Kd > the bound (pinned) [the bound, Nm s/rad]", i, bound,
+            c.kd > bound);
+      s.info("growth rate [1/s] (> 0 grows, < 0 decays)", i, r.rate);
+      s.info("frequency in the second window [Hz]", i, r.freq_hz);
+      s.add("|tau_pd|, last second [mNm] <= the cap (pinned)", i,
+            1e3 * r.late_torque, r.late_torque <= g.cap + 1e-12);
+      s.add("link peak-to-peak, last second [rad] > 0.3 (pinned)", i,
+            r.late_link_pp, r.late_link_pp > 0.3);
+      s.add("link speed, last second [rad/s] > 4 (pinned)", i,
+            r.late_link_speed,
+            r.late_link_speed > 2.0 * x7::gravity::kStopSpeedRadS);
+      s.flag("motion stop by speed on the elbow (pinned)", i,
+             r.stop.kind == MotionEnvelope::Kind::kSpeed &&
+                 r.stop.joint == elbow::kJoint);
+      if (r.stop.kind != MotionEnvelope::Kind::kNone) {
+        s.info("time of the motion stop [s]", i, r.stop.t);
+        s.add("link excursion up to the stop [rad] < 0.105 (pinned)", i,
+              r.stop_excursion, r.stop_excursion < 0.105);
+      }
+      s.info("capped PD updates", i, static_cast<double>(r.clamped));
+    }
+    char title[200];
+    std::snprintf(title, sizeof title,
+                  "check 5 table: the planted 4.5 Hz mode (zeta 0.03), J_m "
+                  "%.3f kg m^2, 1 cycle of dead time, 20 s: 1 run a column",
+                  j_m);
+    s.print(title);
+  }
+}
+
+TEST_CASE("elbow PD candidates: check 6 the motion stop",
+          "[.][elbow_pd_candidate]") {
+  printCandidateScenario(
+      "check 6: the motion stop with good communications, 2 Nm on the held "
+      "elbow in both directions from 1.5 s on (the regular case, which "
+      "runs level 2; level 2 is the first column)",
+      true);
+  const Gains level2{"level 2", elbow::kLevels[1].kp, elbow::kLevels[1].kd,
+                     elbow::kTorqueCapNm};
+  std::vector<std::string> columns{gainLabel("", level2, 1.0)};
+  for (const std::string& c : gainColumns()) columns.push_back(c);
+  Summary s{columns};
+  for (int col = 0; col <= kGainSets; ++col) {
+    const Gains& g = col == 0 ? level2 : kCandidateGains[col - 1];
+    for (double sign : {1.0, -1.0}) {
+      Case c;
+      c.kp = g.kp;
+      c.kd = g.kd;
+      c.damping = 0.0;
+      c.load = sign * 2.0;
+      c.load_end = 1e9;
+      const Result r = runCandidate(c, g.cap, {});
+      print("push elbow", c, r);
+      printCandidateRun(g, {}, r, nullptr);
+      checkLoop(r);
+      const bool stopped = r.stop.kind != MotionEnvelope::Kind::kNone;
+      s.flag("the motion stop ends the run (observer veto)", col,
+             !r.ran && r.end == RunEnd::kObserverVeto && stopped);
+      s.flag("the stop is on the elbow", col,
+             stopped && r.stop.joint == elbow::kJoint);
+      s.add("missed ticks > 0", col, r.gaps, r.gaps > 0);
+      s.add("capped PD updates > 0", col, static_cast<double>(r.clamped),
+            r.clamped > 0);
+      s.add("time from the load to the stop [s], 0..0.5", col,
+            r.stop.t - kLoadStartS,
+            stopped && r.stop.t > kLoadStartS &&
+                r.stop.t < kLoadStartS + 0.5);
+      s.info("stopped by speed (1) or by displacement (0)", col,
+             r.stop.kind == MotionEnvelope::Kind::kSpeed ? 1.0 : 0.0);
+      s.info("the stop's value [rad/s or rad]", col, r.stop.value);
+      s.add("largest elbow error [rad] < 30 deg + 0.1 rad (0.624)", col,
+            r.max_error, r.max_error < x7::gravity::kStopDisplacementRad + 0.1);
+      s.info("largest elbow error [deg]", col, kRadToDeg * r.max_error);
+      s.info("motion stop's largest displacement [deg]", col,
+             kRadToDeg * r.env_max_displacement);
+      s.info("floating joints' peak [rad]", col, r.max_other_peak);
+    }
+  }
+  s.print(
+      "check 6 table: 2 Nm on the held elbow, both directions: 2 runs a "
+      "column");
+}
+
+TEST_CASE("elbow PD candidates: check 7 the out and back reference",
+          "[.][elbow_pd_candidate]") {
+  printCandidateScenario(
+      "check 7: the out-and-back reference (0.2 rad at up to 0.3 rad/s "
+      "from 1.5 s), both postures, every rotor inertia, without friction "
+      "and with the elbow's static friction 0.65 Nm and kinetic 0.5 Nm",
+      true);
+  for (const ElbowFriction& f : {ElbowFriction{}, ElbowFriction{0.65, 0.5}}) {
+    Summary s{gainColumns()};
+    for (int which : {0, 1}) {
+      for (double rotor : kRotors) {
+        for (int i = 0; i < kGainSets; ++i) {
+          const Gains& g = kCandidateGains[i];
+          Case c;
+          c.kp = g.kp;
+          c.kd = g.kd;
+          c.rotor = rotor;
+          c.damping = 0.0;
+          c.posture = which;
+          c.move_amplitude = elbow::kMoveAmplitude;
+          const Result r = runCandidate(c, g.cap, f);
+          print("move", c, r);
+          printCandidateRun(g, f, r, nullptr);
+          checkLoop(r);
+          s.flag("run completed", i, r.end == RunEnd::kCompleted);
+          s.flag("no motion stop", i,
+                 r.stop.kind == MotionEnvelope::Kind::kNone);
+          s.add("capped PD updates == 0", i, static_cast<double>(r.clamped),
+                r.clamped == 0);
+          s.add("largest error [rad] < 0.75 x 0.2 rad (0.15)", i,
+                r.max_error, r.max_error < 0.75 * elbow::kMoveAmplitude);
+          s.info("largest error [deg]", i, kRadToDeg * r.max_error);
+          s.add("final |error| [mrad] < 2.05 counts (3.145 mrad)", i,
+                1e3 * r.final_error, r.final_error < kTwoCounts);
+          s.add("floating joints' peak [rad] < 0.05", i, r.max_other_peak,
+                r.max_other_peak < 0.05);
+          s.add("motion stop's largest displacement [deg] < 30", i,
+                kRadToDeg * r.env_max_displacement,
+                r.env_max_displacement < x7::gravity::kStopDisplacementRad);
+          s.add("motion stop's largest speed [rad/s] < 2", i,
+                r.env_max_speed,
+                r.env_max_speed < x7::gravity::kStopSpeedRadS);
+        }
+      }
+    }
+    char title[200];
+    if (f.fs > 0.0) {
+      std::snprintf(title, sizeof title,
+                    "check 7 table: the out-and-back reference with the "
+                    "elbow's static friction %.2f Nm and kinetic %.2f Nm, "
+                    "over both postures and the rotor inertia: 6 runs a "
+                    "column",
+                    f.fs, f.fk);
+    } else {
+      std::snprintf(title, sizeof title,
+                    "check 7 table: the out-and-back reference without "
+                    "friction (the regular case), over both postures and "
+                    "the rotor inertia: 6 runs a column");
+    }
+    s.print(title);
   }
 }
