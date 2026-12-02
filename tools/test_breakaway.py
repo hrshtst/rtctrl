@@ -45,13 +45,34 @@ the current counts follow the level. Checked:
     within-launch section without a two-direction log, a one-direction log
     of the newest form read exactly as the earlier form, and the refusal of
     a log whose legs, second summary and probe_leg column disagree;
+  * the per-level shift and the count-rule replay (the sitting of
+    2026-12-02; write_log's elbow and still_half, write_log2's elbow1 and
+    half1, both generators' compare): a two-direction log without the
+    compare key whose leg 1 has a half-count still position and stands
+    exactly 2.5 counts along the bias from level 3 on, logged as detected
+    in level 11 (the replay names level 3, the first sustained level and
+    the table from level 1 through 11, the pair's figures unchanged and the
+    note under the pair); the same rows marked compare=counts (no replay,
+    no note, the same shifts) and a count-rule run detecting at level 3
+    (no replay); an isolated one-count flicker (single rows: never the
+    first sustained level); a shifted plateau and continued travel (their
+    tables); a staircase with no sustained count (no table, the largest
+    sustained shift); legs whose staircase never began (nothing new);
+    positions off the half-count grid (the refusal, no table, no replay);
+    an unknown compare key refused;
   * the refusals (an x7_pd PD log, a summary of the earlier format, no
     rows, wrong arguments).
+
+Leg 2's onset in write_log2 holds its displacement on two rows (the row
+before the one that ends the leg, and that row), as the probe's 5 ms
+sustain needs at 100 Hz: the replay of a log is only as faithful as its
+rows.
 """
 
 import json
 import math
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -99,11 +120,18 @@ def flag_limiter(path, name, *, bias_sign, which="last", column="clamped3"):
     return str(out)
 
 
+def time_level(t):
+    """The staircase level of time t (level k from (k-1) to k steps after
+    T_RAMP), as the probe logs it."""
+    return 1 + int((t - T_RAMP) / 0.5 + 1e-9)
+
+
 def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
               onset_level=5, ceiling="0.6", requested=None, q_rest=REST,
               gravity=0.837, stop_deg=None, run_mode="elbow-breakaway",
               rows=True, old_format=False, loop_end="observer_veto",
-              loop_stop="none", loop_footer=True, t_cut=None):
+              loop_stop="none", loop_footer=True, t_cut=None,
+              still_half=False, elbow=None, compare=False, onset_offset=0.2):
     """One synthetic probe log at 100 Hz from t = 0 to 12 s. The elbow
     rests approach_counts counts from its still position until 2 s, then
     moves to it by 2.5 s; the release marker is at 3.0 s (the release
@@ -113,14 +141,25 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
     that many degrees from its release posture on the last row, where the
     motion stop trips. loop_end and loop_stop are the reply-paced loop's
     footer (loop_footer=False: no footer at all); t_cut ends the rows there
-    (a loop stop's last sample)."""
+    (a loop stop's last sample). still_half: the still position is half a
+    count along the bias from the rest (a band of one count: the elbow at
+    the rest is -0.5 count from it). elbow(t, level): from the staircase's
+    start on, the elbow's shift along the bias from the still position in
+    counts (level: the time's level), in place of the onset's 6 counts.
+    compare: the "# probe:" line ends with compare=counts. onset_offset:
+    the onset's time into its level (0.5: the first row of the next
+    level's time, a sample that came while onset_level was held)."""
     lines = [f"# run_mode: {run_mode}",
              "# pd: joint=3 level=0 kp=0 kd=0 cap_nm=0.5",
              f"# probe: joint=3 sign={sign:+d} step_nm=0.025 step_s=0.5 "
              f"ceiling_nm={ceiling} "
              f"ceiling_requested_nm={ceiling if requested is None else requested} "
              "still_window_s=2 still_counts=2 still_deadline_s=8 "
-             "onset_counts=3 onset_sustain_s=0.005 other_counts=6"]
+             "onset_counts=3 onset_sustain_s=0.005 other_counts=6"
+             + (" compare=counts" if compare else "")]
+    q_still = list(q_rest)
+    if still_half:
+        q_still[3] += sign * 0.5 * COUNT
     cols = (["t", "released"] + [f"q{j}" for j in range(8)]
             + ["goal_cnt3", "present_cnt3", "pd_q_ref", "pd_tau",
                "probe_gravity", "probe_bias", "probe_level", "probe_state"]
@@ -128,7 +167,7 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
     lines.append(",".join(cols))
     n = int(round(12.0 / DT)) + 1
     levels = round(float(ceiling) / STEP)
-    t_onset = T_RAMP + (onset_level - 1) * 0.5 + 0.2
+    t_onset = T_RAMP + (onset_level - 1) * 0.5 + onset_offset
     t_end = {"onset": t_onset + 0.005, "not_still": 11.0}.get(outcome, 99.0)
     t_last = (n - 1) * DT
     for i in range(n if rows else 0):
@@ -147,8 +186,10 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
         if t >= 3.0:
             state = 1
         if outcome != "not_still" and t >= T_RAMP - 1e-9:
-            state, level = 2, 1 + int((t - T_RAMP) / 0.5 + 1e-9)
-            if outcome == "onset" and t >= t_onset - 1e-9:
+            state, level = 2, time_level(t)
+            if elbow is not None:
+                q[3] = q_still[3] + sign * elbow(t, level) * COUNT
+            elif outcome == "onset" and t >= t_onset - 1e-9:
                 # 6 counts along the bias, and with a stop carried on to
                 # stop_deg from the release posture on the last row
                 q[3] += sign * 6 * COUNT
@@ -169,7 +210,7 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
                   f"{gravity:.6f}", f"{bias:.6f}", str(level), str(state)]
         cells += seq_cells(i)
         lines.append(",".join(cells))
-    still = ",".join(f"{x:.6f}" for x in q_rest)
+    still = ",".join(f"{x:.6f}" for x in q_still)
     zeros = ",".join(["0.000000"] * 7)
     peak = 6 * COUNT if stop_deg is None else math.radians(stop_deg)
     fields = {
@@ -199,10 +240,11 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
                       "t_onset=-1 pending=0 t_pending=-1 other_joint=-1 "
                       "peak_after_rad=0.000000"),
     }[outcome]
+    release = ",".join(f"{x:.6f}" for x in q_rest)
     summary = (f"# probe_summary: {fields} gravity_at_ramp_nm="
                f"{gravity if outcome != 'not_still' else 0.0:.6f} "
                f"q_still={still if outcome != 'not_still' else zeros} "
-               f"q_release={still}")
+               f"q_release={release}")
     if old_format:
         summary = (summary.replace("undetected_nm=", "last_still_nm=")
                    .replace("detected_nm=", "onset_nm=")
@@ -248,16 +290,23 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
                level1=5, level2=3, ceiling="0.6", gravity=0.837,
                gravity2=0.847, loop_end="observer_veto", loop_stop="none",
                legs_key="2", leg_column=True, summary2=True,
-               slip_counts=9):
+               slip_counts=9, half1=False, elbow1=None, compare=False):
     """One synthetic two-direction probe log (legs=2) at 100 Hz from t = 0
     to 20 s, the release marker at 3.0 s. Leg 1 (direction sign): the
     staircase from 5.0 s; onset in level1 (the elbow 6 counts along the
     bias, then slip_counts counts (9) 0.2 s after the end, where it rests),
     ceiling, or
-    reverse (6 counts against the bias: no leg 2). Leg 2 (the other
+    reverse (6 counts against the bias: no leg 2). half1: leg 1's still
+    position is half a count along its bias from the rest. elbow1(t,
+    level): through the row that ends leg 1's staircase, the elbow's shift
+    along leg 1's bias from its still position in counts (level: the time's
+    level), in place of the 6 counts. compare: the "# probe:" line ends
+    with compare=counts. Leg 2 (the other
     direction) settles from the row after leg 1's end, its staircase 2 s
     after the elbow rests; onset in level2 (the elbow 20 counts along its
-    bias, far beyond leg 1's travel), ceiling, posture_changed (the forearm
+    bias from the row before the one that ends leg 2: two rows 10 ms
+    apart, as the probe's 5 ms sustain needs; far beyond leg 1's travel),
+    ceiling, posture_changed (the forearm
     twist rolls 4.02 degrees 0.5 s after leg 1's end), not_still (the
     forearm twist keeps turning) or aborted (the motion stop ends the run
     on the last row, leg 2 settling, the elbow carried from 0.5 s after leg
@@ -285,7 +334,8 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
              "onset_counts=3 onset_sustain_s=0.005 other_counts=6"
              + (f" legs={legs_key}" if legs_key else "")
              + (" match_posture_rad=0.052360 match_gravity_nm=0.05 "
-                "match_joints=1-5" if legs_key == "2" else "")]
+                "match_joints=1-5" if legs_key == "2" else "")
+             + (" compare=counts" if compare else "")]
     cols = (["t", "released"] + [f"q{j}" for j in range(8)]
             + ["goal_cnt3", "present_cnt3", "pd_q_ref", "pd_tau",
                "probe_gravity", "probe_bias", "probe_level", "probe_state"]
@@ -294,6 +344,11 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
     n = int(round(20.0 / DT)) + 1
     k_end1 = None
     last_q = None
+    still1 = list(REST)
+    if half1:
+        still1[3] += sign * 0.5 * COUNT
+    # the row that ends leg 2's staircase (its onset's confirming sample)
+    k_end2 = next((i for i in range(n) if i * DT >= t_end2 - 1e-9), n)
     for i in range(n):
         t = i * DT
         q = list(REST) + [0.0]
@@ -317,6 +372,9 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
                             "reverse": 6}[outcome1], 0
             if k_end1 is None:
                 k_end1 = i
+        if (elbow1 is not None and t >= T_RAMP - 1e-9
+                and (k_end1 is None or i == k_end1)):
+            q[3] = still1[3] + sign * elbow1(t, time_level(t)) * COUNT
         if leg == 1 and state == 2:
             bias, goal = sign * level * STEP, 100 + 10 * level
         if second and k_end1 is not None and i > k_end1:
@@ -332,7 +390,7 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
             if t_ramp2 >= 0.0 and t >= t_ramp2 - 1e-9:
                 g = gravity2
                 state, level = 2, 1 + int((t - t_ramp2) / 0.5 + 1e-9)
-                if outcome2 == "onset" and t >= t_onset2 - 1e-9:
+                if outcome2 == "onset" and i >= k_end2 - 1:
                     q[3] -= sign * 20 * COUNT
             if t_end2 >= 0.0 and t >= t_end2 - 1e-9:
                 state, level = {"onset": 3, "ceiling": 4,
@@ -352,7 +410,6 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
         lines.append(",".join(cells))
         last_q = q
     zeros = [0.0] * 7
-    still1 = list(REST)
     still2 = list(REST)
     if outcome1 == "onset":
         still2[3] += sign * slip_counts * COUNT
@@ -437,6 +494,53 @@ def rest_with(j, deg):
     q = list(REST)
     q[j] += math.radians(deg)
     return tuple(q)
+
+
+def flat(text):
+    """The text with its whitespace collapsed (wrapped paragraphs)."""
+    return " ".join(text.split())
+
+
+def entry_of(text, log):
+    """One entry's lines (from its own line to the next unindented one)."""
+    lines = text.splitlines()
+    k = next(i for i, ln in enumerate(lines) if ln.startswith(log + ": "))
+    out = [lines[k]]
+    for ln in lines[k + 1:]:
+        if not ln.startswith("  "):
+            break
+        out.append(ln)
+    return out
+
+
+def table_of(text, log):
+    """The per-level table of one entry, each row split into its cells;
+    [] when the entry has none."""
+    out, inside = [], False
+    for ln in entry_of(text, log):
+        if ln.startswith("    level  bias [Nm]"):
+            inside = True
+        elif inside and re.match(r"^ {4} *\d+ ", ln):
+            out.append(ln.split())
+        elif inside:
+            break
+    return out
+
+
+def shift_block(text, log):
+    """One entry's added shift lines (the per-level header through the
+    table), [] when it has none."""
+    lines = entry_of(text, log)
+    k = next((i for i, ln in enumerate(lines)
+              if ln.startswith("  per-level shift")), None)
+    if k is None:
+        return []
+    out = [lines[k]]
+    for ln in lines[k + 1:]:
+        if not ln.startswith("    "):
+            break
+        out.append(ln)
+    return out
 
 
 with tempfile.TemporaryDirectory() as d:
@@ -912,6 +1016,283 @@ with tempfile.TemporaryDirectory() as d:
             ("legs3.csv", {"legs_key": "3"})):
         r = run(write_log2(d, name, **kwargs))
         assert r.returncode == 1 and "do not agree" in r.stderr, (name, r)
+
+    # The per-level shift and the count-rule replay (the sitting of
+    # 2026-12-02: the elbow stood exactly 2.5 counts from a half-count
+    # still position from an early level on, and the comparison in
+    # radians detected it eleven levels later).
+    def tie_elbow(t, level):
+        # half a count against the bias until 0.2 s into level 3, then
+        # exactly 2.5 counts along it, then 3.5 from leg 1's onset (10.2 s:
+        # level 11)
+        if t >= 10.2 - 1e-9:
+            return 3.5
+        return 2.5 if t >= 6.2 - 1e-9 else -0.5
+
+    tie = write_log2(d, "tie.csv", level1=11, half1=True, elbow1=tie_elbow)
+    out = result(tie)
+    r1, r2 = out["runs"]
+    assert r1["compare"] is None and r1["outcome"] == "onset", r1
+    near(r1["detected_nm"], 0.275)
+    rp = r1["replay"]
+    assert (rp["level"], rp["logged_level"], rp["differs"]) == (3, 11, True)
+    near(rp["detected_nm"], 0.075)
+    near(rp["t_onset"], 6.2)
+    # leg 2's replay agrees with its log
+    assert r2["replay"]["level"] == 3 and not r2["replay"]["differs"], r2
+    s = r1["shift"]
+    assert s["on_grid"] and s["first_sustained_level"] == 3, s
+    lv = {x["level"]: x for x in s["levels"]}
+    assert sorted(lv) == list(range(1, 12)), sorted(lv)
+    assert (lv[1]["rows"], lv[1]["mean_counts"], lv[1]["sustained_counts"],
+            lv[1]["longest_at_one_count_ms"]) == (50, -0.5, -0.5, None), lv[1]
+    near(lv[3]["mean_counts"], 1.3)
+    assert lv[3]["sustained_counts"] == 2.5, lv[3]
+    near(lv[3]["longest_at_one_count_ms"], 290.0, 1e-6)
+    # the last level: its ramping rows and the row that ended it (the
+    # onset's confirming sample)
+    assert lv[11]["rows"] == 22 and lv[11]["sustained_counts"] == 3.5, lv[11]
+    near(lv[11]["mean_counts"], (20 * 2.5 + 2 * 3.5) / 22)
+    # the pair's figures are the logged ones, unchanged
+    (p,) = out["pairs"]
+    assert p["paired"] and p["tie_sensitive_legs"] == [1], p
+    near(p["positive_detected_nm"], 0.275)
+    near(p["negative_detected_nm"], 0.075)
+    near(p["mean_nm"], 0.175)
+    near(p["half_difference_nm"], 0.1)
+    t = run(tie).stdout
+    assert ("  " + tie + ": positive first: positive detected at 0.275 Nm, "
+            "negative detected at 0.075 Nm; mean 0.1750 Nm, half-difference "
+            "+0.1000 Nm (not a friction or gravity-error measurement by "
+            "themselves); inter-leg displacement +0.75 deg, gravity term "
+            "+0.010 Nm\n    the pair is sensitive to the tie (count-rule "
+            "replay of leg 1 differs): do not read it as a pair\n"
+            "detections combined") in t, t
+    # and the combined detections say it too: on the included run, and
+    # under the combined mean and half-difference
+    assert ("(positive, detected at 0.275 Nm; gravity term: the "
+            "reference's; count-rule replay differs: sensitive to the tie)"
+            ) in t, t
+    assert ("    these figures are sensitive to the tie (a combined run's "
+            "count-rule replay differs): do not read them as a pair") in t, t
+    # the first sustained level beside the logged detection, then the
+    # replay, in leg 1's entry only
+    block = shift_block(t, tie + " [leg 1]")
+    assert block[:2] == [
+        "  per-level shift, in counts along the bias from the still position "
+        "(the detector's reference):",
+        "    1 count or more first sustained (5 ms) in level 3 (0.075 Nm); "
+        "logged: detected at 0.275 Nm"], block
+    assert ("count-rule replay (this log has no compare=counts): in the "
+            "same rows, 2.5 counts or more along the bias (tie included) for "
+            "5 ms is first met in level 3 (0.075 Nm); logged: detected at "
+            "0.275 Nm. The logged result is what the run did: it compared in "
+            "floating-point radians then. The replay is the first level that "
+            "qualifies under the count rule in the same rows. The bias would "
+            "have been removed there, so the rows after it are not what a "
+            "count-rule run would have recorded, and the replayed level must "
+            "not replace the logged one in any pair.") in flat(
+                "\n".join(block)), block
+    assert t.count("count-rule replay (") == 1, t
+    assert all(len(ln) <= 100 for ln in block), block
+    # the table from level 1 (two before 3) through leg 1's last level
+    rows = table_of(t, tie + " [leg 1]")
+    assert [x[0] for x in rows] == [str(k) for k in range(1, 12)], rows
+    assert rows[0] == ["1", "0.025", "50", "-0.50", "-0.5", "-"], rows
+    assert rows[2] == ["3", "0.075", "50", "+1.30", "+2.5", "290.0"], rows
+    assert rows[3] == ["4", "0.100", "50", "+2.50", "+2.5", "490.0"], rows
+    assert rows[10] == ["11", "0.275", "22", "+2.59", "+3.5", "210.0"], rows
+    # A leg logged as a ceiling whose rows meet the count rule: the replay
+    # beside "none detected", and the launch (no pair) noted as sensitive.
+    path = write_log2(d, "tie_ceiling.csv", outcome1="ceiling",
+                      ceiling="0.1", half1=True, elbow1=tie_elbow)
+    out2 = result(path)
+    assert out2["runs"][0]["replay"]["level"] == 3, out2["runs"][0]
+    assert out2["runs"][0]["replay"]["logged_level"] is None, out2["runs"][0]
+    assert not out2["pairs"][0]["paired"], out2["pairs"]
+    t = run(path).stdout
+    assert (": positive first: positive none detected through 0.100 Nm (not "
+            "a lower bound), negative detected at 0.075 Nm: no pair\n    the "
+            "launch's result is sensitive to the tie (count-rule replay of "
+            "leg 1 differs)\n") in t, t
+    assert ("is first met in level 3 (0.075 Nm); logged: none detected "
+            "through 0.100 Nm. The logged result is what the run did") in \
+        flat(t), t
+    # The same rows, the log marked compare=counts: no replay, no note on
+    # the pair, the same shifts.
+    marked = write_log2(d, "tie_marked.csv", level1=11, half1=True,
+                        elbow1=tie_elbow, compare=True)
+    out2 = result(marked)
+    assert [x["compare"] for x in out2["runs"]] == ["counts", "counts"]
+    assert [x["replay"] for x in out2["runs"]] == [None, None], out2["runs"]
+    assert [x["shift"] for x in out2["runs"]] == [
+        x["shift"] for x in out["runs"]]
+    assert out2["pairs"][0]["tie_sensitive_legs"] == [], out2["pairs"]
+    assert out2["pairs"][0]["tie_line"] is None, out2["pairs"]
+    t = run(marked).stdout
+    assert "count-rule replay" not in t and "sensitive to the tie" not in t
+    # A count-rule run of the same elbow: the detection logged at the early
+    # level (the bias removed there), no replay line.
+    early = write_log2(d, "tie_counts.csv", level1=3, half1=True,
+                       elbow1=tie_elbow, compare=True)
+    out2 = result(early)
+    near(out2["runs"][0]["detected_nm"], 0.075)
+    assert out2["runs"][0]["replay"] is None, out2["runs"][0]
+    t = run(early).stdout
+    assert "count-rule replay" not in t and "sensitive to the tie" not in t
+    assert shift_block(t, early + " [leg 1]")[1] == (
+        "    1 count or more first sustained (5 ms) in level 3 (0.075 Nm); "
+        "logged: detected at 0.075 Nm"), t
+    assert table_of(t, early + " [leg 1]")[-1] == [
+        "3", "0.075", "22", "-0.23", "+2.5", "10.0"], t
+
+    # An isolated one-count flicker (single rows in levels 2 to 4) is not a
+    # sustained shift: the first sustained level is the detection's, the
+    # replay agrees with the log (no line), and the flicker shows as
+    # single rows (0.0 ms) in the table.
+    def flicker(t, level):
+        if t >= T_RAMP + 4 * 0.5 + 0.2 - 1e-9:
+            return 6
+        return 1 if 2 <= level <= 4 and round(t / DT) % 10 == 3 else 0
+
+    path = write_log(d, "flicker.csv", elbow=flicker)
+    r = result(path)["runs"][0]
+    assert r["shift"]["first_sustained_level"] == 5, r["shift"]
+    rp = r["replay"]
+    assert (rp["level"], rp["logged_level"], rp["differs"]) == (5, 5, False)
+    near(rp["detected_nm"], 0.125)
+    near(rp["t_onset"], 7.2)
+    lv = {x["level"]: x for x in r["shift"]["levels"]}
+    for k in (2, 3, 4):
+        assert (lv[k]["sustained_counts"], lv[k]["longest_at_one_count_ms"]
+                ) == (0.0, 0.0), lv[k]
+        near(lv[k]["mean_counts"], 0.1)
+    t = run(path).stdout
+    assert "count-rule replay" not in t, t
+    assert shift_block(t, path)[1] == (
+        "    1 count or more first sustained (5 ms) in level 5 (0.125 Nm); "
+        "logged: detected at 0.125 Nm"), t
+    assert table_of(t, path) == [
+        ["3", "0.075", "50", "+0.10", "+0.0", "0.0"],
+        ["4", "0.100", "50", "+0.10", "+0.0", "0.0"],
+        ["5", "0.125", "22", "+0.55", "+6.0", "10.0"]], t
+
+    # A detection whose first sample is the first row of a level's time
+    # (7.00 s, probe_level 5) came while the probe held level 4, and the
+    # probe gives it level 4: the replay agrees with that log (no line).
+    # The table keeps the rows' own levels, so its first sustained level
+    # is 5 there.
+    path = write_log(d, "boundary.csv", onset_level=4, onset_offset=0.5,
+                     elbow=lambda t, level: 3 if t >= 7.0 - 1e-9 else 0)
+    r = result(path)["runs"][0]
+    rp = r["replay"]
+    assert (rp["level"], rp["logged_level"], rp["differs"]) == (4, 4, False)
+    near(rp["t_onset"], 7.0)
+    assert r["shift"]["first_sustained_level"] == 5, r["shift"]
+    assert "count-rule replay (" not in run(path).stdout
+
+    # A shifted plateau (one count from 0.2 s into level 3 on) and continued
+    # travel (a count more 0.2 s into each level from level 3), both from a
+    # count-rule run: the same first sustained level, told apart by the
+    # sustained shift (flat, or climbing a count per level).
+    def plateau(t, level):
+        if t >= T_RAMP + 5 * 0.5 + 0.2 - 1e-9:
+            return 6
+        return 1 if t >= 6.2 - 1e-9 else 0
+
+    def travel(t, level):
+        return max(0, time_level(t - 0.2) - 2)
+
+    path = write_log(d, "plateau.csv", elbow=plateau, onset_level=6,
+                     compare=True)
+    r = result(path)["runs"][0]
+    assert r["replay"] is None and r["shift"]["first_sustained_level"] == 3
+    t = run(path).stdout
+    assert shift_block(t, path)[1] == (
+        "    1 count or more first sustained (5 ms) in level 3 (0.075 Nm); "
+        "logged: detected at 0.150 Nm"), t
+    assert table_of(t, path) == [
+        ["1", "0.025", "50", "+0.00", "+0.0", "-"],
+        ["2", "0.050", "50", "+0.00", "+0.0", "-"],
+        ["3", "0.075", "50", "+0.60", "+1.0", "290.0"],
+        ["4", "0.100", "50", "+1.00", "+1.0", "490.0"],
+        ["5", "0.125", "50", "+1.00", "+1.0", "490.0"],
+        ["6", "0.150", "22", "+1.45", "+6.0", "210.0"]], t
+    path = write_log(d, "travel.csv", elbow=travel, compare=True)
+    r = result(path)["runs"][0]
+    assert r["shift"]["first_sustained_level"] == 3, r["shift"]
+    t = run(path).stdout
+    assert shift_block(t, path)[1] == (
+        "    1 count or more first sustained (5 ms) in level 3 (0.075 Nm); "
+        "logged: detected at 0.125 Nm"), t
+    assert table_of(t, path) == [
+        ["1", "0.025", "50", "+0.00", "+0.0", "-"],
+        ["2", "0.050", "50", "+0.00", "+0.0", "-"],
+        ["3", "0.075", "50", "+0.60", "+1.0", "290.0"],
+        ["4", "0.100", "50", "+1.60", "+2.0", "490.0"],
+        ["5", "0.125", "22", "+2.09", "+3.0", "210.0"]], t
+    assert all(len(ln) <= 100 for ln in shift_block(t, path)), t
+
+    # No level with a sustained count: no table, only the largest sustained
+    # shift over the staircase.
+    t = run(ceiling).stdout
+    assert shift_block(t, ceiling) == [
+        "  per-level shift, in counts along the bias from the still position "
+        "(the detector's reference):",
+        "    1 count or more never sustained (5 ms); logged: none detected "
+        "through 0.600 Nm",
+        "    largest sustained shift over the staircase: +0.0 counts"], t
+    assert table_of(t, ceiling) == [], t
+
+    # A leg whose staircase never began gets nothing new: never still, the
+    # posture changed or never still in leg 2 (leg 1 has its shift), and a
+    # loop stop before the first level's rows.
+    for path, legs in ((moving, [None]),
+                       (str(pathlib.Path(d) / "rolled.csv"), [1, None]),
+                       (str(pathlib.Path(d) / "turning.csv"), [1, None]),
+                       (write_log(d, "cut_early.csv", outcome="ceiling",
+                                  loop_end="read_failed",
+                                  loop_stop="feedback_gap", t_cut=4.0),
+                        [None])):
+        runs = result(path)["runs"]
+        assert [None if x["shift"] is None else x["leg"]
+                for x in runs] == legs, (path, runs)
+        assert all(x["replay"] is None for x in runs if x["shift"] is None)
+        t = run(path).stdout
+        assert t.count("per-level shift") == sum(x is not None
+                                                 for x in legs), t
+
+    # Positions not on half counts: the refusal, no table, no replay.
+    def off_grid(t, level):
+        if t >= T_RAMP + 4 * 0.5 + 0.2 - 1e-9:
+            return 6
+        return 0.3 if level == 2 else 0
+
+    for compare, tail in ((False, " and no count-rule replay"), (True, "")):
+        path = write_log(d, f"offgrid_{int(compare)}.csv", elbow=off_grid,
+                         compare=compare)
+        r = result(path)["runs"][0]
+        assert r["replay"] is None, r["replay"]
+        assert (r["shift"]["on_grid"], r["shift"]["off_grid_rows"],
+                r["shift"]["rows"]) == (False, 50, 222), r["shift"]
+        near(r["shift"]["largest_off_counts"], 0.2, 1e-3)
+        t = run(path).stdout
+        block = shift_block(t, path)
+        assert flat("\n".join(block)) == (
+            "per-level shift: not shown: 50 of the staircase's 222 rows lie "
+            "more than 0.05 count from a half count of the still position "
+            "(up to 0.200 count); the positions are not on the encoder's "
+            "grid, so there is no per-level table" + tail), block
+        assert all(len(ln) <= 100 for ln in block), block
+        assert table_of(t, path) == [] and "count-rule replay (" not in t, t
+
+    # A compare key other than counts is refused.
+    text = pathlib.Path(up).read_text().replace(
+        "other_counts=6", "other_counts=6 compare=radians", 1)
+    bad = pathlib.Path(d) / "compare_radians.csv"
+    bad.write_text(text)
+    r = run(str(bad))
+    assert r.returncode == 1 and "unknown compare=radians" in r.stderr, r
 
     # Refusals.
     r = run(write_log(d, "pd.csv", run_mode="elbow-pd"))

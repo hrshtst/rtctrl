@@ -61,6 +61,57 @@ Per run, from the log's own records (its "# probe:", "# probe_summary:" and
                  the last level held with none detected and of the level of
                  the detection; a level's rows are those whose probe_bias is
                  that level's
+  shift          the probed joint's shift per level of the staircase, in
+                 counts along the bias from the still position (the
+                 detector's reference, q_still of the leg's summary): a
+                 row's shift is sign * (q - q_still) / one count, rounded
+                 to the nearest half count (the still position is a whole
+                 or a half count; positions print with 6 decimals). A leg's
+                 staircase rows are its ramping rows (probe_state 2) at
+                 their own probe_level, and the row that ended the
+                 staircase when the probe judged the joint on it (onset,
+                 ceiling, inconclusive, reverse: it carries the sample that
+                 confirmed a detection) at the level of the row before it
+                 (its own is 0). A level's first row was sampled while the
+                 probe still held the level before: the table keeps the
+                 row's own level, the replay (below) gives a detection
+                 starting on it the level before, as the probe does. Per
+                 level: its bias, its rows, the mean
+                 shift, the largest shift sustained (held at least that far
+                 along the bias over consecutive rows of the level spanning
+                 onset_sustain_s; negative when the joint was held on the
+                 other side) and the longest time [ms] of consecutive rows
+                 of the level at one count or more along the bias (from the
+                 run's first row to its last: "0.0" is a single row, "-" no
+                 row). One line gives the first level whose sustained shift
+                 is one count or more (or that none was) beside the logged
+                 result; the table then runs from two levels before it
+                 through the leg's last level, and without such a level
+                 only the largest sustained shift over the staircase is
+                 given. A leg with a staircase row more than
+                 GRID_TOL_COUNTS from a half count gets a line saying so,
+                 and no table and no replay. A leg whose staircase never
+                 began gets nothing. The shifts are observations of the
+                 encoder, not a friction value or a gravity error by
+                 themselves
+  replay         a log without compare=counts on its "# probe:" line is
+                 from before the probe compared positions in whole
+                 half-counts: it compared them in floating-point radians,
+                 and a sample exactly on the threshold fell on either side.
+                 For each of its legs, the first level at which the count
+                 rule (at least onset_counts - 0.5 counts along the bias,
+                 the tie included, for onset_sustain_s) is met in the same
+                 rows; the level is the one the probe held when the first
+                 such sample came (the probe_level of the row before it),
+                 as the probe attributes a detection. When it differs from
+                 the logged result, a paragraph beside it says: the logged
+                 result is what the run did; the replay is the first level
+                 that qualifies under the count rule in the same rows; the
+                 bias would have been removed there, so the rows after it
+                 are not what a count-rule run would have recorded, and the
+                 replayed level must not replace the logged one in any pair.
+                 Only the onset rule is replayed (not the reverse or the
+                 other joints' rules), and the rows' times print to 0.1 ms
   travel         the elbow's observed travel after the probe ended, from the
                  ROWS (the end's sample, or the one after it, through the
                  last row: the motion stop's tripping sample too), against
@@ -102,7 +153,15 @@ half-difference (which by themselves measure neither the friction nor a
 gravity error), the excursion and the difference of the gravity terms;
 otherwise why there is no pair, in the outcome's own words (a stop:
 "ended by a stop: excluded pending review"; a limiter flag on a biased
-command of either leg: "limiter event ...: excluded pending review").
+command of either leg: "limiter event ...: excluded pending review"). When
+the count-rule replay of either leg differs from its logged result, one
+more line under it: the pair (or the launch's result) is sensitive to the
+tie on the detection threshold and is not to be read as a pair. The pair's
+figures are the logged ones, never the replayed.
+The combined detections say the same: an included run whose replay differs
+is marked ("count-rule replay differs: sensitive to the tie"), and the
+combined mean and half-difference then carry a line that they are not to
+be read as a pair.
 
 Then the summary of the detections, per direction: by default only runs
 whose outcome is onset, that neither the motion stop nor a loop stop
@@ -122,13 +181,15 @@ against it.
 A log that is not a breakaway-probe log (no "# run_mode: elbow-breakaway",
 "# probe:", "# probe_summary:" or "# motion_stop_summary:" line, a summary
 of the earlier format, or without the probe's columns), one whose legs,
-second summary and probe_leg column disagree, or one without rows, is
-refused (exit status 1). check_float_log.py --pd validates the logs; this
-tool reports them.
+second summary and probe_leg column disagree, one with a compare key other
+than counts, or one without rows, is refused (exit status 1).
+check_float_log.py --pd validates the logs; this tool reports them.
 
---json writes the entries ("runs": each with its leg and the log's legs;
-a second leg's also its excursion_deg and gate), the summary, and the
-within-launch pairs ("pairs").
+--json writes the entries ("runs": each with its leg and the log's legs,
+its compare key, its shift (every level) and its replay (null for a log
+with compare=counts); a second leg's also its excursion_deg and gate), the
+summary, and the within-launch pairs ("pairs": each also with
+tie_sensitive_legs and tie_line).
 
 usage: breakaway.py LOG.csv [LOG.csv ...] [--include-stopped] [--json]
 """
@@ -138,6 +199,7 @@ import json
 import math
 import statistics
 import sys
+import textwrap
 
 USAGE = ("usage: breakaway.py LOG.csv [LOG.csv ...] [--include-stopped] "
          "[--json]")
@@ -167,6 +229,18 @@ STATE_CODES = ("idle", "settling", "ramping", "onset", "ceiling",
 LOOP_ENDS_ORDINARY = ("observer_veto", "completed")
 PAIR_LABEL = ("mean and half-difference of the detected biases (not a "
               "friction or gravity-error measurement by themselves)")
+# The per-level shift: a staircase row's shift must lie within this many
+# counts of a half count (on the arm it does, within the positions' print
+# rounding of a few 1e-4 count); otherwise no table is given.
+GRID_TOL_COUNTS = 0.05
+# The ends on whose sample the probe judged the probed joint (its onset and
+# reverse checks ran): that row belongs to the staircase.
+JUDGED_ENDS = ("onset", "ceiling", "reverse", "inconclusive")
+# A span of row times against the sustain time: the binary residue of the
+# printed times only, far below their 0.1 ms resolution.
+SPAN_EPS_S = 1e-9
+# The width of the added paragraphs.
+WIDTH = 100
 
 
 def label(name):
@@ -215,6 +289,11 @@ def read_log(path):
                          "motion_stop_summary and reply_paced lines, probe "
                          "columns)")
     p = key_values(probe[0])
+    # compare=counts: the probe compared positions in whole half-counts; a
+    # log without the key compared them in floating-point radians.
+    if p.get("compare", "counts") != "counts":
+        raise SystemExit(f"{path}: a breakaway-probe log with an unknown "
+                         f"compare={p['compare']} on its probe line")
     # Both directions in one launch (legs=2): a second summary line and the
     # probe_leg column. A log without the legs key is one direction.
     legs = p.get("legs", "1")
@@ -365,6 +444,137 @@ def gate_text(s):
     return f"gravity term {diff:+.3f} Nm"
 
 
+def staircase_of(among, states, levels):
+    """A leg's staircase rows, as (row, level, held): its ramping rows
+    (probe_state 2, among the leg's rows `among`) at their own probe_level,
+    then the row that ended the staircase when the probe judged the joint
+    on it (JUDGED_ENDS: it carries the sample that confirmed a detection)
+    at the level of the row before it (its own is 0 after the end). held
+    is the level the probe held when the row's sample came: the
+    probe_level of the row before it (the first row's own: that sample
+    completed the still window and was not judged). Empty when the
+    staircase never began."""
+    out = []
+    for k in among:
+        if states[k] == 2:
+            out.append((k, levels[k], out[-1][1] if out else levels[k]))
+        elif out:
+            if (states[k] < len(STATE_CODES)
+                    and STATE_CODES[states[k]] in JUDGED_ENDS):
+                out.append((k, out[-1][1], out[-1][1]))
+            break
+    return out
+
+
+def longest_span(times, half, at_least):
+    """The longest time from the first to the last row of a run of
+    consecutive rows whose shift (in half-counts) is at least `at_least`;
+    None when no row is."""
+    best, start = None, None
+    for i, h in enumerate(half):
+        if h >= at_least:
+            if start is None:
+                start = i
+            span = times[i] - times[start]
+            best = span if best is None else max(best, span)
+        else:
+            start = None
+    return best
+
+
+def sustained_of(times, half, sustain):
+    """The largest shift [counts] the joint was held at or beyond along the
+    bias over consecutive rows spanning `sustain`; None when the rows span
+    less."""
+    for h in sorted(set(half), reverse=True):
+        span = longest_span(times, half, h)
+        if span is not None and span >= sustain - SPAN_EPS_S:
+            return h / 2.0
+    return None
+
+
+def shift_of(t, q, stair, q_still, sign, step, ceiling, sustain):
+    """The probed joint's shift per level of the staircase rows `stair`, in
+    counts along the bias from the still position (the detector's
+    reference), and the rows' shifts in half-counts (None when any is not
+    on a half count). None when the staircase never began."""
+    if not stair:
+        return None, None
+    half, off, worst = [], 0, 0.0
+    for k, _, _ in stair:
+        x = 2.0 * sign * (q[k] - q_still) / COUNT_RAD
+        h = round(x)
+        e = abs(x - h) / 2.0
+        off += e > GRID_TOL_COUNTS
+        worst = max(worst, e)
+        half.append(h)
+    if off:
+        return {"on_grid": False, "rows": len(stair), "off_grid_rows": off,
+                "largest_off_counts": worst}, None
+    by_level = {}
+    for (k, level, _), h in zip(stair, half):
+        times, shifts = by_level.setdefault(level, ([], []))
+        times.append(t[k])
+        shifts.append(h)
+    levels = []
+    for level in sorted(by_level):
+        times, shifts = by_level[level]
+        at_one = longest_span(times, shifts, 2)
+        levels.append({
+            "level": level,
+            "bias_nm": min(level * step, ceiling),
+            "rows": len(shifts),
+            "mean_counts": sum(shifts) / (2.0 * len(shifts)),
+            "sustained_counts": sustained_of(times, shifts, sustain),
+            "longest_at_one_count_ms": (None if at_one is None
+                                        else 1e3 * at_one)})
+    first = next((x["level"] for x in levels
+                  if x["sustained_counts"] is not None
+                  and x["sustained_counts"] >= 1.0), None)
+    held = [x["sustained_counts"] for x in levels
+            if x["sustained_counts"] is not None]
+    return {"on_grid": True, "rows": len(stair), "levels": levels,
+            "first_sustained_level": first,
+            "largest_sustained_counts": max(held) if held else None}, half
+
+
+def replay_of(t, stair, half, onset_counts, sustain, step, ceiling):
+    """The first level at which the count rule (at least onset_counts - 0.5
+    counts along the bias, the tie included, for `sustain`) is met in the
+    staircase rows: the level the probe held when the first such sample
+    came, as the probe attributes a detection."""
+    threshold = 2 * onset_counts - 1
+    since = None
+    for i, (k, _, _) in enumerate(stair):
+        if half[i] < threshold:
+            since = None
+            continue
+        if since is None:
+            since = i
+        if t[k] - t[stair[since][0]] >= sustain - SPAN_EPS_S:
+            level = stair[since][2]
+            return {"level": level, "detected_nm": min(level * step, ceiling),
+                    "t_onset": t[stair[since][0]]}
+    return {"level": None, "detected_nm": None, "t_onset": None}
+
+
+def tie_of(pair, entries):
+    """The launch's pair and the legs whose count-rule replay differs from
+    their logged result: the line under the pair when any does."""
+    legs = [r["leg"] for r in entries
+            if r["replay"] is not None and r["replay"]["differs"]]
+    pair["tie_sensitive_legs"] = legs
+    pair["tie_line"] = None
+    if legs:
+        which = ("legs 1 and 2" if len(legs) == 2 else f"leg {legs[0]}")
+        pair["tie_line"] = (
+            f"the pair is sensitive to the tie (count-rule replay of {which} "
+            "differs): do not read it as a pair" if pair["paired"]
+            else f"the launch's result is sensitive to the tie (count-rule "
+                 f"replay of {which} differs)")
+    return pair
+
+
 def analyse(path):
     """The log's entries (one per leg: one, or two for both directions in
     one launch) and, for two, the launch's pair (pair_of)."""
@@ -383,6 +593,9 @@ def analyse(path):
     goal = [int(r[col[f"goal_cnt{joint}"]]) for r in rows]
     present = [int(r[col[f"present_cnt{joint}"]]) for r in rows]
     states = [int(r[col["probe_state"]]) for r in rows]
+    levels = [int(r[col["probe_level"]]) for r in rows]
+    compare = probe.get("compare")
+    sustain = float(probe["onset_sustain_s"])
     # Each leg's rows: those reporting it (probe_leg) in a two-direction
     # log, every row in a one-direction log.
     if legs == 2:
@@ -448,6 +661,18 @@ def analyse(path):
                                    t_ramp1)
             if approach == "none":
                 approach = "unresolved"
+        # The shift per level, from the leg's staircase rows; for a log
+        # from before compare=counts, the count rule replayed on them.
+        stair = staircase_of(leg_rows[i], states, levels) if stilled else []
+        shift, half = shift_of(t, q, stair, q_still[joint], leg_sign, step,
+                               ceiling, sustain)
+        replay = None
+        if compare is None and half is not None:
+            replay = replay_of(t, stair, half, int(probe["onset_counts"]),
+                               sustain, step, ceiling)
+            replay["logged_level"] = (round(detected / step)
+                                      if state == "onset" else None)
+            replay["differs"] = replay["level"] != replay["logged_level"]
         result = {
             "log": path if legs == 1 else f"{path} [leg {i}]",
             "leg": i,
@@ -490,6 +715,9 @@ def analyse(path):
                                               leg_rows[i])
                                if state == "onset" else None),
             "travel": travel,
+            "compare": compare,
+            "shift": shift,
+            "replay": replay,
             "t_ramp": t_ramp if stilled else None,
             "t_onset": float(s["t_onset"]) if state == "onset" else None,
             "t_end": float(s["t_end"]) if float(s["t_end"]) >= 0.0 else None,
@@ -515,7 +743,8 @@ def analyse(path):
     loop_stop = loop_stop_of(loop, t[-1], last_leg["t_end"])
     for result in entries:
         result["loop_stop"] = loop_stop
-    return entries, (pair_of(path, entries) if legs == 2 else None)
+    return entries, (tie_of(pair_of(path, entries), entries) if legs == 2
+                     else None)
 
 
 def leg_words(r):
@@ -690,6 +919,96 @@ def currents_text(c, what):
             f"goal {c['goal_cnt']:g}, present {c['present_cnt']:g}")
 
 
+def logged_words(r):
+    """The leg's logged result in a few words, beside its shift."""
+    if r["outcome"] == "onset":
+        return f"detected at {r['detected_nm']:.3f} Nm"
+    if r["outcome"] == "ceiling":
+        return f"none detected through {r['undetected_nm']:.3f} Nm"
+    if r["outcome"] == "inconclusive":
+        return "INCONCLUSIVE at the ceiling"
+    return f"{r['outcome']}, no result"
+
+
+def paragraph(text, indent="    "):
+    """An added paragraph under an entry, within WIDTH columns."""
+    return textwrap.wrap(text, WIDTH, initial_indent=indent,
+                         subsequent_indent=indent + "  ")
+
+
+def replay_text(r):
+    """The count-rule replay beside the logged result, when it differs."""
+    rp = r["replay"]
+    rule = (f"count-rule replay (this log has no compare=counts): in the same "
+            f"rows, {r['detection_counts'] - 0.5:g} counts or more along the "
+            f"bias (tie included) for {1e3 * r['detection_sustain_s']:g} ms ")
+    logged = (f"; logged: {logged_words(r)}. The logged result is what the "
+              "run did: it compared in floating-point radians then.")
+    if rp["level"] is None:
+        return paragraph(rule + "is never met" + logged + " The replay "
+                         "does not replace it in any pair.")
+    return paragraph(
+        rule + f"is first met in level {rp['level']} "
+        f"({rp['detected_nm']:.3f} Nm)" + logged + " The replay is the "
+        "first level that qualifies under the count rule in the same rows. "
+        "The bias would have been removed there, so the rows after it are "
+        "not what a count-rule run would have recorded, and the replayed "
+        "level must not replace the logged one in any pair.")
+
+
+def shift_lines(r):
+    """The leg's shift per level (and, for a log from before
+    compare=counts, the replay when it differs): nothing when the
+    staircase never began."""
+    s = r["shift"]
+    if s is None:
+        return []
+    if not s["on_grid"]:
+        return paragraph(
+            f"per-level shift: not shown: {s['off_grid_rows']} of the "
+            f"staircase's {s['rows']} rows lie more than "
+            f"{GRID_TOL_COUNTS:g} count from a half count of the still "
+            f"position (up to {s['largest_off_counts']:.3f} count); the "
+            "positions are not on the encoder's grid, so there is no "
+            "per-level table" + ("" if r["compare"] == "counts"
+                                 else " and no count-rule replay"), "  ")
+    ms = f"{1e3 * r['detection_sustain_s']:g} ms"
+    lines = ["  per-level shift, in counts along the bias from the still "
+             "position (the detector's reference):"]
+    first = s["first_sustained_level"]
+    levels = s["levels"]
+    if first is None:
+        lines.append(f"    1 count or more never sustained ({ms}); logged: "
+                      f"{logged_words(r)}")
+    else:
+        x = next(v for v in levels if v["level"] == first)
+        lines.append(f"    1 count or more first sustained ({ms}) in level "
+                     f"{first} ({x['bias_nm']:.3f} Nm); logged: "
+                     f"{logged_words(r)}")
+    if r["replay"] is not None and r["replay"]["differs"]:
+        lines += replay_text(r)
+    if first is None:
+        largest = s["largest_sustained_counts"]
+        lines.append("    largest sustained shift over the staircase: "
+                     + (f"{largest:+.1f} counts" if largest is not None
+                        else f"none (no level spans {ms})"))
+        return lines
+    lines.append(f"    level  bias [Nm]  rows   mean  sustained {ms}  "
+                 "longest at 1 count or more [ms]")
+    for x in levels:
+        if x["level"] < first - 2:
+            continue
+        sustained = ("-" if x["sustained_counts"] is None
+                     else f"{x['sustained_counts']:+.1f}")
+        longest = ("-" if x["longest_at_one_count_ms"] is None
+                   else f"{x['longest_at_one_count_ms']:.1f}")
+        lines.append(f"    {x['level']:5d}  {x['bias_nm']:9.3f}  "
+                     f"{x['rows']:4d}  {x['mean_counts']:+5.2f}  "
+                     f"{sustained:>{len('sustained ' + ms)}}  "
+                     f"{longest:>31}")
+    return lines
+
+
 def posture_text(r):
     if r["still_deg"] is None:
         return "no still posture"
@@ -771,6 +1090,7 @@ def render(results, summary, pairs=()):
                      + currents_text(r["held"], "last level with none "
                                      "detected") + "; "
                      + currents_text(r["detected_level"], "detection level"))
+        lines += shift_lines(r)
         tr = r["travel"]
         if tr is not None:
             release = (f"{tr['from_release_deg']:.2f} deg from the release "
@@ -799,6 +1119,8 @@ def render(results, summary, pairs=()):
         lines.append("within-launch pairs (both directions in one launch):")
         for p in pairs:
             lines.append(f"  {p['line']}")
+            if p["tie_line"] is not None:
+                lines.append(f"    {p['tie_line']}")
     lines.append("detections combined (onset runs not ended by the motion "
                  "stop or a loop stop, matched to the first log):")
     for direction, x in summary["directions"].items():
@@ -818,8 +1140,12 @@ def render(results, summary, pairs=()):
         gravity = ("gravity term: the reference's" if r["match"]["reference"]
                    else f"gravity term {r['match']['gravity_diff_nm']:+.3f} "
                         "Nm from the reference's")
+        # A combined level whose count-rule replay differs carries that
+        # beside it: the combined figures below use the logged level.
+        tie = ("; count-rule replay differs: sensitive to the tie"
+               if r["replay"] is not None and r["replay"]["differs"] else "")
         lines.append(f"  included: {r['log']} ({r['direction']}, detected at "
-                     f"{r['detected_nm']:.3f} Nm; {gravity}){mark}")
+                     f"{r['detected_nm']:.3f} Nm; {gravity}{tie}){mark}")
     if len(included) >= 2:
         lines.append(f"  a matched run's gravity term can differ from the "
                      f"reference's by up to {MATCH_GRAVITY_NM:g} Nm: read a "
@@ -835,6 +1161,11 @@ def render(results, summary, pairs=()):
                      f"over {p['positive_runs']}, negative median "
                      f"{p['negative_median_nm']:.3f} Nm over "
                      f"{p['negative_runs']})")
+        if any(r["replay"] is not None and r["replay"]["differs"]
+               for r in included):
+            lines.append("    these figures are sensitive to the tie (a "
+                         "combined run's count-rule replay differs): do not "
+                         "read them as a pair")
     for heading in ("excluded pending review", "no detection"):
         listed = [r for r in results
                   if r["excluded"] and r["excluded"]["list"] == heading]
