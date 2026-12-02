@@ -1790,3 +1790,76 @@ goes back to the owner.
 temperature line from real servos. The tool's before-and-after block has
 run on synthetic logs and on the emulator's log only.
 
+### The elbow PD against dry friction: a first screen (2026-12-02)
+
+An exploratory screen in simulation, for the redesign the owner asked
+for. It asserts nothing and chooses nothing. The scenario: the elbow
+under a plain PD (the present velocity estimate, `Kd` 0.25 Nm s/rad,
+the top of what the ripple budget allows), every other joint floating
+and held by its own dry friction; a hand moves the elbow 10 or 20
+degrees from its reference, holds it until the arm is at rest and lets
+go. Reply-paced 1 kHz loop, one cycle of dead time, the encoder in whole
+counts, the simulator's viscous damping on the elbow at zero.
+
+Varied: stiffness 1.5 to 25 Nm/rad, cap 0.5 to 1.5 Nm, the elbow's
+breakaway level 0.4, 0.65 and 0.9 Nm (the spread of sittings 7 and 8
+with a margin), sliding friction at 1.0, 0.75 and 0.5 times the
+breakaway level (not measured on the arm), rotor inertia 0.005, 0.02
+and 0.05 kg m^2, both directions: 54 runs per setting, 4266 runs in all
+(hidden cases tagged `[elbow_pd_friction]` in
+`joint_pd_elbow_sim_test`).
+
+From 10 degrees, counting only the runs in which the elbow started:
+
+| Stiffness [Nm/rad] | Cap [Nm] | Started | Rests within (either side) | Overshoot up to | Peak speed up to |
+|---|---|---|---|---|---|
+| 1.5 (the present top level) | 0.5 | 0 of 54 | | | |
+| 3 | 0.5 | 18 of 54 | 7.0 deg | 0.0 deg | 0.61 rad/s |
+| 5 | 0.5 | 18 of 54 | 3.1 deg | 1.4 deg | 1.00 rad/s |
+| 5 | 0.8 | 36 of 54 | 6.5 deg | 1.9 deg | 1.09 rad/s |
+| 8 | 0.8 | 36 of 54 | 2.9 deg | 3.4 deg | 1.53 rad/s |
+| 8 | 1.0 | 54 of 54 | 5.3 deg | 3.8 deg | 1.61 rad/s |
+| 12 | 1.0 | 54 of 54 | 2.9 deg | 4.4 deg | 1.99 rad/s |
+| 17 | 1.0 | 54 of 54 | 2.7 deg | 4.8 deg | 2.22 rad/s |
+
+What the screen says:
+
+- **Whether the elbow starts is decided by the cap and by the stiffness
+  times the displacement, against the breakaway level.** With the
+  present cap of 0.5 Nm it starts only at the lowest of the three
+  levels; a cap of 0.8 Nm leaves out the 0.9 Nm level; 1.0 Nm starts in
+  every case, given at least about 5.2 Nm/rad at 10 degrees. This is
+  what the elbow sitting of 2026-12-01 showed on the arm.
+- **A setting that starts at every level is faster than the objective.**
+  The owner's figures are 1 rad/s and 3 degrees of overshoot. With a
+  1.0 Nm cap the worst cases reach 1.6 to 2.2 rad/s and 3.8 to 4.8
+  degrees. The cap that breaks 0.9 Nm loose is 0.6 Nm more than a joint
+  at the 0.4 Nm level needs, and that excess accelerates a joint of
+  0.04 to 0.08 kg m^2 quickly. The speed is above 1 rad/s at the 0.4 Nm
+  level even with sliding friction equal to the breakaway level (1.3
+  rad/s at 8 Nm/rad).
+- **More damping does not reach 1 rad/s.** At 12 Nm/rad and 1.0 Nm, a
+  damping gain of 0.4 Nm s/rad (above the ripple budget) gives 1.8
+  rad/s, and four times the allowed gain (1.0 Nm s/rad) still 1.26
+  rad/s.
+- **From 20 degrees it is worse for every setting that starts:** 2.2 to
+  3.6 rad/s with caps of 0.8 and 1.0 Nm, and the motion stop (2 rad/s)
+  ends 8 to 36 of the 54 runs.
+- **The other joints stay put** up to a cap of 1.0 Nm from 10 degrees;
+  the shoulder tilt moves by up to 1.7 degrees in the harshest settings.
+
+What it does not say. The simulated friction has two levels and nothing
+else: no dependence on dwell or position, no presliding, no gear
+flexibility. The sliding friction is an assumption; on the arm the
+elbow crept slowly under a bias just above its breakaway level and
+stood still again at once, which a joint that slides at half its
+breakaway torque would not do. The trade-off between the working range
+of a low cap and the speed of a high one goes to the owner; no setting
+is chosen and no structure is added.
+
+A practical finding: every simulated run leaves about 10 MiB of memory
+unreleased, so a screen of this size must run one case per process
+under a memory cap. Run without one, it exhausted the workstation's
+memory on 2026-12-02. The leak is in the simulator's setup or the
+library under it, not in the screen, and is not fixed.
+
