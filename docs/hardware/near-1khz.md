@@ -1565,3 +1565,91 @@ other legs' results would have differed in a run under the count rule is
 known only for the detection rule on the logged rows: the replay does
 not apply the other-joint or the against-the-bias rule, and a run that
 ends earlier continues differently.
+
+### On the arm (2026-12-02, sitting 8)
+
+Seven launches of the two-direction probe under the count rule, one at
+a time, after a 60 s torque-off timing probe (1000.0 Hz in the lowest
+10 s window, largest gap 1.19 ms, no failure). Ceiling 0.8 Nm, limits
+unchanged (6 counts on the other joints, the owner's decision for this
+sitting), `x7_pd` as committed at `16a5ece`. Four launches repeated the
+raised-forearm posture of sitting 7's two pairs, two per order; three
+had the forearm near level. Every launch started after the report on
+the one before it; the whole sitting took 14 minutes.
+
+| Launch | Forearm from vertical [deg] | Order | Gravity term [Nm] | Positive (lifting) | Negative (downward) | Inter-leg displacement [deg] |
+|---|---|---|---|---|---|---|
+| `rep1-pn-08` | 49 | positive first | 0.996 | Detected at 0.525 (none through 0.500) | Detected at 0.525 (none through 0.500) | +0.26 |
+| `rep2-np-08` | 48 | negative first | 0.981 | Detected at 0.650 (none through 0.625); 1.5 counts held from 0.525 | Detected at 0.525 (none through 0.500) | -0.26 |
+| `rep3-pn-08` | 48 | positive first | 0.971 | Detected at 0.425 (none through 0.400) | Detected at 0.400 (none through 0.375) | +0.26 |
+| `rep4-np-08` | 52 | negative first | 1.027 | Detected at 0.675 (none through 0.650); one count held from 0.475 | Detected at 0.650 (none through 0.625) | -0.31 |
+| `rep5-pn-08` | 86 | positive first | 1.321 | None through 0.800 | Detected at 0.625 (none through 0.600) | 0.00 |
+| `rep6-np-08` | 84 | negative first | 1.316 | No result: ended at 0.575 by the upper-arm twist | Detected at 0.700 (none through 0.675) | -0.26 |
+| `rep6-np-08-2` | 82 | negative first | 1.311 | Detected at 0.725 (none through 0.700) | None through 0.800 | +0.04 |
+
+In every launch `check_float_log.py --pd` recomputes the probe in counts
+and accepts the log, the posture check between the staircases passed,
+neither the current clamp nor the position gate acted on any joint, the
+elbow's median goal and present currents agreed within one count on the
+last levels, the loop ran at 1000.0 Hz with a largest interval of 1.14
+to 1.21 ms and no read or write failure, and no console line was
+dropped. The elbow stayed within 0.35 degrees of its release posture
+(5 degrees allowed). No motion stop and no loop stop occurred.
+
+**What the launches show, as observations under this dwell and
+threshold:**
+
+- **The count rule decided most detections.** Ten of the eleven
+  detections were confirmed with the elbow exactly 2.5 counts from a
+  half-count still position, the tie that the comparison in radians left
+  to rounding; the eleventh at 3 counts from a whole-count one. The
+  elbow travelled 0.22 to 0.40 degrees at the furthest.
+- **Within a launch the two directions were close** with the forearm
+  raised: 0.525 and 0.525, 0.425 and 0.400, 0.675 and 0.650 Nm. In
+  `rep2-np-08` they were 0.125 Nm apart (0.650 and 0.525 Nm), with the
+  lifting staircase holding 1.5 counts from 0.525 Nm on.
+- **Between launches the levels did not repeat.** At nearly one posture
+  (forearm 48 to 52 degrees from vertical, 0.97 to 1.03 Nm of gravity
+  term) the detections ranged from 0.400 to 0.675 Nm. The same order
+  gave 0.525 and 0.425 Nm for lifting first, and 0.525 and 0.650 Nm for
+  downward first. The lowest pair is at the lowest load and the highest
+  at the highest, but the two between them do not follow the load.
+- **A lifting staircase crept before its detection when it ran second**
+  (`rep2-np-08`, `rep4-np-08`: a count or more held for five and eight
+  levels), and not when it ran first (`rep1-pn-08`, `rep3-pn-08`). Two
+  launches per order.
+- **With the forearm near level neither direction is the harder one in
+  general.** In `rep5-pn-08`, as in sitting 7's two near-level launches,
+  the downward direction was detected (0.625 Nm; 0.700 and 0.725 Nm in
+  sitting 7) and the lifting one not through 0.8 Nm, without ever
+  holding more than half a count. In `rep6-np-08-2` it was the reverse:
+  downward not through 0.8 Nm, never holding a count along the bias, and
+  lifting detected at 0.725 Nm. The postures differ by 4 degrees of
+  elbow angle and 0.01 Nm of gravity term. Sitting 7's reading that the
+  lifting direction needs more than 0.8 Nm at this posture does not
+  stand.
+
+**The other-joint limit ended one staircase.** In the lifting staircase
+of `rep6-np-08` the upper-arm twist crept from its still position
+throughout: one count at the first level, 4 by 0.35 Nm, 6 by 0.55 Nm. A
+single sample at 7 counts (6 again on the next) ended the staircase at
+0.575 Nm; the rule has no hold time. The elbow had not held more than
+half a count. What the record shows about that creep:
+
+- it went on after the bias was removed, from 7 to 13 counts over the
+  next 10 s, so the elbow's bias does not sustain it;
+- the elbow's gravity term, averaged per level, moved by 0.1 mNm over
+  the staircase, and its range over the biased rows was 0.7 mNm, as in
+  the other near-level staircases of the sitting (0.4 to 1.2 mNm); one
+  step is 25 mNm;
+- in the downward staircase of the same launch, and in every other
+  staircase of the sitting, the twist stayed within 1.5 counts.
+
+Its cause is not known. The launch was repeated (`rep6-np-08-2`), where
+the twist stayed within 1.5 counts.
+
+**Not reached.** A second pair per order at one load: the four
+raised-forearm launches span 0.06 Nm of gravity term. A lifting result
+for `rep6-np-08`'s posture. Any ceiling above 0.8 Nm. The cushion was
+not checked against a posture, by the owner's decision.
+

@@ -672,3 +672,28 @@ control-rate sections; checksums taken 2026-12-02.
 | `two4-np-08.csv` | Negative then positive, ceiling 0.8 Nm, 49.0 s: negative detected at 0.700 Nm (none through 0.675); positive none detected through 0.800 Nm; the upper-arm twist stood 6.0 counts from its still value for the last 6 s of the first staircase | `c86d7d35207ff762bbb3920cb5cb6f62a035c0fe022f8ed034dfe3fa07907431` |
 | `two5-pn-08.csv` | Positive then negative, ceiling 0.8 Nm, forearm 46 degrees from vertical, 33.3 s: positive detected at 0.675 Nm (none through 0.650), but the elbow had stepped 2.7 counts at 0.375 Nm and stayed there, under the threshold; negative detected at 0.500 Nm (none through 0.475) | `2bf04f5a9bc1cb6602f0cb24afcf830384f612f9f7fd9bb8fc4677f8e1fb3bcb` |
 | `two6-np-08.csv` | Negative then positive, ceiling 0.8 Nm, forearm 48 degrees from vertical, 37.0 s: negative detected at 0.575 Nm (none through 0.550); positive detected at 0.650 Nm (none through 0.625) | `999a4d693040f7db6f10a2e1db3392a469e22c1dd16aa19dd41b51c5ae89331d` |
+
+## `near1k-s8-20261202/` (near-1 kHz sitting 8, the two-direction probe under the count rule, 2026-12-02)
+
+The first sitting of the probe with its comparisons in encoder counts
+(`compare=counts` on every log's probe line): a 60 s torque-off probe,
+then seven launches of `x7_pd --joint elbow --loop reply --breakaway
+positive-negative` or `negative-positive --breakaway-ceiling 0.8`, one at
+a time, hands off. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps,
+vendor calibration. Four launches with the forearm raised (48 to 52
+degrees from vertical), three with it near level (82 to 86 degrees).
+Kept on the same volume as the control-rate sections; checksums taken
+2026-12-02.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 9 files (143 MiB); taken from the originals and verified on the copies | `20baadb4116636515a493f1f6b275ec7b32ab7d3d9c71f1a858e3e847336e607` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 1000.0 Hz, largest gap 1.193 ms, no failures | `2082074953515ea04cc0fa8c957b32c53da53f63e65c81b3b11dd6e88656d5c6` |
+| `p1-probe.summary.toml` | Probe summary of the above | `73e786beaa9aa6e77ceb82da3a55e94035ad597965ea483f350581e7a0cc3fc0` |
+| `rep1-pn-08.csv` | Positive then negative, forearm raised, 32.3 s: positive detected at 0.525 Nm (none through 0.500); negative detected at 0.525 Nm (none through 0.500) | `94c6a9e6144255bd5309bb0204568bf855d49fe6d8834bec3633710451b5c411` |
+| `rep2-np-08.csv` | Negative then positive, forearm raised, 33.0 s: negative detected at 0.525 Nm (none through 0.500); positive detected at 0.650 Nm (none through 0.625) after 1.5 counts held from 0.525 Nm | `c32b058677afe87ffe19052e511307fec77ee5cb207e1bbebcebd0c343f3698b` |
+| `rep3-pn-08.csv` | Positive then negative, forearm raised, 27.9 s: positive detected at 0.425 Nm (none through 0.400); negative detected at 0.400 Nm (none through 0.375) | `6a53fa927cb3608d88cfe9e9cff75839faddab7c00876029244c2c641a132bfd` |
+| `rep4-np-08.csv` | Negative then positive, forearm raised, 38.6 s: negative detected at 0.650 Nm (none through 0.625); positive detected at 0.675 Nm (none through 0.650) after one count held from 0.475 Nm | `47250853394651eef5a0e5bfaa67335d8d5889e53c0f158b1d20eaacb8071854` |
+| `rep5-pn-08.csv` | Positive then negative, forearm near level, 38.0 s: positive none detected through 0.800 Nm; negative detected at 0.625 Nm (none through 0.600) | `2039c80d02580700e678378e982e53249ff0d3ca5501036b8cf98025fb7d82a0` |
+| `rep6-np-08.csv` | Negative then positive, forearm near level, 43.1 s: negative detected at 0.700 Nm (none through 0.675); positive no result, ended at 0.575 Nm by the other-joint limit (the upper-arm twist, one sample at 7 counts after creeping to 6) | `e2a4a0d1673be577ca60539209f3bb9403e2c1be03ec78f0b982a9eca2814075` |
+| `rep6-np-08-2.csv` | Negative then positive, forearm near level, 44.0 s: negative none detected through 0.800 Nm; positive detected at 0.725 Nm (none through 0.700) | `b2270210f5fa47fd7107db48c7575f07e1c911e162014f6101ee6638f8c82f69` |
