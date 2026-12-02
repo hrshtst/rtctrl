@@ -895,7 +895,10 @@ or a half count. The comparisons are made in whole half-counts:
   or two counts that is two counts beyond the band's edge; for a joint
   that did not flicker, three counts from where it stood;
 - another joint: more than 6.5 counts from its still position, a sample
-  exactly at 6.5 not included.
+  exactly at 6.5 not included. Since the trial described under "The
+  upper-arm twist's own limit" below, the upper-arm twist alone may be
+  up to 12.5 counts away when its still position is within 10 degrees of
+  zero.
 
 **What a result is, and is not** (the reviewer's reading, 2026-12-01). The
 run observes the first commanded bias at which a sustained displacement
@@ -1599,11 +1602,18 @@ dropped. The elbow stayed within 0.35 degrees of its release posture
 **What the launches show, as observations under this dwell and
 threshold:**
 
-- **The count rule decided most detections.** Ten of the eleven
-  detections were confirmed with the elbow exactly 2.5 counts from a
-  half-count still position, the tie that the comparison in radians left
-  to rounding; the eleventh at 3 counts from a whole-count one. The
-  elbow travelled 0.22 to 0.40 degrees at the furthest.
+- **The count rule decided most detections.** In ten of the eleven
+  detections the sustained displacement began with the elbow exactly 2.5
+  counts from a half-count still position, the tie that the comparison
+  in radians left to rounding; in nine it was still at 2.5 counts on the
+  confirming sample, and in the downward staircase of `rep4-np-08` it
+  had reached 3.5. The eleventh (the lifting staircase of `rep4-np-08`)
+  began at 3 counts from a whole-count still position. (As first
+  recorded this said ten were "confirmed" at exactly 2.5 counts; the
+  reviewer's recount is the one given here.) The distance of the
+  threshold from the still position therefore depends on the still
+  band: 2.5 counts for a band of one count, 3 for a band of none or two.
+  The elbow travelled 0.22 to 0.40 degrees at the furthest.
 - **Within a launch the two directions were close** with the forearm
   raised: 0.525 and 0.525, 0.425 and 0.400, 0.675 and 0.650 Nm. In
   `rep2-np-08` they were 0.125 Nm apart (0.650 and 0.525 Nm), with the
@@ -1614,20 +1624,31 @@ threshold:**
   gave 0.525 and 0.425 Nm for lifting first, and 0.525 and 0.650 Nm for
   downward first. The lowest pair is at the lowest load and the highest
   at the highest, but the two between them do not follow the load.
+  `rep1-pn-08` and `rep3-pn-08` are the strongest comparison (the
+  reviewer's reading): the same order, and matched by the tolerances
+  declared for combining runs (at most 2.64 degrees apart on the five
+  matching joints, 0.024 Nm of gravity term). Lifting went from 0.525 to
+  0.425 Nm and downward from 0.525 to 0.400 Nm, both directions together
+  by four to five steps. That is launch-to-launch variation at the
+  resolution the experiment defines as matched; it does not say whether
+  placement history, dwell, load or something else causes it.
 - **A lifting staircase crept before its detection when it ran second**
   (`rep2-np-08`, `rep4-np-08`: a count or more held for five and eight
   levels), and not when it ran first (`rep1-pn-08`, `rep3-pn-08`). Two
   launches per order.
-- **With the forearm near level neither direction is the harder one in
-  general.** In `rep5-pn-08`, as in sitting 7's two near-level launches,
+- **With the forearm near level, the forearm angle and the modeled
+  gravity term alone did not predict which direction was detected** (the
+  reviewer's wording, in place of "neither direction is the harder one
+  in general"). In `rep5-pn-08`, as in sitting 7's two near-level launches,
   the downward direction was detected (0.625 Nm; 0.700 and 0.725 Nm in
   sitting 7) and the lifting one not through 0.8 Nm, without ever
   holding more than half a count. In `rep6-np-08-2` it was the reverse:
   downward not through 0.8 Nm, never holding a count along the bias, and
-  lifting detected at 0.725 Nm. The postures differ by 4 degrees of
-  elbow angle and 0.01 Nm of gravity term. Sitting 7's reading that the
-  lifting direction needs more than 0.8 Nm at this posture does not
-  stand.
+  lifting detected at 0.725 Nm. The two launches differ in order, by 4
+  degrees of elbow angle, 7 degrees of wrist bend and 0.01 Nm of gravity
+  term, and are outside the posture-match tolerance. Sitting 7's reading
+  that the lifting direction needs more than 0.8 Nm at this posture does
+  not stand.
 
 **The other-joint limit ended one staircase.** In the lifting staircase
 of `rep6-np-08` the upper-arm twist crept from its still position
@@ -1652,4 +1673,120 @@ the twist stayed within 1.5 counts.
 raised-forearm launches span 0.06 Nm of gravity term. A lifting result
 for `rep6-np-08`'s posture. Any ceiling above 0.8 Nm. The cushion was
 not checked against a posture, by the owner's decision.
+
+### The upper-arm twist's own limit (after sitting 8)
+
+**The reviewer's reading of sitting 8** (2026-12-02). The count rule
+works on the arm. A single "elbow breakaway torque" would be a poor
+input to the PD design: around 0.4 to 0.7 Nm moved the elbow by a few
+counts in some trials, and 0.8 Nm did not in others. The logs give a
+range of commands to screen in simulation; they measure neither sliding
+friction, nor the damping during a return, nor the cap needed to recover
+from a given error. He advises against a PD cap of 0.8 Nm and against a
+direction-dependent friction term taken from these pairs. The lost
+lifting staircase of `rep6-np-08` stays "no result": neither the motion
+after the bias was removed nor the quiet repeat says what it would have
+given. As the next measurement he names the repeatability within one
+condition at the same 0.8 Nm ceiling: one posture group, each order
+repeated, the way the arm is placed and the rest before the bias kept
+the same, the rest time and the servo temperature recorded, and the
+per-level shifts kept.
+
+**The trial he supports.** With `rep6-np-08` as the case that was
+missing, he supports a narrow trial of the owner's request: 12 counts
+for the upper-arm twist only, the strict comparison kept (exactly 12.5
+counts allowed), only within a declared range of twist near zero, 6
+counts everywhere else, the limit that applied recorded, the first
+crossing of the earlier limit flagged in the report, and no hold time
+(a hold would hide the single sample at 7 counts and leave the drift
+unresolved). His own figure for the load: over the fourteen still
+postures of sitting 8, 12 counts of twist change the modeled elbow
+gravity term by at most 0.36 mNm.
+
+**What was built.**
+
+- **The rule.** When a staircase's still window completes, the probe
+  decides the upper-arm twist's limit for that staircase from its still
+  position: 12 counts when that is within 10 degrees of zero, 6 counts
+  otherwise. Each of the two staircases of a launch decides its own.
+  Every other joint keeps 6 counts. A sample beyond the limit ends the
+  staircase at once, as before.
+- **The declared range, 10 degrees.** In every run so far the twist's
+  still position was within 6 degrees of zero. The elbow's sensitivity
+  to the twist grows with the sine of the twist angle: at 10 degrees,
+  12.5 counts change its gravity term by at most about 5 mNm in the
+  worst posture of the other joints (1.31 Nm times the sine of 10
+  degrees times 12.5 counts, the two-link formula above), less than the
+  9 mNm that the 6.5 counts already allowed on the shoulder tilt can.
+  The 10 is a chosen figure, not a measured one.
+- **The record.** The probe line of a new log ends with `twist_joint=2
+  twist_counts=12 twist_range_rad=0.174533`. Each summary line ends with
+  the staircase's `twist_limit_counts` and, when the wider limit applied
+  and the twist went beyond the earlier one, the time and level of the
+  first such sample (`old_limit_t`, `old_limit_level`). The console's
+  closing block says which limit the twist had and when it passed the
+  earlier one. A log without these keys is checked by the earlier rule.
+- **Servo temperature.** A probe log now carries one line with the
+  eight servos' temperatures before the run's first cycle and after its
+  last (`# servo_temperature_c:`), read on the main thread from the
+  feedback the session already has: nothing is taken inside a cycle.
+- **The report tool** prints, per staircase: the width of the elbow's
+  still band and the resulting distance of the threshold from the still
+  position (2.5 or 3 counts); where a detection's sustained displacement
+  began and what the confirming sample read; for how long the elbow had
+  been within 2 counts before the staircase; every other joint's largest
+  distance from its still position; the servo temperatures; and, for a
+  staircase that went on past the earlier twist limit, the elbow's
+  shift, the gravity term, the current error and the twist's distance
+  before and from that sample on.
+
+**What the owner decided for the elbow PD** (2026-12-02). The redesign
+starts in simulation, with a plain PD and no integral term (it would
+complicate the control logic). The objective: displaced by hand by 10
+degrees in either direction and released at rest (20 degrees checked as
+well), the elbow is at rest within 2 s, overshoots by at most 3 degrees,
+stays below 1 rad/s, and holds cleanly hands off. How far short of its
+reference it stops is an outcome to be reported, not a target: a plain
+PD against a breakaway level of 0.4 to 0.9 Nm stops where its torque
+falls below that level. If the plain PD falls well short, the trade-off
+goes back to the owner.
+
+**Verification of the trial's software.**
+
+- Unit (`breakaway_probe_test` 32 cases, `breakaway_sequence_test` 12;
+  7 new): 12 counts inside and 13 outside at five twist positions in
+  the range; the 12.5-count tie allowed and a count more refused at
+  every twist position in the range; 6 counts kept outside the range,
+  with the boundary between 113 and 114 counts from zero; the first
+  crossing of the earlier limit recorded once, with its level, and not
+  at 6 counts nor on the 6.5-count tie; the shape of `rep6-np-08`'s
+  lifting staircase (it now runs to its ceiling, and ends at the single
+  sample under the earlier rule); and a launch whose two staircases get
+  different limits. One earlier case, which asserted that 7 counts end
+  the staircase on every other joint, now leaves the upper-arm twist to
+  these cases.
+- Emulator (`x7_pd_breakaway_smoke`): three new launched runs. The
+  upper-arm twist creeps to 10 counts and the staircase goes on to the
+  elbow's detection, with the crossing of the earlier limit in the log
+  at its level; the twist goes to 14 counts and ends the staircase; the
+  twist stands 11.4 degrees from zero and 7 counts end the staircase
+  under the limit of 6. Twenty tampered copies of the new keys and of
+  the temperature line are refused. A clean run stripped to the earlier
+  format validates under the earlier rule, and the creeping run stripped
+  the same way is refused. 22 launched runs and 92 refused copies in
+  all.
+- `check_float_log.py --pd` recomputes each staircase's limit and the
+  crossing from the rows. The 82 kept hardware logs, sitting 8's
+  included, get the same verdict text before and after the change (54
+  valid, 28 refused).
+- `tools/rate_limits.py` passes over the temperature line (it refused
+  the new logs until then; the emulator test found it).
+- The full suite passes: 750 of 750 (`ctest -j4`). A first run failed in
+  the emulator test: while moving the temperature reading off the
+  control thread, one line that attaches the probe to the log had been
+  dropped. It was restored and the suite run again.
+
+**Not covered.** A run on the arm with the wider limit, and the
+temperature line from real servos. The tool's before-and-after block has
+run on synthetic logs and on the emulator's log only.
 
