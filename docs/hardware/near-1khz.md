@@ -1886,3 +1886,51 @@ corrected destroy interposed. The fix is two lines in the library, which
 is the owner's fork and pinned for every checkout; it is not applied
 here.
 
+### The stiffer candidates against the ladder's own checks (2026-12-02)
+
+An exploratory repeat, in simulation, of the checks the present ladder
+passed, at the two candidates of the 1.0 Nm cap: A, 8 Nm/rad, and B,
+12 Nm/rad, both with the damping gain at 0.25 Nm s/rad. Hidden cases
+tagged `[elbow_pd_candidate]` in `joint_pd_elbow_sim_test`; each prints
+the regular case's criterion beside the present top level (1.5 Nm/rad,
+cap 0.5 Nm), A and B, and asserts nothing about the outcome.
+
+| Check | Present top level | A (8 Nm/rad) | B (12 Nm/rad) |
+|---|---|---|---|
+| Hold against 0.15 Nm and release, no friction: rests within two counts | yes | yes | yes |
+| Damping ratio without friction (the ladder asks 0.33 or more) | 0.36 to 0.54 | 0.16 to 0.23 | 0.13 to 0.19 |
+| Overshoot of the return over the deflection (under 0.45) | 0.04 to 0.26 | 0.36 to 0.61, met in 2 of 6 | 0.46 to 0.69, met in 0 of 6 |
+| Time to rest after the release | up to 1.75 s | up to 0.96 s | up to 0.78 s |
+| Encoder flicker, no friction: torque peak (under 0.20 Nm) | 0.190 Nm | 0.200 Nm | 0.199 Nm |
+| Encoder flicker, no friction: torque standard deviation (under 0.068 Nm) | 0.063 Nm | 0.074 Nm | 0.079 Nm |
+| Twice the gains with 5 ms more dead time: settles | yes | yes | yes |
+| 13 Hz gear mode: decays | yes | yes | yes |
+| 13 Hz gear mode: comes fully to rest | yes | a one-count toggle stays (0.108 Nm) in three of four cells | a one-count toggle stays (0.114 Nm) everywhere |
+| 4.5 Hz mode planted at the elbow's inertia | grows, ended by the motion stop | the same | the same |
+| Motion stop under a 2 Nm load: time to the stop, and how far | 0.11 s, 8.4 deg | 0.12 to 0.13 s, 9.8 deg | 0.13 s, 10.0 deg |
+| Out and back, no friction: largest error | 0.7 to 2.3 deg | 0.2 to 0.6 deg | 0.2 to 0.4 deg |
+| Out and back with 0.65 Nm of breakaway friction: rests | never moves | 2.3 to 3.6 deg short | 2.1 to 2.5 deg short |
+
+What it says:
+
+- **The candidates keep what protects the arm**: the motion stop acts
+  as before, the 13 Hz mode still decays (the bound on the damping gain
+  does not depend on the stiffness in this model class), and the loop
+  settles with the dead time doubled several times over.
+- **Without friction they ring.** The damping ratio is about half the
+  ladder's lowest, and the return overshoots by up to 0.6 to 0.7 of the
+  deflection, for up to a second. The deflection itself is five to
+  eight times smaller than the present top level's, and on the arm the
+  elbow has at least 0.4 Nm of friction; with friction on the simulated
+  elbow nothing rings, because a 0.15 Nm load does not move it at all.
+  The friction screen above is the test with motion.
+- **The torque ripple from encoder flicker is 8 % (A) and 16 % (B) over
+  the wrist's reference** when the simulated elbow has no friction, and
+  under it when the elbow is stuck by its friction.
+- **On the flexible model the reading keeps toggling by one count** and
+  the PD answers it with about 0.11 Nm, where the ladder comes fully to
+  rest.
+
+A is the milder of the two on every count. Neither is set in
+`tuning::elbow_pd`; that is a controller change for the reviewer.
+
