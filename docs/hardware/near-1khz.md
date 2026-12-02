@@ -884,6 +884,19 @@ float with no PD on any joint. After the release marker, hands off:
    when a displacement was still waiting for its 5 ms at that moment, that
    it is inconclusive.
 
+**The thresholds, exactly** (since 2026-12-02, see "The comparisons in
+encoder counts" below). A joint's still position is the middle of the
+band of whole counts it occupied over the still window, so it is a whole
+or a half count. The comparisons are made in whole half-counts:
+
+- still: a band of at most 2 counts over the window;
+- detection (and its mirror against the bias): at least 2.5 counts from
+  the still position, a sample exactly at 2.5 included. For a band of one
+  or two counts that is two counts beyond the band's edge; for a joint
+  that did not flicker, three counts from where it stood;
+- another joint: more than 6.5 counts from its still position, a sample
+  exactly at 6.5 not included.
+
 **What a result is, and is not** (the reviewer's reading, 2026-12-01). The
 run observes the first commanded bias at which a sustained displacement
 was detected, under this dwell and this threshold, in this posture. It
@@ -1327,11 +1340,13 @@ threshold:**
   higher one). They are not a friction and a gravity error by themselves.
 - **The lifting figure of `two5-pn-08` is not where the elbow first
   moved.** During the 0.375 Nm level the elbow stepped 2.7 counts
-  (0.24 degrees) along the bias and stayed there, just under the
-  3-count threshold, for eleven more levels; the reading reached the
-  threshold at 0.675 Nm. The probe reports the first bias at which a
-  sustained displacement of 3 counts was detected, and says so; here the
-  two differ by 0.3 Nm. Smaller displacements came before other
+  (0.24 degrees, measured from its mean over the last still second)
+  along the bias and stayed there for eleven more levels; the probe
+  reported the detection at 0.675 Nm. As first recorded, this bullet
+  said the elbow stood "just under the 3-count threshold". The review
+  showed that it stood exactly on the detector's threshold, and that the
+  comparison then fell on the "not detected" side by floating-point
+  rounding: see "The comparisons in encoder counts" below. Smaller displacements came before other
   detections as well: 0.6 to 1.0 counts from 0.625 Nm on in the downward leg of
   `two3-pn-08-2` (detected at 0.725), 0.7 to 0.9 counts from 0.425 Nm on
   in the downward leg of `two5-pn-08` (detected at 0.500). The downward
@@ -1377,9 +1392,13 @@ strict. The rule is unchanged and the question is with the reviewer.
 
 **The checker and the printed digits.** `check_float_log.py --pd`
 accepts every log of the sitting. Where a recomputed comparison falls
-exactly on a threshold at the six printed decimals it does not judge the
-row: 69, 14, 4524 and 19 rows in `two1-pn-06`, `two3-pn-08-2`,
-`two5-pn-08` and `two6-np-08`, none in the others.
+exactly on a threshold at the six printed decimals it tries both
+outcomes and keeps those the log's own columns agree with: 69, 14, 4524
+and 19 rows in `two1-pn-06`, `two3-pn-08-2`, `two5-pn-08` and
+`two6-np-08`, none in the others. (As first recorded this said the rows
+were not judged, which overstates it. The reviewer traced the 69 rows of
+`two1-pn-06` to the upper-arm twist standing exactly 6.5 counts from its
+still position.)
 
 **Not reached.** A pair with the forearm near level: the lifting
 direction needs more than 0.8 Nm there, and two staircases above 0.8 Nm
@@ -1387,3 +1406,134 @@ do not fit the reviewed 50 s window. A repeat of either pair. The
 cushion under the arm was not checked against each posture: the owner
 states that it covers enough of the workspace and takes that
 responsibility.
+
+### The comparisons in encoder counts (after sitting 7)
+
+**What the review of sitting 7 found** (reviewer, 2026-12-02, confirmed
+from the log). The probe compared positions in floating-point radians. A
+still position is the middle of a band of whole counts, so it can be a
+half count, and a sample can then stand exactly on a threshold. In the
+lifting staircase of `two5-pn-08` the elbow's still position was a half
+count; at the 0.375 Nm level the elbow went to exactly 2.5 counts from
+it, the detection threshold, and stood there. The comparison fell on the
+"not detected" side by rounding, for eleven levels, until the elbow moved
+one count further at 0.675 Nm.
+
+How arbitrary that side was: computed for every position of the encoder
+with a one-count still band, the old comparison reads the 2.5-count tie
+as detected at 1206 positions and as not detected at 2883, and the
+6.5-count tie of another joint as "moved" at 1901 and as "not moved" at
+2188. The upper-arm twist of `two1-pn-06` stood exactly on that second
+tie for 69 samples; the staircase went on, and could as well have ended.
+
+**What the figures of `two5-pn-08` are now.** 0.675 Nm is what the run
+did, and stays its logged result. 0.375 Nm is the first level at which
+the same rule, applied in counts to the same rows, is met. Neither is
+the torque at which the elbow began to slide. The 0.375 Nm must not be
+put into the pair in place of 0.675 Nm: the bias would have been removed
+there, and the second staircase would have started from another state.
+The pair of `two5-pn-08` is therefore not read as a pair. Of the twelve
+completed staircases of the sitting this is the only one whose result
+changes under the count rule; in five staircases of sittings 6 and 7 the
+rule is met 3 to 11 ms earlier within the same level.
+
+**The change.** `BreakawayProbe` turns every sample into a whole count
+(from the joint's first sample after the probe's start) and compares in
+whole half-counts, where the samples and the middle of the band are both
+exact. Each tie has one side, stated under "What it does" above: the
+detection includes its tie (as the code already wrote it, `>=`), the
+other-joint limit excludes its tie (`>`), and the still band is whole
+counts. The posture check between two staircases and the travel after
+the end stay in radians. A log written by the changed probe ends its
+`# probe:` line with `compare=counts`; a log without the key is from
+before.
+
+**The report tool** (`tools/breakaway.py`) now prints, per staircase,
+the shift of the elbow per level in counts from the still position (the
+detector's own reference): the mean, the largest shift held for 5 ms,
+and the longest time at one count or more. It names the first level at
+which one count was held beside the logged result, which tells an
+isolated count, a shifted plateau and continued travel apart. For a log
+without `compare=counts` it also replays the count rule on the rows and,
+where the level differs, says so beside the logged result, under the
+pair and in the combined detections, without changing any figure.
+
+**The owner's decisions after the review** (2026-12-02), where his view
+and the reviewer's differ:
+
+- The reviewer asks that the cushion be verified along the arm's drop
+  path before any ceiling above 0.8 Nm. The owner's decision stands: no
+  check per posture (it cannot be done by hand), and a drop outside the
+  cushion is his responsibility.
+- The reviewer asks that a motion stop end the launches until the
+  stopped log has been reviewed. The owner's rule: when he knows the
+  cause of the stop he may launch again at once, and the two logs are
+  analysed together; he pauses when the cause is unclear to him.
+- The reviewer keeps the limit of 6 counts on the other joints. The
+  owner asks for a wider one; the data below go to the reviewer with
+  that request. The rule is unchanged until then.
+
+**The other joints during the twenty staircases of sittings 6 and 7.**
+Largest distance from the still position, in counts, and the range of
+the elbow's gravity term over the staircase:
+
+| Staircases | Upper-arm twist | Every other joint | Gravity term range |
+|---|---|---|---|
+| `two1-pn-06`, first | 6.5 | 0.5 or less | 1.4 mNm |
+| `two4-np-08`, first | 6.0 | 1.5 or less | 1.3 mNm |
+| the 8 others that reached their ceiling | 2.0 or less | 1.5 or less | 0.6 to 2.0 mNm |
+| the 10 others with a detection | 2.0 or less | 1.5 or less | 1.1 to 6.9 mNm |
+
+One staircase step is 25 mNm. In the staircases with a detection the
+larger ranges come from the elbow's own displacement. From the model
+(the elbow's gravity term follows 1.31 Nm times
+`sin(tilt) cos(twist) cos(elbow) + cos(tilt) sin(elbow)` within 0.02 Nm
+in these twenty staircases), at the postures used, with the twist within
+6 degrees of zero: 12 counts of upper-arm twist change the elbow's load
+by at most 0.5 mNm, and the 6.5 counts already allowed on the shoulder
+tilt by up to 9 mNm. The same count limit therefore stands for very
+different changes of load on different joints. The sensitivity to the
+twist grows with the sine of the twist angle; at a twist of 90 degrees
+12 counts could change the load by up to 24 mNm.
+
+**Verification of the change.**
+
+- Unit (`breakaway_probe_test`, 7 new cases, 26 in all): each tie's side
+  at every third position of the encoder (the onset tie and its mirror
+  against the bias in both directions, the other-joint tie on both
+  sides, a count more than it), the still band of two and of three
+  counts, the shape of `two5-pn-08`'s lifting staircase (detected at
+  0.375 Nm), and a floating-point residue on a position. Five of the
+  seven fail against the comparison in radians. One earlier case fed the
+  probe a continuous motion and bounded the time of the last window
+  restart from the 2.5-count band in radians; it now feeds whole counts,
+  as an encoder does, and asserts that time exactly.
+- Simulation: `breakaway_probe_sim_test` and
+  `breakaway_sequence_sim_test` pass unchanged (their encoder already
+  reports whole counts).
+- Emulator (`x7_pd_breakaway_smoke`): a launched run in which the elbow
+  stands exactly 2.5 counts and the forearm twist exactly 6.5 counts from
+  half-count still positions (detected on the elbow's first sample
+  there; the staircase goes on under the forearm twist's tie); two
+  synthetic copies with a tie taken the other way are refused; five
+  tampered copies of the new key are refused. A log whose key is removed
+  is checked by the earlier rules and is not refused for that alone. 19
+  launched runs and 72 refused copies in all.
+- `check_float_log.py --pd` recomputes a `compare=counts` log in counts
+  and decides every position comparison; a position that is not a whole
+  number of counts from the probe's first sample is refused. The 74 kept
+  hardware logs get the same verdict text from the checker before and
+  after the change (47 valid, 27 refused). Scratch copies of the sitting
+  7 logs with the key added, which claims a rule they were not written
+  under: `two5-pn-08` is refused at the sample where the count rule
+  detects (the 0.375 Nm level), `two3-pn-08-2` and `two6-np-08` at ties
+  a few milliseconds before their logged detection within the same
+  level, and the four others are accepted, `two1-pn-06` with its 69
+  samples on the other-joint tie among them.
+- The full suite passes: 743 of 743 (`ctest -j4`, one run).
+
+**Not covered.** A run on the arm under the count rule. Whether the
+other legs' results would have differed in a run under the count rule is
+known only for the detection rule on the logged rows: the replay does
+not apply the other-joint or the against-the-bias rule, and a run that
+ends earlier continues differently.
