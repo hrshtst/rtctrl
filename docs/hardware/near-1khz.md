@@ -1844,7 +1844,11 @@ What the screen says:
   rad/s.
 - **From 20 degrees it is worse for every setting that starts:** 2.2 to
   3.6 rad/s with caps of 0.8 and 1.0 Nm, and the motion stop (2 rad/s)
-  ends 8 to 36 of the 54 runs.
+  would have ended 8 to 36 of the 54 runs. (The screen runs the stop as
+  an observer only: it notes the first sample at which the stop would
+  have fired and the simulation goes on, so the figures of such a run
+  include motion a real run would not have had. Corrected 2026-12-03
+  after the reviewer's reading; it said "ends".)
 - **The other joints stay put** up to a cap of 1.0 Nm from 10 degrees;
   the shoulder tilt moves by up to 1.7 degrees in the harshest settings.
 
@@ -1872,7 +1876,7 @@ and prefers the 1.0 Nm cap over a low cap with a limited working range
 or a measurement of the sliding behaviour first. The first candidate
 within it is 8 Nm/rad: from 10 degrees it stays under the motion stop's
 2 rad/s in all 54 cases, resting up to 5.3 degrees short; from 20
-degrees it can still trip the motion stop in the easy-sliding cases. No
+degrees the motion stop would still fire in the easy-sliding cases. No
 gain ladder is set and none of the ripple, flexible-mode, dead-time or
 hold cases has run at these gains yet. The reviewer is asked what he
 needs before a powered trial.
@@ -1983,3 +1987,105 @@ What it says:
 A is the milder of the two on every count. Neither is set in
 `tuning::elbow_pd`; that is a controller change for the reviewer.
 
+
+### After the reviewer's reading of the candidates (2026-12-03)
+
+The reviewer read the branch at `81f9fcd`. His position, in short:
+
+- **Candidate A goes forward** to an elbow-only release trial from 10
+  degrees, after a focused simulation and emulator check. He accepts the
+  lower frictionless damping ratio as a documented trade-off if A meets
+  revised criteria for the release with motion and for the hands-off
+  hold.
+- **The repeatability sitting is deferred,** with no commitment to run
+  it later. At 10 degrees the present ladder's top level asks for
+  0.26 Nm, below the lowest breakaway level seen; more staircases would
+  not settle what decides A (whether it returns against an adverse load,
+  and how fast it moves once it starts).
+- **The twist-limit trial is accepted as built,** with one reporting
+  defect (below).
+
+**The defect: a crossing of the old limit that was not recorded.** A
+twist that went from within the old limit to beyond the wider one in a
+single sample ended the staircase correctly, but the probe returned
+before recording that the old limit had been passed. The checker
+repeated the ordering, and the report tool then said the twist had never
+been more than 6.5 counts away. Confirmed with a unit case written
+before the fix. What changed:
+
+- **The probe** looks at the twist's old limit first on every staircase
+  sample, before anything on that sample can end the staircase. The
+  record no longer depends on what ends it or on the joint order. The
+  stop, its reason, the joint named and the levels held are as before. A
+  sample that is not a number ends the staircase and is no crossing.
+- **The console and the checker's verdict** say which of three things
+  happened after the crossing: the staircase went on; the same sample
+  was beyond the wider limit and ended it; or it ended on that sample
+  for another reason.
+- **The checker** recomputes the same rule, so a log that records no
+  crossing for such a jump (what the earlier binary wrote) is refused.
+- **The report tool** states the crossing and that the same sample ended
+  the staircase. Where a log records no crossing but its rows show the
+  twist beyond 6.5 counts, it says that the record and the rows disagree
+  in place of "never".
+- **Tests:** seven unit sections (the jump from a whole-count and a
+  half-count still position on either side, on the first sample, after
+  an earlier crossing, with another joint ending the staircase on the
+  crossing sample, another joint's jump with the twist at rest, a sample
+  that is not a number, and the limit of 6); an
+  emulator run in which the twist reads 0 counts on every row up to the
+  end and 14 on the end row, with three refused copies; two report
+  regressions and the guard. The 82 kept hardware logs get the same
+  verdict from the checker before and after (54 valid, 28 refused); none
+  of them was written with the twist's own limit.
+- **Not covered:** the third wording (the staircase ending for another
+  reason on the crossing sample) has unit cases only; the emulator
+  cannot move two servos within one sample.
+
+**His sensitivity runs, repeated.** Candidate A from 10 degrees, both
+directions, the screen's lightest rotor inertia, with two of the
+screen's assumptions varied: sliding friction down to a tenth of the
+breakaway level, and a constant load of 0.12 Nm on the elbow from the
+release on. These are sensitivities, not claims about the arm. His four
+figures reproduce exactly; the full set of 24 runs:
+
+| Breakaway | Sliding | Load | Peak speed | Overshoot | Rests |
+|---|---|---|---|---|---|
+| 0.4 Nm | 50 % | none | 1.61 rad/s | 2.6 deg | 2.6 deg past |
+| 0.4 Nm | 50 % | 0.12 Nm aiding | 1.79 rad/s | 3.9 deg | 1.5 deg past |
+| 0.4 Nm | 50 % | 0.12 Nm opposing | 1.44 rad/s | 1.3 deg | 1.3 deg past |
+| 0.4 Nm | 10 % | none | 1.85 rad/s | 4.4 deg | 1.7 deg short |
+| 0.4 Nm | 10 % | 0.12 Nm aiding | 2.02 rad/s | 5.6 deg | 1.0 deg short |
+| 0.4 Nm | 10 % | 0.12 Nm opposing | 1.68 rad/s | 3.1 deg | 2.3 deg short |
+| 0.9 Nm | 50 % | none | 1.24 rad/s | none | 0.1 deg short |
+| 0.9 Nm | 50 % | 0.12 Nm aiding | 1.42 rad/s | 1.2 deg | 1.2 deg past |
+| 0.9 Nm | 50 % | 0.12 Nm opposing | never moves | | 9.9 deg short |
+| 0.9 Nm | 10 % | none | 1.78 rad/s | 3.8 deg | 3.8 deg past |
+| 0.9 Nm | 10 % | 0.12 Nm aiding | 1.95 rad/s | 5.1 deg | 5.1 deg past |
+| 0.9 Nm | 10 % | 0.12 Nm opposing | never moves | | 10.0 deg short |
+
+The two directions agree within 0.01 on every figure. Every run that
+moved was at rest within 0.41 s of the release, and the motion stop
+would not have fired in any of them.
+
+What it says:
+
+- **A cannot start against 0.9 Nm of breakaway with 0.12 Nm more
+  against it.** At 10 degrees A asks for 1.40 Nm and the cap passes
+  1.0 Nm: 0.1 Nm of starting margin over the highest screened breakaway
+  level. A run that never moves has a settling time of zero, so
+  "started returning" has to be scored apart from "settled".
+- **With easy sliding the return is faster and overshoots further** than
+  the screen's worst (1.61 rad/s, 3.8 degrees): up to 2.02 rad/s and 5.6
+  degrees with the load aiding.
+- **A brief peak above 2 rad/s does not trip the motion stop:** it
+  measures the displacement over at least 50 ms.
+
+**A wording of the first screen corrected.** The screen runs the motion
+stop as an observer and goes on; from 20 degrees the stop "would have
+ended" 8 to 36 of the 54 runs, not "ends" them.
+
+Open at this point: the revised acceptance figures for the 10 degree
+release and the definition of a clean hands-off hold (the owner's), then
+the regression cases for A and its selection in the app. Nothing is set
+in `tuning::elbow_pd`.
