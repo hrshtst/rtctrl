@@ -1470,8 +1470,14 @@ and the reviewer's differ:
   cause of the stop he may launch again at once, and the two logs are
   analysed together; he pauses when the cause is unclear to him.
 - The reviewer keeps the limit of 6 counts on the other joints. The
-  owner asks for a wider one; the data below go to the reviewer with
-  that request. The rule is unchanged until then.
+  owner asked for a wider one on the upper-arm twist (12 counts), and
+  the data below went to the reviewer with that request. The reviewer's
+  answer: the load argument is credible, but he keeps 6 for the repeat
+  sitting, so that it has one deliberate change, the count rule; neither
+  near-limit staircase was lost, and the count rule now always allows
+  the 6.5-count tie that was seen. The owner then decided to keep 6 for
+  the repeat sitting. A later setting of 12 would allow up to 12.5
+  counts under the rule's convention.
 
 **The other joints during the twenty staircases of sittings 6 and 7.**
 Largest distance from the still position, in counts, and the range of
@@ -1482,10 +1488,15 @@ the elbow's gravity term over the staircase:
 | `two1-pn-06`, first | 6.5 | 0.5 or less | 1.4 mNm |
 | `two4-np-08`, first | 6.0 | 1.5 or less | 1.3 mNm |
 | the 8 others that reached their ceiling | 2.0 or less | 1.5 or less | 0.6 to 2.0 mNm |
-| the 10 others with a detection | 2.0 or less | 1.5 or less | 1.1 to 6.9 mNm |
+| the 10 others with a detection | 2.0 or less | 1.5 or less | 1.1 to 7.2 mNm |
 
-One staircase step is 25 mNm. In the staircases with a detection the
-larger ranges come from the elbow's own displacement. From the model
+The gravity term's range is taken over every row that carries a nonzero
+bias. (As first recorded the last row said 6.9 mNm, from the rows
+between the staircase's first step and the probe's end; the reviewer's
+recount over the biased rows gives 7.2 mNm, in `two5-pn-08`'s lifting
+staircase.) One staircase step is 25 mNm. In the staircases with a
+detection the larger ranges come from the elbow's own displacement. From
+the model
 (the elbow's gravity term follows 1.31 Nm times
 `sin(tilt) cos(twist) cos(elbow) + cos(tilt) sin(elbow)` within 0.02 Nm
 in these twenty staircases), at the postures used, with the twist within
@@ -1494,7 +1505,10 @@ by at most 0.5 mNm, and the 6.5 counts already allowed on the shoulder
 tilt by up to 9 mNm. The same count limit therefore stands for very
 different changes of load on different joints. The sensitivity to the
 twist grows with the sine of the twist angle; at a twist of 90 degrees
-12 counts could change the load by up to 24 mNm.
+12 counts could change the load by up to 24 mNm. The reviewer repeated
+the comparison with the repository's full gravity model at the twenty
+still postures: at most 0.57 mNm for 12 counts of upper-arm twist and
+9.44 mNm for 6.5 counts of shoulder tilt.
 
 **Verification of the change.**
 
@@ -1531,6 +1545,20 @@ twist grows with the sine of the twist angle; at a twist of 90 degrees
   level, and the four others are accepted, `two1-pn-06` with its 69
   samples on the other-joint tie among them.
 - The full suite passes: 743 of 743 (`ctest -j4`, one run).
+
+**The reviewer's reading of the change** (2026-12-02, at `1ab67a0`).
+The count rule is the one he recommended, and he verified the three
+boundaries. His own replay of the earlier detections with the feedback
+time stamps agrees: only the lifting staircase of `two5-pn-08` changes
+level, and five other detections qualify 3 to 11 ms earlier within
+their level. For a repeat he favours the raised-forearm posture that
+gave both detections, both orders, the same dwell and posture criteria,
+with order, approach, gravity term and inter-leg displacement kept with
+each observation before anything is pooled. He confirms the software as
+ready and gives no unconditional go for a powered sitting under the
+owner's procedure (no cushion check for the chosen posture, a relaunch
+after a motion stop whose cause the owner knows). The powered decision
+is the owner's.
 
 **Not covered.** A run on the arm under the count rule. Whether the
 other legs' results would have differed in a run under the count rule is
