@@ -167,7 +167,8 @@ motion=hold), and:
     1 us of a time limit or 2 urad of a position limit; positions are whole
     encoder counts and a still position can sit at a half count, exactly on
     a limit) is decided as the following rows require: the log is refused
-    only when no choice reproduces it. aborted is reproduced only where the
+    only when no choice reproduces it (a compare=counts log decides every
+    position comparison: see below). aborted is reproduced only where the
     row's applied record has clamped3 or gated3 set or the motion stop
     tripped on the row (the app ends the probe there), never from positions;
     inconclusive (code 9) where the staircase reached its end with a
@@ -224,6 +225,34 @@ nan when leg 2 took none: its staircase never began and its gate never
 decided), gate_joint and gate_diff (the gate's finding, rad or Nm; -1 and
 0 unless posture_changed). The console lines are counted per leg (its
 staircase's start and its own end).
+Since the comparisons in encoder counts (reviewer, 2026-12-02) every probe
+log's "# probe:" line ends with compare=counts: the line's last key, after
+legs (and after the match keys with legs=2). Any other value, the key
+anywhere else (before legs, or in a line without legs) and the key given
+twice are refused. A log without the key (every earlier format) is checked
+exactly as above, so a copy with the key removed is checked by those rules
+and is not refused for that alone. With compare=counts the probe's position
+comparisons are those of apps/gravity/breakaway_probe.hpp, in whole encoder
+half-counts from the probe's anchor: the positions q0..q6 of the row the
+probe started on (the engaging row; for leg 2 of a two-direction run, the
+row that ended leg 1, on which BreakawaySequence starts it). A position's
+count n is the nearest whole number of counts from its anchor, and the log
+is refused where a position is not within 0.05 count of a whole count from
+it (the print leaves at most 0.001 count on a real log; every position from
+the engaging row on is checked against that row's, and leg 2's against its
+own anchor as its rules take them). The comparisons are then decided on
+every row, never left open: the still band (hi - lo at most still_counts),
+the still position still2 = lo + hi in half-counts, the onset (sign * (2n -
+still2) at least 2 * onset_counts - 1, the tie included) and the reverse
+(at most minus that), and another joint (|2n - still2| more than 2 *
+other_counts + 1, the tie excluded). The summary's still position is the
+anchor plus still2 / 2 counts, within 2 urad as above. The time comparisons
+stay undecided within the stamps' rounding, and the posture gate and the
+displacement after the end stay in radians, exactly as above. The summary
+line then says "probe recomputed in encoder counts on N rows (M with a time
+comparison the print cannot decide)" ("a time or posture-gate comparison"
+with legs=2) where a log without the key says "probe recomputed on N rows
+(M with a comparison the print cannot decide)".
 The summary line states the probe's outcome in the review's words
 ("breakaway probe positive: sustained displacement first detected at 0.150
 Nm (none through 0.125 Nm)", "none detected through 0.600 Nm, the ceiling
@@ -722,6 +751,9 @@ PROBE_KEYS = ("joint", "sign", "step_nm", "step_s", "ceiling_nm",
 # Since the two-direction run: legs, and with legs=2 the posture gate.
 PROBE_LEGS_KEYS = ("legs",)
 PROBE_MATCH_KEYS = ("match_posture_rad", "match_gravity_nm", "match_joints")
+# Since the comparisons in encoder counts (2026-12-02): compare=counts, the
+# line's last key.
+PROBE_COMPARE_KEYS = ("compare",)
 PROBE_STOP_KEYS = ("probe_joint", "probe_displacement_rad")
 PROBE_SUMMARY_KEYS = ("state", "sign", "t_start", "t_ramp", "t_end",
                       "steps_held", "undetected_nm", "detected_nm", "t_onset",
@@ -737,6 +769,10 @@ PROBE_SUMMARY2_KEYS = PROBE_SUMMARY_KEYS + ("excursion_rad", "gate_joint",
 PROBE_Q_TOL = 2e-6
 PROBE_T_TOL = 1e-6
 PROBE_G_TOL = 1e-6
+# compare=counts: a logged position is the servo's whole count printed to
+# %.6f, so it is within two roundings (1e-6 rad, 0.00065 count) of a whole
+# number of counts from its anchor; one further than this is refused.
+PROBE_COUNT_TOL = 0.05
 PROBE_SUMMARY_TOL = 5e-7  # the summary's %.6f
 # tau_request3 (%.4f) against probe_gravity and probe_bias (%.6f each),
 # pd_tau being exactly 0.
@@ -807,6 +843,9 @@ probe_fields = {}  # ... and its "# probe_summary:" line
 probe_legs = 1
 probe_leg_column = False
 probe_fields2 = {}
+# ... and whether its "# probe:" line says compare=counts (the position
+# comparisons made in whole encoder half-counts; radians without the key)
+probe_counts = False
 if pd:
     pd_table = PD_TABLES[pd_run_mode]
     pd_joint = pd_table["joint"]
@@ -1003,6 +1042,21 @@ if pd:
                 probe_leg_column = True
                 probe_keys = PROBE_KEYS + PROBE_LEGS_KEYS + (
                     PROBE_MATCH_KEYS if probe_legs == 2 else ())
+            # The compare key (since the comparisons in encoder counts; the
+            # logs from before them have none, and are checked in radians):
+            # counts, the only value, as the line's last key after legs. A
+            # repeated key is refused by key_values, a misplaced one by the
+            # order below.
+            if "compare" in probe_params:
+                assert probe_params["compare"] == "counts", (
+                    f"--pd: probe compare={probe_params['compare']}, not "
+                    "counts (the only value; a log comparing in radians "
+                    "carries no compare key)")
+                assert "legs" in probe_params, (
+                    "--pd: probe compare=counts in a '# probe:' line without "
+                    "the legs key (compare is the last key, after legs)")
+                probe_counts = True
+                probe_keys += PROBE_COMPARE_KEYS
             assert tuple(probe_params) == probe_keys, (
                 f"--pd: '# probe:' keys {list(probe_params)}, expected "
                 f"{list(probe_keys)} in that order")
@@ -1359,7 +1413,9 @@ class ProbeDecisions:
     """The comparisons of one pass of the probe's rules over one row. A
     comparison whose margin is within its tolerance (the print rounding)
     cannot be decided from the log: it takes the value `forced` gives it, or
-    False, and is listed in `open` so that the other value can be tried."""
+    False, and is listed in `open` so that the other value can be tried.
+    (A compare=counts log's position comparisons, made in whole half-counts,
+    are decided and never come here.)"""
 
     def __init__(self, forced):
         self.forced = forced
@@ -1383,6 +1439,30 @@ class ProbeDecisions:
         return value
 
 
+def probe_count(k, j, q, anchor, anchor_row):
+    """compare=counts: row k's position q of joint j as a whole number of
+    encoder counts from the probe's anchor (the position on row anchor_row),
+    as BreakawayProbe::toCount takes it; refused unless within
+    PROBE_COUNT_TOL of a whole count."""
+    x = (q - anchor) / ENCODER_COUNT_RAD
+    n = round(x)
+    assert abs(x - n) <= PROBE_COUNT_TOL, (
+        f"row {k}: q{j} {q:.6f} is {x:+.4f} encoder counts from the probe's "
+        f"anchor (q{j} {anchor:.6f} on row {anchor_row}), not within "
+        f"{PROBE_COUNT_TOL:g} count of a whole count: in a compare=counts "
+        "log every position is a whole number of counts from every other")
+    return n
+
+
+def probe_whole_counts(qs, k_engage):
+    """compare=counts: every position from the engaging row on (q0..q6),
+    against the engaging row's, the probe's anchor (leg 2's own anchor is
+    checked as its rules take its positions)."""
+    for k in range(k_engage, len(qs)):
+        for j in range(PROBE_JOINTS):
+            probe_count(k, j, qs[k][j], qs[k_engage][j], k_engage)
+
+
 class ProbeRules:
     """apps/gravity/breakaway_probe.hpp's BreakawayProbe, rule for rule, on
     logged values: run times from the feedback stamps, positions q0..q6,
@@ -1391,7 +1471,14 @@ class ProbeRules:
     the rows. A probe given a gate (the second leg of a two-direction run:
     the first leg's still posture and gravity term) starts its staircase
     only within the tolerances of both, and ends as posture_changed
-    otherwise."""
+    otherwise. In a compare=counts log (probe_counts) the positions are
+    taken as whole encoder counts from the anchor, the positions of the row
+    the probe started on: the still band (lo, hi) is in counts, the still
+    position in half-counts (still2; q_still is the anchor plus half of it
+    in radians), and the still band, the onset, the reverse and another
+    joint's comparisons are decided in half-counts. Otherwise lo, hi and
+    every position comparison are in radians, a margin within the print
+    rounding undecided."""
 
     def __init__(self, joint, sign):
         self.joint = joint
@@ -1423,6 +1510,12 @@ class ProbeRules:
         self.gravity_still = None
         self.gate_joint = -1
         self.gate_diff = 0.0
+        # compare=counts: the anchor (the positions of the row the probe
+        # started on, and that row), and the still position in half-counts
+        # from it.
+        self.anchor = [0.0] * PROBE_JOINTS
+        self.anchor_row = -1
+        self.still2 = [0] * PROBE_JOINTS
 
     def copy(self):
         other = ProbeRules.__new__(ProbeRules)
@@ -1430,6 +1523,8 @@ class ProbeRules:
         other.lo = list(self.lo)
         other.hi = list(self.hi)
         other.q_still = list(self.q_still)
+        other.anchor = list(self.anchor)
+        other.still2 = list(self.still2)
         return other
 
     def key(self):
@@ -1439,15 +1534,28 @@ class ProbeRules:
                 self.steps_held, self.detected_nm, self.t_onset,
                 self.pending, self.t_pending,
                 self.other_joint, self.gravity_still, self.gate_joint,
-                self.gate_diff)
+                self.gate_diff, tuple(self.anchor), self.anchor_row,
+                tuple(self.still2))
 
     def running(self):
         return self.state in (P_SETTLING, P_RAMPING)
 
-    def start(self, t, q):
+    def counts(self, k, q):
+        """compare=counts: row k's positions as whole counts from the
+        anchor."""
+        return [probe_count(k, j, q[j], self.anchor[j], self.anchor_row)
+                for j in range(PROBE_JOINTS)]
+
+    def start(self, k, t, q):
+        """Settling from row k (run time t, positions q); with
+        compare=counts that row's positions are the anchor."""
         self.state = P_SETTLING
         self.t_start = t
         self.window_start = t
+        if probe_counts:
+            self.anchor = list(q)
+            self.anchor_row = k
+            q = self.counts(k, q)
         self.lo = list(q)
         self.hi = list(q)
 
@@ -1463,11 +1571,43 @@ class ProbeRules:
         self.undetected_nm = self.steps_held * PROBE_STEP_NM
         self.level = 0
 
-    def update(self, t, q, d, g=None):
+    def update(self, k, t, q, d, g=None):
+        """Row k (its index names it in a refusal)."""
         if self.state == P_SETTLING:
-            self.settle(t, q, d, g)
+            self.settle(k, t, q, d, g)
         elif self.state == P_RAMPING:
-            self.ramp(t, q, d)
+            self.ramp(k, t, q, d)
+
+    def band_exceeded(self, j, d):
+        """Joint j's band over the still window is wider than still_counts:
+        in whole counts (compare=counts), or in radians beyond still_counts
+        + 0.5 counts."""
+        if probe_counts:
+            return self.hi[j] - self.lo[j] > PROBE_STILL_COUNTS
+        band = (PROBE_STILL_COUNTS + 0.5) * ENCODER_COUNT_RAD
+        return d.holds(self.hi[j] - self.lo[j] - band, PROBE_Q_TOL)
+
+    def other_moved(self, j, x, q, d):
+        """Joint j more than other_counts + 0.5 counts from its still
+        position: in half-counts, the tie excluded (compare=counts, x the
+        row's counts), or in radians."""
+        if probe_counts:
+            return abs(2 * x[j] - self.still2[j]) \
+                > 2 * PROBE_OTHER_COUNTS + 1
+        other_band = (PROBE_OTHER_COUNTS + 0.5) * ENCODER_COUNT_RAD
+        return d.holds(abs(q[j] - self.q_still[j]) - other_band, PROBE_Q_TOL)
+
+    def displaced(self, way, x, q, d):
+        """The probed joint at least onset_counts - 0.5 counts from its still
+        position along the bias (way +1) or against it (way -1): in
+        half-counts, the tie included (compare=counts, x the row's counts),
+        or in radians."""
+        if probe_counts:
+            d2 = self.sign * (2 * x[self.joint] - self.still2[self.joint])
+            return way * d2 >= 2 * PROBE_ONSET_COUNTS - 1
+        disp = self.sign * (q[self.joint] - self.q_still[self.joint])
+        threshold = (PROBE_ONSET_COUNTS - 0.5) * ENCODER_COUNT_RAD
+        return d.holds(way * disp - threshold, PROBE_Q_TOL)
 
     def gate_open(self, d):
         """The still posture just taken against the gate's reference
@@ -1484,26 +1624,36 @@ class ProbeRules:
             return False
         return True
 
-    def settle(self, t, q, d, g=None):
+    def settle(self, k, t, q, d, g=None):
         still = True
-        band = (PROBE_STILL_COUNTS + 0.5) * ENCODER_COUNT_RAD
+        # the band in whole counts from the anchor (compare=counts), or in
+        # radians
+        x = self.counts(k, q) if probe_counts else q
         for j in range(PROBE_JOINTS):
-            self.lo[j] = min(self.lo[j], q[j])
-            self.hi[j] = max(self.hi[j], q[j])
-            if d.holds(self.hi[j] - self.lo[j] - band, PROBE_Q_TOL):
+            self.lo[j] = min(self.lo[j], x[j])
+            self.hi[j] = max(self.hi[j], x[j])
+            if self.band_exceeded(j, d):
                 still = False
         if not still:
             # the window starts again from this sample
             self.window_start = t
-            self.lo = list(q)
-            self.hi = list(q)
+            self.lo = list(x)
+            self.hi = list(x)
             if d.holds(t - self.t_start - PROBE_STILL_DEADLINE_S,
                        PROBE_T_TOL):
                 self.end(P_NOT_STILL, t)
             return
         if d.holds(t - self.window_start - PROBE_STILL_WINDOW_S,
                    PROBE_T_TOL):
-            self.q_still = [0.5 * (a + b) for a, b in zip(self.lo, self.hi)]
+            if probe_counts:
+                # the middle of the band: a whole or a half count, exact in
+                # half-counts
+                self.still2 = [a + b for a, b in zip(self.lo, self.hi)]
+                self.q_still = [a + 0.5 * s * ENCODER_COUNT_RAD
+                                for a, s in zip(self.anchor, self.still2)]
+            else:
+                self.q_still = [0.5 * (a + b)
+                                for a, b in zip(self.lo, self.hi)]
             self.gravity_still = g
             if self.gate is not None and not self.gate_open(d):
                 # Not the reference posture: no staircase, no bias.
@@ -1517,20 +1667,18 @@ class ProbeRules:
         if d.holds(t - self.t_start - PROBE_STILL_DEADLINE_S, PROBE_T_TOL):
             self.end(P_NOT_STILL, t)
 
-    def ramp(self, t, q, d):
-        other_band = (PROBE_OTHER_COUNTS + 0.5) * ENCODER_COUNT_RAD
+    def ramp(self, k, t, q, d):
+        # the row's whole counts from the anchor (compare=counts)
+        x = self.counts(k, q) if probe_counts else None
         for j in range(PROBE_JOINTS):
             if j == self.joint:
                 continue
-            if d.holds(abs(q[j] - self.q_still[j]) - other_band,
-                       PROBE_Q_TOL):
+            if self.other_moved(j, x, q, d):
                 self.other_joint = j
                 self.steps_held = self.level - 1
                 self.end(P_OTHER_MOVED, t)
                 return
-        disp = self.sign * (q[self.joint] - self.q_still[self.joint])
-        threshold = (PROBE_ONSET_COUNTS - 0.5) * ENCODER_COUNT_RAD
-        if d.holds(disp - threshold, PROBE_Q_TOL):
+        if self.displaced(1, x, q, d):
             if self.onset_since < 0.0:
                 self.onset_since = t
                 self.onset_level = self.level
@@ -1543,7 +1691,7 @@ class ProbeRules:
                 return
         else:
             self.onset_since = -1.0
-        if d.holds(-threshold - disp, PROBE_Q_TOL):
+        if self.displaced(-1, x, q, d):
             if self.reverse_since < 0.0:
                 self.reverse_since = t
             if d.holds(t - self.reverse_since - PROBE_ONSET_SUSTAIN_S,
@@ -1581,8 +1729,8 @@ class ProbeRules:
         self.level = k
 
 
-def probe_successors(h, t, q, limiter_abort, stop_row):
-    """Every state the probe can be in after one row, from state h: the
+def probe_successors(h, k, t, q, limiter_abort, stop_row):
+    """Every state the probe can be in after row k, from state h: the
     app's order (a trip of the motion stop ends the probe instead of its
     sample; otherwise the limiter's abort, then the sample), one per
     combination of the comparisons the log cannot decide."""
@@ -1598,7 +1746,7 @@ def probe_successors(h, t, q, limiter_abort, stop_row):
         h2 = h.copy()
         if limiter_abort:
             h2.abort(t)
-        h2.update(t, q, d)
+        h2.update(k, t, q, d)
         out.append(h2)
         pending.extend(d.trace[:i] + [True] for i in d.open)
     return out, len(out) > 1
@@ -1689,8 +1837,10 @@ def check_probe(rows, k_engage, stopped):
     fb = [float(r["feedback_time"]) for r in rows]
     times = [0.0] + [fb[k] - fb[1] for k in range(1, n)]
     qs = [[float(r[f"q{j}"]) for j in range(PROBE_JOINTS)] for r in rows]
+    if probe_counts:
+        probe_whole_counts(qs, k_engage)
     h0 = ProbeRules(joint, sign)
-    h0.start(times[k_engage], qs[k_engage])
+    h0.start(k_engage, times[k_engage], qs[k_engage])
     hyps = [h0]
     undecided_rows = 0
     for k in range(k_engage + 1, n):
@@ -1703,7 +1853,7 @@ def check_probe(rows, k_engage, stopped):
         first = None
         undecided = False
         for h in hyps:
-            succ, branched = probe_successors(h, times[k], qs[k],
+            succ, branched = probe_successors(h, k, times[k], qs[k],
                                               limiter_abort, stop_row)
             undecided = undecided or branched
             for h2 in succ:
@@ -1759,8 +1909,20 @@ def check_probe(rows, k_engage, stopped):
     capped = (f"; capped at the maximum from the {probe_requested:.3f} Nm "
               "asked for" if probe_capped else "")
     return (f"breakaway probe {direction}: {outcome}; ceiling "
-            f"{probe_ceiling:.3f} Nm ({probe_levels} levels{capped}); probe "
-            f"recomputed on {n - k_engage} rows ({undecided_rows} with a "
+            f"{probe_ceiling:.3f} Nm ({probe_levels} levels{capped}); "
+            + probe_recomputation(n - k_engage, undecided_rows, "a time"))
+
+
+def probe_recomputation(n_rows, undecided_rows, open_kinds):
+    """The summary line's account of the recomputation: in a compare=counts
+    log only the comparisons named by open_kinds ("a time", or "a time or
+    posture-gate") can be left open, a log without the key may leave any
+    (its wording unchanged)."""
+    if probe_counts:
+        return (f"probe recomputed in encoder counts on {n_rows} rows "
+                f"({undecided_rows} with {open_kinds} comparison the print "
+                "cannot decide)")
+    return (f"probe recomputed on {n_rows} rows ({undecided_rows} with a "
             "comparison the print cannot decide)")
 
 
@@ -1859,7 +2021,8 @@ class SequenceRules:
     """apps/gravity/breakaway_sequence.hpp's BreakawaySequence of two legs,
     over ProbeRules: leg 1 in the first direction; when it ends as onset or
     ceiling, leg 2 starts in the same row in the other direction, settling
-    afresh (its deadline from that row), with leg 1's still posture and
+    afresh (its deadline from that row, and with compare=counts its anchor
+    that row's positions), with leg 1's still posture and
     gravity term as its gate. Every other end of leg 1 ends the sequence.
     What a row reports (probe_leg, probe_state, probe_level) is leg(): 2
     from the row after the one that ended leg 1. Leg 1 takes the rows after
@@ -1921,17 +2084,17 @@ class SequenceRules:
                 # begins (this row included when it begins here)
                 self.aft1_last = k
             before = self.second.state
-            self.second.update(t, q, d, g)
+            self.second.update(k, t, q, d, g)
             self._note(1, self.second, before, k)
             return
         before = self.first.state
         was_running = self.first.running()
-        self.first.update(t, q, d, g)
+        self.first.update(k, t, q, d, g)
         self._note(0, self.first, before, k)
         if was_running and self.first.state in (P_ONSET, P_CEILING):
             self.second.gate = (tuple(self.first.q_still),
                                 self.first.gravity_still)
-            self.second.start(t, q)
+            self.second.start(k, t, q)
             self.second_started = True
 
 
@@ -2049,8 +2212,10 @@ def check_probe_sequence(rows, k_engage, stopped):
     times = [0.0] + [fb[k] - fb[1] for k in range(1, n)]
     qs = [[float(r[f"q{j}"]) for j in range(PROBE_JOINTS)] for r in rows]
     gs = [float(r["probe_gravity"]) for r in rows]
+    if probe_counts:
+        probe_whole_counts(qs, k_engage)
     h0 = SequenceRules(joint, sign)
-    h0.first.start(times[k_engage], qs[k_engage])
+    h0.first.start(k_engage, times[k_engage], qs[k_engage])
     hyps = [h0]
     undecided_rows = 0
     for k in range(k_engage + 1, n):
@@ -2189,9 +2354,9 @@ def check_probe_sequence(rows, k_engage, stopped):
     capped = (f"; capped at the maximum from the {probe_requested:.3f} Nm "
               "asked for" if probe_capped else "")
     return (f"{head}: leg 1 {outcome1}; leg 2 {outcome2}{excursion}; ceiling "
-            f"{probe_ceiling:.3f} Nm ({probe_levels} levels{capped}); probe "
-            f"recomputed on {n - k_engage} rows ({undecided_rows} with a "
-            "comparison the print cannot decide)")
+            f"{probe_ceiling:.3f} Nm ({probe_levels} levels{capped}); "
+            + probe_recomputation(n - k_engage, undecided_rows,
+                                  "a time or posture-gate"))
 
 
 def probe_summary_value(key, fields=None):

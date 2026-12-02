@@ -395,19 +395,24 @@ TEST_CASE("the arm must be still for one unbroken window before the "
   SECTION("still just before the deadline is still in time") {
     BreakawayProbe probe;
     probe.start(0.0, kElbow, 1, kStart.data());
+    // 0.01 rad/s until 5.9 s, as an encoder reports it: whole counts
     const auto at = [&](double t) {
       Posture q = kStart;
-      q[4] += 0.01 * std::min(t, 5.9);
+      q[4] += std::round(0.01 * std::min(t, 5.9) / kCount) * kCount;
       return q;
     };
     CHECK(feed(probe, 0.0, 8.5, at) < 0.0);
     CHECK(probe.state() == State::kRamping);
-    // The window last restarted when the band passed 2.5 counts (3.8 mrad,
-    // 0.38 s of this motion): at most that long before the joint stopped at
-    // 5.9 s, since what was left of the motion fits inside the band.
-    CHECK(probe.result().t_ramp >= 5.9 - 0.39 + kProbeStillWindowS);
-    CHECK(probe.result().t_ramp <= 5.9 + kProbeStillWindowS + 2 * kDt);
+    // The band is whole counts: the window restarts at every third count
+    // (a band of 3 is over the 2 allowed), last at count 36 (the joint
+    // stops at count 38, 59 mrad), whose first sample is the one at which
+    // the motion has passed 35.5 counts.
+    const double t_36 = 35.5 * kCount / 0.01;
+    CHECK_THAT(probe.result().t_ramp,
+               WithinAbs(t_36 + kProbeStillWindowS, kDt + 1e-9));
     CHECK(probe.result().t_ramp < kProbeStillDeadlineS);
+    CHECK_THAT(probe.result().q_still[4],
+               WithinAbs(kStart[4] + 37 * kCount, 1e-12));
   }
 }
 
@@ -652,4 +657,225 @@ TEST_CASE("a blip that ended before the staircase did leaves a ceiling",
   feed(probe, 2.0, 20.0, at);
   CHECK(probe.state() == State::kCeiling);
   CHECK(probe.result().steps_held == 24);
+}
+
+// ---------------------------------------------------------------------------
+// The comparisons in encoder counts (reviewer, 2026-12-02). A still position
+// is the middle of a band of whole counts, so a sample can stand EXACTLY on a
+// threshold. Compared in floating-point radians, such a tie fell on either
+// side by rounding: over the encoder's positions the 2.5-count onset tie
+// read as detected at 1206 of 4089 and the 6.5-count other-joint tie as
+// moved at 1901. The cases below fix each tie's side at every position.
+
+namespace {
+
+// A position as the servo layer computes it from a raw pulse
+// (dxl/conversions.hpp: pulseToRad).
+double pulseRad(int pulse) { return (pulse - 2048) * kCount; }
+
+// The arm at raw pulses: every joint at 2048 + 100 * (joint + 1), the elbow
+// at `elbow`, the base (joint 0) at `base`.
+Posture pulses(int elbow, int base = 2148) {
+  Posture q{};
+  for (int j = 0; j < 8; ++j) q[j] = pulseRad(2048 + 100 * (j + 1));
+  q[kElbow] = pulseRad(elbow);
+  q[0] = pulseRad(base);
+  return q;
+}
+
+// Starts a probe whose still window sees joint `flicker_joint` alternate
+// between its pulse and the next one (a band of one count, so a still
+// position on a HALF count), every other joint constant. Returns with the
+// staircase begun at 2.0 s.
+void startOnHalfCount(BreakawayProbe& probe, int sign, int elbow, int base,
+                      int flicker_joint) {
+  const auto at = [&](double t) {
+    const bool up = std::lround(t / kDt) % 2 == 1;
+    Posture q = pulses(elbow + (flicker_joint == kElbow && up ? 1 : 0),
+                       base + (flicker_joint == 0 && up ? 1 : 0));
+    return q;
+  };
+  probe.start(0.0, kElbow, sign, at(0.0).data());
+  REQUIRE(feed(probe, 0.0, kProbeStillWindowS, at) < 0.0);
+  REQUIRE(probe.state() == State::kRamping);
+  const int j = flicker_joint;
+  const double low = j == kElbow ? pulseRad(elbow) : pulseRad(base);
+  REQUIRE_THAT(probe.result().q_still[j],
+               WithinAbs(low + 0.5 * kCount, 1e-12));
+}
+
+}  // namespace
+
+TEST_CASE("an onset tie is an onset at every encoder position: exactly 2.5 "
+          "counts from a half-count still position, sustained",
+          "[breakaway_probe][counts]") {
+  int detected = 0;
+  int cases = 0;
+  for (int pulse = 5; pulse < 4090; pulse += 3) {
+    for (int sign : {1, -1}) {
+      BreakawayProbe probe;
+      startOnHalfCount(probe, sign, pulse, 2148, kElbow);
+      // the band is {pulse, pulse + 1}: 2.5 counts along the bias is
+      // pulse + 3 (positive) or pulse - 2 (negative)
+      const int at_tie = sign > 0 ? pulse + 3 : pulse - 2;
+      const auto tie = [&](double) { return pulses(at_tie); };
+      const double end = feed(probe, 2.0, 2.1, tie);
+      ++cases;
+      if (probe.state() == State::kOnset) ++detected;
+      if (probe.state() != State::kOnset) {
+        INFO("pulse " << pulse << " sign " << sign);
+        CHECK(probe.state() == State::kOnset);
+        continue;
+      }
+      // from its first sample (2.001 s), confirmed 5 ms later, on level 1
+      CHECK_THAT(end, WithinAbs(2.006, kDt + 1e-9));
+      CHECK(probe.result().steps_held == 0);
+      CHECK_THAT(probe.result().detected_nm, WithinAbs(0.025, 1e-12));
+    }
+  }
+  CHECK(detected == cases);
+}
+
+TEST_CASE("half a count short of the onset tie is no onset at any encoder "
+          "position",
+          "[breakaway_probe][counts]") {
+  for (int pulse = 5; pulse < 4090; pulse += 3) {
+    for (int sign : {1, -1}) {
+      BreakawayProbe probe;
+      startOnHalfCount(probe, sign, pulse, 2148, kElbow);
+      // 1.5 counts from the middle of the band, along the bias
+      const int short_of = sign > 0 ? pulse + 2 : pulse - 1;
+      const auto at = [&](double) { return pulses(short_of); };
+      const double end = feed(probe, 2.0, 2.1, at);
+      if (end >= 0.0 || probe.state() != State::kRamping) {
+        INFO("pulse " << pulse << " sign " << sign);
+        CHECK(probe.state() == State::kRamping);
+      }
+    }
+  }
+}
+
+TEST_CASE("a tie against the bias is a reverse move at every encoder "
+          "position",
+          "[breakaway_probe][counts]") {
+  for (int pulse = 5; pulse < 4090; pulse += 3) {
+    for (int sign : {1, -1}) {
+      BreakawayProbe probe;
+      startOnHalfCount(probe, sign, pulse, 2148, kElbow);
+      const int against = sign > 0 ? pulse - 2 : pulse + 3;
+      const auto at = [&](double) { return pulses(against); };
+      feed(probe, 2.0, 2.1, at);
+      if (probe.state() != State::kReverse) {
+        INFO("pulse " << pulse << " sign " << sign);
+        CHECK(probe.state() == State::kReverse);
+      }
+    }
+  }
+}
+
+TEST_CASE("another joint exactly 6.5 counts from a half-count still position "
+          "has not left it, at any encoder position; a count more has",
+          "[breakaway_probe][counts]") {
+  for (int pulse = 10; pulse < 4085; pulse += 3) {
+    for (int side : {1, -1}) {
+      // the base's band is {pulse, pulse + 1}
+      const int at_tie = side > 0 ? pulse + 7 : pulse - 6;
+      {
+        BreakawayProbe probe;
+        startOnHalfCount(probe, 1, 1070, pulse, 0);
+        const auto tie = [&](double) { return pulses(1070, at_tie); };
+        const double end = feed(probe, 2.0, 2.3, tie);
+        if (end >= 0.0 || probe.state() != State::kRamping) {
+          INFO("pulse " << pulse << " side " << side);
+          CHECK(probe.state() == State::kRamping);
+        }
+      }
+      {
+        BreakawayProbe probe;
+        startOnHalfCount(probe, 1, 1070, pulse, 0);
+        const auto over = [&](double) { return pulses(1070, at_tie + side); };
+        const double end = feed(probe, 2.0, 2.3, over);
+        if (probe.state() != State::kOtherMoved) {
+          INFO("pulse " << pulse << " side " << side);
+          CHECK(probe.state() == State::kOtherMoved);
+          continue;
+        }
+        // on its first sample: no sustain time on another joint
+        CHECK_THAT(end, WithinAbs(2.001, 1e-9));
+        CHECK(probe.result().other_joint == 0);
+      }
+    }
+  }
+}
+
+TEST_CASE("the still band is whole counts: two is still, three is not",
+          "[breakaway_probe][counts]") {
+  for (int pulse : {7, 1047, 2048, 3000, 4000}) {
+    for (int band : {2, 3}) {
+      BreakawayProbe probe;
+      // the elbow alternates between pulse and pulse + band
+      const auto at = [&](double t) {
+        const bool up = std::lround(t / kDt) % 2 == 1;
+        return pulses(pulse + (up ? band : 0));
+      };
+      probe.start(0.0, kElbow, 1, at(0.0).data());
+      const double end = feed(probe, 0.0, 9.0, at);
+      INFO("pulse " << pulse << " band " << band);
+      if (band == 2) {
+        // still: the staircase begins, and the middle is a whole count
+        CHECK(probe.result().t_ramp > 0.0);
+        CHECK_THAT(probe.result().t_ramp,
+                   WithinAbs(kProbeStillWindowS, kDt + 1e-9));
+        CHECK_THAT(probe.result().q_still[kElbow],
+                   WithinAbs(pulseRad(pulse + 1), 1e-12));
+      } else {
+        CHECK_THAT(end, WithinAbs(kProbeStillDeadlineS, 2 * kDt));
+        CHECK(probe.state() == State::kNotStill);
+        CHECK(probe.result().t_ramp == -1.0);
+      }
+    }
+  }
+}
+
+TEST_CASE("the sitting of 2026-12-02 (two5-pn-08, first staircase): a step "
+          "to exactly 2.5 counts at 0.375 Nm that then stands is detected at "
+          "0.375 Nm, not eleven levels later",
+          "[breakaway_probe][counts]") {
+  // The elbow's still band was one count wide (its middle at -1000.5
+  // counts), and at the 0.375 Nm level the elbow went to -998 and stood.
+  BreakawayProbe::Params params;
+  params.ceiling_nm = 0.8;
+  BreakawayProbe probe(params);
+  const int low = 2048 - 1001;
+  startOnHalfCount(probe, 1, low, 2148, kElbow);
+  // level 15 (0.375 Nm) runs from 7.0 to 7.5 s after the staircase began
+  const double t_step = 2.0 + 7.2;
+  const auto at = [&](double t) {
+    return pulses(t >= t_step - 1e-9 ? low + 3 : low + 1);
+  };
+  const double end = feed(probe, 2.0, 45.0, at);
+  CHECK(probe.state() == State::kOnset);
+  CHECK_THAT(end, WithinAbs(t_step + 0.005, kDt + 1e-9));
+  CHECK(probe.result().steps_held == 14);
+  CHECK_THAT(probe.result().undetected_nm, WithinAbs(0.350, 1e-12));
+  CHECK_THAT(probe.result().detected_nm, WithinAbs(0.375, 1e-12));
+  CHECK_THAT(probe.result().t_onset, WithinAbs(t_step, kDt + 1e-9));
+}
+
+TEST_CASE("a floating-point residue on a position does not move a count",
+          "[breakaway_probe][counts]") {
+  // The same onset tie with each sample off its count by a residue far
+  // below a count (1e-9 rad is 7e-7 counts), either way.
+  for (double residue : {1e-9, -1e-9, 3e-12, -3e-12}) {
+    BreakawayProbe probe;
+    startOnHalfCount(probe, 1, 1047, 2148, kElbow);
+    const auto tie = [&](double) {
+      Posture q = pulses(1050);
+      q[kElbow] += residue;
+      return q;
+    };
+    feed(probe, 2.0, 2.1, tie);
+    INFO("residue " << residue);
+    CHECK(probe.state() == State::kOnset);
+  }
 }

@@ -792,7 +792,10 @@ set_tests_properties(x7_pd_reply_smoke PROPERTIES
 # the 2.0 Nm maximum, a request above it capped), onset both ways, reverse,
 # another
 # joint, not still, the elbow's own 5-degree motion stop, the limiter's
-# clamp ending the probe (a lowered Current Limit register), tampered logs
+# clamp ending the probe (a lowered Current Limit register), positions
+# exactly on the ties of the comparisons in encoder counts (the elbow 2.5
+# counts and the forearm twist 6.5 counts from a half-count still position),
+# tampered logs
 # check_float_log.py --pd refuses, the option refusals, and rate_limits.py
 # and pd_phases.py reading probe logs (through uv). RUN_SERIAL for the
 # reason x7_float_reply_smoke's is.

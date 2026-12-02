@@ -369,7 +369,10 @@
 //      part per leg and a line on the second leg's start (the excursion).
 //      The log: the "# probe:" line adds legs=2 and the posture tolerances
 //      (match_posture_rad, match_gravity_nm, match_joints; a one-direction
-//      log says legs=1), the rows add probe_leg after probe_state (0 before
+//      log says legs=1; every probe log's line then ends with
+//      compare=counts: the probe compares positions in whole encoder
+//      half-counts, breakaway_probe.hpp, and a log without the key is from
+//      before that), the rows add probe_leg after probe_state (0 before
 //      the probe starts, then the leg the probe columns report: 2 from the
 //      sample after the one that ended the first leg), state 10 is
 //      posture_changed, and a "# probe_summary2:" line (the second leg's
@@ -2419,7 +2422,12 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
                     x7::gravity::kProbeMatchJointFirst,
                     x7::gravity::kProbeMatchJointLast);
       }
-      log.appendf("\n");
+      // compare=counts: the probe's position comparisons are made in whole
+      // encoder half-counts (breakaway_probe.hpp; reviewer, 2026-12-02).
+      // Logs from before that carry no compare key: their comparisons were
+      // made in floating-point radians, and a sample exactly on a threshold
+      // fell on either side.
+      log.appendf(" compare=counts\n");
     } else {
       log.appendf("\n");
     }

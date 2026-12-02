@@ -11,7 +11,11 @@
 # DELTA rad over DUR s, T s of emulator time after torque-on in current
 # mode (given twice for one servo, two ramps one after the other). One-
 # direction logs carry legs=1 and the probe_leg column since the
-# two-direction probe. The ENTER comes 4 s after the launch (the marker about 3.5 s into
+# two-direction probe. Every probe log's "# probe:" line ends with
+# compare=counts since the probe compares positions in whole encoder
+# half-counts (reviewer, 2026-12-02), and check_float_log.py --pd then
+# recomputes it in counts ("probe recomputed in encoder counts on N rows").
+# The ENTER comes 4 s after the launch (the marker about 3.5 s into
 # the run, the probe's start one sample later), so on a still arm the
 # staircase begins about 5.5 s into the run. Emulator time runs slower than
 # the run's (the emulator ticks a fixed step per poll, and sleeps between
@@ -60,8 +64,22 @@
 #     emulator so that the limiter clamps the staircase's request at level
 #     10 (0.250 Nm): the applied record's clamped3 flag ends the probe
 #     (aborted, no result), the bias removed, the log valid;
+#  8b. the ties of the comparisons in counts: the elbow and the forearm twist
+#     each step one count inside the still window (both still positions on
+#     a half count); in the staircase the forearm twist then rests exactly
+#     6.5 counts from its still position (another joint: more than 6.5, the
+#     tie excluded: the staircase goes on), then the elbow exactly 2.5
+#     counts from its own along the bias (the onset: at least 2.5, the tie
+#     included: detected on the first row there); the log validates in
+#     counts, and with the compare key removed under the radians rules,
+#     which cannot decide either tie from the print;
 #  9. tampered copies of the onset log, each refused by --pd (the release
-#     posture and the probe's renamed and new keys among them); two
+#     posture and the probe's renamed and new keys among them, and the
+#     compare key with another value, before legs, or twice; a copy with
+#     the key removed is checked under the radians rules, not refused for
+#     that alone); two synthetic copies of case 8b's log with a tie taken
+#     the other way (the onset begun one row late, the forearm twist's tie
+#     ending the probe), refused in counts and valid without the key; two
 #     synthetic INCONCLUSIVE copies of the ceiling log (review finding 2,
 #     both directions: the elbow 3 counts off from 2 ms before the
 #     staircase's end, the rows and summaries rewritten as the rules give)
@@ -69,9 +87,11 @@
 #     ceiling, refused; and one copy
 #     that must still validate: a one-count flicker of the elbow inside the
 #     still window puts its still position on a half count, where the onset
-#     comparison falls exactly on its limit and the print cannot decide it
-#     (the checker follows the log); with a two-count flicker the onset row
-#     is impossible and the copy is refused;
+#     comparison falls exactly on its limit: decided in counts (the tie
+#     included), the onset log's own verdict, and undecided from the print
+#     under the radians rules with the compare key removed (the checker
+#     follows the log); with a two-count flicker the onset row is
+#     impossible and the copy is refused;
 #     and the two cases of the sitting of 2026-12-01 as synthetic copies:
 #     a read the arm refused to send, with no failed read (validates; any
 #     other arm stop behind that end is refused), and the held row of the
@@ -111,9 +131,10 @@
 #     5 degrees): MOTION STOP, exit status 1, the second leg aborted;
 # 19. tampered copies of those logs, each refused by --pd (the bias and
 #     leg changes by the rules themselves);
-# 20. a log of the earlier one-direction format (no legs key, no probe_leg
-#     column) made from case 1's: valid with the same verdict, read by the
-#     tools;
+# 20. a log of the earlier one-direction format (no legs key, no compare
+#     key, no probe_leg column) made from case 1's: valid with the same
+#     verdict (but for the words of the radians rules), read by the tools;
+#     with compare=counts added to it, refused (compare comes after legs);
 # 21. the two-direction refusals before any bus contact (a bad --breakaway
 #     value, every probe refusal with a pair, a default window above the
 #     reviewed 50 s) and the second staircase's too-short window warning;
@@ -143,7 +164,7 @@ LET_GO='release the arm|let go|RELEASED|\bNOW\b'
 START=$(date +%s)
 mkdir -p "$OUT"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
-for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
   rm -f "$OUT/tty$n"
 done
 rm -f "$OUT"/*.csv "$OUT"/*.check "$OUT"/*.txt
@@ -248,6 +269,11 @@ probe_run() {
   cat "$OUT/$name.check"
   grep -q "^elbow breakaway-probe log ok: .*, elbow breakaway probe verified (anchor at release, engaged at t=[0-9.]* s; breakaway probe $direction: .*; zero gains: pd_tau 0 on every row; limiter on joint 3: $CLAMPED clamped rows, 0 gated rows; .*); NEVER acceptance evidence$" \
     "$OUT/$name.check"
+  # compare=counts: the positions compared in counts, only times left open
+  grep -q "; probe recomputed in encoder counts on [0-9]* rows ([0-9]* with a time comparison the print cannot decide); zero gains: " \
+    "$OUT/$name.check" || {
+    echo "$name: the probe was not recomputed in encoder counts"; exit 1;
+  }
   grep -q '^# run_mode: elbow-breakaway$' "$OUT/$name.csv"
   grep -q '^# pd: joint=3 level=0 kp=0 kd=0 cap_nm=0.5 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.3 move_delay_s=2 anchor=release$' \
     "$OUT/$name.csv"
@@ -257,7 +283,7 @@ probe_run() {
     echo "$name: the motion stop's line (with the elbow's limit) does not follow the pd line"
     exit 1;
   }
-  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6 legs=1\$" || {
+  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6 legs=1 compare=counts\$" || {
     echo "$name: the probe line does not follow the motion stop's"; exit 1;
   }
   grep -q '^t,.*,pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped,probe_gravity,probe_bias,probe_level,probe_state,probe_leg$' \
@@ -755,7 +781,107 @@ print(f"limiter: clamped3 on rows {flagged} (t="
       f"{len(rows) - k_end - 1} rows after it")
 EOF
 measure limiter
-GOOD="ceiling ceil20 ceil01 ceilcap onset_pos onset_neg reverse other not_still own_stop limiter"
+
+# Case 8b: positions exactly on the ties of the probe's comparisons, which
+# it makes in whole encoder half-counts (reviewer, 2026-12-02: on the arm
+# the elbow stood exactly 2.5 counts from a half-count still position, and
+# the comparison in radians fell either way by rounding). Inside the still
+# window (emulator time 4.25 s, about 4.5 s into the run: a second after
+# the engagement, a second before the staircase) the elbow (id 5) and the
+# forearm twist (id 6, joint 4) each step one count, so each band is one
+# count wide and each still position a half count from the anchor (the
+# engaging row). In the staircase the forearm twist is carried 6 counts
+# further (6.0 s, about 6.35 s into the run, level 2 or so) and rests there,
+# exactly 6.5 counts from its still position: another joint ends the probe
+# only beyond that (the tie excluded), so the staircase goes on. Then the
+# elbow is carried 2 counts along the bias (7.25 s, about 7.65 s into the
+# run) and rests there, exactly 2.5 counts from its still position: the
+# onset's threshold with the tie included, so the onset is detected there,
+# on the first row at that count (its sustain starting on it), and the
+# elbow never goes further. One count is 2 pi / 4096 rad; each ramp is at
+# 0.15 rad/s, far below the motion stop's speed.
+start_emu "$OUT/tty19" "$OUT/emu19.log" --ramp 5:4.25:0.0015339808:0.01 \
+  --ramp 6:4.25:0.0015339808:0.01 --ramp 6:6.0:0.0092038847:0.06 \
+  --ramp 5:7.25:0.0030679616:0.02
+probe_run ties "$OUT/tty19" positive 6
+[ "$RC" -eq 0 ] || { echo "ties run failed (exit $RC)"; exit 1; }
+[ "$(summary ties state)" = onset ] || { echo "ties: state $(summary ties state)"; exit 1; }
+grep -q "; breakaway probe positive: sustained displacement first detected at 0\.[0-9]* Nm (none through 0\.[0-9]* Nm); staircase from t=" \
+  "$OUT/ties.check"
+python3 - "$OUT/ties.csv" <<'EOF'
+import csv
+import math
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
+s = dict(tok.split("=", 1) for tok in next(
+    ln for ln in lines if ln.startswith("# probe_summary:")).split(":", 1)[1].split())
+count = 2 * math.pi / 4096
+state = [int(r["probe_state"]) for r in rows]
+level = [int(r["probe_level"]) for r in rows]
+fb = [float(r["feedback_time"]) for r in rows]
+k_engage, k_ramp = state.index(1), state.index(2)
+k_end = next(k for k, x in enumerate(state) if x > 2)
+q_still = [float(v) for v in s["q_still"].split(",")]
+
+
+def counts(j):
+    """Joint j's whole counts from the probe's anchor (the engaging row)."""
+    a = float(rows[k_engage][f"q{j}"])
+    out = []
+    for r in rows:
+        x = (float(r[f"q{j}"]) - a) / count
+        assert abs(x - round(x)) < 0.01, (j, r["t"], x)
+        out.append(round(x))
+    return out
+
+
+n = {j: counts(j) for j in (3, 4)}
+for j in (3, 4):
+    # the step inside the still window: a band of one count, the still
+    # position half a count from the anchor
+    band = sorted(set(n[j][k_engage:k_ramp + 1]))
+    assert band == [0, 1], (
+        f"joint {j}: counts {band} in the still window (the step missed it)")
+    half = (q_still[j] - float(rows[k_engage][f"q{j}"])) / count
+    assert abs(half - 0.5) < 0.01, (
+        f"joint {j}: still position {half:.4f} counts from the anchor, not "
+        "a half count")
+# the forearm twist rests 7 counts from the anchor (6.5 from its still
+# position) through the staircase's end, never further, and the staircase
+# went on (ramping on every row from its first there)
+k4 = n[4].index(7)
+assert max(n[4]) == 7 and set(n[4][k4:]) == {7}, sorted(set(n[4][k4:]))
+assert k_ramp < k4 < k_end and set(state[k4:k_end]) == {2}, (
+    k_ramp, k4, k_end, sorted(set(state[k4:k_end])))
+# the elbow rests 3 counts from the anchor (2.5 from its still position),
+# never further, and the onset began on its first row there
+k3 = n[3].index(3)
+assert max(n[3]) == 3 and set(n[3][k3:]) == {3}, sorted(set(n[3][k3:]))
+assert k4 < k3 < k_end and set(state[k3:k_end]) == {2}, (k4, k3, k_end)
+t3 = fb[k3] - fb[1]
+assert abs(t3 - float(s["t_onset"])) <= 2e-6, (t3, s["t_onset"])
+assert abs(float(s["detected_nm"]) - 0.025 * level[k3 - 1]) <= 1e-9, (
+    s["detected_nm"], level[k3 - 1])
+print(f"ties: forearm twist 6.5 counts from its half-count still position "
+      f"from row {k4} (t={rows[k4]['t']}, level {level[k4]}) on, the "
+      f"staircase going on; elbow 2.5 counts from its own from row {k3} "
+      f"(t={rows[k3]['t']}, level {level[k3 - 1]}): onset begun there, "
+      f"confirmed on row {k_end} (t={rows[k_end]['t']}), detected_nm "
+      f"{s['detected_nm']}")
+EOF
+measure ties
+# The same log without the compare key: the radians rules of the logs from
+# before it, which cannot decide either tie from the print (the margins are
+# within its rounding): it validates with the log's choices followed.
+sed 's/ compare=counts$//' "$OUT/ties.csv" >"$OUT/ties_radians.csv"
+python3 "$CHECK" --pd "$OUT/ties_radians.csv" >"$OUT/ties_radians.check"
+cat "$OUT/ties_radians.check"
+grep -q "; probe recomputed on [0-9]* rows ([1-9][0-9]* with a comparison the print cannot decide); " \
+  "$OUT/ties_radians.check" || {
+  echo "ties_radians: the ties left no undecided comparison under the radians rules"; exit 1;
+}
+GOOD="ceiling ceil20 ceil01 ceilcap onset_pos onset_neg reverse other not_still own_stop limiter ties"
 
 # Case 9: tampered copies of the onset log. Rows are edited in place
 # (header and footer kept where they are).
@@ -876,14 +1002,49 @@ bad_sed bad_q_still onset_pos 's/^\(# probe_summary: .*\) q_still=\([-0-9.]*\),/
 bad_sed bad_no_summary onset_pos '/^# probe_summary: /d'
 bad_sed bad_not_still_bias not_still 's/^\(# probe_summary: .*\) t_ramp=-1 /\1 t_ramp=5.000000 /'
 bad_sed bad_ceiling_steps ceiling 's/^\(# probe_summary: .*\) steps_held=24 /\1 steps_held=23 /'
-# A one-count flicker in the still window: the onset comparison sits on
-# its limit and the print cannot decide it; the log's choice is followed.
+# refused_for NAME TEXT: NAME.csv is refused by --pd, for the reason TEXT
+# (a fixed string in its error's last line).
+refused_for() {
+  local why
+  if why=$(python3 "$CHECK" --pd "$OUT/$1.csv" 2>&1); then
+    echo "$1.csv validated with --pd"; exit 1
+  fi
+  echo "$why" | tail -n 1 | grep -qF -- "$2" || {
+    echo "$1: refused for another reason: $(echo "$why" | tail -n 1)"; exit 1;
+  }
+}
+# The compare key: another value, the key before legs, the key given twice;
+# each refused for the key itself. A copy with the key REMOVED is not
+# refused for that alone: the checker reads it as a log from before the
+# key and checks it under the radians rules, which admit every decision the
+# counts make (on a tie they follow the log), so such a copy of a valid log
+# validates (flicker1_radians, ties_radians).
+bad_sed bad_compare_radians onset_pos 's/ compare=counts$/ compare=radians/'
+bad_sed bad_compare_before_legs onset_pos 's/ legs=1 compare=counts$/ compare=counts legs=1/'
+bad_sed bad_compare_twice onset_pos 's/ compare=counts$/ compare=counts compare=counts/'
+refused_for bad_compare_radians "probe compare=radians, not counts"
+refused_for bad_compare_before_legs "'other_counts', 'compare', 'legs'], expected"
+refused_for bad_compare_twice "key compare repeated"
+# A one-count flicker in the still window puts the elbow's still position on
+# a half count, and the onset's comparison exactly on its limit on the
+# first row the elbow stands 3 counts out. In counts the checker decides it
+# (the tie included), as the probe does: the copy's verdict is the onset
+# log's own, word for word. With the compare key removed the same copy is
+# checked under the radians rules, which cannot decide that comparison from
+# the print: it validates there with the log's choice followed.
 tamper "$OUT/onset_pos.csv" "$OUT/flicker1.csv" flicker1
 python3 "$CHECK" --pd "$OUT/flicker1.csv" >"$OUT/flicker1.check"
 cat "$OUT/flicker1.check"
+cmp -s "$OUT/onset_pos.check" "$OUT/flicker1.check" || {
+  echo "flicker1: not the onset log's verdict in counts"
+  diff "$OUT/onset_pos.check" "$OUT/flicker1.check"; exit 1;
+}
+sed 's/ compare=counts$//' "$OUT/flicker1.csv" >"$OUT/flicker1_radians.csv"
+python3 "$CHECK" --pd "$OUT/flicker1_radians.csv" >"$OUT/flicker1_radians.check"
+cat "$OUT/flicker1_radians.check"
 grep -q "probe recomputed on [0-9]* rows ([1-9][0-9]* with a comparison the print cannot decide)" \
-  "$OUT/flicker1.check" || {
-  echo "the half-count still position left no undecided comparison"; exit 1;
+  "$OUT/flicker1_radians.check" || {
+  echo "the half-count still position left no undecided comparison under the radians rules"; exit 1;
 }
 # Review finding 2, its boundary in both directions on the checker: the
 # default-ceiling CEILING log with the elbow shifted 3 counts (+ and -) from
@@ -1093,8 +1254,169 @@ for pair in "bad_held_own_ref:is not row 0's .* (held)" \
     echo "$name: refused for another reason: $(echo "$WHY" | tail -n 1)"; exit 1;
   }
 done
+# Case 8b's ties taken the other way, as synthetic copies of its log (the
+# rows' probe columns, the bias with the request and the next row's applied
+# record, and the probe's summary rewritten to what the rules give then;
+# the positions unchanged):
+#  onset_late: the elbow's tie on its first row at 2.5 counts read as short
+#    of the threshold, so the onset's sustain starts on the next row and
+#    the onset is confirmed on the first row 5 ms after that one;
+#  other_moved: the forearm twist's tie at 6.5 counts read as beyond the
+#    limit: the probe ends there as other_moved, no bias after it.
+# With compare=counts both are refused (the ties decided as the probe
+# decides them); with the key removed both validate under the radians
+# rules, which cannot decide either tie from the print.
+synth_tie() {
+  python3 - "$@" <<'EOF'
+import math
+import sys
+src, dst, what = sys.argv[1:4]
+lines = open(src).read().splitlines()
+head = 0
+while lines[head].startswith("#"):
+    head += 1
+tail = len(lines)
+while lines[tail - 1].startswith("#"):
+    tail -= 1
+columns = lines[head].split(",")
+rows = [ln.split(",") for ln in lines[head + 1:tail]]
+footer = lines[tail:]
+col = {c: i for i, c in enumerate(columns)}
+n = len(rows)
+count = 2 * math.pi / 4096
+state = [int(r[col["probe_state"]]) for r in rows]
+level = [int(r[col["probe_level"]]) for r in rows]
+fb = [float(r[col["feedback_time"]]) for r in rows]
+# the run time as the checker takes it (row 1's stamp the origin)
+tm = [0.0] + [fb[k] - fb[1] for k in range(1, n)]
+k_engage, k_ramp = state.index(1), state.index(2)
+k_end = next(k for k in range(n) if state[k] > 2)
+assert state[k_end] == 3, state[k_end]  # the run's onset
+k_ps = next(k for k, ln in enumerate(footer)
+            if ln.startswith("# probe_summary:"))
+ps = footer[k_ps].split(" ")
+assert "sign=+1" in ps, footer[k_ps]
+q_still3 = float(next(t for t in ps if t.startswith("q_still=")).split(
+    "=")[1].split(",")[3])
+
+
+def counts(j):
+    """Joint j's whole counts from the engaging row (the probe's anchor)."""
+    a = float(rows[k_engage][col[f"q{j}"]])
+    return [round((float(r[col[f"q{j}"]]) - a) / count) for r in rows]
+
+
+def set_bias(k, value):
+    """Row k's bias, kept consistent around it: its request the gravity
+    term plus the bias, and the next row's applied record (that request at
+    the vendor scale, 0.810455 on joint 3; its goal count the wire's, 1.783
+    Nm/A, 2.69 mA)."""
+    r = rows[k]
+    r[col["probe_bias"]] = f"{value:.6f}"
+    request = float(r[col["probe_gravity"]]) + value
+    r[col["tau_request3"]] = f"{request:.4f}"
+    if k + 1 < n:
+        p = rows[k + 1]
+        assert p[col["applied_seq"]] == r[col["submitted_seq"]], k
+        applied = 0.810455 * request
+        p[col["tau_applied3"]] = f"{applied:.4f}"
+        p[col["goal_cnt3"]] = str(round(applied / 1.783 / 0.00269))
+
+
+def peak_after(k):
+    """The elbow's largest displacement from its still position along the
+    (positive) bias over the rows after row k, the probe's end."""
+    after = [float(r[col["q3"]]) - q_still3 for r in rows[k + 1:]]
+    return max(after, key=abs) if after else 0.0
+
+
+if what == "onset_late":
+    n3 = counts(3)
+    k3 = n3.index(3)
+    assert k_ramp < k3 < k_end and set(state[k3:k_end]) == {2}, (k3, k_end)
+    # the sustain from the row after k3: the first row 5 ms after it
+    k_on = next(k for k in range(k3 + 2, n)
+                if tm[k] - tm[k3 + 1] - 0.005 >= 0.0)
+    assert k_on >= k_end, (k_on, k_end)
+    for k in range(k_end, k_on):
+        # still ramping, at the level of the row's time
+        level[k] = 1 + math.floor((tm[k] - tm[k_ramp]) / 0.5 + 1e-9)
+        rows[k][col["probe_state"]] = "2"
+        rows[k][col["probe_level"]] = str(level[k])
+    for k in range(k_end + 1, k_on + 1):
+        set_bias(k, 0.025 * level[k - 1])
+    onset_level = level[k3]  # the level in force on the row after k3
+    edits = {"t_end": f"{tm[k_on]:.6f}", "t_onset": f"{tm[k3 + 1]:.6f}",
+             "steps_held": str(onset_level - 1),
+             "undetected_nm": f"{0.025 * (onset_level - 1):.6f}",
+             "detected_nm": f"{0.025 * onset_level:.6f}",
+             "peak_after_rad": f"{peak_after(k_on):.6f}"}
+    what_done = (f"onset begun on row {k3 + 1} instead of {k3}, confirmed "
+                 f"on row {k_on} instead of {k_end}")
+elif what == "other_moved":
+    n4 = counts(4)
+    k4 = n4.index(7)
+    assert k_ramp < k4 < k_end and set(state[k4:k_end]) == {2}, (k4, k_end)
+    steps = level[k4 - 1] - 1
+    for k in range(k4, n):
+        rows[k][col["probe_state"]] = "7"
+        rows[k][col["probe_level"]] = "0"
+    for k in range(k4 + 1, k_end + 1):
+        set_bias(k, 0.0)
+    edits = {"state": "other_moved", "t_end": f"{tm[k4]:.6f}",
+             "steps_held": str(steps),
+             "undetected_nm": f"{0.025 * steps:.6f}",
+             "detected_nm": "0.000000", "t_onset": "-1", "other_joint": "4",
+             "peak_after_rad": f"{peak_after(k4):.6f}"}
+    what_done = f"other_moved (joint 4) on row {k4} instead of onset on row {k_end}"
+else:
+    raise SystemExit(f"unknown copy {what}")
+seen = set()
+for i, tok in enumerate(ps):
+    key = tok.split("=")[0]
+    if "=" in tok and key in edits:
+        ps[i] = f"{key}={edits[key]}"
+        seen.add(key)
+assert seen == set(edits), sorted(set(edits) - seen)
+footer[k_ps] = " ".join(ps)
+out = lines[:head + 1] + [",".join(r) for r in rows] + footer
+open(dst, "w").write("\n".join(out) + "\n")
+print(f"{dst.rsplit('/', 1)[-1]}: {what_done}")
+EOF
+}
+synth_tie "$OUT/ties.csv" "$OUT/bad_ties_onset_late.csv" onset_late
+synth_tie "$OUT/ties.csv" "$OUT/bad_ties_other_moved.csv" other_moved
+BAD="$BAD bad_ties_onset_late bad_ties_other_moved"
+for copy in onset_late other_moved; do
+  sed 's/ compare=counts$//' "$OUT/bad_ties_$copy.csv" >"$OUT/ties_${copy}_radians.csv"
+  python3 "$CHECK" --pd "$OUT/ties_${copy}_radians.csv" >"$OUT/ties_${copy}_radians.check" || {
+    echo "ties_${copy}_radians: refused under the radians rules"; exit 1;
+  }
+  cat "$OUT/ties_${copy}_radians.check"
+  grep -q "; probe recomputed on [0-9]* rows ([1-9][0-9]* with a comparison the print cannot decide); " \
+    "$OUT/ties_${copy}_radians.check" || {
+    echo "ties_${copy}_radians: no undecided comparison under the radians rules"; exit 1;
+  }
+done
+grep -q "; breakaway probe positive: ended at t=[0-9.]* s, joint 4 moved at 0\.[0-9]* Nm of bias; no result;" \
+  "$OUT/ties_other_moved_radians.check" || {
+  echo "ties_other_moved_radians: not the other-joint verdict"; exit 1;
+}
+# In counts: the elbow's onset begins on the tie's own row (the log's late
+# start is refused on the row the onset is confirmed, or, when that row is
+# the same, on the summary's onset time), and the forearm twist's tie does
+# not end the probe.
+if WHY=$(python3 "$CHECK" --pd "$OUT/bad_ties_onset_late.csv" 2>&1); then
+  echo "bad_ties_onset_late.csv validated with --pd"; exit 1
+fi
+echo "$WHY" | tail -n 1 | grep -Eq "the probe's rules give onset at level 0, the log says ramping at level [0-9]+|probe_summary t_onset=" || {
+  echo "bad_ties_onset_late: refused for another reason: $(echo "$WHY" | tail -n 1)"; exit 1;
+}
+refused_for bad_ties_other_moved "the log says other_moved at level 0"
 for b in $BAD; do
-  for good in $GOOD flicker1 inconclusive_up inconclusive_down gap_stop held_row; do
+  for good in $GOOD flicker1 flicker1_radians ties_radians \
+      ties_onset_late_radians ties_other_moved_radians inconclusive_up \
+      inconclusive_down gap_stop held_row; do
     if cmp -s "$OUT/$good.csv" "$OUT/$b.csv"; then
       echo "$b.csv: the tampering changed nothing"; exit 1
     fi
@@ -1343,10 +1665,10 @@ probe_run2() {
   no_let_go "$RUN"
   python3 "$CHECK" --pd "$OUT/$name.csv" >"$OUT/$name.check"
   cat "$OUT/$name.check"
-  grep -q "^elbow breakaway-probe log ok: .*, elbow breakaway probe verified (anchor at release, engaged at t=[0-9.]* s; breakaway probe $first then $second: leg 1 .*; leg 2 .*; ceiling $CEIL Nm (4 levels); probe recomputed on [0-9]* rows .*; zero gains: pd_tau 0 on every row; limiter on joint 3: 0 clamped rows, 0 gated rows; .*); NEVER acceptance evidence$" \
+  grep -q "^elbow breakaway-probe log ok: .*, elbow breakaway probe verified (anchor at release, engaged at t=[0-9.]* s; breakaway probe $first then $second: leg 1 .*; leg 2 .*; ceiling $CEIL Nm (4 levels); probe recomputed in encoder counts on [0-9]* rows ([0-9]* with a time or posture-gate comparison the print cannot decide); zero gains: pd_tau 0 on every row; limiter on joint 3: 0 clamped rows, 0 gated rows; .*); NEVER acceptance evidence$" \
     "$OUT/$name.check"
   grep -q '^# run_mode: elbow-breakaway$' "$OUT/$name.csv"
-  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6 legs=2 match_posture_rad=0.052360 match_gravity_nm=0.05 match_joints=1-5\$" || {
+  grep -A 2 '^# pd: ' "$OUT/$name.csv" | sed -n 3p | grep -q "^# probe: joint=3 sign=$sign step_nm=0.025 step_s=0.5 ceiling_nm=$CEIL_G ceiling_requested_nm=$REQ_G still_window_s=2 still_counts=2 still_deadline_s=8 onset_counts=3 onset_sustain_s=0.005 other_counts=6 legs=2 match_posture_rad=0.052360 match_gravity_nm=0.05 match_joints=1-5 compare=counts\$" || {
     echo "$name: the two-direction probe line does not follow the motion stop's"; exit 1;
   }
   grep -q '^t,.*,probe_gravity,probe_bias,probe_level,probe_state,probe_leg$' \
@@ -1624,7 +1946,8 @@ GOOD2="legs_ceil_pn legs_ceil_np legs_onset legs_reverse legs_posture legs_not_s
 # that ended the first leg: one row early), the second summary's state,
 # sign or gate joint changed, a bias sign flipped in the second staircase
 # (its request and the next row's applied record kept consistent, so that
-# only the rules refuse it), a match_* header value changed, the legs key
+# only the rules refuse it), a match_* header value changed, the compare
+# key moved before the match_* keys, the legs key
 # changed, the second summary removed, the excursion changed (nan where
 # defined, defined where nan), the first leg's travel after its end
 # changed, and a biased row inside a posture_changed second leg (kept
@@ -1704,7 +2027,9 @@ bad2_sed bad2_summary2_sign legs_ceil_pn 's/^\(# probe_summary2:.*\) sign=-1 /\1
 bad2_sed bad2_gate_joint legs_posture 's/^\(# probe_summary2: .*\) gate_joint=4 /\1 gate_joint=5 /'
 bad2_sed bad2_match_posture legs_ceil_pn 's/ match_posture_rad=0.052360 / match_posture_rad=0.069813 /'
 bad2_sed bad2_match_gravity legs_ceil_pn 's/ match_gravity_nm=0.05 / match_gravity_nm=0.1 /'
-bad2_sed bad2_match_joints legs_ceil_pn 's/ match_joints=1-5$/ match_joints=1-6/'
+bad2_sed bad2_match_joints legs_ceil_pn 's/ match_joints=1-5 / match_joints=1-6 /'
+# the compare key moved before the posture tolerances (it is the last key)
+bad2_sed bad2_compare_before_match legs_ceil_pn 's/ legs=2 \(.*\) compare=counts$/ legs=2 compare=counts \1/'
 bad2_sed bad2_legs1 legs_ceil_pn 's/^\(# probe: .*\) legs=2 /\1 legs=1 /'
 bad2_sed bad2_no_summary2 legs_ceil_pn '/^# probe_summary2: /d'
 bad2_sed bad2_excursion legs_onset 's/^\(# probe_summary2: .*\) excursion_rad=[-0-9.]* /\1 excursion_rad=0.050000 /'
@@ -1727,7 +2052,8 @@ done
 for pair in "bad2_bias_flipped:probe_bias -\?0\.[0-9]*, the probe decided [-0-9.]* on the row before (leg 2)" \
             "bad2_posture_bias:probe_bias -0.025000, the probe decided 0.000000 on the row before (leg 2)" \
             "bad2_leg_while_settling:the probe's rules give leg 2 settling at level 0, the log says leg 1 settling" \
-            "bad2_leg_switch_early:the probe's rules give leg 1 ceiling at level 0, the log says leg 2 ceiling"; do
+            "bad2_leg_switch_early:the probe's rules give leg 1 ceiling at level 0, the log says leg 2 ceiling" \
+            "bad2_compare_before_match:'legs', 'compare', 'match_posture_rad', 'match_gravity_nm', 'match_joints'], expected"; do
   name=${pair%%:*}
   python3 "$CHECK" --pd "$OUT/$name.csv" 2>&1 | tail -n 1 | grep -q "${pair#*:}" || {
     echo "$name: refused for another reason"; exit 1;
@@ -1736,9 +2062,12 @@ done
 echo "tampered two-direction probe logs correctly refused"
 
 # Case 20: a log of the earlier format (one direction, no legs key, no
-# probe_leg column, the events line without its probe_leg sentence) made
-# from the ceiling log: archived hardware logs have that format, and it
-# validates as before, with the same verdict but for the column count.
+# compare key, no probe_leg column, the events line without its probe_leg
+# sentence) made from the ceiling log: archived hardware logs have that
+# format, and it validates as before, with the same verdict but for the
+# column count and the words of the radians rules (the same number of rows
+# with an undecided comparison: on a still arm no position comparison is
+# near its limit).
 python3 - "$OUT/ceiling.csv" "$OUT/old_format.csv" <<'EOF'
 import sys
 src, dst = sys.argv[1:3]
@@ -1746,8 +2075,8 @@ lines = open(src).read().splitlines()
 out = []
 for ln in lines:
     if ln.startswith("# probe: "):
-        assert ln.endswith(" legs=1"), ln
-        ln = ln[:-len(" legs=1")]
+        assert ln.endswith(" legs=1 compare=counts"), ln
+        ln = ln[:-len(" legs=1 compare=counts")]
     elif ln.startswith("# events per row:"):
         k = ln.index(" probe_leg is the leg")
         ln = ln[:k]
@@ -1761,10 +2090,16 @@ open(dst, "w").write("\n".join(out) + "\n")
 EOF
 python3 "$CHECK" --pd "$OUT/old_format.csv" >"$OUT/old_format.check"
 cat "$OUT/old_format.check"
-if ! diff <(sed 's/ 94 columns, / N columns, /' "$OUT/ceiling.check") \
+if ! diff <(sed -e 's/ 94 columns, / N columns, /' \
+              -e 's/; probe recomputed in encoder counts on \([0-9]*\) rows (\([0-9]*\) with a time comparison /; probe recomputed on \1 rows (\2 with a comparison /' \
+              "$OUT/ceiling.check") \
           <(sed 's/ 93 columns, / N columns, /' "$OUT/old_format.check"); then
   echo "old_format: another verdict than the ceiling log's"; exit 1
 fi
+# compare=counts on a line without legs: refused (compare is the last key,
+# after legs)
+sed '/^# probe: /s/$/ compare=counts/' "$OUT/old_format.csv" >"$OUT/bad_old_format_compare.csv"
+refused_for bad_old_format_compare "probe compare=counts in a '# probe:' line without the legs key"
 uv run --project tools python tools/rate_limits.py "$OUT/old_format.csv" \
   >"$OUT/rate_old_format.txt" 2>&1 || {
   cat "$OUT/rate_old_format.txt"; echo "rate_limits.py refused the earlier format"; exit 1;

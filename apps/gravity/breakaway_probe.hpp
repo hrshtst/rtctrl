@@ -48,6 +48,26 @@
 // It never ends the run: the app's motion stop (with its own, tighter
 // displacement limit on the probed joint) and the operator do that.
 //
+// Positions are compared in encoder counts, not in radians (reviewer,
+// 2026-12-02). A still position is the middle of a band of whole counts, so
+// it is a whole or a HALF count, and a sample can stand exactly on a
+// threshold: in the sitting of 2026-12-02 the elbow stood exactly 2.5
+// counts from a half-count still position for eleven levels, and the
+// comparison in floating-point radians fell on either side by rounding.
+// Each sample is therefore turned into a whole count (from the joint's
+// first finite sample after start(), the anchor), and every comparison is
+// made in whole half-counts, where both the samples and the middle of the
+// band are exact:
+//   * still: the band over the window is at most kProbeStillCounts counts;
+//   * onset (and reverse): the joint is AT LEAST kProbeOnsetCounts - 0.5
+//     counts from its still position, the tie included. For a still band
+//     of one or two counts that is two counts beyond the band's edge; for a
+//     band of none, three counts from the position;
+//   * another joint: MORE THAN kProbeOtherCounts + 0.5 counts from its
+//     still position, the tie excluded.
+// The posture gate and the displacement after the end stay in radians:
+// neither has a threshold a count can stand on.
+//
 // The posture gate (the second direction of a two-direction launch,
 // breakaway_sequence.hpp; reviewer, 2026-12-01). A probe given a gate
 // starts its staircase only if, when its own still window completes, the
@@ -241,6 +261,7 @@ class BreakawayProbe {
     result_.joint = joint;
     result_.sign = sign;
     result_.t_start = t;
+    anchored_.fill(false);
     restartWindow(t, q);
   }
 
@@ -306,24 +327,42 @@ class BreakawayProbe {
   int level() const { return level_; }
 
  private:
+  // The joint's position as a whole encoder count from its anchor (its
+  // first finite sample after start()); false when q is not finite. On the
+  // arm every position is a whole number of counts from every other, so
+  // the rounding only removes the floating-point residue.
+  bool toCount(int j, double q, long long* n) {
+    if (!std::isfinite(q)) return false;
+    if (!anchored_[j]) {
+      anchor_[j] = q;
+      anchored_[j] = true;
+    }
+    const double counts = (q - anchor_[j]) / kEncoderCountRad;
+    if (!(std::fabs(counts) < 1e15)) return false;
+    *n = std::llround(counts);
+    return true;
+  }
+
   void restartWindow(double t, const double* q) {
     window_start_ = t;
-    for (int j = 0; j < kProbeJoints; ++j) lo_[j] = hi_[j] = q[j];
+    for (int j = 0; j < kProbeJoints; ++j) {
+      long long n = 0;
+      in_window_[j] = toCount(j, q[j], &n);
+      lo_[j] = hi_[j] = n;
+    }
   }
 
   void settle(double t, const double* q) {
     bool still = true;
     for (int j = 0; j < kProbeJoints; ++j) {
-      if (!std::isfinite(q[j]) || !std::isfinite(lo_[j]) ||
-          !std::isfinite(hi_[j])) {
+      long long n = 0;
+      if (!toCount(j, q[j], &n) || !in_window_[j]) {
         still = false;  // the window restarts below, from this sample
         continue;
       }
-      lo_[j] = std::min(lo_[j], q[j]);
-      hi_[j] = std::max(hi_[j], q[j]);
-      if (hi_[j] - lo_[j] > (params_.still_counts + 0.5) * kEncoderCountRad) {
-        still = false;
-      }
+      lo_[j] = std::min(lo_[j], n);
+      hi_[j] = std::max(hi_[j], n);
+      if (hi_[j] - lo_[j] > params_.still_counts) still = false;
     }
     if (!still) {
       // the band is measured over one unbroken window: start it again here
@@ -335,7 +374,12 @@ class BreakawayProbe {
     }
     if (t - window_start_ >= params_.still_window_s) {
       for (int j = 0; j < kProbeJoints; ++j) {
-        result_.q_still[j] = 0.5 * (lo_[j] + hi_[j]);
+        // the middle of the band: a whole or a half count, exact in
+        // half-counts
+        still2_[j] = lo_[j] + hi_[j];
+        result_.q_still[j] =
+            anchor_[j] + 0.5 * static_cast<double>(still2_[j]) *
+                             kEncoderCountRad;
       }
       result_.gravity_still_nm = gravity_;
       if (gate_.enabled && !gateOpen()) {
@@ -359,25 +403,30 @@ class BreakawayProbe {
         std::floor(params_.ceiling_nm / params_.step_nm + 1e-9));
     // Another joint left its still position: the load on the probed joint
     // is no longer the one the staircase started against.
+    // In half-counts (see the top of this file): more than other_counts +
+    // 0.5 counts, the tie excluded.
     for (int j = 0; j < kProbeJoints; ++j) {
       if (j == result_.joint) continue;
-      const double d = q[j] - result_.q_still[j];
-      if (!std::isfinite(d) ||
-          std::fabs(d) > (params_.other_counts + 0.5) * kEncoderCountRad) {
+      long long n = 0;
+      const bool finite = toCount(j, q[j], &n);
+      const long long d2 = 2 * n - still2_[j];
+      if (!finite || (d2 < 0 ? -d2 : d2) > 2LL * params_.other_counts + 1) {
         result_.other_joint = j;
         result_.steps_held = level_ - 1;
         end(State::kOtherMoved, t);
         return;
       }
     }
-    const double d =
-        result_.sign * (q[result_.joint] - result_.q_still[result_.joint]);
-    const double threshold = (params_.onset_counts - 0.5) * kEncoderCountRad;
-    if (!std::isfinite(d)) {
+    long long n = 0;
+    if (!toCount(result_.joint, q[result_.joint], &n)) {
       result_.steps_held = level_ - 1;
       end(State::kAborted, t);
       return;
     }
+    // The probed joint's displacement along the bias and its threshold, in
+    // half-counts: at least onset_counts - 0.5 counts, the tie included.
+    const long long d = result_.sign * (2 * n - still2_[result_.joint]);
+    const long long threshold = 2LL * params_.onset_counts - 1;
     if (d >= threshold) {
       if (onset_since_ < 0.0) {
         onset_since_ = t;
@@ -459,8 +508,16 @@ class BreakawayProbe {
   Result result_;
   double gravity_ = std::numeric_limits<double>::quiet_NaN();
   double window_start_ = 0.0;
-  std::array<double, kProbeJoints> lo_{};
-  std::array<double, kProbeJoints> hi_{};
+  // Per joint: the anchor of its counts [rad] and whether it is taken; the
+  // still window's band [counts from the anchor] and whether the window
+  // began on a finite sample; the still position [half-counts from the
+  // anchor].
+  std::array<double, kProbeJoints> anchor_{};
+  std::array<bool, kProbeJoints> anchored_{};
+  std::array<long long, kProbeJoints> lo_{};
+  std::array<long long, kProbeJoints> hi_{};
+  std::array<bool, kProbeJoints> in_window_{};
+  std::array<long long, kProbeJoints> still2_{};
   int level_ = 0;
   int onset_level_ = 0;
   double onset_since_ = -1.0;
