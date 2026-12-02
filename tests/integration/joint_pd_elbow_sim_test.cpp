@@ -1011,17 +1011,22 @@ TEST_CASE("flexible joint: NO elbow level decays on a 4.5 Hz mode planted at "
 // within half a degree of the asked displacement, and the run lasted 4 s
 // after that). Each case prints a line per run and its tables.
 //
-// MEMORY: run ONE case per process, by its name, never the whole tag in
-// one process, and cap the process (for example
+// MEMORY: with a zeda older than the one tools/milib_versions.lock pins
+// (before its fix/tree-destroy commit), run ONE case per process, by its
+// name, never the whole tag in one process, and cap the process (for
+// example
 //   systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0
 //     ./build/tests/integration_tests "elbow PD friction screen: the grid at Kp 8"
 // on one line
-// ). Every simulated run leaves about 10 MiB unreleased (measured
-// 2026-12-02: the process grows by about 13 MiB/s and gives nothing back;
-// the suite's other cases build a simulator a few dozen times and never
-// show it). A grid case is 540 runs and reaches about 6 GiB; the nine
-// cases together are about 4300 runs, and on 2026-12-02 running them
-// without a cap exhausted the workstation's 61 GiB.
+// ). With such a library every simulated run leaves about 10 MiB
+// unreleased (measured 2026-12-02: the process grows by about 13 MiB/s
+// and gives nothing back; the suite's other cases build a simulator a few
+// dozen times and never show it). A grid case is 540 runs and reached
+// about 6 GiB; the nine cases together are about 4300 runs, and on
+// 2026-12-02 running them without a cap exhausted the workstation's
+// 61 GiB. With the pinned library the same grid case stays below
+// 30 MiB. One case per process stays the practice: each takes
+// minutes.
 //
 //  * The posture of the raised-forearm elbow runs: shoulder tilt 0.73 rad,
 //    elbow -1.55 rad, every other joint at zero.
@@ -1707,10 +1712,11 @@ TEST_CASE("elbow PD friction screen: the damping gain at Kp 12 and cap 1.0 "
 // also times the ringing after the release. Probe, print, runFlex,
 // flexKdBound and the flexible print are reused unchanged.
 //
-// MEMORY: as in Part 3, run one case per process, by its name, under a
-// memory cap: systemd-run --user --scope -q -p MemoryMax=16G
-// -p MemorySwapMax=0 ./build/tests/integration_tests "<the case's name>".
-// The largest case here is 108 runs, about 1.1 GiB.
+// MEMORY: as in Part 3, run one case per process, by its name; with a
+// zeda older than the pinned one also under a memory cap: systemd-run
+// --user --scope -q -p MemoryMax=16G -p MemorySwapMax=0
+// ./build/tests/integration_tests "<the case's name>". The largest case
+// here is 108 runs, about 1.1 GiB with such a library.
 namespace {
 
 struct Gains {
