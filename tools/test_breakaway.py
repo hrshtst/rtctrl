@@ -60,6 +60,23 @@ the current counts follow the level. Checked:
     sustained shift); legs whose staircase never began (nothing new);
     positions off the half-count grid (the refusal, no table, no replay);
     an unknown compare key refused;
+  * the reviewer's requests of 2026-12-02 (write_log's band, moved,
+    joints_at, gravity_at, lag_at, twist, temps and the other_moved
+    outcome; write_log2's twist): the still band 0, 1 and 2 counts wide
+    (whole, half, whole; threshold 3, 2.5, 3), the radians note for a log
+    from before compare=counts, a band whose middle is not the logged still
+    position, rows off the grid or a half count apart; a detection that
+    begins at 2.5 counts and is confirmed at 3.5 (both directions) or at
+    2.5; the rest before the staircase after a 3-count step at 1.5 s, from
+    the log's first row ("at least"), and in a second leg (back to its
+    first row, or since leg 1's slip); the other joints' largest distances
+    in a log from before the twist keys, and the row of an other_moved end
+    counted for them; the upper-arm twist's limit: 12 counts passed in the
+    middle of a staircase (the before/after block's figures), 12 never
+    passed, 6, and 12 passed before an other_moved end; the servo
+    temperatures present, "not recorded", absent from an older log, once
+    in a two-direction log; and the refusal of malformed twist keys and
+    temperature lines;
   * the refusals (an x7_pd PD log, a summary of the earlier format, no
     rows, wrong arguments).
 
@@ -131,12 +148,16 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
               gravity=0.837, stop_deg=None, run_mode="elbow-breakaway",
               rows=True, old_format=False, loop_end="observer_veto",
               loop_stop="none", loop_footer=True, t_cut=None,
-              still_half=False, elbow=None, compare=False, onset_offset=0.2):
+              still_half=False, elbow=None, compare=False, onset_offset=0.2,
+              band=0, moved=None, joints_at=None, gravity_at=None,
+              lag_at=None, twist=None, temps=None):
     """One synthetic probe log at 100 Hz from t = 0 to 12 s. The elbow
     rests approach_counts counts from its still position until 2 s, then
     moves to it by 2.5 s; the release marker is at 3.0 s (the release
     posture is the rest). outcome is onset (detected in onset_level),
-    ceiling, inconclusive or not_still (the forearm twist keeps turning).
+    ceiling, inconclusive, not_still (the forearm twist keeps turning) or
+    other_moved (the staircase ends at the onset's time, joints_at moving
+    the joint other_joint=2 names).
     stop_deg: after the onset the elbow is carried on, along the bias, to
     that many degrees from its release posture on the last row, where the
     motion stop trips. loop_end and loop_stop are the reply-paced loop's
@@ -148,7 +169,19 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
     counts (level: the time's level), in place of the onset's 6 counts.
     compare: the "# probe:" line ends with compare=counts. onset_offset:
     the onset's time into its level (0.5: the first row of the next
-    level's time, a sample that came while onset_level was held)."""
+    level's time, a sample that came while onset_level was held).
+    band: the elbow's band over the still window (3.0 to 5.0 s) in counts,
+    0, 1 (alternating between the rest and a count along the bias: the
+    still position half a count along it) or 2 (a count either side of
+    the rest). moved (t, counts): before t the elbow is that many counts
+    from the rest (a step; with approach_counts=0). joints_at(t): a dict of
+    whole counts added to those joints at t. gravity_at(t) and lag_at(t):
+    the probe_gravity column and present minus goal counts (0.837... and
+    -2 otherwise). twist (limit, t_old, level_old): the upper-arm twist's
+    keys on the "# probe:" line (after compare) and at the end of the
+    summary. temps (start, end): a "# servo_temperature_c:" line."""
+    twist_probe = (" twist_joint=2 twist_counts=12 twist_range_rad=0.174533"
+                   if twist is not None else "")
     lines = [f"# run_mode: {run_mode}",
              "# pd: joint=3 level=0 kp=0 kd=0 cap_nm=0.5",
              f"# probe: joint=3 sign={sign:+d} step_nm=0.025 step_s=0.5 "
@@ -156,9 +189,9 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
              f"ceiling_requested_nm={ceiling if requested is None else requested} "
              "still_window_s=2 still_counts=2 still_deadline_s=8 "
              "onset_counts=3 onset_sustain_s=0.005 other_counts=6"
-             + (" compare=counts" if compare else "")]
+             + (" compare=counts" if compare else "") + twist_probe]
     q_still = list(q_rest)
-    if still_half:
+    if still_half or band == 1:
         q_still[3] += sign * 0.5 * COUNT
     cols = (["t", "released"] + [f"q{j}" for j in range(8)]
             + ["goal_cnt3", "present_cnt3", "pd_q_ref", "pd_tau",
@@ -168,7 +201,8 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
     n = int(round(12.0 / DT)) + 1
     levels = round(float(ceiling) / STEP)
     t_onset = T_RAMP + (onset_level - 1) * 0.5 + onset_offset
-    t_end = {"onset": t_onset + 0.005, "not_still": 11.0}.get(outcome, 99.0)
+    t_end = {"onset": t_onset + 0.005, "not_still": 11.0,
+             "other_moved": t_onset}.get(outcome, 99.0)
     t_last = (n - 1) * DT
     for i in range(n if rows else 0):
         t = i * DT
@@ -180,6 +214,14 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
             q[3] += approach_counts * COUNT
         elif t < 2.5:
             q[3] += approach_counts * COUNT * (2.5 - t) / 0.5
+        if moved is not None and t < moved[0] - 1e-9:
+            q[3] += moved[1] * COUNT
+        # the still window's band, in whole counts from the rest
+        if band and 3.0 - 1e-9 <= t < T_RAMP - 1e-9:
+            q[3] += sign * ((0, 1)[i % 2] if band == 1
+                            else (0, 1, -1)[i % 3]) * COUNT
+        for j, c in (joints_at(t) if joints_at else {}).items():
+            q[j] += c * COUNT
         if outcome == "not_still":
             q[4] += 0.01 * t
         level, state = 0, 0
@@ -199,15 +241,17 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
                         6 * COUNT + u * (math.radians(stop_deg)
                                          - 6 * COUNT))
             if t >= t_end - 1e-9:
-                state, level = 3, 0
+                state, level = (7 if outcome == "other_moved" else 3), 0
         if outcome == "not_still" and t >= t_end - 1e-9:
             state = 5
         bias = sign * level * STEP
         goal = 100 + 10 * level
+        present = goal + (lag_at(t) if lag_at else -2)
+        g = gravity_at(t) if gravity_at else gravity
         cells = [f"{t:.4f}", str(int(t >= 3.0))]
         cells += [f"{x:.6f}" for x in q]
-        cells += [str(goal), str(goal - 2), f"{q[3]:.6f}", "0.0000",
-                  f"{gravity:.6f}", f"{bias:.6f}", str(level), str(state)]
+        cells += [str(goal), str(present), f"{q[3]:.6f}", "0.0000",
+                  f"{g:.6f}", f"{bias:.6f}", str(level), str(state)]
         cells += seq_cells(i)
         lines.append(",".join(cells))
     still = ",".join(f"{x:.6f}" for x in q_still)
@@ -239,12 +283,18 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
                       "undetected_nm=0.000000 detected_nm=0.000000 "
                       "t_onset=-1 pending=0 t_pending=-1 other_joint=-1 "
                       "peak_after_rad=0.000000"),
+        "other_moved": (f"state=other_moved sign={sign:+d} t_start=3.010000 "
+                        f"t_ramp={T_RAMP:.6f} t_end={t_end:.6f} "
+                        f"steps_held={onset_level - 1} "
+                        f"undetected_nm={(onset_level - 1) * STEP:.6f} "
+                        "detected_nm=0.000000 t_onset=-1 pending=0 "
+                        "t_pending=-1 other_joint=2 peak_after_rad=0.000000"),
     }[outcome]
     release = ",".join(f"{x:.6f}" for x in q_rest)
     summary = (f"# probe_summary: {fields} gravity_at_ramp_nm="
                f"{gravity if outcome != 'not_still' else 0.0:.6f} "
                f"q_still={still if outcome != 'not_still' else zeros} "
-               f"q_release={release}")
+               f"q_release={release}" + twist_keys(twist))
     if old_format:
         summary = (summary.replace("undetected_nm=", "last_still_nm=")
                    .replace("detected_nm=", "onset_nm=")
@@ -258,6 +308,10 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
     else:
         lines.append("# motion_stop_summary: stopped=0 kind=none joint=-1 "
                      "value=0.000000 limit=0.000000 t=-1 armed=1")
+    if temps is not None:
+        lines.append("# servo_temperature_c: start="
+                     + ",".join(f"{x:g}" for x in temps[0]) + " end="
+                     + ",".join(f"{x:g}" for x in temps[1]))
     if loop_footer:
         # the loop's footer, on two lines as x7_pd writes it
         lines.append(f"# reply_paced: cycles=1201 read_failures=0 "
@@ -268,6 +322,17 @@ def write_log(d, name, *, sign=1, approach_counts=-20, outcome="onset",
     path = pathlib.Path(d) / name
     path.write_text("\n".join(lines) + "\n")
     return str(path)
+
+
+def twist_keys(twist):
+    """The upper-arm twist's keys at the end of a summary line: (limit,
+    t_old, level_old), or nothing (None)."""
+    if twist is None:
+        return ""
+    limit, t_old, level = twist
+    return (f" twist_limit_counts={limit} old_limit_t="
+            f"{'-1' if t_old < 0.0 else f'{t_old:.6f}'} "
+            f"old_limit_level={level}")
 
 
 def summary_fields(state, sign, t_start, t_ramp, t_end, steps_held,
@@ -290,7 +355,8 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
                level1=5, level2=3, ceiling="0.6", gravity=0.837,
                gravity2=0.847, loop_end="observer_veto", loop_stop="none",
                legs_key="2", leg_column=True, summary2=True,
-               slip_counts=9, half1=False, elbow1=None, compare=False):
+               slip_counts=9, half1=False, elbow1=None, compare=False,
+               twist=None):
     """One synthetic two-direction probe log (legs=2) at 100 Hz from t = 0
     to 20 s, the release marker at 3.0 s. Leg 1 (direction sign): the
     staircase from 5.0 s; onset in level1 (the elbow 6 counts along the
@@ -313,7 +379,9 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
     1's end to 5.01 degrees from the release posture there). The goal counts
     follow the level:
     100 + 10 level in leg 1, -(200 + 10 level) in leg 2, so a leg's
-    medians come from its own rows only."""
+    medians come from its own rows only. twist: the upper-arm twist's keys
+    on the "# probe:" line and, per leg, (limit, t_old, level_old) at the
+    end of its summary line, or None there (a malformed log)."""
     levels = round(float(ceiling) / STEP)
     t_onset1 = T_RAMP + (level1 - 1) * 0.5 + 0.2
     t_end1 = (t_onset1 + 0.005 if outcome1 in ("onset", "reverse")
@@ -335,7 +403,9 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
              + (f" legs={legs_key}" if legs_key else "")
              + (" match_posture_rad=0.052360 match_gravity_nm=0.05 "
                 "match_joints=1-5" if legs_key == "2" else "")
-             + (" compare=counts" if compare else "")]
+             + (" compare=counts" if compare else "")
+             + (" twist_joint=2 twist_counts=12 twist_range_rad=0.174533"
+                if twist is not None else "")]
     cols = (["t", "released"] + [f"q{j}" for j in range(8)]
             + ["goal_cnt3", "present_cnt3", "pd_q_ref", "pd_tau",
                "probe_gravity", "probe_bias", "probe_level", "probe_state"]
@@ -455,9 +525,10 @@ def write_log2(d, name, *, sign=1, outcome1="onset", outcome2="onset",
                             0.0, 0.0, zeros, REST)
         extra = "excursion_rad=nan gate_joint=-1 gate_diff=0.000000"
     lines.append("# pd_summary: clamped_updates=0 move_started=0 move_t0=-1")
-    lines.append(f"# probe_summary: {s1}")
+    twist1, twist2 = twist if twist is not None else (None, None)
+    lines.append(f"# probe_summary: {s1}" + twist_keys(twist1))
     if summary2:
-        lines.append(f"# probe_summary2: {s2} {extra}")
+        lines.append(f"# probe_summary2: {s2} {extra}" + twist_keys(twist2))
     if stop:
         lines.append(f"# motion_stop_summary: stopped=1 kind=displacement "
                      f"joint=3 value={last_q[3] - REST[3]:.6f} "
@@ -541,6 +612,33 @@ def shift_block(text, log):
             break
         out.append(ln)
     return out
+
+
+def added_line(text, log, prefix):
+    """One entry's line that starts with `prefix` (two spaces in) with its
+    wrapped continuation lines, whitespace collapsed; None when it has
+    none."""
+    lines = entry_of(text, log)
+    k = next((i for i, ln in enumerate(lines)
+              if ln.startswith("  " + prefix)), None)
+    if k is None:
+        return None
+    out = [lines[k]]
+    for ln in lines[k + 1:]:
+        if not ln.startswith("    ") or ln.startswith("    level"):
+            break
+        out.append(ln)
+    return flat("\n".join(out))
+
+
+def edited(path, name, old, new):
+    """A copy of the log at `path` with the one occurrence of `old`
+    replaced by `new`."""
+    text = pathlib.Path(path).read_text()
+    assert text.count(old) == 1, (old, path)
+    out = pathlib.Path(path).with_name(name)
+    out.write_text(text.replace(old, new))
+    return str(out)
 
 
 with tempfile.TemporaryDirectory() as d:
@@ -1293,6 +1391,335 @@ with tempfile.TemporaryDirectory() as d:
     bad.write_text(text)
     r = run(str(bad))
     assert r.returncode == 1 and "unknown compare=radians" in r.stderr, r
+
+    # The still band beside the detection (the reviewer's requests of
+    # 2026-12-02): 0, 1 and 2 counts wide over the 201 rows of the window
+    # (3.00 to 5.00 s), a whole, a half and a whole count, the threshold 3,
+    # 2.5 and 3 counts from it.
+    for width, kind, threshold in ((0, "whole", 3.0), (1, "half", 2.5),
+                                   (2, "whole", 3.0)):
+        path = write_log(d, f"band{width}.csv", band=width, compare=True)
+        b = result(path)["runs"][0]["still_band"]
+        assert (b["on_grid"], b["width_counts"], b["still_on"],
+                b["threshold_counts"], b["middle_counts"], b["rows"],
+                b["partial"]) == (True, width, kind, threshold, 0.0, 201,
+                                  False), b
+        near(b["t_first"], 3.0)
+        lines = entry_of(run(path).stdout, path)
+        assert lines[2] == (
+            f"  still band {width} count{'' if width == 1 else 's'} wide (2 s "
+            f"window): a {kind}-count still position, threshold "
+            f"{threshold:g} counts from it"), lines
+    # a log from before compare=counts: the half-count case says the run
+    # compared in radians; a whole-count one does not
+    t = run(write_log(d, "band1_old.csv", band=1)).stdout
+    assert ("still band 1 count wide (2 s window): a half-count still "
+            "position, threshold 2.5 counts from it (this log compared in "
+            "radians, where a sample exactly there fell on either side)") in \
+        flat(t), t
+    assert "radians" not in run(write_log(d, "band2_old.csv", band=2)).stdout
+    # a logged still position that is not the band's middle is named (the
+    # synthetic still_half: every window row half a count from it)
+    path = write_log(d, "band_mid.csv", still_half=True, compare=True)
+    assert added_line(run(path).stdout, path, "still band") == (
+        "still band 0 counts wide (2 s window): a half-count still position, "
+        "threshold 2.5 counts from it; the band's middle is -0.5 counts from "
+        "the logged still position"), run(path).stdout
+    # rows off the grid (0.3 count) or a half count apart: no width
+    for name, step in (("band_off.csv", 0.3), ("band_mixed.csv", 0.5)):
+        path = write_log(d, name, approach_counts=0, moved=(4.0, step),
+                         compare=True)
+        b = result(path)["runs"][0]["still_band"]
+        assert not b["on_grid"] and b["width_counts"] is None, b
+        assert added_line(run(path).stdout, path, "still band") == (
+            "still band (2 s window): its 201 rows are not on whole counts "
+            "(within 0.05 count), so no width is given"), path
+
+    # The detection's first sample (7.20 s) and the one that confirmed it
+    # (7.21 s, the end row), from a half-count still position: 2.5 then 3.5
+    # counts along the bias (both directions), and 2.5 on both.
+    def detection(confirm):
+        def elbow(t, level):
+            if t >= 7.21 - 1e-9:
+                return confirm
+            return 2.5 if t >= 7.2 - 1e-9 else -0.5
+        return elbow
+
+    for name, sign, confirm in (("det35.csv", 1, 3.5),
+                                ("det35_neg.csv", -1, 3.5),
+                                ("det25.csv", 1, 2.5)):
+        path = write_log(d, name, sign=sign, approach_counts=-20 * sign,
+                         band=1, compare=True, elbow=detection(confirm))
+        r = result(path)["runs"][0]
+        assert r["detection_shift"] == {
+            "t_onset": 7.2, "began_counts": 2.5, "t_confirmed": 7.21,
+            "confirmed_counts": confirm}, r["detection_shift"]
+        lines = entry_of(run(path).stdout, path)
+        assert lines[3] == (f"  detection: began at +2.5 counts, confirmed at "
+                            f"+{confirm:.1f} counts (along the bias from the "
+                            "still position)"), lines
+    # no detection, no line (a ceiling)
+    r = result(ceiling)["runs"][0]
+    assert r["detection_shift"] is None and r["still_band"] is not None, r
+    assert added_line(run(ceiling).stdout, ceiling, "detection:") is None
+
+    # The rest before the staircase: the elbow 3 counts away until 1.5 s
+    # (3.50 s of rest), or at its rest from the log's first row (at least
+    # 5.00 s); in a second leg, at least back to the leg's first row when
+    # leg 1's slip was within 2 counts of leg 2's still position, else since
+    # the slip.
+    for name, kwargs, rest, line in (
+            ("rest3.csv", {"approach_counts": 0, "moved": (1.5, -3)},
+             {"band_counts": 2, "seconds": 3.5, "since_t": 1.5,
+              "at_least": False, "first_row_of": "log"},
+             "rest before the staircase: the elbow within 2 counts for 3.50 "
+             "s (since t=1.500 s)"),
+            ("rest_all.csv", {"approach_counts": 0},
+             {"band_counts": 2, "seconds": 5.0, "since_t": 0.0,
+              "at_least": True, "first_row_of": "log"},
+             "rest before the staircase: the elbow within 2 counts for at "
+             "least 5.00 s: the log begins there")):
+        path = write_log(d, name, **kwargs)
+        r = result(path)["runs"][0]
+        assert r["rest"] == rest, r["rest"]
+        lines = entry_of(run(path).stdout, path)
+        assert lines[4] == "  " + line, lines
+    r = result(write_log2(d, "rest_leg2.csv", slip_counts=7))["runs"][1]
+    near(r["rest"]["seconds"], 9.41 - 7.22)
+    assert r["rest"]["at_least"] and r["rest"]["first_row_of"] == "leg 2", r
+    t = run(str(pathlib.Path(d) / "rest_leg2.csv")).stdout
+    assert "the elbow within 2 counts for at least 2.19 s: leg 2 begins " \
+        "there" in t, t
+    r = result(both)["runs"][1]
+    near(r["rest"]["seconds"], 2.0)
+    near(r["rest"]["since_t"], 7.41)
+    assert not r["rest"]["at_least"], r["rest"]
+    # a leg whose staircase never began: none of these
+    r = result(moving)["runs"][0]
+    assert (r["still_band"], r["rest"], r["detection_shift"],
+            r["other_joints_counts"]) == (None, None, None, None), r
+    lines = entry_of(run(moving).stdout, moving)
+    for word in ("still band", "rest before", "detection:", "other joints"):
+        assert not any(ln.startswith("  " + word) for ln in lines), (word,
+                                                                      lines)
+
+    # The other joints' largest distances, in every log (here one from
+    # before compare=counts and the twist keys): the base pan a count, the
+    # upper-arm twist 3 and the wrist roll 2 from 6.0 s on.
+    path = write_log(d, "others_old.csv", joints_at=lambda t: (
+        {0: 1, 2: 3, 6: -2} if t >= 6.0 - 1e-9 else {}))
+    r = result(path)["runs"][0]
+    assert r["other_joints_counts"] == {
+        "base_pan": 1.0, "shoulder_tilt": 0.0, "upper_arm_twist": 3.0,
+        "forearm_twist": 0.0, "wrist_bend": 0.0, "wrist_roll": 2.0}, r
+    assert r["twist"] is None and r["servo_temperature"] is None, r
+    t = run(path).stdout
+    lines = entry_of(t, path)
+    k = next(i for i, ln in enumerate(lines) if ln.startswith("  other"))
+    assert lines[k:k + 2] == [
+        "  other joints' largest distance from their still positions in the "
+        "staircase [counts]: base pan 1.0,",
+        "    shoulder tilt 0.0, upper-arm twist 3.0, forearm twist 0.0, wrist "
+        "bend 0.0, wrist roll 2.0"], lines
+    assert "twist limit" not in t and "servo temperature" not in t, t
+    # the added lines (still band, detection, rest, other joints) within 100
+    # columns
+    assert all(len(ln) <= 100 for ln in lines[2:5] + lines[k:k + 2]), lines
+
+    # The upper-arm twist's own limit (a log with the twist keys). Its still
+    # position 2.86 degrees from zero, the 12-count limit applied, and from
+    # 6.30 s (level 3) the twist 7 counts away (8 from 7.00 s): the earlier
+    # limit would have ended the staircase there. From then on the elbow
+    # is a count along the bias (6 from the onset at 7.20 s), the gravity
+    # term alternates 0.8371 and 0.8373 Nm and present minus goal is -5.
+    twist_rest = (0.1, -0.2, 0.05, -1.2, 0.4, 0.5, -0.6)
+
+    def twist_creep(t):
+        return {2: 8 if t >= 7.0 - 1e-9 else 7 if t >= 6.3 - 1e-9 else 0}
+
+    def twist_block(text, log):
+        lines = entry_of(text, log)
+        k = next(i for i, ln in enumerate(lines)
+                 if ln.startswith("  upper-arm twist limit"))
+        end = next(i for i, ln in enumerate(lines)
+                   if ln.startswith("  other joints"))
+        return lines[k:end]
+
+    mid = write_log(
+        d, "twist_mid.csv", q_rest=twist_rest, compare=True,
+        twist=(12, 6.3, 3), joints_at=twist_creep,
+        elbow=lambda t, level: (6 if t >= 7.2 - 1e-9
+                                else 1 if t >= 6.3 - 1e-9 else 0),
+        gravity_at=lambda t: (0.837 if t < 6.3 - 1e-9 else
+                              0.8371 if round(t / DT) % 2 else 0.8373),
+        lag_at=lambda t: -2 if t < 6.3 - 1e-9 else -5)
+    r = result(mid)["runs"][0]
+    tw = r["twist"]
+    assert (tw["joint"], tw["limit_counts"], tw["other_counts"],
+            tw["twist_counts"], tw["within_range"], tw["old_limit_level"]) \
+        == (2, 12, 6, 12, True, 3), tw
+    near(tw["still_deg"], math.degrees(0.05), 1e-4)
+    near(tw["range_deg"], 10.0, 1e-4)
+    near(tw["old_limit_t"], 6.3)
+    before, after = tw["before"], tw["from"]
+    # the staircase's 222 rows (5.00 to 7.21 s): 130 before 6.30 s, 92 on
+    assert (before["rows"], after["rows"]) == (130, 92), tw
+    assert (before["mean_counts"], before["sustained_counts"],
+            before["present_minus_goal_cnt"],
+            before["twist_largest_counts"]) == (0.0, 0.0, -2, 0.0), before
+    near(before["gravity_mean_nm"], 0.837)
+    near(before["gravity_range_nm"], 0.0)
+    near(after["mean_counts"], (90 * 1 + 2 * 6) / 92)
+    assert (after["sustained_counts"], after["present_minus_goal_cnt"],
+            after["twist_largest_counts"]) == (6.0, -5, 8.0), after
+    near(after["gravity_mean_nm"], 0.8372)
+    near(after["gravity_range_nm"], 0.0002)
+    assert r["other_joints_counts"]["upper_arm_twist"] == 8.0, r
+    block = twist_block(run(mid).stdout, mid)
+    assert block[:3] == [
+        "  upper-arm twist limit: 12 counts (its still position +2.86 deg, "
+        "within 10 deg of zero)",
+        "    the earlier limit of 6 counts would have ended the staircase in "
+        "level 3 at t=6.300 s:",
+        "                rows  elbow mean  sustained 5 ms  gravity [Nm]  range "
+        "[mNm]  present-goal  twist"], block
+    assert block[3].split() == ["before", "130", "+0.00", "+0.0", "0.8370",
+                                "0.00", "-2", "0.0"], block
+    assert block[4].split() == ["from", "it", "on", "92", "+1.11", "+6.0",
+                                "0.8372", "0.20", "-5", "8.0"], block
+    assert flat("\n".join(block[5:])) == (
+        "(the elbow's shift along the bias and the twist's distance in "
+        "counts from their still positions; present-goal: the elbow's "
+        "median current counts; observations of the encoder and the model, "
+        "not a friction value or a gravity error)"), block
+    assert all(len(ln) <= 100 for ln in block), block
+    # the 12-count limit and no crossing: one line, no block
+    path = write_log(d, "twist_none.csv", q_rest=twist_rest, compare=True,
+                     twist=(12, -1.0, 0), joints_at=lambda t: (
+                         {2: 5} if t >= 6.3 - 1e-9 else {}))
+    tw = result(path)["runs"][0]["twist"]
+    assert (tw["limit_counts"], tw["old_limit_t"], tw["old_limit_level"],
+            tw["before"], tw["from"]) == (12, None, None, None, None), tw
+    block = twist_block(run(path).stdout, path)
+    assert flat("\n".join(block[1:])) == (
+        "the earlier limit of 6 counts would not have ended the staircase "
+        "(the twist never more than 6.5 counts from its still position)"), \
+        block
+    # the 6-count limit (the twist's still position 17.19 degrees from zero)
+    path = write_log(d, "twist6.csv", compare=True, twist=(6, -1.0, 0))
+    tw = result(path)["runs"][0]["twist"]
+    assert (tw["limit_counts"], tw["within_range"]) == (6, False), tw
+    block = twist_block(run(path).stdout, path)
+    assert flat("\n".join(block)) == (
+        "upper-arm twist limit: 6 counts, as the other joints (its still "
+        "position +17.19 deg, not within 10 deg of zero)"), block
+    # the 12-count limit passed at 6.30 s and the staircase ended by the
+    # twist 13 counts away at 7.20 s (other_moved): that row is no staircase
+    # row (220 rows, 90 from 6.30 s on), but the other joints were judged on
+    # it, so the twist's largest distance is 13 counts
+    path = write_log(d, "twist_moved.csv", q_rest=twist_rest, compare=True,
+                     outcome="other_moved", twist=(12, 6.3, 3),
+                     joints_at=lambda t: {2: 13 if t >= 7.2 - 1e-9
+                                          else 7 if t >= 6.3 - 1e-9 else 0})
+    r = result(path)["runs"][0]
+    assert r["outcome"] == "other_moved" and r["shift"]["rows"] == 220, r
+    assert (r["twist"]["before"]["rows"], r["twist"]["from"]["rows"]) == (
+        130, 90), r["twist"]
+    assert r["twist"]["from"]["twist_largest_counts"] == 13.0, r["twist"]
+    assert r["other_joints_counts"]["upper_arm_twist"] == 13.0, r
+    t = run(path).stdout
+    assert "other_moved: no result" in t and "upper-arm twist 13.0" in t, t
+    # the same rows in a log from before the twist keys: the other joints'
+    # line only
+    path = write_log(d, "twist_moved_old.csv", q_rest=twist_rest,
+                     compare=True, outcome="other_moved",
+                     joints_at=lambda t: {2: 7 if t >= 7.2 - 1e-9 else 0})
+    r = result(path)["runs"][0]
+    assert r["twist"] is None, r
+    assert r["other_joints_counts"]["upper_arm_twist"] == 7.0, r
+    assert "twist limit" not in run(path).stdout
+
+    # The servo temperatures: the line in a log with the twist keys (the
+    # elbow 41 then 43 C), absent from one ("not recorded"), and nothing for
+    # an older log (above: others_old.csv). Once per log, in leg 1's entry.
+    temps = ([30, 31, 32, 41, 33, 34, 35, 36], [30, 31, 33, 43, 34, 35, 36, 37])
+    path = write_log(d, "temps.csv", q_rest=twist_rest, compare=True,
+                     twist=(12, -1.0, 0), temps=temps)
+    st = result(path)["runs"][0]["servo_temperature"]
+    assert st == {"recorded": True, "start_c": temps[0], "end_c": temps[1],
+                  "probed_start_c": 41, "probed_end_c": 43,
+                  "all_start_c": [30, 41], "all_end_c": [30, 43]}, st
+    assert added_line(run(path).stdout, path, "servo temperature") == (
+        "servo temperature [C]: elbow 41 before the run, 43 after it; all "
+        "joints 30..41 before, 30..43 after")
+    path = write_log(d, "temps_none.csv", q_rest=twist_rest, compare=True,
+                     twist=(12, -1.0, 0))
+    assert result(path)["runs"][0]["servo_temperature"] == {
+        "recorded": False}
+    assert "  servo temperature: not recorded" in entry_of(
+        run(path).stdout, path)
+    # a two-direction log: the temperature once, in leg 1's entry; each
+    # leg its own limit line (the twist 17.19 degrees from zero: 6 counts)
+    path = write_log2(d, "temps_two.csv", compare=True,
+                      twist=[(6, -1.0, 0), (6, -1.0, 0)])
+    t = run(path).stdout
+    assert t.count("  servo temperature: not recorded") == 1, t
+    assert "  servo temperature: not recorded" in entry_of(
+        t, path + " [leg 1]"), t
+    for leg in (1, 2):
+        assert sum(ln.startswith("  upper-arm twist limit: 6 counts, as the "
+                                 "other joints")
+                   for ln in entry_of(t, f"{path} [leg {leg}]")) == 1, t
+    assert [x["twist"]["limit_counts"] for x in result(path)["runs"]] == [
+        6, 6]
+
+    # Malformed twist keys and temperature lines are refused.
+    good = write_log(d, "twist_good.csv", q_rest=twist_rest, compare=True,
+                     twist=(12, -1.0, 0), temps=temps)
+    assert run(good).returncode == 0
+    old_counts = write_log(d, "twist_old_counts.csv", compare=True)
+    for path, words in (
+            (write_log(d, "twist_nocompare.csv", twist=(12, -1.0, 0)),
+             "with the twist keys on its probe line but no compare=counts"),
+            (edited(good, "twist_two_keys.csv", " twist_range_rad=0.174533",
+                    ""),
+             "whose probe line does not give twist_joint, twist_counts and "
+             "twist_range_rad once each"),
+            (edited(good, "twist_twice.csv", "twist_counts=12",
+                    "twist_counts=12 twist_counts=12"),
+             "whose probe line does not give twist_joint, twist_counts and "
+             "twist_range_rad once each"),
+            (edited(good, "twist_no_summary.csv",
+                    " twist_limit_counts=12 old_limit_t=-1 old_limit_level=0",
+                    ""),
+             "whose probe_summary line does not give twist_limit_counts, "
+             "old_limit_t and old_limit_level once each"),
+            (edited(good, "twist_summary_two.csv", " old_limit_level=0", ""),
+             "whose probe_summary line does not give"),
+            (edited(old_counts, "twist_summary_only.csv", " q_release=",
+                    " twist_limit_counts=6 old_limit_t=-1 old_limit_level=0 "
+                    "q_release="),
+             "whose probe_summary line gives twist keys (twist_limit_counts, "
+             "old_limit_t, old_limit_level) that its probe line does not"),
+            (write_log2(d, "twist_no_summary2.csv", compare=True,
+                        twist=[(12, -1.0, 0), None]),
+             "whose probe_summary2 line does not give"),
+            (edited(write_log2(d, "twist_base2.csv", compare=True),
+                    "twist_summary2_only.csv", " gate_joint=-1",
+                    " twist_limit_counts=6 gate_joint=-1"),
+             "whose probe_summary2 line gives twist keys"),
+            (edited(good, "twist_limit7.csv", "twist_limit_counts=12",
+                    "twist_limit_counts=7"), "have malformed values"),
+            (write_log(d, "twist_old_under6.csv", compare=True,
+                       twist=(6, 6.3, 3)), "have malformed values"),
+            (edited(good, "twist_level_x.csv", "old_limit_level=0",
+                    "old_limit_level=x"), "have malformed values"),
+            (edited(good, "temps7.csv", "start=30,", "start="),
+             "servo_temperature_c line is malformed"),
+            (edited(good, "temps_noend.csv", " end=30,", " finish=30,"),
+             "servo_temperature_c line is malformed")):
+        r = run(path)
+        assert r.returncode == 1 and words in r.stderr, (path, r.stderr)
 
     # Refusals.
     r = run(write_log(d, "pd.csv", run_mode="elbow-pd"))

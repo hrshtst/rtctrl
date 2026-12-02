@@ -112,6 +112,68 @@ Per run, from the log's own records (its "# probe:", "# probe_summary:" and
                  replayed level must not replace the logged one in any pair.
                  Only the onset rule is replayed (not the reverse or the
                  other joints' rules), and the rows' times print to 0.1 ms
+  still band     per leg whose staircase began, beside the detection: the
+                 width in counts of the probed joint's band over the still
+                 window, recomputed from the rows (from the last at or
+                 before t_ramp - still_window_s through the row at t_ramp)
+                 as counts from the still position; they must lie within
+                 GRID_TOL_COUNTS of its half-count grid and a whole number
+                 of counts apart, or the line says they are not on whole
+                 counts. Whether the still position is a whole or a half
+                 count, and the detection threshold's distance from it:
+                 onset_counts - 0.5 (2.5) counts from a half count, and
+                 onset_counts (3) from a whole one, where no sample can
+                 stand at 2.5. A log without compare=counts adds, for a
+                 half-count still position, that it compared in radians,
+                 where a sample exactly there fell on either side; a band
+                 whose middle is not the logged still position says so
+  detection      a leg that ended with a detection: the probed joint's
+                 shift (counts along the bias from the still position, as
+                 in the shift table) at the sustained displacement's first
+                 sample (t_onset) and at the sample that confirmed it (the
+                 leg's end row): "detection: began at +2.5 counts,
+                 confirmed at +3.5 counts"
+  rest           per leg whose staircase began: for how long, up to
+                 t_ramp, the probed joint had stayed within a band of
+                 still_counts counts (from the row at t_ramp backwards
+                 while the band of every position seen stays that wide, to
+                 the log's first row at most for the first leg, to the
+                 leg's first row for a second leg), and "at least T s: the
+                 log begins there" (or "leg 2 begins there") when the walk
+                 reached that row. The elbow's elapsed rest: a
+                 hand-supported part of the run counts when the joint did
+                 not move
+  twist limit    a log with the upper-arm twist's own limit (twist_joint,
+                 twist_counts and twist_range_rad on its "# probe:" line;
+                 twist_limit_counts, old_limit_t and old_limit_level on
+                 each leg's summary), per leg whose staircase began: which
+                 limit applied to the twist (twist_counts when its still
+                 position was within twist_range_rad of zero, the other
+                 joints' other_counts otherwise) and that still position.
+                 Under the wider limit, either that the earlier limit would
+                 not have ended the staircase, or (old_limit_t, the first
+                 sample with the twist more than other_counts + 0.5 counts
+                 from its still position) at which level and time it would
+                 have, and the staircase rows before and from that sample
+                 on: their number, the probed joint's mean shift and
+                 largest sustained shift (as in the shift table, over the
+                 part's consecutive rows), the mean and range of the
+                 gravity term (probe_gravity), the median of present minus
+                 goal current counts (present_cnt, goal_cnt) and the
+                 twist's largest distance from its still position (over the
+                 row that ended the staircase too). Observations of the
+                 encoder and the model, not a friction value or a gravity
+                 error
+  other joints   every log, per leg whose staircase began: each other arm
+                 joint's (canonical 0..6, the probed one left out) largest
+                 distance from its still position in counts over the
+                 staircase rows and the row that ended the staircase (the
+                 sample an other_moved end was judged on)
+  temperature    the "# servo_temperature_c:" line (eight joints before the
+                 run's first cycle and after its last), once per log in its
+                 first entry: the probed joint's at both and the range
+                 over all joints at each. A log with the twist keys
+                 without the line: "not recorded"; an older log: nothing
   travel         the elbow's observed travel after the probe ended, from the
                  ROWS (the end's sample, or the one after it, through the
                  last row: the motion stop's tripping sample too), against
@@ -182,14 +244,22 @@ A log that is not a breakaway-probe log (no "# run_mode: elbow-breakaway",
 "# probe:", "# probe_summary:" or "# motion_stop_summary:" line, a summary
 of the earlier format, or without the probe's columns), one whose legs,
 second summary and probe_leg column disagree, one with a compare key other
-than counts, or one without rows, is refused (exit status 1).
+than counts, one whose twist keys are malformed (on the probe line without
+compare=counts, not all three once each on the probe line or on a summary
+line, on the summary lines without the probe line's or the reverse, or
+values that are not numbers or not a limit the probe records), one whose
+"# servo_temperature_c:" line is malformed, or one without rows, is
+refused (exit status 1).
 check_float_log.py --pd validates the logs; this tool reports them.
 
 --json writes the entries ("runs": each with its leg and the log's legs,
 its compare key, its shift (every level) and its replay (null for a log
-with compare=counts); a second leg's also its excursion_deg and gate), the
-summary, and the within-launch pairs ("pairs": each also with
-tie_sensitive_legs and tie_line).
+with compare=counts), its still_band, rest and other_joints_counts (null
+when the staircase never began), detection_shift (null without a
+detection), twist (null for a log without the twist keys) and
+servo_temperature (null for an older log without the line); a second
+leg's also its excursion_deg and gate), the summary, and the within-launch
+pairs ("pairs": each also with tie_sensitive_legs and tie_line).
 
 usage: breakaway.py LOG.csv [LOG.csv ...] [--include-stopped] [--json]
 """
@@ -218,9 +288,17 @@ MATCH_GRAVITY_NM = 0.05
 # included: it changes the elbow's load.
 POSTURE_JOINTS = (("shoulder_tilt", 1), ("upper_arm_twist", 2),
                   ("elbow", 3), ("forearm_twist", 4), ("wrist_bend", 5))
-COLUMNS = ("t", "goal_cnt3", "present_cnt3", "probe_bias", "probe_level",
-           "probe_state", "submitted_seq", "applied_valid", "applied_seq",
-           "clamped3", "gated3")
+COLUMNS = (("t", "goal_cnt3", "present_cnt3", "probe_gravity", "probe_bias",
+            "probe_level", "probe_state", "submitted_seq", "applied_valid",
+            "applied_seq", "clamped3", "gated3")
+           + tuple(f"q{j}" for j in range(7)))
+# The seven arm joints (canonical 0..6) as the report names them.
+ARM_JOINTS = ("base pan", "shoulder tilt", "upper-arm twist", "elbow",
+              "forearm twist", "wrist bend", "wrist roll")
+# The upper-arm twist's own limit (logs from 2026-12-02 on): its keys on the
+# "# probe:" line and on each leg's summary line, all three once or none.
+TWIST_PROBE_KEYS = ("twist_joint", "twist_counts", "twist_range_rad")
+TWIST_SUMMARY_KEYS = ("twist_limit_counts", "old_limit_t", "old_limit_level")
 STATE_CODES = ("idle", "settling", "ramping", "onset", "ceiling",
                "not_still", "reverse", "other_moved", "aborted",
                "inconclusive")
@@ -239,6 +317,9 @@ JUDGED_ENDS = ("onset", "ceiling", "reverse", "inconclusive")
 # A span of row times against the sustain time: the binary residue of the
 # printed times only, far below their 0.1 ms resolution.
 SPAN_EPS_S = 1e-9
+# A summary's time (printed to 1 us) and the row it names (its time printed
+# to 0.1 ms): within half of the rows' resolution.
+ROW_TIME_TOL_S = 0.5e-4 + SPAN_EPS_S
 # The width of the added paragraphs.
 WIDTH = 100
 
@@ -309,9 +390,95 @@ def read_log(path):
             raise SystemExit(f"{path}: a breakaway-probe log of an earlier "
                              "format (no detected_nm, undetected_nm, pending "
                              "or q_release in its probe_summary)")
+    twist = twist_keys_of(path, probe[0], p,
+                          [("probe_summary", summary[0])]
+                          + [("probe_summary2", c) for c in summary2],
+                          summaries)
+    temperature = temperature_line_of(path, lines("# servo_temperature_c:"))
     if not rows:
         raise SystemExit(f"{path}: no rows")
-    return header, rows, p, summaries, key_values(stop[0]), loop
+    return (header, rows, p, summaries, key_values(stop[0]), loop, twist,
+            temperature)
+
+
+def key_count(line, key):
+    """How many times `key` is given on a comment line."""
+    return sum(token.startswith(key + "=")
+               for token in line.split(":", 1)[1].split())
+
+
+def twist_keys_of(path, probe_line, p, summary_lines, summaries):
+    """The upper-arm twist's own limit from the "# probe:" line (twist_joint,
+    twist_counts, twist_range_rad), or None for a log from before it. A log
+    whose twist keys are malformed is refused: on the probe line without
+    compare=counts, not all three once each (or none) on the probe line or
+    on a summary line, on the summary lines but not on the probe line or the
+    reverse, or values that are not numbers or not a limit the probe
+    records (0, other_counts or twist_counts; an old_limit_t only under the
+    wider one)."""
+    given = [key_count(probe_line, k) for k in TWIST_PROBE_KEYS]
+    if given not in ([0, 0, 0], [1, 1, 1]):
+        raise SystemExit(f"{path}: a breakaway-probe log whose probe line "
+                         "does not give twist_joint, twist_counts and "
+                         "twist_range_rad once each (or none of them)")
+    has = given == [1, 1, 1]
+    if has and p.get("compare") != "counts":
+        raise SystemExit(f"{path}: a breakaway-probe log with the twist keys "
+                         "on its probe line but no compare=counts")
+    for tag, line in summary_lines:
+        given = [key_count(line, k) for k in TWIST_SUMMARY_KEYS]
+        if has and given != [1, 1, 1]:
+            raise SystemExit(f"{path}: a breakaway-probe log with the twist "
+                             f"keys on its probe line whose {tag} line does "
+                             "not give twist_limit_counts, old_limit_t and "
+                             "old_limit_level once each")
+        if not has and any(given):
+            raise SystemExit(f"{path}: a breakaway-probe log whose {tag} line "
+                             "gives twist keys (twist_limit_counts, "
+                             "old_limit_t, old_limit_level) that its probe "
+                             "line does not (twist_joint, twist_counts, "
+                             "twist_range_rad)")
+    if not has:
+        return None
+    try:
+        twist = {"joint": int(p["twist_joint"]),
+                 "counts": int(p["twist_counts"]),
+                 "range_rad": float(p["twist_range_rad"])}
+        other = int(p["other_counts"])
+        legs = [(int(s["twist_limit_counts"]), float(s["old_limit_t"]),
+                 int(s["old_limit_level"])) for s in summaries]
+    except ValueError:
+        legs = None
+    if legs is None or not 0 <= twist["joint"] < len(ARM_JOINTS) or any(
+            limit not in (0, other, twist["counts"])
+            or (t_old >= 0.0 and limit <= other)
+            for limit, t_old, _ in legs):
+        raise SystemExit(f"{path}: a breakaway-probe log whose twist keys "
+                         "have malformed values (twist_joint an arm joint; "
+                         "twist_limit_counts 0, other_counts or twist_counts; "
+                         "an old_limit_t only under the wider limit)")
+    return twist
+
+
+def temperature_line_of(path, lines):
+    """The servo temperatures (eight joints, canonical order, degrees C) at
+    the probe's start and at the last row, from the one
+    "# servo_temperature_c:" line; None when the log has none."""
+    if not lines:
+        return None
+    bad = (f"{path}: a breakaway-probe log whose servo_temperature_c line is "
+           "malformed (one line, start= and end= with eight values each)")
+    if len(lines) != 1:
+        raise SystemExit(bad)
+    kv = key_values(lines[0])
+    try:
+        start = [float(v) for v in kv["start"].split(",")]
+        end = [float(v) for v in kv["end"].split(",")]
+    except (KeyError, ValueError):
+        raise SystemExit(bad) from None
+    if len(start) != 8 or len(end) != 8:
+        raise SystemExit(bad)
+    return {"start_c": start, "end_c": end}
 
 
 def approach_of(t, q, q_still, window_start, since=None):
@@ -558,6 +725,156 @@ def replay_of(t, stair, half, onset_counts, sustain, step, ceiling):
     return {"level": None, "detected_nm": None, "t_onset": None}
 
 
+def counts_of(x):
+    """A distance or shift in counts, on its half-count grid when it lies
+    within GRID_TOL_COUNTS of it (the positions print to 6 decimals),
+    unrounded otherwise."""
+    h = round(2.0 * x) / 2.0
+    return h if abs(x - h) <= GRID_TOL_COUNTS else x
+
+
+def row_near(t, among, when):
+    """The row among `among` that a summary's time names (the nearest within
+    ROW_TIME_TOL_S); None when there is none."""
+    k = min(among, key=lambda k: abs(t[k] - when), default=None)
+    return k if k is not None and abs(t[k] - when) <= ROW_TIME_TOL_S else None
+
+
+def still_band_of(t, q, k_ramp, t_ramp, window, q_still, onset_counts):
+    """The probed joint's band over the still window, from the rows: those
+    from the last at or before t_ramp - window through the row at t_ramp
+    (k_ramp), as counts from the still position. They are on whole counts
+    when each lies within GRID_TOL_COUNTS of the still position's
+    half-count grid and all are a whole number of counts apart. The still
+    position is then a whole count (the rows whole counts from it) or a
+    half count, and the detection threshold (onset_counts - 0.5 counts,
+    the tie included) lies onset_counts - 0.5 counts from a half-count
+    still position, onset_counts from a whole-count one (where no sample
+    can stand onset_counts - 0.5 counts away). middle_counts: the band's
+    middle from the logged still position (0 when the rows are the probe's
+    own window)."""
+    k0 = k_ramp
+    while k0 > 0 and t[k0] > t_ramp - window + ROW_TIME_TOL_S:
+        k0 -= 1
+    x = [(q[k] - q_still) / COUNT_RAD for k in range(k0, k_ramp + 1)]
+    half = [round(2.0 * v) for v in x]
+    off = max(abs(2.0 * v - h) / 2.0 for v, h in zip(x, half))
+    out = {"window_s": window, "rows": len(x), "t_first": t[k0],
+           # the log begins inside the window
+           "partial": t[k0] > t_ramp - window + ROW_TIME_TOL_S,
+           # within the tolerance of the half-count grid, and a whole
+           # number of counts apart (every row a whole, or every one a
+           # half count from the still position)
+           "on_grid": (off <= GRID_TOL_COUNTS
+                       and len({h % 2 for h in half}) == 1),
+           "largest_off_counts": off, "width_counts": None, "still_on": None,
+           "threshold_counts": None, "middle_counts": None}
+    if out["on_grid"]:
+        whole = half[0] % 2 == 0
+        out.update({"width_counts": (max(half) - min(half)) // 2,
+                    "still_on": "whole" if whole else "half",
+                    "threshold_counts": (float(onset_counts) if whole
+                                         else onset_counts - 0.5),
+                    "middle_counts": (max(half) + min(half)) / 4.0})
+    return out
+
+
+def rest_of(t, q, k_ramp, k_first, counts):
+    """How long, up to the row at t_ramp (k_ramp), the probed joint had
+    stayed within a band of `counts` counts: from that row backwards while
+    the band of every position seen stays that wide (GRID_TOL_COUNTS for
+    the positions' print rounding), down to the row k_first at most
+    (at_least: the walk reached it)."""
+    lo = hi = q[k_ramp]
+    k0 = k_ramp
+    width = (counts + GRID_TOL_COUNTS) * COUNT_RAD
+    for k in range(k_ramp - 1, k_first - 1, -1):
+        lo2, hi2 = min(lo, q[k]), max(hi, q[k])
+        if hi2 - lo2 > width:
+            break
+        lo, hi, k0 = lo2, hi2, k
+    return {"band_counts": counts, "seconds": t[k_ramp] - t[k0],
+            "since_t": t[k0], "at_least": k0 == k_first}
+
+
+def block_of(t, stair, half, part, sustain, gravity, present, goal, q_twist,
+             twist_still, extra=None):
+    """The staircase rows `part` (positions in `stair`) on one side of the
+    sample where the earlier twist limit would have ended the staircase:
+    their number, the probed joint's mean shift and largest sustained shift
+    (as in the per-level table, over the part's consecutive rows; None off
+    the half-count grid), the gravity term's mean and range, the median of
+    present minus goal current counts, and the twist's largest distance
+    from its still position [counts] (over `extra` too: the row that ended
+    the staircase when it is not a staircase row)."""
+    ks = [stair[n][0] for n in part]
+    out = {"rows": len(ks), "mean_counts": None, "sustained_counts": None,
+           "gravity_mean_nm": None, "gravity_range_nm": None,
+           "present_minus_goal_cnt": None, "twist_largest_counts": None}
+    if not ks:
+        return out
+    if half is not None:
+        h = [half[n] for n in part]
+        out["mean_counts"] = sum(h) / (2.0 * len(h))
+        out["sustained_counts"] = sustained_of([t[k] for k in ks], h, sustain)
+    g = [gravity[k] for k in ks]
+    out["gravity_mean_nm"] = sum(g) / len(g)
+    out["gravity_range_nm"] = max(g) - min(g)
+    out["present_minus_goal_cnt"] = statistics.median(present[k] - goal[k]
+                                                      for k in ks)
+    out["twist_largest_counts"] = counts_of(max(
+        abs(q_twist[k] - twist_still)
+        for k in ks + ([extra] if extra is not None else [])) / COUNT_RAD)
+    return out
+
+
+def twist_of(twist_keys, s, other_counts, q_still, stair, half, after, t,
+             sustain, gravity, present, goal, qs):
+    """A leg's upper-arm twist limit (a log with the twist keys): which
+    limit applied, and when the wider one applied and the twist went beyond
+    the earlier one (old_limit_t), the staircase rows before and from that
+    sample on (block_of)."""
+    j = twist_keys["joint"]
+    limit = int(s["twist_limit_counts"])
+    t_old = float(s["old_limit_t"])
+    out = {"joint": j, "limit_counts": limit, "other_counts": other_counts,
+           "twist_counts": twist_keys["counts"],
+           "range_deg": math.degrees(twist_keys["range_rad"]),
+           "still_deg": math.degrees(q_still[j]) if limit else None,
+           "within_range": (abs(q_still[j]) <= twist_keys["range_rad"]
+                            if limit else None),
+           "old_limit_t": t_old if t_old >= 0.0 else None,
+           "old_limit_level": (int(s["old_limit_level"]) if t_old >= 0.0
+                               else None),
+           "before": None, "from": None}
+    if t_old >= 0.0 and stair:
+        split = next((n for n, (k, _, _) in enumerate(stair)
+                      if t[k] >= t_old - ROW_TIME_TOL_S), len(stair))
+        common = (sustain, gravity, present, goal, qs[j], q_still[j])
+        out["before"] = block_of(t, stair, half, range(split), *common)
+        out["from"] = block_of(t, stair, half, range(split, len(stair)),
+                               *common, extra=after)
+    return out
+
+
+def temperature_of(temperature, joint, twist_keys):
+    """The servo temperatures for a run's JSON: the probed joint's at the
+    probe's start and at the last row and the range over the eight joints
+    at each; {"recorded": False} for a log with the twist keys without the
+    line, None for an older log without it."""
+    if temperature is None:
+        return None if twist_keys is None else {"recorded": False}
+
+    def span(values):
+        finite = [v for v in values if math.isfinite(v)]
+        return [min(finite), max(finite)] if finite else None
+
+    start, end = temperature["start_c"], temperature["end_c"]
+    return {"recorded": True, "start_c": start, "end_c": end,
+            "probed_start_c": start[joint], "probed_end_c": end[joint],
+            "all_start_c": span(start), "all_end_c": span(end)}
+
+
 def tie_of(pair, entries):
     """The launch's pair and the legs whose count-rule replay differs from
     their logged result: the line under the pair when any does."""
@@ -578,7 +895,8 @@ def tie_of(pair, entries):
 def analyse(path):
     """The log's entries (one per leg: one, or two for both directions in
     one launch) and, for two, the launch's pair (pair_of)."""
-    header, rows, probe, summaries, stop, loop = read_log(path)
+    (header, rows, probe, summaries, stop, loop, twist_keys,
+     temperature) = read_log(path)
     col = {name: i for i, name in enumerate(header)}
     joint = int(probe["joint"])
     sign = int(probe["sign"])
@@ -588,7 +906,12 @@ def analyse(path):
     requested = float(probe.get("ceiling_requested_nm", probe["ceiling_nm"]))
     legs = len(summaries)
     t = [float(r[col["t"]]) for r in rows]
-    q = [float(r[col[f"q{joint}"]]) for r in rows]
+    # every arm joint's positions (the other joints' distances), the probed
+    # joint's among them
+    qs = [[float(r[col[f"q{j}"]]) for r in rows]
+          for j in range(len(ARM_JOINTS))]
+    q = qs[joint]
+    gravity = [float(r[col["probe_gravity"]]) for r in rows]
     bias = [float(r[col["probe_bias"]]) for r in rows]
     goal = [int(r[col[f"goal_cnt{joint}"]]) for r in rows]
     present = [int(r[col[f"present_cnt{joint}"]]) for r in rows]
@@ -673,6 +996,46 @@ def analyse(path):
             replay["logged_level"] = (round(detected / step)
                                       if state == "onset" else None)
             replay["differs"] = replay["level"] != replay["logged_level"]
+        # The still band, the detection's first and confirming samples, the
+        # rest before the staircase and the other joints' distances, for a
+        # leg whose staircase began. The other joints were judged on the
+        # row that ended the staircase too: it is added when it is not a
+        # staircase row (an other_moved end).
+        band = rest = detection_shift = others = None
+        after = None
+        if stair:
+            k_ramp = stair[0][0]
+            band = still_band_of(t, q, k_ramp, t_ramp, window, q_still[joint],
+                                 int(probe["onset_counts"]))
+            k_first = leg_rows[2][0] if i == 2 else 0
+            rest = rest_of(t, q, k_ramp, k_first, int(probe["still_counts"]))
+            rest["first_row_of"] = "leg 2" if i == 2 else "log"
+            if k_end is not None and k_end > stair[-1][0]:
+                after = k_end
+            judged = ([k for k, _, _ in stair]
+                      + ([after] if after is not None else []))
+            others = {
+                ARM_JOINTS[j].replace("-", "_").replace(" ", "_"): counts_of(
+                    max(abs(qs[j][k] - q_still[j]) for k in judged)
+                    / COUNT_RAD)
+                for j in range(len(ARM_JOINTS)) if j != joint}
+            if state == "onset" and k_end is not None:
+                # the shift along the bias at the sustained displacement's
+                # first sample and at the one that confirmed it
+                k_onset = row_near(t, judged, float(s["t_onset"]))
+                began, confirmed = (
+                    None if k is None else counts_of(
+                        leg_sign * (q[k] - q_still[joint]) / COUNT_RAD)
+                    for k in (k_onset, k_end))
+                detection_shift = {"t_onset": float(s["t_onset"]),
+                                   "began_counts": began,
+                                   "t_confirmed": t[k_end],
+                                   "confirmed_counts": confirmed}
+        twist = None
+        if twist_keys is not None:
+            twist = twist_of(twist_keys, s, int(probe["other_counts"]),
+                             q_still, stair, half, after, t, sustain, gravity,
+                             present, goal, qs)
         result = {
             "log": path if legs == 1 else f"{path} [leg {i}]",
             "leg": i,
@@ -718,6 +1081,13 @@ def analyse(path):
             "compare": compare,
             "shift": shift,
             "replay": replay,
+            "still_band": band,
+            "detection_shift": detection_shift,
+            "rest": rest,
+            "other_joints_counts": others,
+            "twist": twist,
+            "servo_temperature": temperature_of(temperature, joint,
+                                                twist_keys),
             "t_ramp": t_ramp if stilled else None,
             "t_onset": float(s["t_onset"]) if state == "onset" else None,
             "t_end": float(s["t_end"]) if float(s["t_end"]) >= 0.0 else None,
@@ -1009,6 +1379,142 @@ def shift_lines(r):
     return lines
 
 
+def counts_text(v, signed=False):
+    """A figure in counts: one decimal on the half-count grid, two off it."""
+    sign = "+" if signed else ""
+    return (f"{v:{sign}.1f}" if (2.0 * v).is_integer()
+            else f"{v:{sign}.2f}")
+
+
+def still_lines(r):
+    """The still band, the detection's first and confirming samples and the
+    rest before the staircase: nothing when the staircase never began."""
+    b, d, rest = r["still_band"], r["detection_shift"], r["rest"]
+    if b is None:
+        return []
+    window = (f"{b['window_s']:g} s window"
+              + (", the log begins inside it" if b["partial"] else ""))
+    if not b["on_grid"]:
+        lines = paragraph(f"still band ({window}): its {b['rows']} rows are "
+                          f"not on whole counts (within {GRID_TOL_COUNTS:g} "
+                          "count), so no width is given", "  ")
+    else:
+        w = b["width_counts"]
+        text = (f"still band {w} count{'' if w == 1 else 's'} wide "
+                f"({window}): a {b['still_on']}-count still position, "
+                f"threshold {b['threshold_counts']:g} counts from it")
+        if r["compare"] is None and b["still_on"] == "half":
+            text += (" (this log compared in radians, where a sample exactly "
+                     "there fell on either side)")
+        if b["middle_counts"] != 0.0:
+            text += (f"; the band's middle is {b['middle_counts']:+.1f} counts "
+                     "from the logged still position")
+        lines = paragraph(text, "  ")
+    if d is not None:
+        began = ("its first sample (t_onset) is not among the rows"
+                 if d["began_counts"] is None else
+                 f"began at {counts_text(d['began_counts'], True)} counts")
+        lines.append(f"  detection: {began}, confirmed at "
+                     f"{counts_text(d['confirmed_counts'], True)} counts "
+                     "(along the bias from the still position)")
+    where = "the log" if rest["first_row_of"] == "log" else "leg 2"
+    held = (f"for at least {rest['seconds']:.2f} s: {where} begins there"
+            if rest["at_least"]
+            else f"for {rest['seconds']:.2f} s (since t={rest['since_t']:.3f} "
+                 "s)")
+    lines.append(f"  rest before the staircase: the elbow within "
+                 f"{rest['band_counts']} counts {held}")
+    return lines
+
+
+def block_cells(x):
+    """One row of the twist's before/after block, as printed: "-" for a
+    figure the rows do not give."""
+    def cell(v, f, scale=1.0):
+        return "-" if v is None else format(scale * v, f)
+
+    return (str(x["rows"]), cell(x["mean_counts"], "+.2f"),
+            cell(x["sustained_counts"], "+.1f"),
+            cell(x["gravity_mean_nm"], ".4f"),
+            cell(x["gravity_range_nm"], ".2f", 1e3),
+            cell(x["present_minus_goal_cnt"], "g"),
+            ("-" if x["twist_largest_counts"] is None
+             else counts_text(x["twist_largest_counts"])))
+
+
+def twist_lines(r):
+    """The upper-arm twist's limit (a log with the twist keys, a leg whose
+    staircase began) and the other joints' largest distances (every leg
+    whose staircase began)."""
+    lines = []
+    tw, others = r["twist"], r["other_joints_counts"]
+    if tw is not None and r["still_band"] is not None:
+        name = ARM_JOINTS[tw["joint"]]
+        where = ("" if tw["still_deg"] is None else
+                 f"its still position {tw['still_deg']:+.2f} deg, "
+                 + ("within" if tw["within_range"] else "not within")
+                 + f" {tw['range_deg']:g} deg of zero")
+        if tw["limit_counts"] == 0:
+            lines.append(f"  {name} limit: none recorded "
+                         "(twist_limit_counts=0)")
+        elif tw["limit_counts"] > tw["other_counts"]:
+            lines += paragraph(f"{name} limit: {tw['limit_counts']} counts "
+                               f"({where})", "  ")
+        else:
+            lines += paragraph(f"{name} limit: {tw['limit_counts']} counts, as "
+                               f"the other joints ({where})", "  ")
+        old = tw["other_counts"]
+        if tw["limit_counts"] > old and tw["old_limit_t"] is None:
+            lines += paragraph(f"the earlier limit of {old} counts would not "
+                               "have ended the staircase (the twist never "
+                               f"more than {old + 0.5:g} counts from its still "
+                               "position)")
+        elif tw["old_limit_t"] is not None:
+            lines += paragraph(f"the earlier limit of {old} counts would have "
+                               "ended the staircase in level "
+                               f"{tw['old_limit_level']} at "
+                               f"t={tw['old_limit_t']:.3f} s:")
+            ms = f"sustained {1e3 * r['detection_sustain_s']:g} ms"
+            heads = ("rows", "elbow mean", ms, "gravity [Nm]", "range [mNm]",
+                     "present-goal", "twist")
+            lines.append(f"    {'':10}  " + "  ".join(heads))
+            for what, x in (("before", tw["before"]),
+                            ("from it on", tw["from"])):
+                lines.append(f"    {what:10}  " + "  ".join(
+                    f"{cell:>{len(head)}}"
+                    for cell, head in zip(block_cells(x), heads)))
+            lines += paragraph(
+                "(the elbow's shift along the bias and the twist's distance "
+                "in counts from their still positions; present-goal: the "
+                "elbow's median current counts; observations of the encoder "
+                "and the model, not a friction value or a gravity error)")
+    if others is not None:
+        lines += paragraph(
+            "other joints' largest distance from their still positions in "
+            "the staircase [counts]: " + ", ".join(
+                f"{label(name)} {counts_text(v)}"
+                for name, v in others.items()), "  ")
+    return lines
+
+
+def temperature_lines(r):
+    """The servo temperatures, once per log (its first entry): nothing for
+    an older log without the line."""
+    st = r["servo_temperature"]
+    if st is None or r["leg"] != 1:
+        return []
+    if not st["recorded"]:
+        return ["  servo temperature: not recorded"]
+
+    def span(x):
+        return "n/a" if x is None else f"{x[0]:g}..{x[1]:g}"
+
+    return paragraph(f"servo temperature [C]: elbow {st['probed_start_c']:g} "
+                     f"before the run, {st['probed_end_c']:g} after it; "
+                     f"all joints {span(st['all_start_c'])} before, "
+                     f"{span(st['all_end_c'])} after", "  ")
+
+
 def posture_text(r):
     if r["still_deg"] is None:
         return "no still posture"
@@ -1086,11 +1592,13 @@ def render(results, summary, pairs=()):
             else:
                 lines.append("  leg 2 took no still position (no "
                              "inter-leg displacement)")
+        lines += still_lines(r)
         lines.append("  elbow current counts (median): "
                      + currents_text(r["held"], "last level with none "
                                      "detected") + "; "
                      + currents_text(r["detected_level"], "detection level"))
         lines += shift_lines(r)
+        lines += twist_lines(r)
         tr = r["travel"]
         if tr is not None:
             release = (f"{tr['from_release_deg']:.2f} deg from the release "
@@ -1103,6 +1611,7 @@ def render(results, summary, pairs=()):
                          f"rows {through}): "
                          f"{tr['from_still_deg_along_bias']:+.2f} deg along "
                          f"the bias from the still position, {release}")
+        lines += temperature_lines(r)
         m = r["match"]
         if m["reference"]:
             lines.append("  match: the reference (first log)")

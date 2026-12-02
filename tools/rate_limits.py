@@ -97,6 +97,9 @@ it reads the same way (none of it judged here). Since the two-direction
 probe a fifth column follows (probe_leg), and a two-direction log (legs=2)
 adds a "# probe_summary2:" line right after its "# probe_summary:" line;
 both read the same way too.
+Since the upper-arm twist's own limit a probe log
+also carries a "# servo_temperature_c:" line right before the motion
+stop's summary; it is passed over (check_float_log.py --pd checks it).
 For a reply-paced log the verdict line, the comparison table and --json
 also label a short run (no full rate window after the first second): its
 rate is a short-run measurement, judged against the same limit, so a
@@ -185,6 +188,10 @@ PROBE_LEG_HEADER = PROBE_HEADER + ["probe_leg"]
 PD_SUMMARY_PREFIX = "# pd_summary:"
 PROBE_SUMMARY_PREFIX = "# probe_summary:"
 PROBE_SUMMARY2_PREFIX = "# probe_summary2:"
+# Since the upper-arm twist's own limit a probe log carries one more line,
+# the servos' temperatures, between the probe's summaries and the motion
+# stop's.
+SERVO_TEMPERATURE_PREFIX = "# servo_temperature_c:"
 MOTION_STOP_SUMMARY_PREFIX = "# motion_stop_summary:"
 REPLY_MARK = "# loop: reply"
 FOOTER_PREFIX = "# reply_paced:"
@@ -446,6 +453,13 @@ def load_float(path: pathlib.Path) -> dict:
         # x7_pd: its summary is the last line, after the footer, or the last
         # but its motion stop's summary (since the motion stop).
         if trailing and trailing[-1].startswith(MOTION_STOP_SUMMARY_PREFIX):
+            trailing = trailing[:-1]
+        if header in (PROBE_HEADER, PROBE_LEG_HEADER) and trailing and \
+                trailing[-1].startswith(SERVO_TEMPERATURE_PREFIX):
+            # A probe log since the upper-arm twist's own limit: the
+            # servos' temperatures, right before the motion stop's summary
+            # (check_float_log.py --pd checks the line; here it is passed
+            # over).
             trailing = trailing[:-1]
         if header == PROBE_LEG_HEADER and trailing and trailing[-1].startswith(
                 PROBE_SUMMARY2_PREFIX):

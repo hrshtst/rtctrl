@@ -1008,6 +1008,30 @@ with tempfile.TemporaryDirectory() as tmp:
                 "outcome", "verdict_label"):
         assert rprobe[key] == rpd[key], (key, rprobe[key], rpd[key])
     assert cli("--check", fprobe).returncode == 0
+    # Since the upper-arm twist's own limit: the servos' temperatures
+    # between the probe's summary and the motion stop's are passed over;
+    # the line anywhere else, or in a PD log, is an unexpected line.
+    temperature = ["# servo_temperature_c: start=35,35,35,35,35,35,35,35 "
+                   "end=36,35,35,35,35,35,35,35"]
+    ftemp = write_float(d, "probe_temperature.csv", probe_body,
+                        header=PROBE_HEADER,
+                        footer=float_footer(probe_body) + pd_release_summary
+                        + probe_summary + temperature + motion_stop_summary)
+    rtemp = analyze(ftemp)
+    for key in ("verdict", "rows", "t0_ns", "gaps", "rate", "outcome",
+                "verdict_label"):
+        assert rtemp[key] == rprobe[key], (key, rtemp[key], rprobe[key])
+    assert cli("--check", ftemp).returncode == 0
+    malformed(write_float(d, "probe_temperature_first.csv", probe_body,
+                          header=PROBE_HEADER,
+                          footer=float_footer(probe_body) + pd_release_summary
+                          + temperature + probe_summary + motion_stop_summary),
+              "an x7_pd log whose last line is not its '# pd_summary:' line")
+    malformed(write_float(d, "pd_temperature.csv", pd_body,
+                          header=PD_HEADER,
+                          footer=float_footer(pd_body) + pd_release_summary
+                          + temperature + motion_stop_summary),
+              "an x7_pd log whose last line is not its '# pd_summary:' line")
     malformed(write_float(d, "probe_nosummary.csv", probe_body,
                           header=PROBE_HEADER,
                           footer=float_footer(probe_body) + pd_release_summary
