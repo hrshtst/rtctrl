@@ -1863,3 +1863,26 @@ under a memory cap. Run without one, it exhausted the workstation's
 memory on 2026-12-02. The leak is in the simulator's setup or the
 library under it, not in the screen, and is not fixed.
 
+**The aim, and the owner's choice** (2026-12-02). The owner states the
+aim of this study: a reactive motion with 1 kHz current-mode control. It
+is not a scientific research activity; a practical implementation is
+more important. Measurements are worth making where they change that
+implementation. After the screen he considers a fast return acceptable
+and prefers the 1.0 Nm cap over a low cap with a limited working range
+or a measurement of the sliding behaviour first. The first candidate
+within it is 8 Nm/rad: from 10 degrees it stays under the motion stop's
+2 rad/s in all 54 cases, resting up to 5.3 degrees short; from 20
+degrees it can still trip the motion stop in the easy-sliding cases. No
+gain ladder is set and none of the ripple, flexible-mode, dead-time or
+hold cases has run at these gains yet. The reviewer is asked what he
+needs before a powered trial.
+
+**The memory leak's cause** (2026-12-02). The dynamics library's
+generated tree destroy frees only one child of the root. A heap keeps
+everything under that child, but the k-d tree the mesh reader builds per
+STL file hangs points on both, so half of it leaks at every model load:
+29 MB over one small test under the leak detector, none with a
+corrected destroy interposed. The fix is two lines in the library, which
+is the owner's fork and pinned for every checkout; it is not applied
+here.
+
