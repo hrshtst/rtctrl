@@ -73,7 +73,11 @@ the current counts follow the level. Checked:
     in a log from before the twist keys, and the row of an other_moved end
     counted for them; the upper-arm twist's limit: 12 counts passed in the
     middle of a staircase (the before/after block's figures), 12 never
-    passed, 6, and 12 passed before an other_moved end; the servo
+    passed, 6, and 12 passed before an other_moved end; a jump beyond both
+    limits in the sample that ended the staircase (the reviewer's finding
+    of 2026-12-03), recorded as the fixed probe does (the same sample
+    named, no staircase row from it on) and unrecorded as a log from
+    before the fix has it (the record and the rows disagree); the servo
     temperatures present, "not recorded", absent from an older log, once
     in a two-direction log; and the refusal of malformed twist keys and
     temperature lines;
@@ -1600,6 +1604,8 @@ with tempfile.TemporaryDirectory() as d:
     tw = result(path)["runs"][0]["twist"]
     assert (tw["limit_counts"], tw["old_limit_t"], tw["old_limit_level"],
             tw["before"], tw["from"]) == (12, None, None, None, None), tw
+    # the rows agree with the record (5 counts at most): nothing unrecorded
+    assert tw["unrecorded_crossing"] is None and not tw["same_sample"], tw
     block = twist_block(run(path).stdout, path)
     assert flat("\n".join(block[1:])) == (
         "the earlier limit of 6 counts would not have ended the staircase "
@@ -1629,6 +1635,92 @@ with tempfile.TemporaryDirectory() as d:
     assert r["other_joints_counts"]["upper_arm_twist"] == 13.0, r
     t = run(path).stdout
     assert "other_moved: no result" in t and "upper-arm twist 13.0" in t, t
+    # the crossing an earlier sample than the end: the block as before the
+    # same-sample wording of 2026-12-03 (no "same sample" clause)
+    assert not r["twist"]["same_sample"], r["twist"]
+    assert r["twist"]["unrecorded_crossing"] is None, r["twist"]
+    block = twist_block(t, path)
+    assert block[1:5] == [
+        "    the earlier limit of 6 counts would have ended the staircase in "
+        "level 3 at t=6.300 s:",
+        "                rows  elbow mean  sustained 5 ms  gravity [Nm]  range "
+        "[mNm]  present-goal  twist",
+        "    before       130       +0.00            +0.0        0.8370       "
+        "  0.00            -2    0.0",
+        "    from it on    90       +0.00            +0.0        0.8370       "
+        "  0.00            -2   13.0"], block
+    assert "same sample" not in t, t
+    # A jump beyond both limits in one sample (the reviewer's finding of
+    # 2026-12-03): the twist 6 counts away from 6.30 s (the earlier limit
+    # itself, not beyond it), then 13 at 7.20 s, the sample that ended the
+    # staircase (other_moved on the twist). The fixed probe records that
+    # sample as the earlier limit's crossing too (old_limit_t the end's
+    # time, old_limit_level its level, 5): the line says so and that the
+    # same sample ended the staircase. That row is no staircase row, so
+    # from it on there are none: "-" for every figure but the twist's 13.
+    def twist_jump(t):
+        return {2: 13 if t >= 7.2 - 1e-9 else 6 if t >= 6.3 - 1e-9 else 0}
+
+    jump = write_log(d, "twist_jump.csv", q_rest=twist_rest, compare=True,
+                     outcome="other_moved", twist=(12, 7.2, 5),
+                     joints_at=twist_jump)
+    r = result(jump)["runs"][0]
+    tw = r["twist"]
+    assert r["outcome"] == "other_moved" and r["shift"]["rows"] == 220, r
+    assert (tw["limit_counts"], tw["old_limit_level"], tw["same_sample"],
+            tw["unrecorded_crossing"]) == (12, 5, True, None), tw
+    near(tw["old_limit_t"], 7.2)
+    assert (tw["before"]["rows"], tw["before"]["twist_largest_counts"]) == (
+        220, 6.0), tw
+    assert tw["from"] == {
+        "rows": 0, "mean_counts": None, "sustained_counts": None,
+        "gravity_mean_nm": None, "gravity_range_nm": None,
+        "present_minus_goal_cnt": None, "twist_largest_counts": 13.0}, tw
+    t = run(jump)
+    assert t.returncode == 0, t.stderr
+    block = twist_block(t.stdout, jump)
+    assert block[1:6] == [
+        "    the earlier limit of 6 counts would have ended the staircase in "
+        "level 5 at t=7.200 s; the same",
+        "      sample was also beyond the limit of 12 counts and ended the "
+        "staircase (from it on, no",
+        "      staircase row: the twist's distance is that sample's):",
+        "                rows  elbow mean  sustained 5 ms  gravity [Nm]  range "
+        "[mNm]  present-goal  twist",
+        "    before       220       +0.00            +0.0        0.8370       "
+        "  0.00            -2    6.0"], block
+    assert block[6] == (
+        "    from it on     0           -               -             -       "
+        "     -             -   13.0"), block
+    assert all(len(ln) <= 100 for ln in block), block
+    assert "never more than" not in t.stdout, t.stdout
+    # The same rows with a log's record from before that fix (old_limit_t=-1
+    # old_limit_level=0): the rows show the twist beyond the earlier limit,
+    # so no "never more than" from the key alone; the line says the record
+    # and the rows disagree (the first such row the end's, at 7.20 s: the 6
+    # counts before it are not beyond the earlier limit).
+    prefix = write_log(d, "twist_jump_prefix.csv", q_rest=twist_rest,
+                       compare=True, outcome="other_moved",
+                       twist=(12, -1.0, 0), joints_at=twist_jump)
+    tw = result(prefix)["runs"][0]["twist"]
+    assert (tw["old_limit_t"], tw["old_limit_level"], tw["same_sample"],
+            tw["before"], tw["from"]) == (None, None, False, None, None), tw
+    assert tw["unrecorded_crossing"]["twist_largest_counts"] == 13.0, tw
+    near(tw["unrecorded_crossing"]["t_first"], 7.2)
+    t = run(prefix)
+    assert t.returncode == 0, t.stderr
+    block = twist_block(t.stdout, prefix)
+    assert block[1:] == [
+        "    the log records no crossing of the earlier limit of 6 counts "
+        "(old_limit_t=-1) although its rows",
+        "      show the twist up to 13.0 counts from its still position (the "
+        "first row more than 6.5 counts",
+        "      from it at t=7.200 s): the log's record and its rows disagree; "
+        "a log written before the fix of",
+        "      2026-12-03 does this when the twist jumped beyond both limits "
+        "in one sample"], block
+    assert "never more than" not in t.stdout, t.stdout
+    assert "would have ended" not in t.stdout, t.stdout
     # the same rows in a log from before the twist keys: the other joints'
     # line only
     path = write_log(d, "twist_moved_old.csv", q_rest=twist_rest,

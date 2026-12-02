@@ -161,9 +161,25 @@ Per run, from the log's own records (its "# probe:", "# probe_summary:" and
                  gravity term (probe_gravity), the median of present minus
                  goal current counts (present_cnt, goal_cnt) and the
                  twist's largest distance from its still position (over the
-                 row that ended the staircase too). Observations of the
-                 encoder and the model, not a friction value or a gravity
-                 error
+                 row that ended the staircase too). When old_limit_t is the
+                 sample that ended the staircase (an other_moved end on the
+                 twist at that time: a jump beyond both limits at once,
+                 which the probe records so since the fix of 2026-12-03),
+                 the line says the same sample was also beyond the wider
+                 limit and ended the staircase; that row is no staircase
+                 row, so from it on there are none and only the twist's
+                 distance (that sample's) is given, "-" for the rest. Under
+                 the wider limit with no crossing recorded, the rows the
+                 other joints were judged on (as in the other joints'
+                 line) are checked against that record: when they show the
+                 twist more than other_counts + 0.5 counts from its still
+                 position, a line says that the log's record and its rows
+                 disagree (the twist's largest distance, the first such
+                 row's time; a log from before that fix does this when the
+                 twist jumped beyond both limits in one sample) in place of
+                 the earlier limit's "would not have ended". Observations
+                 of the encoder and the model, not a friction value or a
+                 gravity error
   other joints   every log, per leg whose staircase began: each other arm
                  joint's (canonical 0..6, the probed one left out) largest
                  distance from its still position in counts over the
@@ -256,7 +272,9 @@ check_float_log.py --pd validates the logs; this tool reports them.
 its compare key, its shift (every level) and its replay (null for a log
 with compare=counts), its still_band, rest and other_joints_counts (null
 when the staircase never began), detection_shift (null without a
-detection), twist (null for a log without the twist keys) and
+detection), twist (null for a log without the twist keys; its
+same_sample, and its unrecorded_crossing, null unless the rows show a
+crossing that the summary does not record) and
 servo_temperature (null for an older log without the line); a second
 leg's also its excursion_deg and gate), the summary, and the within-launch
 pairs ("pairs": each also with tie_sensitive_legs and tie_line).
@@ -806,11 +824,16 @@ def block_of(t, stair, half, part, sustain, gravity, present, goal, q_twist,
     the half-count grid), the gravity term's mean and range, the median of
     present minus goal current counts, and the twist's largest distance
     from its still position [counts] (over `extra` too: the row that ended
-    the staircase when it is not a staircase row)."""
+    the staircase when it is not a staircase row; that row alone when the
+    part has no staircase row, every other figure then None)."""
     ks = [stair[n][0] for n in part]
     out = {"rows": len(ks), "mean_counts": None, "sustained_counts": None,
            "gravity_mean_nm": None, "gravity_range_nm": None,
            "present_minus_goal_cnt": None, "twist_largest_counts": None}
+    judged = ks + ([extra] if extra is not None else [])
+    if judged:
+        out["twist_largest_counts"] = counts_of(max(
+            abs(q_twist[k] - twist_still) for k in judged) / COUNT_RAD)
     if not ks:
         return out
     if half is not None:
@@ -822,9 +845,6 @@ def block_of(t, stair, half, part, sustain, gravity, present, goal, q_twist,
     out["gravity_range_nm"] = max(g) - min(g)
     out["present_minus_goal_cnt"] = statistics.median(present[k] - goal[k]
                                                       for k in ks)
-    out["twist_largest_counts"] = counts_of(max(
-        abs(q_twist[k] - twist_still)
-        for k in ks + ([extra] if extra is not None else [])) / COUNT_RAD)
     return out
 
 
@@ -833,7 +853,15 @@ def twist_of(twist_keys, s, other_counts, q_still, stair, half, after, t,
     """A leg's upper-arm twist limit (a log with the twist keys): which
     limit applied, and when the wider one applied and the twist went beyond
     the earlier one (old_limit_t), the staircase rows before and from that
-    sample on (block_of)."""
+    sample on (block_of), and whether that sample is the one that ended the
+    staircase, the twist beyond the wider limit there too (same_sample:
+    an other_moved end on the twist at old_limit_t, a jump beyond both
+    limits at once). When the wider one applied and the log records no
+    crossing, the rows the other joints were judged on (the staircase rows
+    and the row that ended the staircase, `after`) are checked against
+    that record: unrecorded_crossing gives the twist's largest distance
+    over them and the first of them more than other_counts + 0.5 counts
+    from its still position, None when there is no such row."""
     j = twist_keys["joint"]
     limit = int(s["twist_limit_counts"])
     t_old = float(s["old_limit_t"])
@@ -846,6 +874,11 @@ def twist_of(twist_keys, s, other_counts, q_still, stair, half, after, t,
            "old_limit_t": t_old if t_old >= 0.0 else None,
            "old_limit_level": (int(s["old_limit_level"]) if t_old >= 0.0
                                else None),
+           # the summary's times print alike: the same sample's are equal
+           "same_sample": (t_old >= 0.0 and s["state"] == "other_moved"
+                           and int(s.get("other_joint", "-1")) == j
+                           and float(s["t_end"]) == t_old),
+           "unrecorded_crossing": None,
            "before": None, "from": None}
     if t_old >= 0.0 and stair:
         split = next((n for n, (k, _, _) in enumerate(stair)
@@ -854,6 +887,16 @@ def twist_of(twist_keys, s, other_counts, q_still, stair, half, after, t,
         out["before"] = block_of(t, stair, half, range(split), *common)
         out["from"] = block_of(t, stair, half, range(split, len(stair)),
                                *common, extra=after)
+    elif t_old < 0.0 and limit > other_counts and stair:
+        judged = ([k for k, _, _ in stair]
+                  + ([after] if after is not None else []))
+        dist = [abs(qs[j][k] - q_still[j]) / COUNT_RAD for k in judged]
+        first = next((n for n, x in enumerate(dist)
+                      if counts_of(x) > other_counts + 0.5), None)
+        if first is not None:
+            out["unrecorded_crossing"] = {
+                "t_first": t[judged[first]],
+                "twist_largest_counts": counts_of(max(dist))}
     return out
 
 
@@ -1464,16 +1507,44 @@ def twist_lines(r):
             lines += paragraph(f"{name} limit: {tw['limit_counts']} counts, as "
                                f"the other joints ({where})", "  ")
         old = tw["other_counts"]
-        if tw["limit_counts"] > old and tw["old_limit_t"] is None:
+        unrecorded = tw["unrecorded_crossing"]
+        if (tw["limit_counts"] > old and tw["old_limit_t"] is None
+                and unrecorded is not None):
+            # The record says no crossing, the rows say otherwise: never
+            # "never" from the key alone.
+            lines += paragraph(
+                f"the log records no crossing of the earlier limit of {old} "
+                "counts (old_limit_t=-1) although its rows show the twist up "
+                f"to {counts_text(unrecorded['twist_largest_counts'])} counts "
+                f"from its still position (the first row more than "
+                f"{old + 0.5:g} counts from it at "
+                f"t={unrecorded['t_first']:.3f} s): the log's record and its "
+                "rows disagree; a log written before the fix of 2026-12-03 "
+                "does this when the twist jumped beyond both limits in one "
+                "sample")
+        elif tw["limit_counts"] > old and tw["old_limit_t"] is None:
             lines += paragraph(f"the earlier limit of {old} counts would not "
                                "have ended the staircase (the twist never "
                                f"more than {old + 0.5:g} counts from its still "
                                "position)")
         elif tw["old_limit_t"] is not None:
-            lines += paragraph(f"the earlier limit of {old} counts would have "
-                               "ended the staircase in level "
-                               f"{tw['old_limit_level']} at "
-                               f"t={tw['old_limit_t']:.3f} s:")
+            text = (f"the earlier limit of {old} counts would have ended the "
+                    f"staircase in level {tw['old_limit_level']} at "
+                    f"t={tw['old_limit_t']:.3f} s")
+            if tw["same_sample"]:
+                # A jump beyond both limits at once: that sample ended the
+                # staircase (other_moved), and it is no staircase row.
+                text += (f"; the same sample was also beyond the limit of "
+                         f"{tw['limit_counts']} counts and ended the "
+                         "staircase")
+            if tw["from"]["rows"] == 0:
+                # The row that ended the staircase is no staircase row
+                # unless the probe judged the elbow on it (staircase_of).
+                text += (" (from it on, no staircase row: the twist's "
+                         "distance is that sample's)"
+                         if tw["from"]["twist_largest_counts"] is not None
+                         else " (from it on, no staircase row)")
+            lines += paragraph(text + ":")
             ms = f"sustained {1e3 * r['detection_sustain_s']:g} ms"
             heads = ("rows", "elbow mean", ms, "gravity [Nm]", "range [mNm]",
                      "present-goal", "twist")
