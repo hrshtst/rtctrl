@@ -1278,3 +1278,112 @@ The ceiling is shared by both directions, and under the owner's ladder
 only a direction that reached 0.6 Nm with nothing detected has earned the
 next rung: for the other one he would use the one-direction probe at
 0.8 Nm or give the paired mode a ceiling per direction (not built).
+
+### On the arm (2026-12-02, sitting 7)
+
+Seven launches of the two-direction probe on the elbow, one at a time,
+after a 60 s torque-off timing probe (1000.0 Hz in the lowest 10 s
+window, largest gap 1.13 ms, no failure). Reply-paced loop, SCHED_FIFO 80
+on CPU 3, 4 Mbps, vendor calibration, hands off from the release marker,
+`x7_pd` as reviewed at `bfcd58d`. The operator placed the arm once per
+launch; no posture was reproduced by hand. The owner raised the ceiling
+to 0.8 Nm after the two 0.6 Nm launches, in which both directions had
+reached 0.6 Nm with none detected.
+
+| Launch | Order | Ceiling [Nm] | Elbow [deg] | Shoulder tilt [deg] | Gravity term [Nm] | Positive (lifting) | Negative (downward) | Inter-leg displacement [deg] |
+|---|---|---|---|---|---|---|---|---|
+| `two1-pn-06` | positive first | 0.6 | -102.8 | +31.0 | 1.255 | None through 0.600 | None through 0.600 | 0.00 |
+| `two2-np-06` | negative first | 0.6 | -109.3 | +32.9 | 1.286 | None through 0.600 | None through 0.600 | 0.00 |
+| `two3-pn-08` | positive first | 0.8 | | | | No result: the motion stop, 3.27 s after the marker | | |
+| `two3-pn-08-2` | positive first | 0.8 | -118.1 | +38.8 | 1.301 | None through 0.800 | Detected at 0.725 (none through 0.700) | 0.00 |
+| `two4-np-08` | negative first | 0.8 | -118.0 | +36.7 | 1.308 | None through 0.800 | Detected at 0.700 (none through 0.675) | -0.22 |
+| `two5-pn-08` | positive first | 0.8 | -87.9 | +42.1 | 0.942 | Detected at 0.675 (none through 0.650); see below | Detected at 0.500 (none through 0.475) | +0.40 |
+| `two6-np-08` | negative first | 0.8 | -88.0 | +39.9 | 0.976 | Detected at 0.650 (none through 0.625) | Detected at 0.575 (none through 0.550) | -0.26 |
+
+In every completed launch the posture check between the two staircases
+passed (largest difference 0.88 degrees, on the upper-arm twist, and
+0.007 Nm of gravity term), neither the current clamp nor the position
+gate acted on any joint, the median goal and present currents of the
+elbow agreed within one count on the last levels, the loop ran at
+1000.03 to 1000.04 Hz with a largest interval of 1.19 ms and no read or
+write failure, and no console line was dropped. The elbow stayed within
+0.53 degrees of its release posture (5 degrees allowed). The wrist was
+within 7 degrees of straight and the forearm twist within 10 degrees of
+zero in the completed launches.
+
+**What the launches show, as observations under this dwell and
+threshold:**
+
+- **With the forearm near level** (71 to 81 degrees from vertical, a
+  gravity term of 1.26 to 1.31 Nm) neither direction showed a detection
+  through 0.6 Nm. At 0.8 Nm the downward direction was detected at 0.700
+  and 0.725 Nm, in either order, and the lifting direction not through
+  0.8 Nm, in either order. That is a detection and a completed ceiling at
+  one posture, not a pair.
+- **With the forearm raised to about 45 degrees from vertical** (a
+  gravity term of 0.94 to 0.98 Nm) both directions were detected in both
+  launches: the first pairs. The tool's figures are a mean of 0.59 and
+  0.61 Nm and a half-difference of +0.09 and +0.04 Nm (lifting the
+  higher one). They are not a friction and a gravity error by themselves.
+- **The lifting figure of `two5-pn-08` is not where the elbow first
+  moved.** During the 0.375 Nm level the elbow stepped 2.7 counts
+  (0.24 degrees) along the bias and stayed there, just under the
+  3-count threshold, for eleven more levels; the reading reached the
+  threshold at 0.675 Nm. The probe reports the first bias at which a
+  sustained displacement of 3 counts was detected, and says so; here the
+  two differ by 0.3 Nm. Smaller displacements came before other
+  detections as well: 0.6 to 1.0 counts from 0.625 Nm on in the downward leg of
+  `two3-pn-08-2` (detected at 0.725), 0.7 to 0.9 counts from 0.425 Nm on
+  in the downward leg of `two5-pn-08` (detected at 0.500). The downward
+  legs of `two4-np-08` and `two6-np-08` had none (0.2 counts or less on
+  the last level before). Legs that reached their ceiling drifted by up
+  to 0.6 counts along the bias.
+- **Every detection was a slow, small displacement**: 0.31 to
+  0.48 degrees from the still position at the furthest (2.5 to 4.5
+  counts where it came to rest), at a servo speed of at most 0.05 rad/s,
+  and no further than about a count once the bias was removed. The elbow
+  never came back afterwards.
+- **In the two pairs the direction that ran second was detected lower
+  than the same direction run first** (lifting 0.675 first, 0.650
+  second; downward 0.575 first, 0.500 second). With one launch per
+  order, a gravity term 0.034 Nm apart and the sub-threshold step above,
+  this is an observation and no more.
+- **The levels are lower at the lighter load**: downward 0.500 and
+  0.575 Nm at 0.94 to 0.98 Nm of gravity term against 0.700 and 0.725 Nm
+  at 1.30 to 1.31 Nm; lifting 0.650 and 0.675 Nm against none through
+  0.8 Nm. Two posture groups and the runs of sitting 6, where the
+  downward levels order the same way, do not separate the load from the
+  joint angle.
+
+**The forearm twist rolls on when it is already turning.** In
+`two3-pn-08` it was turning at 5 degrees per second at the marker, kept
+that speed, sped up and reached the 30-degree stop 3.27 s later, before
+any bias. Over the sixteen released runs of sittings 6 and 7 it
+travelled after the release in the four runs in which it was turning at
+the marker (5 to 60 degrees per second) and stayed within two counts in
+the twelve in which it was at rest, the wrist bent by 50 degrees in six
+of those. The wrist angle is therefore not what decides it. The launch after
+this motion stop followed without the report agreed for that event, as
+in sitting 6.
+
+**The upper-arm twist against the other-joint limit.** A staircase ends
+when another arm joint is more than 6.5 counts from its still value. In
+`two1-pn-06` the upper-arm twist crept to exactly 6.5 counts at 0.25 Nm
+of bias and went back to 3; in `two4-np-08` it crept to 6.0 counts by
+0.4 Nm and stood there for the remaining 6 s of the staircase. Neither
+ended a staircase; the elbow reading did not change with it. The owner,
+who watched it, calls the motion a very slight flicker and the limit too
+strict. The rule is unchanged and the question is with the reviewer.
+
+**The checker and the printed digits.** `check_float_log.py --pd`
+accepts every log of the sitting. Where a recomputed comparison falls
+exactly on a threshold at the six printed decimals it does not judge the
+row: 69, 14, 4524 and 19 rows in `two1-pn-06`, `two3-pn-08-2`,
+`two5-pn-08` and `two6-np-08`, none in the others.
+
+**Not reached.** A pair with the forearm near level: the lifting
+direction needs more than 0.8 Nm there, and two staircases above 0.8 Nm
+do not fit the reviewed 50 s window. A repeat of either pair. The
+cushion under the arm was not checked against each posture: the owner
+states that it covers enough of the workspace and takes that
+responsibility.

@@ -649,3 +649,26 @@ taken 2026-12-01.
 | `b9-pos-10-3.csv` | Void, 8.0 s: no release marker (timeout), no bias applied | `b06715fef62446a27252a1e01efef381b24afccad5d919fe7121b52b60e3e877` |
 | `b9-pos-10-4.csv` | No result, 4.6 s: ended by the motion stop 0.53 s after the marker (forearm twist 30.1 degrees from the release posture), no bias applied | `5999fc58e7f91fd9d8b860a3638cb940f85a7884ac8033f5d51e3482784bacdb` |
 | `b9-pos-10-5.csv` | Positive, ceiling 1.0 Nm, 28.1 s: detected at 0.925 Nm (none through 0.900) after two counts of slow drift; 5 counts in all | `d545555c5716a663d98ee3e57210d59a1e5520d13aa896a81528aee50a8fc5b5` |
+
+## `near1k-s7-20261202/` (near-1 kHz sitting 7, breakaway probe in both directions, 2026-12-02)
+
+The first sitting of the two-direction probe: a 60 s torque-off probe,
+then seven launches of `x7_pd --joint elbow --loop reply --breakaway
+positive-negative` or `negative-positive`, one at a time, hands off, at
+ceilings of 0.6 and 0.8 Nm. Reply-paced loop, SCHED_FIFO 80 on CPU 3,
+4 Mbps, vendor calibration. Each launch at its own posture; the two
+staircases of a launch share one. Kept on the same volume as the
+control-rate sections; checksums taken 2026-12-02.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 9 files (135 MiB); verified against the originals after copying | `bc34b3481b003947243564d4c1dc9fb91bbeeb5fa26e0977ab27b282257e2fdc` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 1000.0 Hz, largest gap 1.133 ms, no failures | `10ae1bb398e81020d600a860b41e53974cb84f893d8dce8bed649435f410d84a` |
+| `p1-probe.summary.toml` | Probe summary of the above | `f56e87a0d38e856c63909aed650aa2585d525913e4f080c8d957e4af5049d299` |
+| `two1-pn-06.csv` | Positive then negative, ceiling 0.6 Nm, 41.1 s: none detected through 0.600 Nm in either direction; the upper-arm twist reached the other-joint limit exactly (6.5 counts) during the first staircase | `cb9202244729bb02e4c23064b7ef5223f90745f2b48f901595ee696726c707c3` |
+| `two2-np-06.csv` | Negative then positive, ceiling 0.6 Nm, 34.8 s: none detected through 0.600 Nm in either direction; every joint within one count | `4d715e17efec9889a34917baa59ae2804c544e0997e08d8477b3eeae8acb2511` |
+| `two3-pn-08.csv` | No result, 6.9 s: ended by the motion stop 3.27 s after the marker (forearm twist 30.1 degrees from the release posture; it was turning at 5 degrees per second at the marker), no bias applied | `2c017d8907b915f06d0591c1f0050e8aef6d2183ae7af233c2b39b526ae77934` |
+| `two3-pn-08-2.csv` | Positive then negative, ceiling 0.8 Nm, 41.4 s: positive none detected through 0.800 Nm; negative detected at 0.725 Nm (none through 0.700) after one count of drift from 0.625 Nm | `a3dc0b4bf3a0f647a701bef05ea46e19103bb9e5fef7c83b7eba3d59e91f4e44` |
+| `two4-np-08.csv` | Negative then positive, ceiling 0.8 Nm, 49.0 s: negative detected at 0.700 Nm (none through 0.675); positive none detected through 0.800 Nm; the upper-arm twist stood 6.0 counts from its still value for the last 6 s of the first staircase | `c86d7d35207ff762bbb3920cb5cb6f62a035c0fe022f8ed034dfe3fa07907431` |
+| `two5-pn-08.csv` | Positive then negative, ceiling 0.8 Nm, forearm 46 degrees from vertical, 33.3 s: positive detected at 0.675 Nm (none through 0.650), but the elbow had stepped 2.7 counts at 0.375 Nm and stayed there, under the threshold; negative detected at 0.500 Nm (none through 0.475) | `2bf04f5a9bc1cb6602f0cb24afcf830384f612f9f7fd9bb8fc4677f8e1fb3bcb` |
+| `two6-np-08.csv` | Negative then positive, ceiling 0.8 Nm, forearm 48 degrees from vertical, 37.0 s: negative detected at 0.575 Nm (none through 0.550); positive detected at 0.650 Nm (none through 0.625) | `999a4d693040f7db6f10a2e1db3392a469e22c1dd16aa19dd41b51c5ae89331d` |
