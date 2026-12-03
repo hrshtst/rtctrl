@@ -2525,3 +2525,43 @@ regressions run on synthetic logs.
 **Not covered:** neither the hold nor the step has run on the arm; the
 rest check tests no speed; friction on the flexible joint; a friction
 that falls with speed.
+
+### On the arm (2026-12-03, sitting 9): the hands-off hold at candidate A
+
+One powered run, on the program the reviewer verified (`2437b4a`): the
+elbow held by candidate A with nobody touching the arm for 21 s. The
+operator saw and heard nothing unusual.
+
+| Figure (the 6 s from 1 s after the engagement) | Measured | Criterion |
+|---|---|---|
+| Encoder, from the reference's count | 1 count | at most 1 count |
+| Largest PD answer | 0.108 Nm | at most 0.12 Nm |
+| RMS of the answer, last 2 s against first 2 s | 0.0564 against 0.0566 Nm (ratio 1.00) | at most 1.5 |
+
+- **The window passes** (`tools/pd_hold.py`, the reviewed version and
+  the present one print the same). The log is valid (`check_float_log.py
+  --pd`): the cap acted on no row, the limiter on none, the motion stop
+  was armed and did not trip.
+- **The whole run, not only the window:** every arm joint stayed within
+  one count of its place from the release to the end (21.07 s); the
+  largest answer over the run was 0.108 Nm.
+- **The encoder flickers between two adjacent counts,** about 480 times
+  a second (40 % of the readings on the upper count), and the damping
+  gain answers each flicker: an RMS of 0.056 Nm in the PD's answer and
+  0.043 Nm in the measured torque, on a gravity load of 0.85 Nm. The
+  flicker is broadband (two thirds of the answer's power above 200 Hz,
+  3 % below 50 Hz), as in the level-1 hold of 2026-12-01, where it came
+  84 to 167 times a second with an RMS of 0.013 to 0.018 Nm. It does
+  not grow: the RMS over three successive 6 s spans is 0.0562, 0.0564,
+  0.0563 Nm. No 13 Hz cycle of the kind the flexible-joint simulation
+  showed is visible.
+- **The room under 0.12 Nm is as small as predicted** (0.109 Nm from the
+  level-1 readings, open loop). No reading stepped two counts in the
+  run; one such step would miss the figure.
+- **Loop:** 24,281 cycles at a mean of 1000.00 Hz, one feedback interval
+  over 1.5 ms (1.584 ms, outside the scored window), no read or write
+  failure. The timing probe before it: 60,003 cycles, no failure.
+
+Whether the flicker's higher rate at A comes from the gains or from
+where the elbow happened to sit between two counts is not shown by one
+run.
