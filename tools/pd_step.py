@@ -1,15 +1,29 @@
 #!/usr/bin/env python3
-"""The return of an x7_pd step run, scored: PASS, MISS or INDETERMINATE.
+"""The reference-step response of an x7_pd step run, scored: PASS, MISS or
+INDETERMINATE.
 
 x7_pd --step positive|negative holds the PD joint hands-off after the
 release marker and, move_delay_s (8 s) after it, steps the joint's
-reference pd_q_ref by the header's amplitude_rad (10 degrees) all at once:
-the joint swings to the new reference, or stays where friction holds it.
-The criteria C1 to C5 below, their figures and the speed estimate are the
-owner's criteria of 2026-12-03 for candidate A's return from 10 degrees,
-applied to the reference step chosen 2026-12-03; the same measures as
+reference pd_q_ref by the header's amplitude_rad (10 degrees) all at once
+when the joint is at rest on its anchor then (the starting condition,
+below): the joint swings to the new reference, or stays where friction
+holds it. The criteria C1 to C5 below, their figures and the speed
+estimate are the owner's criteria of 2026-12-03 for candidate A's
+reference-step response to 10 degrees, applied to the reference step
+chosen 2026-12-03; the same measures as
 tests/integration/joint_pd_elbow_sim_test.cpp, Parts 5 and 6. They were
-stated before any run on the arm.
+stated before any run on the arm. They describe the response to a step of
+the reference only: recovery from an external push is a separate
+capability (the step was compared with a hand release on the rigid
+simulation model only).
+
+The starting condition: the program takes the step, at the first update
+after the marker plus move_delay_s, only when every reading of the joint
+in the updates of the 0.5 s up to and including that update lay within
+1 encoder count of the anchor's count; otherwise it drops the step for
+good, the reference stays at the anchor, and the summary says
+move_started=0 move_refused=2 (move_refused=1 is a step refused at the
+release marker for want of room to the joint's limit).
 
 The step row is taken from the column: the first row whose pd_q_ref
 differs from the anchor's (pd_q_ref on the engaging row, the row after the
@@ -19,7 +33,10 @@ the anchor, the signed step. Readings are whole encoder counts where a
 criterion says counts (round(q / LSB) with LSB = 2 pi / 4096 rad, half away
 from zero as the simulation's std::lround). The window is the rows from
 the step row to t_step + 4.0 s, both ends included; q_final is the reading
-on its last row (the last row at or before t_step + 4.0 s).
+on its last row (the last row at or before t_step + 4.0 s). The measures
+read the window's rows only (and, for q_step and the other joints'
+displacements, the row before the step row); no row after the window
+counts.
 
   C1 started    on some row with t_step <= t <= t_step + 0.5 s the reading
                 is more than 2 counts toward the new reference from
@@ -29,50 +46,72 @@ on its last row (the last row at or before t_step + 4.0 s).
                 q_final's; 0 if none) is at most 2.0 s, and every row in
                 [t_step + 3.5, t_step + 4.0] s reads within 1 count of
                 q_final's (the arm's encoder toggles by one count at rest);
-  C3 speed      the peak speed is at most 2.0 rad/s, and the motion stop
-                did not fire by the window's end;
+  C3 speed      the peak 10 ms encoder speed is at most 2.0 rad/s, and the
+                motion stop did not fire by the window's end;
   C4 overshoot  the largest excursion past the new reference, max of
                 sign(D) * (q - ref) over the window, 0 if it never passes,
                 is at most 5 degrees;
   C5 residual   sign(D) * (ref - q_final), in degrees and counts: "short"
                 when positive, "past" when negative; recorded, no figure.
 
-The speed estimate (C3): the encoder's displacement over a 10 ms window.
-For each row i of the window, the first later row j of the log with
-t_j >= t_i + 0.010 s (j may lie past the window's end; a row without one
-has no estimate); speed_i = |q_j - q_i| / (t_j - t_i), with q the logged
-position in rad; the peak is the largest. The same over 20 ms and 50 ms,
-the largest |dqservo<j>| (the servo's own velocity reading) and the
-largest |pd_v| (the host's filtered estimate) are printed beside it with
-no criterion.
+The peak 10 ms encoder speed (C3): for each row i of the window, the first
+later row j with t_j >= t_i + 0.010 s, j inside the window too (a row
+without one has no estimate); speed_i = |q_j - q_i| / (t_j - t_i), with q
+the logged position in rad; the peak is the largest. It estimates the
+joint's peak speed and does not bound it: in simulation it read 0.01 to
+0.14 rad/s above the true peak on the 16 nominal cases, and up to
+0.016 rad/s below it in cases beyond them. The peak 20 ms and 50 ms
+encoder speeds (the same over 20 and 50 ms), the largest |dqservo<j>| (the
+servo's own velocity reading) and the largest |pd_v| (the host's filtered
+estimate) are printed beside it with no criterion.
 
 Verdict: PASS when C1 to C4 are met; MISS when one or more is not (each
 named with its value and figure). When C1 is not met the output says that
 the joint did not start and what the PD answers at the window's end (its
 pd_tau there, against its cap), and C2 and C4 are printed as measured but
 are not applicable: neither met nor missed; the verdict is MISS all the
-same. INDETERMINATE, which earns nothing, when there is no release marker;
-the step was refused or never happened (no step row); the last row is
-before t_step + 4.0 s (how much of the window there is is reported),
-unless the motion stop ended the run inside the window: then the verdict
-is MISS on C3 (the stop's kind, joint, value and time, from the log's
-"# motion_stop_summary:" line) and C1, C2 and C4 are not scored; more
-than 2 ms separate two consecutive rows anywhere in [t_step - 0.1 s,
-t_step + 4.0 s] (the largest interval is reported, with where); or the
-joint was not at rest before the step (more than 1 count between the
-readings over the 0.5 s before the step row: the figures assume a step
-from rest). The measures of an INDETERMINATE run are still printed, over
-the rows it has, as "not scored".
+same.
 
-Printed beside, with no criterion on them, over the window: the other
-speed estimates; the start delay (the time after the step of the first
-row more than 2 counts toward the reference); the rows with pd_clamped = 1
-and the time of the last one; pd_tau on the step row; the measured torque
-tau_meas<j>, its largest magnitude and its value at the window's end; and
-the largest displacement of each other arm joint (0 to 6) from its reading
-on the row before the step row, in degrees (the text names the largest
-three, the JSON all). A step row other than the first row after the
-summary's move_t0 (or the marker row's time plus move_delay_s) is noted.
+INDETERMINATE, which earns nothing: no release marker; the step was
+refused (move_refused=1), not taken (move_refused=2; the output gives the
+largest offset from the anchor's count over the 0.5 s up to the first row
+after the step's time, that row included, the step's time being the
+summary's move_t0, or the marker row's time plus move_delay_s) or never
+happened (no step row); or, the step taken:
+  the last row is before t_step + 4.0 s (how much of the window there is
+  is reported);
+  more than 2 ms separate two consecutive rows anywhere in
+  [t_step - 0.5 s, t_step + 4.0 s] (every interval between rows that
+  overlaps it; the largest is reported, with where);
+  the starting condition fails in the rows: a reading over the rows with
+  t_step - 0.5 s <= t <= t_step (the step row included: the program
+  decides on its reading) lies more than 1 count from the anchor's count
+  (the largest offset is reported, in counts and degrees, with when): the
+  run is not a step from the tested starting condition, and the program
+  should not have taken it (an older log, a tampered one, or a defect).
+The measures of an INDETERMINATE run are still printed, over the rows it
+has, as "not scored".
+
+A recorded motion stop keeps its C3 miss: when the log's
+"# motion_stop_summary:" line says the stop fired at or before
+t_step + 4.0 s on a run whose step was taken, C3 is not met and the
+verdict is MISS (the stop's kind, joint, value and time), whatever else is
+wrong with the rows. Each of the three conditions above (the stop's own
+end of the run inside the window is the first) then leaves C1, C2 and C4
+without evidence: they are printed "not scored" with the conditions, and
+the verdict line names the C3 miss and the evidence that is missing. A
+stop after the window is noted.
+
+Printed beside, with no criterion on them, over the window: the peak 20
+and 50 ms encoder speeds; the start delay (the time after the step of the
+first row more than 2 counts toward the reference); the rows with
+pd_clamped = 1 and the time of the last one; pd_tau on the step row; the
+measured torque tau_meas<j>, its largest magnitude and its value at the
+window's end; and the largest displacement of each other arm joint (0 to
+6) from its reading on the row before the step row, in degrees (the text
+names the largest three, the JSON all). A step row other than the first
+row after the summary's move_t0 (or the marker row's time plus
+move_delay_s) is noted.
 
 Contact is not recorded: this scores the rows, not whether the hands were
 off.
@@ -81,8 +120,9 @@ Refused (nothing scored, exit status 3): wrong arguments, a log without
 rows, not an x7_pd log, a log whose motion is not step (a hold or a move
 log), a breakaway probe log (level=0), a step in pd_q_ref that disagrees
 with the header's amplitude_rad or the summary's signed move_amplitude by
-more than 1e-6 rad (or with a summary that says the step did not start),
-and a pd_q_ref that changes more than once from the engaging row on.
+more than 1e-6 rad (or with a summary that says the step was not taken:
+move_started other than 1 or move_refused other than 0), and a pd_q_ref
+that changes more than once from the engaging row on.
 
 usage: pd_step.py LOG.csv [--json]
 exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused
@@ -106,18 +146,20 @@ SETTLE_COUNTS = 2         # C2: rows more than this from the final reading
 SETTLE_S = 2.0            # C2: the settling time, at most
 REST_TAIL_S = 0.5         # C2: the window's last span ...
 REST_COUNTS = 1           # C2: ... within this many counts of the final
-SPEED_WINDOW_S = 0.010    # C3: the speed estimate's window
+SPEED_WINDOW_S = 0.010    # C3: the peak 10 ms encoder speed's window
 BESIDE_SPEED_WINDOWS_S = (0.020, 0.050)
-PEAK_SPEED_RAD_S = 2.0    # C3: the peak speed, at most
+PEAK_SPEED_RAD_S = 2.0    # C3: the peak 10 ms encoder speed, at most
 OVERSHOOT_DEG = 5.0       # C4: past the reference, at most
 MAX_ROW_GAP_S = 0.002     # more between rows: INDETERMINATE
-GAP_LEAD_S = 0.1          # the gap check starts this long before the step
-PRE_REST_S = 0.5          # at rest over this long before the step row ...
-PRE_REST_COUNTS = 1       # ... within this many counts
+PRE_REST_S = 0.5          # the starting condition: over this long ...
+PRE_REST_COUNTS = 1       # ... every reading within this many counts of
+#                           the anchor's count
+GAP_LEAD_S = PRE_REST_S   # the gap check starts this long before the step
 AMPLITUDE_MATCH_RAD = 1e-6  # the column's step against header and summary
 TIME_SLACK_S = 0.0001     # the log prints t to 0.1 ms (the timing note)
 OTHER_JOINTS = range(7)   # the arm's joints; the PD joint is left out
 LISTED_OTHERS = 3
+CRITERIA = ("C1", "C2", "C3", "C4")
 EXIT_PASS, EXIT_MISS, EXIT_INDETERMINATE, EXIT_REFUSED = 0, 1, 2, 3
 CLOSING = ("contact is not recorded: this scores the rows, not whether the "
            "hands were off")
@@ -147,6 +189,10 @@ def count(q):
     """Whole encoder counts, half away from zero (std::lround)."""
     c = int(math.floor(abs(q) / LSB + 0.5))
     return c if q >= 0 else -c
+
+
+def counts(x):
+    return f"{x} count" if x == 1 else f"{x} counts"
 
 
 def read_log(path):
@@ -195,15 +241,16 @@ def columns_of(path, header, rows, joint):
 
 
 def peak_speed(tn, q, idx, window_ns):
-    """(largest |q_j - q_i| / (t_j - t_i), its row i) over the rows idx,
-    j the first later row with t_j >= t_i + window; None when no row of
-    idx has one."""
-    best, j = None, idx[0]
+    """(largest |q_j - q_i| / (t_j - t_i), its row i) over the rows idx (a
+    run of consecutive rows), j the first later row of idx with
+    t_j >= t_i + window: both rows of a pair inside idx; None when no row
+    of idx has one."""
+    best, j, last = None, idx[0], idx[-1]
     for i in idx:
         j = max(j, i + 1)
-        while j < len(tn) and tn[j] < tn[i] + window_ns:
+        while j <= last and tn[j] < tn[i] + window_ns:
             j += 1
-        if j >= len(tn):
+        if j > last:
             break
         v = abs(q[j] - q[i]) / ((tn[j] - tn[i]) / 1e9)
         if best is None or v > best[0]:
@@ -215,6 +262,22 @@ def largest_abs(values, idx):
     """(largest |values[i]|, its first row) over idx."""
     i = max(idx, key=lambda k: abs(values[k]))
     return abs(values[i]), i
+
+
+def rest_of(t, tn, q, c_anchor, hi):
+    """The starting condition's figures over the rows with
+    hi - 0.5 s <= t <= hi [ns]: the largest |count(q) - c_anchor|, its
+    signed value in counts and degrees, the time of its first row and how
+    long before hi; None when there is no such row."""
+    rows = [i for i in range(len(tn)) if hi - ns(PRE_REST_S) <= tn[i] <= hi]
+    if not rows:
+        return None
+    i = max(rows, key=lambda k: abs(count(q[k]) - c_anchor))
+    off = count(q[i]) - c_anchor
+    return {"largest_counts": abs(off), "signed_counts": off,
+            "signed_deg": math.degrees(off * LSB), "t": t[i],
+            "before_s": (hi - tn[i]) / 1e9, "rows": len(rows),
+            "span_s": PRE_REST_S, "figure_counts": PRE_REST_COUNTS}
 
 
 def analyse(path):
@@ -234,12 +297,14 @@ def analyse(path):
     t, tn = c["t"], [ns(x) for x in c["t"]]
     q, q_ref, tau = c[f"q{joint}"], c["pd_q_ref"], c["pd_tau"]
     n = len(rows)
+    name = JOINT_NAMES.get(joint, f"joint {joint}")
     result = {"log": path, "joint": joint, "setting": setting,
               "t_marker": None, "t_engage": None, "anchor": None,
-              "step": None, "window": None,
+              "step": None, "not_taken": None, "window": None,
               "verdict": "INDETERMINATE", "scored": False,
-              "indeterminate": [], "criteria": None, "did_not_start": None,
-              "notes": [], "beside": None, "contact": CLOSING}
+              "indeterminate": [], "lacking_evidence": [], "criteria": None,
+              "did_not_start": None, "notes": [], "beside": None,
+              "contact": CLOSING}
     why = result["indeterminate"]
     marker = next((i for i, r in enumerate(c["released"]) if r == 1), None)
     if marker is None:
@@ -253,7 +318,8 @@ def analyse(path):
         return result
     result["t_engage"] = t[engage]
     anchor = q_ref[engage]
-    result["anchor"] = {"pd_q_ref": anchor, "count": count(anchor)}
+    c_anchor = count(anchor)
+    result["anchor"] = {"pd_q_ref": anchor, "count": c_anchor}
 
     changes = [i for i in range(engage + 1, n) if q_ref[i] != q_ref[i - 1]]
     if len(changes) > 1:
@@ -268,11 +334,30 @@ def analyse(path):
                      f"({stop.get('kind')}, joint {stop.get('joint')})")
     else:
         stop_t, stop_what = None, None
+    try:
+        expected = float(summary.get("move_t0", "-1"))
+    except ValueError:
+        expected = -1.0
+    source = "the summary's move_t0"
+    if expected < 0:
+        expected = t[marker] + setting["move_delay_s"]
+        source = "the marker row's time plus move_delay_s"
     if not changes:
-        if summary.get("move_refused") == "1":
+        refused = summary.get("move_refused")
+        if refused == "1":
             why.append("the step was refused (move_refused=1: no room to "
                        "the joint's limit): pd_q_ref stays at the anchor; "
                        "the run is a plain hold (pd_hold.py scores it)")
+        elif refused == "2":
+            why.append(f"the step was not taken: the {name} was not at rest "
+                       "on its anchor when its time came (move_refused=2); "
+                       "the run is a plain hold (pd_hold.py scores it)")
+            due = next((i for i in range(n) if tn[i] > ns(expected)), None)
+            result["not_taken"] = {
+                "due_t": expected, "due_from": source,
+                "decision_t": None if due is None else t[due],
+                "rest": rest_of(t, tn, q, c_anchor,
+                                ns(expected) if due is None else tn[due])}
         else:
             why.append(f"no step row: pd_q_ref stays at the anchor to the "
                        f"last row at t={t[-1]:.4f} s (the summary says "
@@ -293,6 +378,9 @@ def analyse(path):
         raise Refused(f"{path}: pd_q_ref steps at t={t[step]:.4f} s but the "
                       f"summary says move_started="
                       f"{summary.get('move_started')}")
+    if summary.get("move_refused", "0") != "0":
+        raise Refused(f"{path}: pd_q_ref steps at t={t[step]:.4f} s but the "
+                      f"summary says move_refused={summary['move_refused']}")
     try:
         summary_amplitude = float(summary["move_amplitude"])
     except (KeyError, ValueError):
@@ -307,27 +395,19 @@ def analyse(path):
     before = step - 1
     s0 = tn[step]
     we = s0 + ns(WINDOW_S)
-    idx = [i for i in range(step, n) if tn[i] <= we]
-    # the row before the step row always counts (a longer gap before the
-    # step is INDETERMINATE by the gap rule)
-    pre = [count(q[i]) for i in range(step)
-           if tn[i] >= s0 - ns(PRE_REST_S) or i == before]
+    # the window: the run of rows from the step row to its end, none after
+    last = step
+    while last + 1 < n and tn[last + 1] <= we:
+        last += 1
+    idx = list(range(step, last + 1))
+    rest = rest_of(t, tn, q, c_anchor, s0)
     c_step = count(q[before])
     result["step"] = {
         "t": t[step], "after_engage_s": (s0 - tn[engage]) / 1e9,
         "after_marker_s": (s0 - tn[marker]) / 1e9,
         "signed_rad": d, "signed_deg": math.degrees(d), "pd_q_ref": ref,
-        "reading": q[before], "reading_count": c_step,
-        "rest_spread_counts": max(pre) - min(pre)}
+        "reading": q[before], "reading_count": c_step, "rest": rest}
 
-    try:
-        expected = float(summary.get("move_t0", "-1"))
-    except ValueError:
-        expected = -1.0
-    source = "the summary's move_t0"
-    if expected < 0:
-        expected = t[marker] + setting["move_delay_s"]
-        source = "the marker row's time plus move_delay_s"
     if (t[step] < expected - TIME_SLACK_S
             or t[before] > expected + TIME_SLACK_S):
         result["notes"].append(
@@ -344,30 +424,43 @@ def analyse(path):
         "largest_gap_from_t": None if gap is None else t[gap_at],
         "largest_gap_to_t": None if gap is None else t[gap_at + 1]}
 
+    # What leaves the trajectory's figures without evidence: (the reason,
+    # its short form).
+    lacking = []
+    if tn[-1] < we:
+        ends = (tn[-1] - s0) / 1e9
+        lacking.append((f"the window is not fully inside the run: its last "
+                        f"row is at t={t[-1]:.4f} s, {ends:.4f} s of the "
+                        f"window's {WINDOW_S:g} s after the step",
+                        f"the run ends {ends:.4f} s after the step"))
+    if gap is not None and gap > ns(MAX_ROW_GAP_S):
+        lacking.append((f"rows missing around the step: {gap / 1e6:.1f} ms "
+                        f"between the rows at t={t[gap_at]:.4f} and "
+                        f"{t[gap_at + 1]:.4f} s (more than "
+                        f"{MAX_ROW_GAP_S * 1e3:g} ms, from {GAP_LEAD_S:g} s "
+                        f"before the step to the window's end)",
+                        f"{gap / 1e6:.1f} ms between the rows at "
+                        f"t={t[gap_at]:.4f} and {t[gap_at + 1]:.4f} s"))
+    if rest["largest_counts"] > PRE_REST_COUNTS:
+        where = ("on the step row" if rest["before_s"] == 0 else
+                 f"{rest['before_s']:.4f} s before the step row")
+        lacking.append((
+            f"not a step from the tested starting condition: the reading at "
+            f"t={rest['t']:.4f} s ({where}) lies "
+            f"{rest['signed_counts']:+d} counts "
+            f"({rest['signed_deg']:+.2f} deg) from the anchor's count, more "
+            f"than {counts(PRE_REST_COUNTS)}; the program takes the step "
+            f"only when every reading over the {PRE_REST_S:g} s before the "
+            f"step row and on it lies within {counts(PRE_REST_COUNTS)} of "
+            "the anchor's (an older log, a tampered one, or a defect)",
+            f"not at rest on the anchor: {rest['signed_counts']:+d} counts "
+            f"at t={rest['t']:.4f} s"))
+
     fired = stop_t is not None and ns(stop_t) <= we
-    cut = False
     if stop_t is not None and not fired:
         result["notes"].append(f"{stop_what}, after the window")
-    if tn[-1] < we:
-        if fired:
-            cut = True
-        else:
-            why.append(f"the window is not fully inside the run: its last "
-                       f"row is at t={t[-1]:.4f} s, "
-                       f"{(tn[-1] - s0) / 1e9:.4f} s of the window's "
-                       f"{WINDOW_S:g} s after the step")
-    if gap is not None and gap > ns(MAX_ROW_GAP_S):
-        why.append(f"rows missing around the step: {gap / 1e6:.1f} ms "
-                   f"between the rows at t={t[gap_at]:.4f} and "
-                   f"{t[gap_at + 1]:.4f} s (more than "
-                   f"{MAX_ROW_GAP_S * 1e3:g} ms, from {GAP_LEAD_S:g} s before "
-                   f"the step to the window's end)")
-    spread = result["step"]["rest_spread_counts"]
-    if spread > PRE_REST_COUNTS:
-        why.append(f"not at rest before the step: the readings over the "
-                   f"{PRE_REST_S:g} s before the step row span "
-                   f"{spread} counts (more than {PRE_REST_COUNTS}): the "
-                   "figures assume a step from rest")
+    if not fired:
+        why.extend(reason for reason, _ in lacking)
 
     # The measures, over the window's rows (all of them scored or not).
     def after(i):
@@ -401,15 +494,19 @@ def analyse(path):
 
     scored = not why
     result["scored"] = scored
-    states = {}
+    tags = [tag for _, tag in lacking]
     if not scored:
-        states = {k: (None, "not scored") for k in ("C1", "C2", "C3", "C4")}
-    elif cut:
+        states = {k: (None, "not scored") for k in CRITERIA}
+    elif lacking:
+        # (only when the motion stop fired inside the window: otherwise the
+        # conditions made the run INDETERMINATE above) C3's miss stands,
+        # C1, C2 and C4 lack evidence
+        result["lacking_evidence"] = [reason for reason, _ in lacking]
         states = {k: (None, "not scored") for k in ("C1", "C2", "C4")}
         states["C3"] = (False, "not met")
     else:
-        states["C1"] = (started, "met" if started else "not met")
-        states["C3"] = (c3, "met" if c3 else "not met")
+        states = {"C1": (started, "met" if started else "not met"),
+                  "C3": (c3, "met" if c3 else "not met")}
         for k, met in (("C2", c2), ("C4", c4)):
             states[k] = ((met, "met" if met else "not met") if started
                          else (None, "not applicable"))
@@ -432,9 +529,10 @@ def analyse(path):
     for k, (met, state) in states.items():
         result["criteria"][k]["met"] = met
         result["criteria"][k]["state"] = state
+        result["criteria"][k]["not_scored_because"] = (
+            tags if state == "not scored" else [])
     if scored:
-        if not cut and not started:
-            name = JOINT_NAMES.get(joint, f"joint {joint}")
+        if result["criteria"]["C1"]["met"] is False:
             answer = (f"the PD's answer at the end of the window is "
                       f"{tau[fin]:+.4f} Nm (cap {setting['cap_nm']:g} Nm)")
             if first_toward is None:
@@ -472,7 +570,7 @@ def analyse(path):
             max(abs(qj[i] - qj[before]) for i in idx))})
     others.sort(key=lambda x: (-x["max_deg"], x["joint"]))
     result["beside"] = {
-        "speeds": beside_speeds,
+        "peak_encoder_speeds": beside_speeds,
         "max_abs_dqservo": {"column": f"dqservo{joint}", "value": dqs,
                             "after_s": after(dqs_at)},
         "max_abs_pd_v": {"value": pdv, "after_s": after(pdv_at)},
@@ -487,8 +585,13 @@ def analyse(path):
     return result
 
 
-def counts(x):
-    return f"{x} count" if x == 1 else f"{x} counts"
+def speed_name(window_s):
+    return f"peak {window_s * 1e3:g} ms encoder speed"
+
+
+def and_list(items):
+    return (items[0] if len(items) == 1 else
+            f"{', '.join(items[:-1])} and {items[-1]}")
 
 
 def miss_names(r):
@@ -511,9 +614,8 @@ def miss_names(r):
     if cr["C3"]["met"] is False:
         c3, parts = cr["C3"], []
         if c3["value"] is not None and c3["value"] > c3["figure"]:
-            parts.append(f"peak {c3['value']:.4f} rad/s by the "
-                         f"{c3['window_s'] * 1e3:g} ms estimate, figure "
-                         f"{c3['figure']:g} rad/s")
+            parts.append(f"{speed_name(c3['window_s'])} {c3['value']:.4f} "
+                         f"rad/s, figure {c3['figure']:g} rad/s")
         if c3["motion_stop"] is not None:
             parts.append(stop_text(c3["motion_stop"]))
         out.append("C3 speed: " + ", ".join(parts))
@@ -533,16 +635,32 @@ def stop_text(s):
 
 def render(r):
     s = r["setting"]
-    lines = [f"{r['log']}: PD step run on joint {r['joint']}, "
-             f"level={s['level']} kp={s['kp']:g} kd={s['kd']:g} "
-             f"cap_nm={s['cap_nm']:g} ramp_s={s['ramp_s']:g} "
+    lines = [f"{r['log']}: reference-step response of a PD step run on "
+             f"joint {r['joint']}, level={s['level']} kp={s['kp']:g} "
+             f"kd={s['kd']:g} cap_nm={s['cap_nm']:g} ramp_s={s['ramp_s']:g} "
              f"amplitude_rad={s['amplitude_rad']:g} "
              f"move_delay_s={s['move_delay_s']:g}"]
-    a, st, w = r["anchor"], r["step"], r["window"]
+    a, st, w, nt = r["anchor"], r["step"], r["window"], r["not_taken"]
     if a is not None:
         lines.append(f"  marker row t={r['t_marker']:.4f} s, engaging row "
                      f"t={r['t_engage']:.4f} s; anchor pd_q_ref "
                      f"{a['pd_q_ref']:+.6f} rad = count {a['count']:+d}")
+    if nt is not None:
+        rest = nt["rest"]
+        if nt["decision_t"] is None:
+            span = (f"over the {PRE_REST_S:g} s up to it (no row after it)")
+        else:
+            span = (f"over the {PRE_REST_S:g} s up to the first row after "
+                    f"it (t={nt['decision_t']:.4f} s), that row included")
+        found = ("no rows" if rest is None else
+                 f"the largest |reading - anchor's count| is "
+                 f"{counts(rest['largest_counts'])}: "
+                 f"{rest['signed_counts']:+d} counts "
+                 f"({rest['signed_deg']:+.2f} deg) at t={rest['t']:.4f} s "
+                 f"(the starting condition: at most "
+                 f"{counts(rest['figure_counts'])})")
+        lines.append(f"  step due at t={nt['due_t']:.4f} s ({nt['due_from']})"
+                     f", not taken; {span}, {found}")
     if st is not None:
         lines.append(f"  step row t={st['t']:.4f} s: "
                      f"{st['after_engage_s']:.4f} s after the engaging row, "
@@ -551,26 +669,37 @@ def render(r):
                      f"{st['pd_q_ref']:+.6f} rad")
         lines.append(f"  reading at the step (the row before the step row) "
                      f"{st['reading']:+.6f} rad = count "
-                     f"{st['reading_count']:+d}; over the {PRE_REST_S:g} s "
-                     f"before the step row the readings span "
-                     f"{counts(st['rest_spread_counts'])}")
+                     f"{st['reading_count']:+d}; largest |reading - anchor's "
+                     f"count| over the {PRE_REST_S:g} s before the step row "
+                     f"and on the step row "
+                     f"{counts(st['rest']['largest_counts'])} (the starting "
+                     f"condition: at most {counts(PRE_REST_COUNTS)})")
         gap = ("" if w["largest_gap_s"] is None else
                f"; largest interval between rows from {GAP_LEAD_S:g} s "
                f"before the step {w['largest_gap_s'] * 1e3:.1f} ms")
         lines.append(f"  window [{w['start']:.4f}, {w['end']:.4f}] s: "
                      f"{w['rows']} rows{gap}")
+    cr = r["criteria"]
     if r["verdict"] == "INDETERMINATE":
         lines.append("verdict: INDETERMINATE (earns nothing)")
         lines += [f"  why: {x}" for x in r["indeterminate"]]
     elif r["verdict"] == "MISS":
-        lines.append(f"verdict: MISS ({'; '.join(miss_names(r))})")
+        line = f"verdict: MISS ({'; '.join(miss_names(r))})"
+        unscored = [k for k in CRITERIA if cr[k]["state"] == "not scored"]
+        if unscored:
+            line += (f"; the other figures lack evidence: "
+                     f"{and_list(unscored)} not scored ("
+                     f"{'; '.join(cr[unscored[0]]['not_scored_because'])})")
+        lines.append(line)
+        lines += [f"  why not scored: {x}" for x in r["lacking_evidence"]]
     else:
         lines.append("verdict: PASS")
     if r["did_not_start"] is not None:
         lines.append(f"  {r['did_not_start']}")
-    cr = r["criteria"]
     if cr is not None:
         def state(x):
+            if x["state"] == "not scored" and r["verdict"] == "MISS":
+                return f"not scored ({'; '.join(x['not_scored_because'])})"
             return {"met": "met", "not met": "NOT MET",
                     "not applicable": "not applicable (did not start)",
                     "not scored": "not scored"}[x["state"]]
@@ -592,9 +721,8 @@ def render(r):
         stopped = ("the motion stop did not fire by the window's end"
                    if c3["motion_stop"] is None
                    else stop_text(c3["motion_stop"]))
-        lines.append(f"  C3 speed:     peak by the "
-                     f"{c3['window_s'] * 1e3:g} ms estimate {peak} (figure: "
-                     f"at most {c3['figure']:g} rad/s); {stopped}: "
+        lines.append(f"  C3 speed:     {speed_name(c3['window_s'])} {peak} "
+                     f"(figure: at most {c3['figure']:g} rad/s); {stopped}: "
                      f"{state(c3)}")
         lines.append(f"  C4 overshoot: largest excursion past the reference "
                      f"{c4['value_deg']:.4f} deg (figure: at most "
@@ -606,11 +734,11 @@ def render(r):
     b = r["beside"]
     if b is not None:
         lines.append("  beside, with no criterion on them:")
-        lines.append("    peak speed " + ", ".join(
-            f"over {x['window_s'] * 1e3:g} ms " + (
+        lines.append("    " + ", ".join(
+            f"{speed_name(x['window_s'])} " + (
                 "n/a" if x["value"] is None else
                 f"{x['value']:.4f} rad/s at {x['after_s']:.4f} s")
-            for x in b["speeds"]) + " after the step")
+            for x in b["peak_encoder_speeds"]) + " after the step")
         dq, pv = b["max_abs_dqservo"], b["max_abs_pd_v"]
         lines.append(f"    largest |{dq['column']}| {dq['value']:.4f} rad/s "
                      f"at {dq['after_s']:.4f} s, largest |pd_v| "

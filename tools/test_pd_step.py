@@ -12,29 +12,48 @@ figure must be met exactly (the speed and overshoot cases). The other arm
 joints read 3 counts from the anchor's count and the gripper (joint 7)
 swings 20 degrees after the step, so a tool reading the wrong joint misses.
 
-Checked: a clean return in both directions (PASS, text pinned for the
-positive one, its JSON figures equal to the text's); did not start (MISS
-C1 with the note, C2 and C4 not applicable, text pinned); 2 counts toward
-the reference within 0.5 s (not started) and 3 counts (started), 3 counts
-first on the row at exactly 0.5 s (started); a start only after 0.6 s
-(MISS C1, the note with the start delay); settling at exactly 2.0 s (met)
-and 1 ms later (MISS C2); a one-count toggle in the last 0.5 s (met) and
-a two-count reading (MISS C2); the peak speed 1.999 and 2.001 rad/s by
-the 10 ms estimate (PASS, MISS C3), and 2.5 rad/s over 10 ms with 1.3 rad/s
-over 50 ms (MISS C3: the criterion is the 10 ms one); a motion stop inside
-the window (MISS C3, not INDETERMINATE) and one after it (noted, PASS); the
-overshoot at exactly 5 degrees (met) and 5.0001 (MISS C4); the residual
-short and past; the run ending before t_step + 4 s, a 5 ms gap in the
-window and one 0.05 s before the step, not at rest before the step, a
-refused step, no release marker (each INDETERMINATE, exit 2); a 2 ms gap,
-a 5 ms gap 0.15 s before the step and a one-count toggle before it
-(fine); irregular rows (0.9 to 1.2 ms) scored by time, not by row count;
-the wrist (joint 6) scored from q6; a step row that is not the first after
-the summary's move_t0, noted; and the refusals (exit 3): the step
-disagreeing with the summary's signed amplitude or the header's amplitude,
-a summary saying the step did not start, two changes of the reference, a
-hold log, a move log, a breakaway probe log, not an x7_pd log, no rows,
-wrong arguments.
+Checked: a clean reference-step response in both directions (PASS, text
+pinned for the positive one, its JSON figures equal to the text's); did
+not start (MISS C1 with the note, C2 and C4 not applicable, text pinned);
+2 counts toward the reference within 0.5 s (not started) and 3 counts
+(started), 3 counts first on the row at exactly 0.5 s (started); a start
+only after 0.6 s (MISS C1, the note with the start delay); settling at
+exactly 2.0 s (met) and 1 ms later (MISS C2); a one-count toggle in the
+last 0.5 s (met) and a two-count reading (MISS C2); the peak 10 ms encoder
+speed 1.999 and 2.001 rad/s (PASS, MISS C3), and 2.5 rad/s over 10 ms with
+1.3 rad/s over 50 ms (MISS C3: the criterion is the 10 ms one); a motion
+stop inside the window (MISS C3, not INDETERMINATE) and one after it
+(noted, PASS); the overshoot at exactly 5 degrees (met) and 5.0001 (MISS
+C4); the residual short and past; the run ending before t_step + 4 s, a
+5 ms gap in the window and one 0.05 s before the step, a refused step, no
+release marker (each INDETERMINATE, exit 2); a 2 ms gap (fine); irregular
+rows (0.9 to 1.2 ms) scored by time, not by row count; the wrist (joint 6)
+scored from q6; a step row that is not the first after the summary's
+move_t0, noted; and the refusals (exit 3): the step disagreeing with the
+summary's signed amplitude or the header's amplitude, a summary saying the
+step did not start or was refused or not taken, two changes of the
+reference, a hold log, a move log, a breakaway probe log, not an x7_pd
+log, no rows, wrong arguments.
+
+The review of 2026-12-03. The starting condition: the reviewer's trace of
+an elbow resting 57 counts (5 degrees) behind the anchor (INDETERMINATE,
+PASS before the fix); 2 counts off the anchor for the last 0.4 s, on one
+row 0.4 s before the step, on the row exactly 0.5 s before it and on the
+step row itself (INDETERMINATE), on one row 0.6 s before it and on the row
+just before the 0.5 s (fine); a toggle among the anchor's count and one
+either side (fine: inside the band); a step that was not taken
+(move_refused=2: INDETERMINATE, the offset printed, text pinned). The gap
+check over the whole 0.5 s before the step: 5 ms gaps 0.15 and 0.3 s
+before it and one reaching 1 ms into the 0.5 s (INDETERMINATE), one 0.6 s
+before it and one ending on the 0.5 s's first row (fine). The window's
+edges: the reviewer's pair (every row inside the window the same, fast
+motion right after it, and in every column) and a pair differing only
+before the 0.5 s (every column but the reference): every printed figure
+and the verdict equal. A recorded motion stop: with a row gap in the
+window (the reviewer's case: MISS C3, C1, C2 and C4 not scored with the
+gap named, text pinned), with the joint not at rest before the step and
+with a gap before the step (MISS C3, the condition named); a stop after
+the window on a run not at rest (INDETERMINATE, the stop noted).
 """
 
 import json
@@ -170,16 +189,23 @@ def irregular():
 
 def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
               anchor=A_TEXT, times=None, end_u=END_U, marker=True,
-              refused=False, ref=None, header_amplitude="0.174532925",
-              summary_amplitude=None, summary_started=None, move_t0=None,
+              refused=False, not_taken=False, ref=None,
+              header_amplitude="0.174532925", summary_amplitude=None,
+              summary_started=None, summary_refused=None, move_t0=None,
               motion="step", setting="level=A kp=8 kd=0.25 cap_nm=1",
-              pd_line=True, probe=False, rows=True, drop=(), stop=None):
+              pd_line=True, probe=False, rows=True, drop=(), stop=None,
+              override=None):
     """path: (pos, vel) of the PD joint as functions of su, the time after
     the step row in 0.1 ms units (negative before it; pos returns rad or
     the cell's text; at rest on the anchor when not given); ref(su):
     pd_q_ref on the engaged rows instead of the anchor and the step;
-    drop: the su of rows left out; stop (kind, value, limit, su): the
-    motion stop ended the run on that row."""
+    refused: the step refused at the marker (move_refused=1); not_taken:
+    the step dropped when its time came (move_refused=2), the reference
+    staying at the anchor in both; summary_refused: the summary's
+    move_refused whatever the rows; drop: the su of rows left out; stop
+    (kind, value, limit, su): the motion stop ended the run on that row;
+    override(su): {column: cell text} replacing that row's cells, or
+    None."""
     pos, vel = path if path is not None else (
         lambda su: float(anchor), lambda su: 0.0)
     times = list(range(0, end_u + 1, 10)) if times is None else times
@@ -188,7 +214,7 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
     times = [u for u in times if u <= end_u]
     if stop is not None:
         times = [u for u in times if u - u_step <= stop[3]]
-    stepped = marker and not refused
+    stepped = marker and not refused and not not_taken
     target = float(f"{float(anchor) + sign * STEP:.6f}")
     mode = "elbow-breakaway" if probe else (
         "elbow-pd" if joint == 3 else "wrist-pd")
@@ -240,16 +266,21 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
                 cells += [fixed[key], "0.000000", "0.9000"]
         cells += [f"{q_ref:.6f}", "0.000000", f"{v:.6f}", f"{tau:.4f}",
                   str(clamped)]
+        for column, text in ((override(su) if override else None)
+                             or {}).items():
+            cells[COLUMNS.index(column)] = text
         lines.append(",".join(cells))
     started = int(stepped) if summary_started is None else summary_started
     if summary_amplitude is None:
         summary_amplitude = f"{sign * STEP:.9g}" if started else "0"
     if move_t0 is None:
         move_t0 = f"{(u_marker + DELAY_U) / 10000:.6f}" if started else "-1"
+    if summary_refused is None:
+        summary_refused = 2 if not_taken else int(refused)
     lines.append(f"# pd_summary: clamped_updates=0 move_started={started} "
                  f"move_t0={move_t0} engaged={int(marker)} "
                  f"engage_t=2.001000 move_amplitude={summary_amplitude} "
-                 f"move_refused={int(refused)} limiter_clamped_rows=0 "
+                 f"move_refused={summary_refused} limiter_clamped_rows=0 "
                  "limiter_gated_rows=0")
     if stop is None:
         lines.append("# motion_stop_summary: stopped=0 kind=none joint=-1 "
@@ -297,30 +328,31 @@ def miss_only(result, key):
 
 
 PINNED_PASS = """\
-{log}: PD step run on joint 3, level=A kp=8 kd=0.25 cap_nm=1 ramp_s=0.5 \
-amplitude_rad=0.174533 move_delay_s=8
+{log}: reference-step response of a PD step run on joint 3, level=A kp=8 \
+kd=0.25 cap_nm=1 ramp_s=0.5 amplitude_rad=0.174533 move_delay_s=8
   marker row t=2.0000 s, engaging row t=2.0010 s; anchor pd_q_ref \
 -1.248660 rad = count -814
   step row t=10.0010 s: 8.0000 s after the engaging row, 8.0010 s after the \
 marker row; step +10.0000 deg to pd_q_ref -1.074127 rad
   reading at the step (the row before the step row) -1.248660 rad = count \
--814; over the 0.5 s before the step row the readings span 0 counts
+-814; largest |reading - anchor's count| over the 0.5 s before the step row \
+and on the step row 0 counts (the starting condition: at most 1 count)
   window [10.0010, 14.0010] s: 4001 rows; largest interval between rows \
-from 0.1 s before the step 1.0 ms
+from 0.5 s before the step 1.0 ms
 verdict: PASS
   C1 started:   largest move toward the reference within 0.5 s of the step \
 128 counts (figure: more than 2 counts): met
   C2 at rest:   settling time 0.8540 s (figure: at most 2 s); last 0.5 s \
 within 1 count of the final reading count -706 (figure: at most 1 count): met
-  C3 speed:     peak by the 10 ms estimate 0.9204 rad/s, 0.2430 s after the \
+  C3 speed:     peak 10 ms encoder speed 0.9204 rad/s, 0.2430 s after the \
 step (figure: at most 2 rad/s); the motion stop did not fire by the window's \
 end: met
   C4 overshoot: largest excursion past the reference 1.2500 deg (figure: at \
 most 5 deg): met
   C5 residual:  +0.5078 deg = +5.8 counts, short (recorded, no figure)
   beside, with no criterion on them:
-    peak speed over 20 ms 0.8437 rad/s at 0.2330 s, over 50 ms 0.8283 rad/s \
-at 0.2370 s after the step
+    peak 20 ms encoder speed 0.8437 rad/s at 0.2330 s, peak 50 ms encoder \
+speed 0.8283 rad/s at 0.2370 s after the step
     largest |dqservo3| 0.8153 rad/s at 0.2450 s, largest |pd_v| 0.8167 rad/s \
 at 0.2650 s after the step
     start delay (the first reading more than 2 counts toward the reference): \
@@ -336,16 +368,17 @@ off
 """
 
 PINNED_STUCK = """\
-{log}: PD step run on joint 3, level=A kp=8 kd=0.25 cap_nm=1 ramp_s=0.5 \
-amplitude_rad=0.174533 move_delay_s=8
+{log}: reference-step response of a PD step run on joint 3, level=A kp=8 \
+kd=0.25 cap_nm=1 ramp_s=0.5 amplitude_rad=0.174533 move_delay_s=8
   marker row t=2.0000 s, engaging row t=2.0010 s; anchor pd_q_ref \
 -1.248660 rad = count -814
   step row t=10.0010 s: 8.0000 s after the engaging row, 8.0010 s after the \
 marker row; step +10.0000 deg to pd_q_ref -1.074127 rad
   reading at the step (the row before the step row) -1.248660 rad = count \
--814; over the 0.5 s before the step row the readings span 0 counts
+-814; largest |reading - anchor's count| over the 0.5 s before the step row \
+and on the step row 0 counts (the starting condition: at most 1 count)
   window [10.0010, 14.0010] s: 4001 rows; largest interval between rows \
-from 0.1 s before the step 1.0 ms
+from 0.5 s before the step 1.0 ms
 verdict: MISS (C1 started: 1 count toward the reference within 0.5 s, \
 figure more than 2 counts)
   did not start: the elbow stayed where it was; the PD's answer at the end \
@@ -355,15 +388,15 @@ of the window is +1.0000 Nm (cap 1 Nm)
   C2 at rest:   settling time 0.0000 s (figure: at most 2 s); last 0.5 s \
 within 1 count of the final reading count -814 (figure: at most 1 count): \
 not applicable (did not start)
-  C3 speed:     peak by the 10 ms estimate 0.1534 rad/s, 0.0900 s after the \
+  C3 speed:     peak 10 ms encoder speed 0.1534 rad/s, 0.0900 s after the \
 step (figure: at most 2 rad/s); the motion stop did not fire by the window's \
 end: met
   C4 overshoot: largest excursion past the reference 0.0000 deg (figure: at \
 most 5 deg): not applicable (did not start)
   C5 residual:  +10.0000 deg = +113.8 counts, short (recorded, no figure)
   beside, with no criterion on them:
-    peak speed over 20 ms 0.0767 rad/s at 0.0800 s, over 50 ms 0.0307 rad/s \
-at 0.0500 s after the step
+    peak 20 ms encoder speed 0.0767 rad/s at 0.0800 s, peak 50 ms encoder \
+speed 0.0307 rad/s at 0.0500 s after the step
     largest |dqservo3| 0.0000 rad/s at 0.0000 s, largest |pd_v| 0.0000 rad/s \
 at 0.0000 s after the step
     start delay (the first reading more than 2 counts toward the reference): \
@@ -379,15 +412,151 @@ off
 """
 
 
+PINNED_NOT_TAKEN = """\
+{log}: reference-step response of a PD step run on joint 3, level=A kp=8 \
+kd=0.25 cap_nm=1 ramp_s=0.5 amplitude_rad=0.174533 move_delay_s=8
+  marker row t=2.0000 s, engaging row t=2.0010 s; anchor pd_q_ref \
+-1.248660 rad = count -814
+  step due at t=10.0000 s (the marker row's time plus move_delay_s), not \
+taken; over the 0.5 s up to the first row after it (t=10.0010 s), that row \
+included, the largest |reading - anchor's count| is 2 counts: +2 counts \
+(+0.18 deg) at t=9.7010 s (the starting condition: at most 1 count)
+verdict: INDETERMINATE (earns nothing)
+  why: the step was not taken: the elbow was not at rest on its anchor when \
+its time came (move_refused=2); the run is a plain hold (pd_hold.py scores \
+it)
+  contact is not recorded: this scores the rows, not whether the hands were \
+off
+"""
+
+PINNED_STOP_GAP = """\
+{log}: reference-step response of a PD step run on joint 3, level=A kp=8 \
+kd=0.25 cap_nm=1 ramp_s=0.5 amplitude_rad=0.174533 move_delay_s=8
+  marker row t=2.0000 s, engaging row t=2.0010 s; anchor pd_q_ref \
+-1.248660 rad = count -814
+  step row t=10.0010 s: 8.0000 s after the engaging row, 8.0010 s after the \
+marker row; step +10.0000 deg to pd_q_ref -1.074127 rad
+  reading at the step (the row before the step row) -1.248660 rad = count \
+-814; largest |reading - anchor's count| over the 0.5 s before the step row \
+and on the step row 0 counts (the starting condition: at most 1 count)
+  window [10.0010, 14.0010] s: 297 rows; largest interval between rows from \
+0.5 s before the step 5.0 ms
+verdict: MISS (C3 speed: the motion stop fired at t=10.3010 s, 0.3000 s \
+after the step (speed, joint 3, value 2.0832 rad/s, limit 2 rad/s)); the \
+other figures lack evidence: C1, C2 and C4 not scored (the run ends 0.3000 s \
+after the step; 5.0 ms between the rows at t=10.1010 and 10.1060 s)
+  why not scored: the window is not fully inside the run: its last row is \
+at t=10.3010 s, 0.3000 s of the window's 4 s after the step
+  why not scored: rows missing around the step: 5.0 ms between the rows at \
+t=10.1010 and 10.1060 s (more than 2 ms, from 0.5 s before the step to the \
+window's end)
+  C1 started:   largest move toward the reference within 0.5 s of the step \
+130 counts (figure: more than 2 counts): not scored (the run ends 0.3000 s \
+after the step; 5.0 ms between the rows at t=10.1010 and 10.1060 s)
+  C2 at rest:   settling time 0.1500 s (figure: at most 2 s); last 0.5 s \
+within n/a (the run ends first) of the final reading count -684 (figure: at \
+most 1 count): not scored (the run ends 0.3000 s after the step; 5.0 ms \
+between the rows at t=10.1010 and 10.1060 s)
+  C3 speed:     peak 10 ms encoder speed 1.5000 rad/s, 0.0200 s after the \
+step (figure: at most 2 rad/s); the motion stop fired at t=10.3010 s, \
+0.3000 s after the step (speed, joint 3, value 2.0832 rad/s, limit 2 rad/s): \
+NOT MET
+  C4 overshoot: largest excursion past the reference 1.4305 deg (figure: at \
+most 5 deg): not scored (the run ends 0.3000 s after the step; 5.0 ms \
+between the rows at t=10.1010 and 10.1060 s)
+  C5 residual:  -1.4305 deg = -16.3 counts, past (recorded, no figure)
+  beside, with no criterion on them:
+    peak 20 ms encoder speed 1.5000 rad/s at 0.0830 s, peak 50 ms encoder \
+speed 1.5000 rad/s at 0.0200 s after the step
+    largest |dqservo3| 1.5108 rad/s at 0.0210 s, largest |pd_v| 1.5000 rad/s \
+at 0.0210 s after the step
+    start delay (the first reading more than 2 counts toward the reference): \
+0.0230 s after the step
+    rows with pd_clamped = 1 from the step on: 22, the last 0.0210 s after \
+the step; pd_tau on the step row +1.0000 Nm
+    tau_meas3: largest magnitude 1.7500 Nm at 0.0000 s after the step, \
++0.7902 Nm at the window's end
+    other arm joints, largest displacement from the reading at the step: \
+joint 0 0.00 deg, joint 1 0.00 deg, joint 2 0.00 deg
+  contact is not recorded: this scores the rows, not whether the hands were \
+off
+"""
+
+
 def tail(su):
-    """A clean return's tail: a one-count toggle (50 ms blocks) from
+    """A clean response's tail: a one-count toggle (50 ms blocks) from
     3.0 s after the step on."""
     return toggle(su, 30000, 500, 1)
 
 
-# a clean return in micro-radians: 1.999 rad/s out to 5377 urad past the
+def sagged(su):
+    """The reviewer's trace: the elbow sags 57 counts (5 degrees) behind
+    the anchor, away from the reference, over the second after the
+    engaging row (su = -80000) and rests there to the step; then a swing
+    from there to the reference (15 degrees, under 2 rad/s)."""
+    if su < 0:
+        return -57 * blend((su + 80000) / 10000)
+    return swing(start=-57)(su)
+
+
+def wild(q3):
+    """Every column the tool reads, other than t, released and pd_q_ref,
+    set to values that would change a figure if the tool read the row:
+    the elbow at q3 [rad], 50 rad/s, 9 Nm, the cap acting, every other arm
+    joint 0.5 rad from its reading."""
+    out = {"q3": f"{q3:.6f}", "dqservo3": "50.000000", "pd_v": "-50.000000",
+           "tau_meas3": "9.0000", "pd_tau": "1.0000", "pd_clamped": "1"}
+    for j in (0, 1, 2, 4, 5, 6):
+        out[f"q{j}"] = f"{(REF + 3) * LSB + 0.5:.6f}"
+    return out
+
+
+def after_window(su):
+    """Fast motion right after the window (whose last row is su = 40000):
+    the elbow runs 3 counts per row (4.6 rad/s) from its final count to
+    300 counts (26 degrees) past it, and every other column goes wild."""
+    if su <= 40000:
+        return None
+    return wild((REF + 108 + min(300, (su - 40000) // 10 * 3)) * LSB)
+
+
+def before_rest(su):
+    """Every column wild (the elbow 40 counts off the anchor) on the rows
+    before the 0.5 s before the step row (whose first row is su = -5000),
+    the reference left alone."""
+    return wild((REF + 40) * LSB) if su < -5000 else None
+
+
+def same_output(paths):
+    """The text (its log name aside) and the JSON (its "log" aside) of
+    every log, equal; returns the first's text."""
+    texts, results = [], []
+    for p in paths:
+        r = run(p)
+        assert r.returncode in (0, 1, 2), (p, r.returncode, r.stderr)
+        texts.append((r.returncode, r.stdout.replace(p, "{log}")))
+        res = scored(p)[1]
+        res.pop("log")
+        results.append(res)
+    for k in range(1, len(paths)):
+        assert texts[k] == texts[0], (paths[k], texts[k], texts[0])
+        assert results[k] == results[0], paths[k]
+    return texts[0][1]
+
+
+# a clean response in micro-radians: 1.999 rad/s out to 5377 urad past the
 # reference, back to 4533 urad (2.95 counts) short of it
 SLOW = [(0, 0), (20, 0), (110, 179910), (210, 170000)]
+# a swing at 1.5 rad/s to 1.43 degrees past the reference, for the stops
+STOPPED = [(0, 0), (20, 0), (153, 199500)]
+OFF_REST = ("not a step from the tested starting condition: the reading at "
+            "t={t} s ({where}) lies {off} counts ({deg} deg) from the "
+            "anchor's count, more than 1 count; the program takes the step "
+            "only when every reading over the 0.5 s before the step row and "
+            "on it lies within 1 count of the anchor's (an older log, a "
+            "tampered one, or a defect)")
+GAP = ("rows missing around the step: 5.0 ms between the rows at t={where} "
+       "s (more than 2 ms, from 0.5 s before the step to the window's end)")
 
 with tempfile.TemporaryDirectory() as d:
     # a clean return, positive: PASS, text pinned, the JSON's figures
@@ -415,7 +584,12 @@ with tempfile.TemporaryDirectory() as d:
     near(res["criteria"]["C5"]["value_counts"],
          (logged(REF * LSB + STEP) - logged((REF + 108) * LSB)) / LSB)
     assert res["notes"] == [] and res["indeterminate"] == []
+    assert res["lacking_evidence"] == [] and res["not_taken"] is None
     assert res["did_not_start"] is None
+    assert res["step"]["rest"]["largest_counts"] == 0
+    assert res["step"]["rest"]["rows"] == 501
+    assert all(res["criteria"][k]["not_scored_because"] == []
+               for k in ("C1", "C2", "C3", "C4"))
     # the gripper's 20 degrees are not an arm joint's
     assert [x["joint"] for x in res["beside"]["other_joints"]] == \
         [4, 2, 5, 0, 1, 6]
@@ -429,20 +603,24 @@ with tempfile.TemporaryDirectory() as d:
                    f"pd_q_ref {res['step']['pd_q_ref']:+.6f} rad",
                    f"{res['step']['reading']:+.6f} rad = count "
                    f"{res['step']['reading_count']:+d}",
+                   f"on the step row {res['step']['rest']['largest_counts']} "
+                   "counts",
                    f"{res['window']['rows']} rows",
                    f"of the step {c['C1']['value']} counts",
                    f"settling time {c['C2']['settling_s']:.4f} s",
                    f"within {c['C2']['tail_max_counts']} count of the final "
                    f"reading count {c['C2']['final_count']:+d}",
-                   f"estimate {c['C3']['value']:.4f} rad/s, "
+                   f"peak 10 ms encoder speed {c['C3']['value']:.4f} rad/s, "
                    f"{c['C3']['after_s']:.4f} s after",
                    f"reference {c['C4']['value_deg']:.4f} deg",
                    f"{c['C5']['value_deg']:+.4f} deg = "
                    f"{c['C5']['value_counts']:+.1f} counts, short",
-                   f"over 20 ms {b['speeds'][0]['value']:.4f} rad/s at "
-                   f"{b['speeds'][0]['after_s']:.4f} s",
-                   f"over 50 ms {b['speeds'][1]['value']:.4f} rad/s at "
-                   f"{b['speeds'][1]['after_s']:.4f} s",
+                   "peak 20 ms encoder speed "
+                   f"{b['peak_encoder_speeds'][0]['value']:.4f} rad/s at "
+                   f"{b['peak_encoder_speeds'][0]['after_s']:.4f} s",
+                   "peak 50 ms encoder speed "
+                   f"{b['peak_encoder_speeds'][1]['value']:.4f} rad/s at "
+                   f"{b['peak_encoder_speeds'][1]['after_s']:.4f} s",
                    f"|dqservo3| {b['max_abs_dqservo']['value']:.4f} rad/s at "
                    f"{b['max_abs_dqservo']['after_s']:.4f} s",
                    f"|pd_v| {b['max_abs_pd_v']['value']:.4f} rad/s at "
@@ -556,8 +734,8 @@ with tempfile.TemporaryDirectory() as d:
     miss_only(res, "C3")
     near(res["criteria"]["C3"]["value"], 2.001)
     assert res["criteria"]["C3"]["motion_stop"] is None
-    assert ("verdict: MISS (C3 speed: peak 2.0010 rad/s by the 10 ms "
-            "estimate, figure 2 rad/s)") in run(path).stdout
+    assert ("verdict: MISS (C3 speed: peak 10 ms encoder speed 2.0010 "
+            "rad/s, figure 2 rad/s)\n") in run(path).stdout
     # 2.5 rad/s for 10 ms inside a 1 rad/s swing: 1.3 rad/s over 50 ms,
     # under the figure, and still MISS: the criterion is the 10 ms one
     status, res = scored(write_log(d, "c3_burst.csv", path=urad(
@@ -567,11 +745,11 @@ with tempfile.TemporaryDirectory() as d:
     miss_only(res, "C3")
     near(res["criteria"]["C3"]["value"], 2.5)
     near(res["criteria"]["C3"]["after_s"], 0.1)
-    near(res["beside"]["speeds"][1]["value"], 1.3)
-    assert res["beside"]["speeds"][1]["window_s"] == 0.05
+    near(res["beside"]["peak_encoder_speeds"][1]["value"], 1.3)
+    assert res["beside"]["peak_encoder_speeds"][1]["window_s"] == 0.05
     # the motion stop inside the window ends the run: MISS on C3 with the
     # stop (the swing itself at 1.5 rad/s), not INDETERMINATE; C1, C2 and
-    # C4 are not scored
+    # C4 are not scored, for want of the rows after the stop
     path = write_log(d, "c3_stop.csv", path=urad(
         [(0, 0), (20, 0), (220, 300000)]),
         stop=("speed", 2.083185, 2.0, 600))
@@ -583,9 +761,20 @@ with tempfile.TemporaryDirectory() as d:
     assert res["criteria"]["C3"]["motion_stop"] == {
         "kind": "speed", "joint": 3, "value": 2.083185, "limit": 2.0,
         "t": 10.061, "after_step_s": 0.06}, res["criteria"]["C3"]
+    assert res["lacking_evidence"] == [
+        "the window is not fully inside the run: its last row is at "
+        "t=10.0610 s, 0.0600 s of the window's 4 s after the step"], res
+    assert [res["criteria"][k]["not_scored_because"]
+            for k in ("C1", "C2", "C3", "C4")] == [
+        ["the run ends 0.0600 s after the step"]] * 2 + [[]] + [
+        ["the run ends 0.0600 s after the step"]], res["criteria"]
     assert ("verdict: MISS (C3 speed: the motion stop fired at t=10.0610 s, "
             "0.0600 s after the step (speed, joint 3, value 2.0832 rad/s, "
-            "limit 2 rad/s))") in run(path).stdout
+            "limit 2 rad/s)); the other figures lack evidence: C1, C2 and C4 "
+            "not scored (the run ends 0.0600 s after the step)\n  why not "
+            "scored: the window is not fully inside the run: its last row is "
+            "at t=10.0610 s, 0.0600 s of the window's 4 s after the step\n"
+            ) in run(path).stdout
     # a motion stop after the window: noted, the window scored
     status, res = scored(write_log(d, "stop_late.csv", path=urad(SLOW),
                                    stop=("displacement", 0.53, 0.523599,
@@ -633,38 +822,90 @@ with tempfile.TemporaryDirectory() as d:
     r = run(path)
     assert "verdict: INDETERMINATE (earns nothing)" in r.stdout
     assert "NOT MET" not in r.stdout and "not scored" in r.stdout
-    # ... a 5 ms gap in the window, or 0.05 s before the step ...
+    # ... a 5 ms gap in the window, or anywhere in the 0.5 s before the
+    # step (0.05, 0.15 and 0.3 s before it: the 0.15 and 0.3 s ones were
+    # fine before the review), or reaching 1 ms into that 0.5 s ...
     for name, rows_out, where in (
             ("gap5.csv", range(15010, 15050, 10), "11.5010 and 11.5060"),
-            ("gap5_before.csv", range(-490, -450, 10), "9.9510 and 9.9560")):
+            ("gap5_before.csv", range(-490, -450, 10), "9.9510 and 9.9560"),
+            ("gap5_early.csv", range(-1490, -1450, 10),
+             "9.8510 and 9.8560"),
+            ("gap5_03.csv", range(-2990, -2950, 10), "9.7010 and 9.7060"),
+            ("gap5_edge.csv", range(-5030, -4990, 10),
+             "9.4970 and 9.5020")):
         status, res = scored(write_log(d, name, path=on_grid(swing()),
                                        drop=set(rows_out)))
-        assert status == 2, res
-        assert res["indeterminate"] == [
-            f"rows missing around the step: 5.0 ms between the rows at "
-            f"t={where} s (more than 2 ms, from 0.1 s before the step to "
-            "the window's end)"], res
-    # ... (a 2 ms gap in it, and a 5 ms one 0.15 s before the step, are
-    # fine) ...
+        assert status == 2, (name, res)
+        assert res["indeterminate"] == [GAP.format(where=where)], res
+        assert states(res) == ["not scored"] * 4, states(res)
+    # ... (a 2 ms gap in the window is fine, and so is a 5 ms one 0.6 s
+    # before the step or one that ends on the first row of the 0.5 s) ...
     status, res = scored(write_log(d, "gap2.csv", path=on_grid(swing()),
                                    drop={15010}))
     assert status == 0, res
     near(res["window"]["largest_gap_s"], 0.002)
-    status, res = scored(write_log(d, "gap5_early.csv", path=on_grid(swing()),
-                                   drop=set(range(-1490, -1450, 10))))
-    assert status == 0, res
-    near(res["window"]["largest_gap_s"], 0.001)
-    # ... not at rest before the step (2 counts in the last 0.5 s; one
-    # count is the encoder's toggle, fine) ...
-    status, res = scored(write_log(d, "not_rest.csv", path=on_grid(
-        swing(), 1, lambda su: 2 if -4000 <= su < 0 else 0)))
-    assert status == 2 and res["indeterminate"] == [
-        "not at rest before the step: the readings over the 0.5 s before "
-        "the step row span 2 counts (more than 1): the figures assume a "
-        "step from rest"], res
-    status, res = scored(write_log(d, "rest_toggle.csv", path=on_grid(
-        swing(), 1, lambda su: toggle(su, -8000, 300, 1) if su < 0 else 0)))
-    assert status == 0 and res["step"]["rest_spread_counts"] == 1, res
+    for name, rows_out in (("gap5_06.csv", range(-5990, -5950, 10)),
+                           ("gap5_ends_at_05.csv", range(-5040, -5000, 10))):
+        status, res = scored(write_log(d, name, path=on_grid(swing()),
+                                       drop=set(rows_out)))
+        assert status == 0 and states(res) == MET, (name, res)
+        near(res["window"]["largest_gap_s"], 0.001)
+    # ... not at rest on the anchor before the step: 2 counts off it for
+    # the last 0.4 s, on one row 0.4 s before the step, on the row exactly
+    # 0.5 s before it, or on the step row itself (the program decides on
+    # that row's reading) ...
+    for name, extra, t_at, where in (
+            ("not_rest.csv", lambda su: 2 if -4000 <= su < 0 else 0,
+             "9.6010", "0.4000 s before the step row"),
+            ("rest_04.csv", lambda su: 2 if su == -4000 else 0,
+             "9.6010", "0.4000 s before the step row"),
+            ("rest_05.csv", lambda su: 2 if su == -5000 else 0,
+             "9.5010", "0.5000 s before the step row"),
+            ("rest_step_row.csv", lambda su: 2 if su == 0 else 0,
+             "10.0010", "on the step row")):
+        status, res = scored(write_log(d, name, path=on_grid(
+            swing(), 1, extra)))
+        assert status == 2 and res["indeterminate"] == [OFF_REST.format(
+            t=t_at, where=where, off="+2", deg="+0.18")], (name, res)
+        assert res["step"]["rest"]["largest_counts"] == 2, res["step"]
+        assert states(res) == ["not scored"] * 4, states(res)
+    # ... the reviewer's trace: the elbow resting 57 counts (5 degrees)
+    # behind the anchor, its initial error 15 degrees, and its swing would
+    # meet every figure (it earned a PASS before the review) ...
+    path = write_log(d, "sagged.csv", path=on_grid(sagged))
+    status, res = scored(path)
+    assert status == 2, res
+    assert res["indeterminate"] == [OFF_REST.format(
+        t="9.5010", where="0.5000 s before the step row", off="-57",
+        deg="-5.01")], res
+    assert res["step"]["rest"] == {
+        "largest_counts": 57, "signed_counts": -57,
+        "signed_deg": math.degrees(-57 * LSB), "t": 9.501, "before_s": 0.5,
+        "rows": 501, "span_s": 0.5, "figure_counts": 1}, res["step"]["rest"]
+    assert res["step"]["reading_count"] == REF - 57
+    assert math.degrees(res["step"]["pd_q_ref"] - logged((REF - 57) * LSB)) \
+        > 15.0
+    assert res["criteria"]["C1"]["value"] == 185  # every figure measured
+    r = run(path)
+    assert ("and on the step row 57 counts (the starting condition: at most "
+            "1 count)\n") in r.stdout, r.stdout
+    assert "NOT MET" not in r.stdout and r.stdout.count("not scored") == 4
+    # (2 counts off on one row 0.6 s before the step, or on the row just
+    # before the 0.5 s, are fine; so is a toggle by one count, or among the
+    # anchor's count and one either side: all inside the band) ...
+    for name, extra, largest in (
+            ("rest_06.csv", lambda su: 2 if su == -6000 else 0, 0),
+            ("rest_0501.csv", lambda su: 2 if su == -5010 else 0, 0),
+            ("rest_toggle.csv",
+             lambda su: toggle(su, -8000, 300, 1) if su < 0 else 0, 1),
+            ("rest_toggle3.csv",
+             lambda su: (su // 300) % 3 - 1 if su < 0 else 0, 1)):
+        status, res = scored(write_log(d, name, path=on_grid(
+            swing(), 1, extra)))
+        assert status == 0 and states(res) == MET, (name, res)
+        assert res["step"]["rest"]["largest_counts"] == largest, res["step"]
+    assert {o for o in ((su // 300) % 3 - 1 for su in range(-5000, 0, 10))} \
+        == {-1, 0, 1}
     # ... a refused step (the reference stays at the anchor) ...
     status, res = scored(write_log(d, "refused.csv", refused=True))
     assert status == 2 and res["step"] is None and res["criteria"] is None
@@ -672,6 +913,39 @@ with tempfile.TemporaryDirectory() as d:
         "the step was refused (move_refused=1: no room to the joint's "
         "limit): pd_q_ref stays at the anchor; the run is a plain hold "
         "(pd_hold.py scores it)"], res
+    assert res["not_taken"] is None
+    # ... a step that was not taken (move_refused=2: a reading 2 counts off
+    # the anchor 0.3 s before its time), the largest offset over the 0.5 s
+    # up to the first row after its time printed; text pinned ...
+    path = write_log(d, "not_taken.csv", not_taken=True, path=on_grid(
+        lambda su: 0.0, 1, lambda su: 2 if su == -3000 else 0))
+    r = run(path)
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert r.stdout == PINNED_NOT_TAKEN.format(log=path), r.stdout
+    status, res = scored(path)
+    assert res["step"] is None and res["criteria"] is None, res
+    assert res["indeterminate"] == [
+        "the step was not taken: the elbow was not at rest on its anchor "
+        "when its time came (move_refused=2); the run is a plain hold "
+        "(pd_hold.py scores it)"], res
+    nt = res["not_taken"]
+    assert nt["due_from"] == "the marker row's time plus move_delay_s", nt
+    near(nt["due_t"], 10.0)
+    near(nt["decision_t"], 10.001)
+    assert nt["rest"]["largest_counts"] == 2 and nt["rest"]["rows"] == 501
+    near(nt["rest"]["t"], 9.701)
+    # ... (its time from the summary's move_t0 when the summary gives one;
+    # the offset on the decision row itself counted, the row before the
+    # 0.5 s not) ...
+    status, res = scored(write_log(
+        d, "not_taken_t0.csv", not_taken=True, move_t0="10.000000",
+        path=on_grid(lambda su: 0.0, 1,
+                     lambda su: -3 if su == 0 else 5 if su == -5010 else 0)))
+    assert status == 2, res
+    nt = res["not_taken"]
+    assert nt["due_from"] == "the summary's move_t0", nt
+    assert nt["rest"]["signed_counts"] == -3, nt
+    near(nt["rest"]["t"], 10.001)
     # ... and no release marker
     status, res = scored(write_log(d, "no_marker.csv", marker=False))
     assert status == 2 and res["criteria"] is None, res
@@ -724,6 +998,103 @@ with tempfile.TemporaryDirectory() as d:
         "the step row (t=10.0010 s) is not the first row after the "
         "summary's move_t0, t=9.9900 s"], res
 
+    # the window's edges (review finding 2). The reviewer's pair: every row
+    # inside the window the same, fast motion right after it (the peak
+    # 10 ms encoder speed went from 0.9204 to 3.07 rad/s, PASS to MISS,
+    # before the fix: its second row came from after the window), here in
+    # every column the tool reads; and a pair differing in every column but
+    # the reference on the rows before the 0.5 s before the step. Every
+    # printed figure and the verdict are equal: no measure reads a row
+    # after the window, or one before the step it should not.
+    base = dict(others=drifting, path=on_grid(swing(), 1, tail))
+    paths = [write_log(d, "edges_base.csv", **base),
+             write_log(d, "edges_after.csv", override=after_window, **base),
+             write_log(d, "edges_before.csv", override=before_rest, **base),
+             write_log(d, "edges_both.csv", override=lambda su: (
+                 after_window(su) or before_rest(su)), **base)]
+    assert same_output(paths) == PINNED_PASS, "the clean response's text"
+    status, res = scored(paths[1])
+    assert status == 0 and res["window"]["rows"] == 4001, res
+    assert f"{res['criteria']['C3']['value']:.4f}" == "0.9204", res
+    # (the fixtures do differ where they should: after the window the
+    # elbow runs at 4.6 rad/s, before the 0.5 s it is 40 counts off)
+    rows = {}
+    for p in paths[1:3]:
+        lines = pathlib.Path(p).read_text().splitlines()
+        cells = [x.split(",") for x in lines if x[:1].isdigit()]
+        rows[p] = {x[0]: x for x in cells}
+    q3 = COLUMNS.index("q3")
+    assert rows[paths[1]]["14.0030"][q3] != rows[paths[2]]["14.0030"][q3]
+    assert rows[paths[2]]["9.5000"][q3] == f"{(REF + 40) * LSB:.6f}"
+    assert rows[paths[2]]["9.5010"][q3] == f"{REF * LSB:.6f}"
+
+    # a recorded motion stop keeps its C3 miss (review finding 3): the
+    # reviewer's case, a speed stop with a row gap in the window, is MISS
+    # on C3, C1, C2 and C4 not scored with the gap named (it was
+    # INDETERMINATE with C3 not scored); text pinned
+    path = write_log(d, "stop_gap.csv", path=urad(STOPPED),
+                     stop=("speed", 2.083185, 2.0, 3000),
+                     drop=set(range(1010, 1050, 10)))
+    r = run(path)
+    assert r.returncode == 1, (r.returncode, r.stderr)
+    assert r.stdout == PINNED_STOP_GAP.format(log=path), r.stdout
+    status, res = scored(path)
+    assert res["verdict"] == "MISS" and res["scored"], res
+    assert states(res) == ["not scored", "not scored", "not met",
+                           "not scored"], states(res)
+    assert res["indeterminate"] == [] and res["criteria"]["C3"]["met"] is False
+    assert res["lacking_evidence"] == [
+        "the window is not fully inside the run: its last row is at "
+        "t=10.3010 s, 0.3000 s of the window's 4 s after the step",
+        GAP.format(where="10.1010 and 10.1060")], res["lacking_evidence"]
+    assert res["criteria"]["C1"]["not_scored_because"] == [
+        "the run ends 0.3000 s after the step",
+        "5.0 ms between the rows at t=10.1010 and 10.1060 s"], res
+    # ... with the joint not at rest on the anchor before the step, and
+    # with a gap before the step: MISS on C3, the condition named
+    for name, kwargs, lacking, tag in (
+            ("stop_rest.csv", {"path": urad(STOPPED, 1, {
+                -1000: f"{(REF - 3) * LSB:.6f}"})},
+             OFF_REST.format(t="9.9010", where="0.1000 s before the step "
+                             "row", off="-3", deg="-0.26"),
+             "not at rest on the anchor: -3 counts at t=9.9010 s"),
+            ("stop_gap_before.csv", {"path": urad(STOPPED),
+                                     "drop": set(range(-1990, -1950, 10))},
+             GAP.format(where="9.8010 and 9.8060"),
+             "5.0 ms between the rows at t=9.8010 and 9.8060 s")):
+        path = write_log(d, name, stop=("speed", 2.083185, 2.0, 600),
+                         **kwargs)
+        status, res = scored(path)
+        assert status == 1 and res["verdict"] == "MISS", (name, res)
+        assert states(res) == ["not scored", "not scored", "not met",
+                               "not scored"], (name, states(res))
+        assert res["indeterminate"] == [], res
+        ends = ("the window is not fully inside the run: its last row is at "
+                "t=10.0610 s, 0.0600 s of the window's 4 s after the step")
+        assert res["lacking_evidence"] == [ends, lacking], res
+        because = ["the run ends 0.0600 s after the step", tag]
+        assert all(res["criteria"][k]["not_scored_because"] == because
+                   for k in ("C1", "C2", "C4")), res["criteria"]
+        r = run(path)
+        assert ("limit 2 rad/s)); the other figures lack evidence: C1, C2 "
+                f"and C4 not scored ({'; '.join(because)})\n  why not "
+                f"scored: {ends}\n  why not scored: {lacking}\n") \
+            in r.stdout, r.stdout
+        assert r.stdout.count(f"not scored ({'; '.join(because)})") == 4
+    # ... while a stop after the window, on a run not at rest, is a note:
+    # the run is INDETERMINATE as without a stop
+    status, res = scored(write_log(
+        d, "stop_late_rest.csv", path=urad(SLOW, 1, {
+            -1000: f"{(REF - 3) * LSB:.6f}"}),
+        stop=("displacement", 0.53, 0.523599, 42000)))
+    assert status == 2 and states(res) == ["not scored"] * 4, res
+    assert res["indeterminate"] == [OFF_REST.format(
+        t="9.9010", where="0.1000 s before the step row", off="-3",
+        deg="-0.26")], res
+    assert res["lacking_evidence"] == [], res
+    assert res["notes"] == ["the motion stop ended the run at t=14.2010 s "
+                            "(displacement, joint 3), after the window"]
+
     # refusals: exit 3, nothing scored
     for name, kwargs, word in (
             ("summary_sign.csv", {"summary_amplitude": "-0.174532925"},
@@ -734,6 +1105,10 @@ with tempfile.TemporaryDirectory() as d:
              "disagrees with the header's amplitude_rad=0.2"),
             ("summary_started.csv", {"summary_started": 0},
              "the summary says move_started=0"),
+            ("summary_refused.csv", {"summary_refused": 1},
+             "the summary says move_refused=1"),
+            ("summary_not_taken.csv", {"summary_refused": 2},
+             "the summary says move_refused=2"),
             ("two_changes.csv", {"ref": lambda su: float(A_TEXT) if su < 0
                                  else float(A_TEXT) + STEP if su < 10000
                                  else float(A_TEXT) + STEP + 0.01},

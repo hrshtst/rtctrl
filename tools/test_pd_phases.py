@@ -18,7 +18,8 @@ rows, not an x7_pd log, wrong arguments). A step run (motion=step, the
 reference stepping 10 degrees after 11 s and staying): three phases,
 released ending on the row before the step row and step from it to the
 end, the PD joint's 10 degree error at the step row in the step phase,
-the limits counted in released; a refused step: the phases of a hold.
+the limits counted in released; a refused step and a step that was not
+taken (move_refused=2): the phases of a hold.
 """
 
 import json
@@ -46,13 +47,16 @@ def write_log(d, name, *, marker: float | None = 3.0,
               move_t0: float | None = 5.0, t_end=10.0,
               summary_amplitude=None, pd_line=True, rows=True,
               elbow=False, motion_stop=None, probe_legs=None,
-              step_t: float | None = None, refused=False):
+              step_t: float | None = None, refused=False, not_taken=False):
     """probe_legs 1 or 2: an x7_pd --breakaway log of the newest form (the
     probe's five columns, probe_leg last, and its summary lines between the
     PD's and the motion stop's: two with probe_legs 2). step_t: a step run
     (pass move_t0=None) whose reference steps by STEP on the first row
     after step_t, the PD joint following it in 0.5 s to 0.005 rad short;
-    refused: a step run whose step was refused (no step_t)."""
+    refused: a step run whose step was refused (no step_t); not_taken: one
+    whose step was not taken (move_refused=2, no step_t)."""
+    refused_code = 2 if not_taken else int(refused)
+    refused = refused or not_taken
     mode = "elbow-breakaway" if probe_legs else (
         f"{'elbow' if elbow else 'wrist'}-pd")
     lines = [f"# run_mode: {mode}"]
@@ -128,7 +132,7 @@ def write_log(d, name, *, marker: float | None = 3.0,
                    f"{int(not refused)} move_t0="
                    f"{-1 if refused else f'{step_t:.6f}'} engaged=1 "
                    f"engage_t=3.010000 move_amplitude="
-                   f"{0 if refused else STEP} move_refused={int(refused)}")
+                   f"{0 if refused else STEP} move_refused={refused_code}")
     lines.append(summary)
     if probe_legs:
         lines.append("# probe_summary: state=ceiling sign=+1 t_start=3.01")
@@ -287,6 +291,16 @@ with tempfile.TemporaryDirectory() as d:
     assert list(ph) == ["supported", "released"], list(ph)
     near(ph["released"]["t_end"], 14.0)
     near(ph["released"]["pd_max_error_deg"], 0.0)
+    # a step that was not taken (move_refused=2): the phases of a hold,
+    # the same as the refused step's rows give
+    path = write_log(d, "step_not_taken.csv", move_t0=None, not_taken=True,
+                     t_end=14.0)
+    assert "move_refused=2" in pathlib.Path(path).read_text()
+    assert phases(path) == ph, phases(path)
+    r = run(path)
+    assert r.returncode == 0, r.stderr
+    assert "\n  released     3.00.. 14.00  " in r.stdout, r.stdout
+    assert "\n  step " not in r.stdout, r.stdout
 
     # refusals
     r = run(write_log(d, "empty.csv", rows=False))

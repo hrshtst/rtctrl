@@ -29,9 +29,11 @@ after the marker plus 8 s, row 10001): the window before the step scored
 as a hold's (PASS, while the joint swings and the PD answers 1 Nm after
 the step), the output naming the step run and the window's 1 s margin
 before the step; a step inside the window (INDETERMINATE); a refused step
-(the reference constant) scored as a hold, and said so; a reference that
-changes again after the step (said so); a hold log's JSON without the
-step key.
+(the reference constant) scored as a hold, and said so; a step that was
+not taken (move_refused=2, the elbow off the anchor just before the
+step's time) scored as a hold, said so, with the figures of the same rows
+in a hold log; a reference that changes again after the step (said so); a
+hold log's JSON without the step key.
 """
 
 import json
@@ -66,14 +68,16 @@ def write_log(d, name, *, joint=3, setting="level=A kp=8 kd=0.25 cap_nm=1",
               motion="hold", marker=True, end=12000, offset=zero, tau=zero,
               meas=lambda k: 0.5, pd_v=zero, clamped=zero, drop=(),
               stop=None, probe=False, anchor=True, rows=True, step=None,
-              refused=False, ref_extra=None):
+              refused=False, not_taken=False, ref_extra=None):
     """Rows 0..end (t = k / 1000 s). offset(k): the PD joint's reading in
     counts from REF; tau(k): pd_tau from the engaging row on (0 before);
     meas(k): its tau_meas; drop: the rows left out; stop (kind, value,
     limit, row): the motion stop ended the run on that row. motion="step":
     pd_q_ref steps by STEP on row `step` (none when refused, the summary
-    then says move_refused=1); ref_extra(k): added to the engaged rows'
-    pd_q_ref."""
+    then says move_refused=1, or when not_taken, move_refused=2);
+    ref_extra(k): added to the engaged rows' pd_q_ref."""
+    refused_code = 2 if not_taken else int(refused)
+    refused = refused or not_taken
     mode = "elbow-breakaway" if probe else (
         "elbow-pd" if joint == 3 else "wrist-pd")
     lines = [f"# run_mode: {mode}", "# loop: reply"]
@@ -115,7 +119,7 @@ def write_log(d, name, *, joint=3, setting="level=A kp=8 kd=0.25 cap_nm=1",
     lines.append(f"# pd_summary: clamped_updates=0 move_started={int(started)} "
                  f"move_t0={'10.000000' if started else -1} "
                  f"engaged={int(marker)} engage_t=2.001000 move_amplitude="
-                 f"{STEP if started else 0} move_refused={int(refused)} "
+                 f"{STEP if started else 0} move_refused={refused_code} "
                  "limiter_clamped_rows=0 limiter_gated_rows=0")
     if stop is None:
         lines.append("# motion_stop_summary: stopped=0 kind=none joint=-1 "
@@ -484,11 +488,40 @@ with tempfile.TemporaryDirectory() as d:
     assert status == 0 and met(res) == [True, True, True], res
     assert res["step"] == {"t": None, "signed_rad": None,
                            "window_end_before_step_s": None, "refused": True,
-                           "move_started": "0"}, res["step"]
+                           "move_started": "0", "move_refused": "1"}, \
+        res["step"]
     r = run(path)
     assert ("  step run: the step was refused (move_refused=1); scored as a "
             "hold\n") in r.stdout, r.stdout
     assert "constant from the engaging row on\n" in r.stdout
+    # a step that was not taken (move_refused=2: the elbow 2 counts off
+    # the anchor in the 0.5 s before the step's time, after the window):
+    # the reference never steps, scored as a hold, and said so; the same
+    # figures as the same rows in a hold log
+    path = write_log(d, "step_not_taken.csv", motion="step", step=STEP_ROW,
+                     not_taken=True, tau=toggle_tau,
+                     offset=lambda k: 2 if 9600 <= k < 9700 else toggle(k))
+    status, res = scored(path)
+    assert status == 0 and met(res) == [True, True, True], res
+    assert res["criteria"]["H1"]["value"] == 1
+    assert res["reference"]["constant"], res["reference"]
+    assert res["step"] == {"t": None, "signed_rad": None,
+                           "window_end_before_step_s": None, "refused": False,
+                           "move_started": "0", "move_refused": "2"}, \
+        res["step"]
+    r = run(path)
+    assert r.returncode == 0, r
+    assert ("  window [3.0010, 9.0010) s: 6000 rows, largest interval between "
+            "rows 1.0 ms\n  step run: the step was not taken (move_refused=2: "
+            "not at rest when its time came); scored as a hold\nverdict: "
+            "PASS\n") in r.stdout, r.stdout
+    assert "constant from the engaging row on\n" in r.stdout
+    hold = scored(write_log(d, "hold_not_taken_rows.csv", tau=toggle_tau,
+                            offset=lambda k: 2 if 9600 <= k < 9700
+                            else toggle(k)))[1]
+    assert res["criteria"] == hold["criteria"], (res, hold)
+    assert res["encoder"] == hold["encoder"] and res["beside"] == \
+        hold["beside"]
     # a reference that changes again after the step: said so
     status, res = scored(write_log(
         d, "step_again.csv", motion="step", step=STEP_ROW,

@@ -22,8 +22,10 @@ stays) has instead
 
 where the step row is the first row whose pd_q_ref differs from the
 anchor's (pd_q_ref on the row after the marker, where the PD engages). A
-refused step (pd_q_ref never leaves the anchor) gives the phases of a
-hold: supported and released.
+refused step (move_refused=1) and a step that was not taken
+(move_refused=2: the joint was not at rest on its anchor when the step's
+time came) leave pd_q_ref at the anchor and give the phases of a hold:
+supported and released.
 
 The log does not record contact: the operator takes hold of the arm again
 before ending a run, and may touch it in any phase. This tool says when a

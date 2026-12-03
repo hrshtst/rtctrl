@@ -50,14 +50,17 @@ Contact is not recorded: this scores the rows, not whether the hands were
 off.
 
 A step run (motion=step, x7_pd --step: its reference steps move_delay_s
-after the marker; pd_step.py scores the return) holds hands-off before
-the step, and its window is scored as a hold's when the window ends at or
-before the step row (the first row whose pd_q_ref differs from the
-anchor's): the output says the log is a step run and by how many seconds
-the window ends before the step. A step row inside the window (or before
-it) makes the run INDETERMINATE. A refused step (pd_q_ref never steps) is
-scored as a hold, and said so. In a step run the reference is checked to
-be constant from the engaging row to the step and from the step on.
+after the marker; pd_step.py scores the reference-step response) holds
+hands-off before the step, and its window is scored as a hold's when the
+window ends at or before the step row (the first row whose pd_q_ref
+differs from the anchor's): the output says the log is a step run and by
+how many seconds the window ends before the step. A step row inside the
+window (or before it) makes the run INDETERMINATE. A refused step
+(move_refused=1) and a step that was not taken (move_refused=2: the joint
+was not at rest on its anchor when the step's time came, and the program
+dropped the step) leave pd_q_ref at the anchor: the run is scored as a
+hold, and the output says which. In a step run the reference is checked
+to be constant from the engaging row to the step and from the step on.
 
 Refused (nothing scored, exit status 3): wrong arguments, a log without
 rows, not an x7_pd log, a log whose motion is neither hold nor step (a
@@ -226,7 +229,8 @@ def analyse(path):
             "window_end_before_step_s": None if step is None
             else (tn[step] - w1) / 1e9,
             "refused": summary.get("move_refused") == "1",
-            "move_started": summary.get("move_started")}
+            "move_started": summary.get("move_started"),
+            "move_refused": summary.get("move_refused")}
     idx = [i for i in range(len(rows)) if w0 <= tn[i] < w1]
     gaps = [(tn[i + 1] - tn[i], i) for i in range(len(rows) - 1)
             if tn[i] < w1 and tn[i + 1] > w0]
@@ -349,6 +353,8 @@ def step_text(st):
     """The line a step run's output adds below the window's."""
     if st["t"] is None:
         why = ("the step was refused (move_refused=1)" if st["refused"]
+               else "the step was not taken (move_refused=2: not at rest "
+               "when its time came)" if st["move_refused"] == "2"
                else f"pd_q_ref never steps (move_started="
                f"{st['move_started']})")
         return f"step run: {why}; scored as a hold"
