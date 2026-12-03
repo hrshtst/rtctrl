@@ -697,3 +697,19 @@ Kept on the same volume as the control-rate sections; checksums taken
 | `rep5-pn-08.csv` | Positive then negative, forearm near level, 38.0 s: positive none detected through 0.800 Nm; negative detected at 0.625 Nm (none through 0.600) | `2039c80d02580700e678378e982e53249ff0d3ca5501036b8cf98025fb7d82a0` |
 | `rep6-np-08.csv` | Negative then positive, forearm near level, 43.1 s: negative detected at 0.700 Nm (none through 0.675); positive no result, ended at 0.575 Nm by the other-joint limit (the upper-arm twist, one sample at 7 counts after creeping to 6) | `e2a4a0d1673be577ca60539209f3bb9403e2c1be03ec78f0b982a9eca2814075` |
 | `rep6-np-08-2.csv` | Negative then positive, forearm near level, 44.0 s: negative none detected through 0.800 Nm; positive detected at 0.725 Nm (none through 0.700) | `b2270210f5fa47fd7107db48c7575f07e1c911e162014f6101ee6638f8c82f69` |
+
+## `near1k-s9-20261203/` (near-1 kHz sitting 9, elbow PD candidate A, hands-off hold, 2026-12-03)
+
+The first run of candidate A (8 Nm/rad, 0.25 Nm s/rad, feedback capped
+at 1.0 Nm) on the arm: a 60 s torque-off probe, then one launch of
+`x7_pd --joint elbow --loop reply --level A`, hands off, on the program
+built at `2437b4a`. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps,
+vendor calibration. Kept on the same volume as the control-rate
+sections; checksums taken 2026-12-03.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 3 files (21 MiB); taken from the originals and verified on the copies | `260a9f11a47dccccded5f44c330fb24ee1f5d9553ce10821cab25934a9fea1fa` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: 60,003 cycles, mean 1000.04 Hz, largest period 1.256 ms, no failures | `73482aee5bdc1e13378d2a9d9fdab1b6817467abe46f526a15e58fa5b60d8864` |
+| `p1-probe.summary.toml` | Probe summary of the above | `1553e46bb9908bae32ebb790cb780b78c07f8dfb563ace134b4cbfed592d058e` |
+| `h1-hold-a.csv` | Hold at candidate A, hands off for 21.07 s, ended by the operator: the scored window passes (1 count, 0.108 Nm, RMS ratio 1.00); the cap, the limiter and the motion stop never acted | `d41e201fcbf517eabeeee3eb8615580012229a3192df230e6b44e0262e920661` |
