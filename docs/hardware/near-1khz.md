@@ -2559,9 +2559,65 @@ operator saw and heard nothing unusual.
   level-1 readings, open loop). No reading stepped two counts in the
   run; one such step would miss the figure.
 - **Loop:** 24,281 cycles at a mean of 1000.00 Hz, one feedback interval
-  over 1.5 ms (1.584 ms, outside the scored window), no read or write
-  failure. The timing probe before it: 60,003 cycles, no failure.
+  over 1.5 ms, no read or write failure. That interval, 1.584 ms, ended
+  at run time 4.9618 s, inside the scored window (corrected after the
+  reviewer's reading: this record first placed it outside). It is below
+  the tools' 2 ms rule, so the window stands. The tools measured row
+  intervals on the `t` column, which is rounded to 0.1 ms and showed
+  1.5 ms. The timing probe before it: 60,003 cycles, no failure.
 
 Whether the flicker's higher rate at A comes from the gains or from
 where the elbow happened to sit between two counts is not shown by one
 run.
+
+### Before the first powered step: how a step run ends (2026-12-03)
+
+The reviewer verified the three corrections at `5372174` and reproduced
+sitting 9's figures. His reading, and what followed from it:
+
+- **The rest check stands for the first step,** as a position rule with
+  no speed threshold: every observed elbow reading within one count of
+  the anchor for 0.5 s. A reversal inside the band can be faster at an
+  instant than the band's width over 0.5 s suggests.
+- **Both verdicts are kept, and a run on the arm counts only when both
+  pass:** the hold window before the step and the step.
+- **One issue before power: the end of a run with the elbow still
+  pushed.** The run sheet had the operator take hold of the forearm
+  before the second ENTER. After a step the elbow could not follow, the
+  PD pushes with 1.0 Nm to the end of the run. After a step that was not
+  taken, the old reference stays, and an elbow off its anchor is still
+  pushed back (0.70 Nm in the emulator's 57-count case); the sheet's "no
+  stored push" for that case was wrong. In both, a hand on the forearm
+  can break the friction loose while the controller pulls.
+- **The owner's decision:** a step run is ended with the arm untouched.
+  The second ENTER is pressed without taking hold, the whole arm goes
+  limp at once, and he catches it then. The reviewer had suggested a
+  passive support checked in the chosen posture; the owner catches the
+  arm himself and holds to his decision that such checks are his.
+- **The console agrees with the sheet.** For a step run the instructions
+  say `To end the run, do NOT take hold of the arm first`, with the
+  reason, and the marker's line says `press ENTER again WITHOUT touching
+  the arm (it goes limp at once: catch it then)`. A hold keeps its own
+  wording. The program's behaviour at the second ENTER is unchanged; the
+  emulator test asserts the wording of both kinds of run.
+- **The owner's second decision:** both directions are run in one
+  sitting, the servo power left on, the second after a successful first.
+  The reviewer's scope was a review of the first log before the other
+  direction; the owner decided that going on is his and the developer's
+  call, without the reviewer's confirmation. The check between the two
+  runs is the two scoring tools' verdicts and what the operator saw and
+  heard. After a motion stop his rule of 2026-12-02 applies: a relaunch
+  when the cause is known.
+- **Row intervals are measured on the high-resolution stamps.** The
+  reviewer found that sitting 9's 1.584 ms interval lay inside the scored
+  window, where the tools showed 1.5 ms from the `t` column (0.1 ms
+  resolution). `pd_hold.py` and `pd_step.py` now take the length of each
+  interval from the `feedback_time` stamps (1 us) where a log has them;
+  which rows belong to a window is still decided on `t`. A stamp that is
+  missing, not a number or not after the previous one inside the scored
+  span makes the run INDETERMINATE. Sitting 9's hold scores the same,
+  with its largest interval now printed as 1.584 ms.
+- **The emulator test's timing exception is narrowed,** as the reviewer
+  asked: on the step ended by the motion stop, `pd_step.py`'s miss on
+  the speed criterion is asserted whatever the host did, since that
+  verdict is the regression the third correction is about.
