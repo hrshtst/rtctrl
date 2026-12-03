@@ -1198,11 +1198,35 @@ except `--feel`, plus:
 - `--level N` (required, 1 to 3): the gain level, softest first.
 - `--level A` (elbow only, the capital letter): candidate A, one stiffer
   setting outside the ladder (8 Nm/rad, 0.25 Nm s/rad) with its own cap
-  of 1.0 Nm on the feedback torque. It runs as a hold only (`--move` is
-  refused). Once the elbow's friction lets go it returns the forearm
+  of 1.0 Nm on the feedback torque. It runs as a hold, or as a hold with
+  one reference step (`--step`, below); `--move` is refused. Once the
+  elbow's friction lets go it returns the forearm
   fast, up to about 2 rad/s in simulation, which is where the motion
   stop acts; where friction plus an opposing load reach the cap it does
   not return at all. The instructions printed before the switch say so.
+- `--step positive|negative` (with `--joint elbow --level A` only):
+  candidate A's reference step. 8 s after the release marker the elbow's
+  reference moves 10 degrees in that direction of joint 3, all at once,
+  and stays there (its speed is 0 throughout). Positive straightens the
+  elbow, negative bends it further. The forearm then swings
+  about 10 degrees by itself, fast (about 2 rad/s in simulation), or does
+  not move at all if friction holds it; either way the PD keeps pushing
+  with up to 1.0 Nm until the run ends, and the forearm may swing when it
+  is touched. Keep hands off the arm until the forearm has been at rest
+  for a few seconds. The direction is the operator's choice, never
+  swapped: with less than 20 degrees (the step plus 10 degrees of
+  clearance) between the elbow and its soft limit on that side at the
+  marker, or with the elbow outside its limits, the step is refused (one
+  console line) and the elbow holds for the whole run. One console line
+  marks the cycle in which the step takes effect. `--step` is refused
+  before any bus contact without `--level A` (with a gain level, or on
+  the wrist), with `--move` or `--breakaway`, with any other word, or
+  given twice; `--level A` without `--step` is the hold, unchanged. The
+  log's `# pd:` line says `motion=step amplitude_rad=0.174532925` and
+  `move_delay_s=8`, and its summary records the step in the motion's
+  keys (`move_started`, `move_amplitude` with the step's sign,
+  `move_refused`); `check_float_log.py --pd` recomputes the reference row
+  by row from them.
 - `--move`: one reference motion out and back, slowly (wrist 0.3 rad,
   elbow 0.2 rad), starting 2 s after the release marker. The direction is
   chosen at the marker from the room to the joint's limits; with too
@@ -1242,7 +1266,20 @@ count of the reference's (H1), the PD's feedback torque within 0.12 Nm
 before the window's end, or more than 2 ms between rows in the window),
 with the measured torque and the velocity estimate beside, and exits 0,
 1 or 2 accordingly (3 for a log it refuses: a move or a breakaway probe).
+A step run is scored too: its window ends before the step.
 It scores the rows only: whether the hands were off is not recorded.
+
+`tools/pd_step.py LOG.csv` scores candidate A's reference step against
+the owner's criteria for the return, over the 4 s after the step: started
+(more than 2 counts toward the new reference within 0.5 s), at rest
+within 2 s, peak speed at most 2.0 rad/s with the motion stop not
+firing, overshoot at most 5 degrees, and the residual recorded. The speed
+is the encoder's displacement over a 10 ms window; the same over 20 and
+50 ms, the servo's own velocity reading and the host's estimate are
+printed beside it. A joint that never starts is a `MISS` and is reported
+as "did not start". The run is `INDETERMINATE` when it ends less than 4 s
+after the step, when the step was refused, when rows are missing, or when
+the elbow was not at rest before the step. Exit statuses as `pd_hold.py`.
 
 `--breakaway positive|negative` (with `--joint elbow --loop reply` only)
 probes the elbow's response to a growing bias torque instead of running a

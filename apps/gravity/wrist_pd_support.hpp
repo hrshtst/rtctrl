@@ -1,5 +1,6 @@
 // Pure logic of x7_pd (a joint PD on the float's skeleton: the wrist or the
-// elbow), kept out of the app so that it is unit tested.
+// elbow), kept out of the app so that it is unit tested: the reference
+// motion's direction (--move) and the reference step's room (--step).
 #pragma once
 
 #include <cmath>
@@ -44,6 +45,32 @@ inline int moveDirection(double q, double lo, double hi, double amplitude,
 inline bool anchorOutsideLimits(double q, double lo, double hi) {
   return std::isfinite(q) && std::isfinite(lo) && std::isfinite(hi) &&
          (q < lo || q > hi);
+}
+
+// Whether x7_pd's reference step (--level A --step) of `signed_amplitude`
+// [rad] from the held position q (the PD's anchor, taken after the release
+// marker) has room within the joint's soft limits [lo, hi]: true when q is
+// inside [lo, hi] and q + signed_amplitude, extended by `clearance` further
+// in the step's direction, is still inside them (exactly on a limit is
+// inside). The step stays where it goes, so only its own side is checked;
+// the clearance is room for the joint's overshoot past the new reference.
+// The direction is the caller's (the operator's choice), never swapped
+// here. An anchor outside [lo, hi] is false whatever the room (the joint
+// carried there before the marker; anchorOutsideLimits tells the two
+// refusals apart). Any non-finite input, a zero amplitude or a negative
+// clearance is false as well.
+inline bool stepHasRoom(double q, double lo, double hi,
+                        double signed_amplitude, double clearance) {
+  if (!std::isfinite(q) || !std::isfinite(lo) || !std::isfinite(hi) ||
+      !std::isfinite(signed_amplitude) || !std::isfinite(clearance) ||
+      signed_amplitude == 0.0 || clearance < 0.0) {
+    return false;
+  }
+  if (q < lo || q > hi) return false;
+  const double far = signed_amplitude > 0.0
+                         ? q + signed_amplitude + clearance
+                         : q + signed_amplitude - clearance;
+  return far >= lo && far <= hi;
 }
 
 // moveDirection under the name it had when the wrist was the only PD joint.

@@ -139,6 +139,23 @@ motion=move), and checked as a ladder log with A's gains and with A's cap
 wherever the ladder's applies (the law recomputed, pd_tau never above it,
 pd_clamped when it acted). The summary line names the setting: "elbow PD
 candidate A verified" where a ladder log says "elbow PD level N verified".
+A candidate-A log may also say motion=step (x7_pd --level A --step: one
+reference step, elbow_pd::kCandidateAStepRad, kCandidateAStepDelayS):
+accepted at level=A only (refused at a ladder level, and on the wrist), with
+exactly amplitude_rad=0.174532925 (10 degrees, unsigned) and move_delay_s=8.
+The summary records it in the move's keys: move_started=1 with
+|move_amplitude| = 10 degrees (the sign is the operator's choice) and
+move_t0 8 s after the marker, or move_refused=1 (no room on the step's side
+at the anchor, or the anchor outside the soft limits), never both, one of
+them once the PD engaged on a logged row. The reference is recomputed as
+JointPd takes it: the anchor on every row through the step time (the
+marker's run time + 8 s), anchor + the signed move_amplitude from the first
+row after it on, and never back (the row times by the feedback stamps,
+printed to the microsecond; a row within their rounding of the step time
+may be either); with move_refused=1 the anchor on every row; pd_dq_ref 0
+throughout; and the law with A's cap on every row. The summary line says
+"step of +0.174533 rad at t=... s" (or "step refused", "step never started")
+where a move says "move of ...".
 The summary line says "anchor at release" or "anchor at start", and ends
 with "NEVER acceptance evidence".
 
@@ -750,10 +767,20 @@ ELBOW_PD_AMPLITUDE_RAD = 0.2
 ELBOW_PD_PEAK_SPEED = 0.3
 # x7_pd --joint elbow --level A (level=A): candidate A, one setting outside
 # the ladder with its own cap, mirroring elbow_pd::kCandidateA and
-# kCandidateATorqueCapNm; a hold only (x7_pd refuses --level A with --move).
+# kCandidateATorqueCapNm; a hold, or with --step a hold with one reference
+# step (x7_pd refuses --level A with --move).
 ELBOW_PD_CANDIDATE_A = (8.0, 0.25)
 ELBOW_PD_CANDIDATE_A_CAP_NM = 1.0
-# Each run mode's table (candidate_a: (kp, kd) and its cap, or None).
+# x7_pd --level A --step (motion=step): candidate A's reference step,
+# mirroring elbow_pd::kCandidateAStepRad (10 degrees, unsigned in the
+# header, signed in the summary) and kCandidateAStepDelayS (after the
+# release marker). Both print with %.9g (0.174532925): compared within that
+# print's rounding.
+ELBOW_PD_CANDIDATE_A_STEP_RAD = math.radians(10.0)
+ELBOW_PD_CANDIDATE_A_STEP_DELAY_S = 8.0
+PD_STEP_PRINT_TOL = 1e-9
+# Each run mode's table (candidate_a: (kp, kd) and its cap, or None;
+# candidate_a_step: the step's size and delay, or None).
 PD_TABLES = {
     "wrist-pd": {
         "name": "wrist", "title": "the wrist rotation joint",
@@ -762,7 +789,8 @@ PD_TABLES = {
         "hysteresis": True, "ramp": WRIST_PD_RAMP_S,
         "amplitude": WRIST_PD_AMPLITUDE_RAD,
         "peak_speed": WRIST_PD_PEAK_SPEED,
-        "candidate_a": None, "candidate_a_cap": None},
+        "candidate_a": None, "candidate_a_cap": None,
+        "candidate_a_step": None},
     "elbow-pd": {
         "name": "elbow", "title": "the elbow joint",
         "joint": ELBOW_PD_JOINT, "levels": ELBOW_PD_LEVELS,
@@ -771,7 +799,9 @@ PD_TABLES = {
         "amplitude": ELBOW_PD_AMPLITUDE_RAD,
         "peak_speed": ELBOW_PD_PEAK_SPEED,
         "candidate_a": ELBOW_PD_CANDIDATE_A,
-        "candidate_a_cap": ELBOW_PD_CANDIDATE_A_CAP_NM},
+        "candidate_a_cap": ELBOW_PD_CANDIDATE_A_CAP_NM,
+        "candidate_a_step": (ELBOW_PD_CANDIDATE_A_STEP_RAD,
+                             ELBOW_PD_CANDIDATE_A_STEP_DELAY_S)},
 }
 # x7_pd --breakaway (run_mode elbow-breakaway): the elbow's table, run with
 # zero gains (level 0) and the breakaway probe on top.
@@ -1006,14 +1036,16 @@ if pd:
             "(the probe has no reference motion: hold)")
     elif pd_params["level"] == "A":
         # Candidate A: the elbow's only, with its own gains and cap, and a
-        # hold (its first trial has no reference motion).
+        # hold (its first trial has no reference motion), or a hold with
+        # its reference step (x7_pd --step).
         assert pd_table["candidate_a"] is not None, (
             f"--pd: level=A (candidate A) on {pd_table['title']} "
             f"{pd_joint}: candidate A is offered on the elbow (joint "
             f"{ELBOW_PD_JOINT}) only")
-        assert pd_params["motion"] == "hold", (
+        assert pd_params["motion"] in ("hold", "step"), (
             f"--pd: a candidate-A log with motion={pd_params['motion']} "
-            "(candidate A runs as a hold only)")
+            "(candidate A runs as a hold, or a hold with its reference "
+            "step: never a move)")
         pd_level = "A"
         level_kp, level_kd = pd_table["candidate_a"]
         pd_cap = pd_table["candidate_a_cap"]
@@ -1022,6 +1054,12 @@ if pd:
             f"--pd: unknown gain level {pd_params['level']}")
         pd_level = int(pd_params["level"])
         level_kp, level_kd = pd_table["levels"][pd_level - 1]
+        # The reference step is candidate A's (x7_pd --step requires
+        # --level A, on the elbow).
+        assert pd_params["motion"] != "step", (
+            f"--pd: motion=step at level {pd_level} on "
+            f"{pd_table['title']} {pd_joint}: the reference step is "
+            "candidate A's only (level=A, on the elbow)")
     if pd_level != "A":
         pd_cap = pd_table["cap"]
     # The verdict's and the messages' name of the setting.
@@ -1051,21 +1089,36 @@ if pd:
                 f"0) nor the tuning table's hysteresis "
                 f"({WRIST_PD_VEL_HYST_RAD:.9g}, {WRIST_PD_VEL_RES_TAU_S:g})")
             pd_hysteresis = True
+    pd_motion = pd_params["motion"]
+    assert pd_motion in ("hold", "move", "step"), (
+        f"--pd: unknown motion {pd_motion}")
+    # The delay after the marker: the motion's (shared by both joints), or
+    # candidate A's step's (move_delay_s carries it in a step log).
+    pd_move_delay = (pd_table["candidate_a_step"][1] if pd_motion == "step"
+                     else WRIST_PD_MOVE_DELAY_S)
     for key, value in (("kp", level_kp), ("kd", level_kd),
                        ("cap_nm", pd_cap),
                        ("vel_tau_s", pd_table["vel_tau"]),
                        ("ramp_s", pd_table["ramp"]),
                        ("peak_speed_rad_s", pd_table["peak_speed"]),
-                       ("move_delay_s", WRIST_PD_MOVE_DELAY_S)):
+                       ("move_delay_s", pd_move_delay)):
         assert abs(declared[key] - value) <= 1e-12, (
             f"--pd: {pd_setting} declares {key}={pd_params[key]}, the "
             f"tuning table says {value:g}")
-    pd_motion = pd_params["motion"]
-    assert pd_motion in ("hold", "move"), f"--pd: unknown motion {pd_motion}"
     pd_amplitude = declared["amplitude_rad"]
     table_amplitude = pd_table["amplitude"]
     if pd_motion == "hold":
         assert pd_amplitude == 0.0, "--pd: a hold with a nonzero amplitude"
+    elif pd_motion == "step":
+        # Candidate A's step (level=A on the elbow, checked above), whose
+        # size is the tuning table's, unsigned (its direction is the
+        # operator's: the summary's move_amplitude carries the sign).
+        assert pd_anchor_release, "--pd: a step log without anchor=release"
+        step_rad = pd_table["candidate_a_step"][0]
+        assert abs(pd_amplitude - step_rad) <= PD_STEP_PRINT_TOL, (
+            f"--pd: a step of amplitude_rad={pd_params['amplitude_rad']}, "
+            f"candidate A's step is {step_rad:.9g} rad (10 degrees, "
+            "unsigned)")
     elif pd_anchor_release:
         # The magnitude: the direction is chosen at the release.
         assert abs(pd_amplitude - table_amplitude) <= 1e-12, (
@@ -2863,9 +2916,25 @@ if reply:
                     pd_motion_stopped and k_end == n - 1
                     and logged[k_end] == P_ABORTED):
                 probe_written += 1
+    # x7_pd --step writes no line when it is set, but one in the cycle that
+    # took it (the first row after the marker + the step's delay, by the
+    # feedback stamps; none when the run ended before it or the motion stop
+    # tripped on that row), or its refusal at the engaging row.
+    started_written = pd_fields["move_started"] if pd else 0
+    if pd and pd_motion == "step" and started_written:
+        started_written = 0
+        k_m = next((k for k, r in enumerate(rows) if r["released"] == "1"),
+                   None)
+        if k_m is not None:
+            ft_m = float(rows[k_m]["feedback_time"])
+            k_s = next((k for k in range(k_m, n)
+                        if float(rows[k]["feedback_time"]) - ft_m
+                        > pd_move_delay - STAMP_TOL), None)
+            if k_s is not None and not (pd_motion_stopped and k_s == n - 1):
+                started_written = 1
     written = (1 + (0 if t_marker is None else 1) + count["ignored_presses"]
                + (event_rows if is_feel else 0)
-               + (pd_fields["move_started"] if pd else 0)
+               + started_written
                + (pd_fields["move_refused"] if pd and pd_anchor_release
                   else 0)
                + (1 if pd_motion_stopped else 0) + probe_written)
@@ -3142,9 +3211,12 @@ if pd:
             engagement = "anchor at release, never engaged (marker on the " \
                 "last row)"
         # The motion: decided once, by the engaging row's observer, from
-        # the anchor: started kMoveDelayS after the marker, or refused.
+        # the anchor: started kMoveDelayS after the marker, or refused. The
+        # step (x7_pd --step) is decided the same way, its delay after the
+        # marker, and recorded in the same keys.
+        what = "step" if pd_motion == "step" else "motion"
         assert not (move_started and move_refused), (
-            "pd_summary: the motion both started (move_started=1) and was "
+            f"pd_summary: the {what} both started (move_started=1) and was "
             "refused (move_refused=1)")
         if pd_motion == "hold":
             assert not move_started and not move_refused, (
@@ -3153,22 +3225,26 @@ if pd:
                 f"{pd_fields['move_refused']})")
         elif k_engage is not None:
             assert move_started or move_refused, (
-                "a move run whose PD engaged on a logged row neither "
-                "started nor refused its motion")
+                f"a {pd_motion} run whose PD engaged on a logged row neither "
+                f"started nor refused its {what}")
         else:
             assert not move_started and not move_refused, (
                 "pd_summary: a motion decided (move_started="
                 f"{pd_fields['move_started']}, move_refused="
                 f"{pd_fields['move_refused']}) without an engaging row")
         if move_started:
+            if pd_motion == "step":
+                # Candidate A's step, signed: 10 degrees either way.
+                assert abs(abs(amplitude) - step_rad) <= PD_STEP_PRINT_TOL, (
+                    f"pd_summary move_amplitude={amplitude}, candidate A's "
+                    f"step is +-{step_rad:.9g} rad (10 degrees)")
             assert abs(abs(amplitude) - pd_amplitude) <= 1e-12, (
                 f"pd_summary move_amplitude={amplitude}, the header's "
                 f"amplitude_rad is {pd_amplitude:g}")
-            assert abs(move_t0 - (t_marker + WRIST_PD_MOVE_DELAY_S)) \
+            assert abs(move_t0 - (t_marker + pd_move_delay)) \
                 <= PD_TIME_TOL, (
-                f"the motion starts at {move_t0} s, not "
-                f"{WRIST_PD_MOVE_DELAY_S:g} s after the marker at "
-                f"{t_marker} s")
+                f"the {what} starts at {move_t0} s, not "
+                f"{pd_move_delay:g} s after the marker at {t_marker} s")
         else:
             assert move_t0 == -1.0 and amplitude == 0.0, (
                 f"pd_summary: no motion started, but move_t0={move_t0} and "
@@ -3230,6 +3306,19 @@ if pd:
 
     if anchor is not None:
         span_lo, span_hi = sorted((anchor, anchor + amplitude))
+    # x7_pd --step: JointPd takes the step at the first update whose run
+    # time is after the marker's plus the delay (JointPd::startStep, the
+    # observer's marker_->t_released + delay), so the reference is the
+    # anchor through that time and anchor + the summary's signed step from
+    # the first row after it on, never back. Run times are differences of
+    # feedback stamps (arm/runner.hpp), which the log prints to the
+    # microsecond (the t column only to 0.1 ms): the row's time after the
+    # marker's is its stamp less the marker row's. A row within the stamps'
+    # rounding of the step time may be either, never a step back.
+    step_row = None  # the first row the step is in force on
+    if pd_motion == "step" and move_started:
+        ft_marker = float(rows[k_marker]["feedback_time"])
+        step_target = anchor + amplitude
     clamped_rows = 0
     max_tau = 0.0
     excursion = 0.0
@@ -3254,8 +3343,56 @@ if pd:
             continue  # anchor at release: not engaged yet (checked above)
         excursion = max(excursion, abs(q_ref - anchor))
         # The reference: the anchor outside the motion, the declared
-        # motion within it.
-        if not move_started or t < move_t0 - PD_TIME_TOL \
+        # motion within it; with a step, the anchor before the step and
+        # the stepped reference after it (its rate 0 throughout).
+        if pd_motion == "step":
+            assert dq_ref == 0.0, (
+                f"row {k} (t={t}): a reference speed {dq_ref} in a step run "
+                "(the step's rate is 0)")
+            at_anchor = abs(q_ref - anchor) <= 1e-9
+            if not move_started:
+                assert at_anchor, (
+                    f"row {k} (t={t}): the reference {q_ref} is not the "
+                    f"anchor {anchor} (the step was "
+                    f"{'refused' if move_refused else 'never set'})")
+            else:
+                stepped = abs(q_ref - step_target) <= PD_Q_TOL
+                after = (float(r["feedback_time"]) - ft_marker
+                         - pd_move_delay)
+                if at_anchor and step_row is not None:
+                    raise AssertionError(
+                        f"row {k} (t={t}): the reference stepped back to "
+                        f"the anchor {anchor} after the step (in force "
+                        f"from row {step_row}, t={rows[step_row]['t']})")
+                if after < -STAMP_TOL:
+                    assert not stepped, (
+                        f"row {k} (t={t}): the reference stepped to "
+                        f"{q_ref} before the step time (marker at "
+                        f"{t_marker} s + {pd_move_delay:g} s; this row is "
+                        f"{-after:.6f} s before it)")
+                    assert at_anchor, (
+                        f"row {k} (t={t}): the reference {q_ref} is not "
+                        f"the anchor {anchor} before the step")
+                elif after > STAMP_TOL:
+                    assert not (at_anchor and step_row is None), (
+                        f"row {k} (t={t}): the reference did not step on "
+                        f"the first row after the step time (marker at "
+                        f"{t_marker} s + {pd_move_delay:g} s; this row is "
+                        f"{after:.6f} s after it): still the anchor "
+                        f"{anchor}")
+                    assert stepped, (
+                        f"row {k} (t={t}): the reference {q_ref} is not "
+                        f"the anchor + the summary's step "
+                        f"{amplitude:+.9g} = {step_target:.6f} after the "
+                        "step")
+                else:
+                    assert at_anchor or stepped, (
+                        f"row {k} (t={t}): the reference {q_ref} is "
+                        f"neither the anchor {anchor} nor the stepped "
+                        f"{step_target:.6f} at the step time")
+                if stepped and step_row is None:
+                    step_row = k
+        elif not move_started or t < move_t0 - PD_TIME_TOL \
                 or t > move_end + PD_TIME_TOL:
             assert abs(q_ref - anchor) <= 1e-9 and dq_ref == 0.0, (
                 f"row {k} (t={t}): the reference {q_ref} (speed {dq_ref}) "
@@ -3289,7 +3426,8 @@ if pd:
         elif abs(raw) < cap - PD_LAW_TOL:
             assert not clamped, (
                 f"row {k}: pd_clamped, but the law is within the cap")
-    if move_started and float(rows[-1]["t"]) >= move_t0 + leg + PD_TIME_TOL:
+    if pd_motion == "move" and move_started \
+            and float(rows[-1]["t"]) >= move_t0 + leg + PD_TIME_TOL:
         # The run passed the motion's far end: the reference got there.
         assert excursion >= abs(amplitude) - 1e-3, (
             f"the reference moved {excursion} rad, the motion is "
@@ -3318,7 +3456,20 @@ if pd:
         limiter = (f"; limiter on joint {pd_joint}: "
                    f"{pd_fields['limiter_clamped_rows']} clamped rows, "
                    f"{pd_fields['limiter_gated_rows']} gated rows")
-    if move_started:
+    if pd_motion == "step":
+        # x7_pd --step, in the move's words.
+        if move_started and step_row is not None:
+            motion = (f"step of {amplitude:+g} rad at t={move_t0:g} s, in "
+                      f"force from the row at t={rows[step_row]['t']} s")
+        elif move_started:
+            motion = (f"step of {amplitude:+g} rad at t={move_t0:g} s, the "
+                      "run ended before it")
+        elif move_refused:
+            # As for a move: why is not in the log.
+            motion = "step refused"
+        else:
+            motion = "step never started"
+    elif move_started:
         motion = (f"move of {amplitude:+g} rad from t={move_t0:g} s, "
                   f"reference reached {excursion:.4f} rad")
     elif pd_motion == "hold":

@@ -76,8 +76,8 @@
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
 //                 [--joint wrist|elbow]
-//                 --level N|A [--move] [--velocity-hysteresis]
-//                 [--evaluation-time seconds]
+//                 --level N|A [--move] [--step positive|negative]
+//                 [--velocity-hysteresis] [--evaluation-time seconds]
 //                 --loop grid|reply [--rt-priority N --rt-cpu C]
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
@@ -229,6 +229,39 @@
 //      moves, and such a return can trip the motion stop. The motion stop,
 //      the release protocol, the backstops and the shutdown are the
 //      ladder's.
+//    * --step positive|negative (with --joint elbow --level A only, hence
+//      --loop reply; the words and the sign convention of --breakaway on
+//      joint 3) adds candidate A's reference step to the hold: the trial of
+//      its return without a hand (owner's choice 2026-12-03;
+//      elbow_pd::kCandidateAStepRad, kCandidateAStepDelayS,
+//      kCandidateAStepClearanceRad; PdJointSpec::candidate_a_step_*).
+//      Refused before the log is created and before any bus contact,
+//      each with its own message: with --breakaway, on the wrist, without
+//      --level A (a ladder level, or no level), with --move, with another
+//      word or without one, and given twice. The observer of the engaging
+//      sample decides it as it decides a move: when the anchor just taken
+//      has room for the step and its clearance on the step's side within
+//      the joint's soft limits (gravity/wrist_pd_support.hpp: stepHasRoom),
+//      JointPd::startStep steps the reference kCandidateAStepDelayS after
+//      the marker (marker_->t_released + delay, the move's time base): from
+//      the first update after that time the reference is the anchor plus
+//      the signed step, all at once, and stays there (its rate stays 0);
+//      otherwise the step is REFUSED, the joint holds for the whole run,
+//      and one console line says why (no room on that side, or the anchor
+//      outside the limits), as for a refused move. The cycle whose update
+//      took the step writes one line through the non-blocking console
+//      (droppable; none when the motion stop tripped on that sample).
+//      The log records a step as a move is recorded: the "# pd:" line says
+//      motion=step with the UNSIGNED step in amplitude_rad and the step's
+//      delay in move_delay_s (the same keys, in the same order;
+//      peak_speed_rad_s as for a hold), the "# pd_summary:" line
+//      move_started, move_t0 (the step's time), the signed step in
+//      move_amplitude, or move_refused. The instructions add what the step
+//      does, how the forearm may answer, and when to keep hands off. The
+//      motion stop (its posture stays the release posture: the step is
+//      inside its 30 degrees), the cap, the gain ramp, the backstops, the
+//      second ENTER and the shutdown are unchanged. --level A without
+//      --step is the hold above, unchanged.
 //    * --loop grid|reply is REQUIRED (x7_float keeps its default), and
 //      --loop grid runs the wrist at --level 1 only, without
 //      --velocity-hysteresis: levels 2 and 3 and the hysteresis are
@@ -553,6 +586,19 @@ struct PdJointSpec {
   // and 0).
   const arm::tuning::PdLevel* candidate_a;
   double candidate_a_torque_cap_nm;
+  // --step (candidate A's reference step): its size [rad], unsigned, its
+  // time after the release marker [s] and the room it needs beyond its size
+  // on its side [rad] (elbow_pd::kCandidateAStep*); 0 where candidate A is
+  // not offered.
+  double candidate_a_step_rad;
+  double candidate_a_step_delay_s;
+  double candidate_a_step_clearance_rad;
+  // What the operator sees the joint do on a positive and on a negative
+  // step, whatever the posture (the elbow's angle is 0 with the arm
+  // straight and negative when bent, limits -161 to 0 degrees); null where
+  // candidate A is not offered.
+  const char* step_positive_does;
+  const char* step_negative_does;
 };
 
 constexpr PdJointSpec kWristPdSpec{
@@ -578,6 +624,11 @@ constexpr PdJointSpec kWristPdSpec{
     false,                           // breakaway_offered
     nullptr,                         // candidate_a
     0.0,                             // candidate_a_torque_cap_nm
+    0.0,                             // candidate_a_step_rad
+    0.0,                             // candidate_a_step_delay_s
+    0.0,                             // candidate_a_step_clearance_rad
+    nullptr,                         // step_positive_does
+    nullptr,                         // step_negative_does
 };
 
 constexpr PdJointSpec kElbowPdSpec{
@@ -603,6 +654,11 @@ constexpr PdJointSpec kElbowPdSpec{
     true,                          // breakaway_offered
     &elbow_pd::kCandidateA,        // candidate_a
     elbow_pd::kCandidateATorqueCapNm,  // candidate_a_torque_cap_nm
+    elbow_pd::kCandidateAStepRad,      // candidate_a_step_rad
+    elbow_pd::kCandidateAStepDelayS,   // candidate_a_step_delay_s
+    elbow_pd::kCandidateAStepClearanceRad,  // candidate_a_step_clearance_rad
+    "the elbow straightens",       // step_positive_does
+    "the elbow bends further",     // step_negative_does
 };
 
 // "the wrist rotation joint (joint 6)", "the elbow (joint 3, servo ID 5)".
@@ -636,6 +692,10 @@ struct PdRun {
                        : spec->torque_cap_nm;
   }
   bool move = false;
+  // --step: candidate A's reference step, its direction on the joint, +1 or
+  // -1 (the operator's choice, never swapped); 0 without it.
+  int step_sign = 0;
+  bool step() const { return step_sign != 0; }
   bool velocity_hysteresis = false;  // --velocity-hysteresis (wrist only)
   // --breakaway: the bias direction on the joint, +1 or -1 (the first
   // leg's, with two legs); 0 for a PD run. A probe run has no level and zero
@@ -871,6 +931,49 @@ std::size_t formatPdMotionRefused(char* buf, std::size_t size,
                 spec.name, t, spec.joint, anchor,
                 spec.move_amplitude + x7::gravity::kMoveClearanceRad, lo, hi,
                 spec.name);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// x7_pd --step: the line of the cycle whose update took candidate A's
+// reference step (its sample's time t), through the non-blocking console.
+// A statement only: read late, it asks the operator to do nothing.
+std::size_t formatPdStep(char* buf, std::size_t size, const PdJointSpec& spec,
+                         double t, int sign) {
+  const int n = std::snprintf(
+      buf, size,
+      "%s reference step at t=%.2f s: %.0f degrees in the %s direction of "
+      "joint %d, all at once; %s\n",
+      spec.name, t, spec.candidate_a_step_rad * 180.0 / M_PI,
+      directionName(sign), spec.joint, spec.motion_start);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// x7_pd --step without the room it needs on its side at the anchor (its
+// size and clearance to the joint's soft limit), or with the anchor itself
+// outside the limits: refused, and the joint holds for the whole run, as
+// for a refused move. A statement only.
+std::size_t formatPdStepRefused(char* buf, std::size_t size,
+                                const PdJointSpec& spec, double t, int sign,
+                                double anchor, double lo, double hi) {
+  const double needed =
+      spec.candidate_a_step_rad + spec.candidate_a_step_clearance_rad;
+  const int n =
+      x7::gravity::anchorOutsideLimits(anchor, lo, hi)
+          ? std::snprintf(
+                buf, size,
+                "%s step refused (t=%.2f s): at the release posture joint %d "
+                "is at %.3f rad, outside its limits [%.3f, %.3f]; the %s is "
+                "held there, with no step\n",
+                spec.name, t, spec.joint, anchor, lo, hi, spec.name)
+          : std::snprintf(
+                buf, size,
+                "%s step refused (t=%.2f s): at the release posture joint %d "
+                "is at %.3f rad, with less than the %.3f rad (%.0f degrees) "
+                "the %s step needs to its %s limit (limits [%.3f, %.3f]); "
+                "the %s is held there, with no step\n",
+                spec.name, t, spec.joint, anchor, needed,
+                needed * 180.0 / M_PI, directionName(sign),
+                sign > 0 ? "upper" : "lower", lo, hi, spec.name);
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
@@ -1236,6 +1339,19 @@ struct FloatLogObserver : arm::CycleObserver {
         // (peak_after_rad; review finding 3: that sample is the largest
         // displacement of all, and without it the record stopped short of
         // the stop); otherwise the probe takes this sample.
+        // x7_pd --step: the cycle whose update took the step (JointPd
+        // compares the same t with the same start time: the first update
+        // after it), once. Its line unless the motion stop tripped on this
+        // sample (its line says what happens now).
+        if (pd_step_pending_ && t > pd_move_t0) {
+          pd_step_pending_ = false;
+          pd_step_effect_t = t;
+          if (!motion_stop) {
+            char line[256];
+            say(line, formatPdStep(line, sizeof line, *pd_spec_, t,
+                                   pd_step_sign_));
+          }
+        }
         if (probe_attached_) {
           if (tripped) {
             if (seq_.running()) {
@@ -1256,6 +1372,7 @@ struct FloatLogObserver : arm::CycleObserver {
         pd_engage_seen_ = true;
         envelope_.arm(t, q);
         if (pd_move_) startPdMotion(t);
+        if (pd_step_sign_ != 0) startPdStep(t);
         // x7_pd --breakaway: the probe starts with the release posture.
         if (probe_attached_) seq_.start(t, probe_joint_, probe_sign_, q);
       }
@@ -1374,6 +1491,12 @@ struct FloatLogObserver : arm::CycleObserver {
     pd_hi_ = hi;
   }
 
+  // x7_pd --step: candidate A's reference step on the PD's joint (attachPd
+  // first, without a move), in the direction sign (+1 or -1), decided in
+  // the engaging cycle against the soft limits given to attachPd. Before
+  // the run only.
+  void attachStep(int sign) { pd_step_sign_ = sign; }
+
   // x7_pd --breakaway: the breakaway probe on the PD's joint (attachPd
   // first; its controller runs with zero gains and a bias limit), in the
   // direction sign (+1 or -1; the first leg's), up to the run's ceiling, in
@@ -1418,16 +1541,23 @@ struct FloatLogObserver : arm::CycleObserver {
   x7::OperatorConsole* console_;  // reply only: the non-blocking console
   std::uint64_t rows_logged = 0;  // rows the writer accepted
   // Reply only: lines the console refused (READY, the marker
-  // acknowledgement, the PD motion's start or refusal, the motion stop, an
-  // ignored press, EVENT MARKs); the run and the rows are unchanged.
+  // acknowledgement, the PD motion's start or refusal, the PD step's
+  // refusal or its taking effect, the motion stop, an ignored press, EVENT
+  // MARKs); the run and the rows are unchanged.
   std::uint64_t console_lines_dropped = 0;
   // x7_pd --move: the reference motion was started after the marker, its
   // start time [s] (-1 until then) and signed amplitude [rad] (0 until
-  // then); or it was refused (no room either way at the anchor).
+  // then); or it was refused (no room either way at the anchor). x7_pd
+  // --step records its step here the same way (started: set for its time,
+  // with the signed step; refused: no room on its side, or the anchor
+  // outside the limits).
   bool pd_move_started = false;
   double pd_move_t0 = -1.0;
   double pd_move_amplitude = 0.0;
   bool pd_move_refused = false;
+  // x7_pd --step: the time of the cycle whose update took the step [s]; -1
+  // until then (and when the run ended before it).
+  double pd_step_effect_t = -1.0;
   // x7_pd: logged rows on which the limiter clamped (clampedN) or gated
   // (gatedN) the PD joint's command.
   std::uint64_t pd_limiter_clamped_rows = 0;
@@ -1458,6 +1588,36 @@ struct FloatLogObserver : arm::CycleObserver {
       pd_move_t0 = t_start;
       pd_move_amplitude = amplitude;
       say(line, formatPdMotion(line, sizeof line, spec, t_start, sign));
+    }
+  }
+
+  // x7_pd --step, in the engaging cycle: candidate A's step in the chosen
+  // direction, kept only with room for it and its clearance on its side
+  // from the anchor just taken (and the anchor inside the soft limits). It
+  // takes effect at the first update after kCandidateAStepDelayS past the
+  // marker (no line now: the instructions said when; the line comes in that
+  // cycle), or is refused (the joint holds at the anchor; one line says
+  // why).
+  void startPdStep(double t) {
+    const PdJointSpec& spec = *pd_spec_;
+    const double anchor = pd_->anchor(spec.joint);
+    const double amplitude = pd_step_sign_ * spec.candidate_a_step_rad;
+    if (!x7::gravity::stepHasRoom(anchor, pd_lo_, pd_hi_, amplitude,
+                                  spec.candidate_a_step_clearance_rad)) {
+      pd_move_refused = true;
+      char line[320];
+      say(line, formatPdStepRefused(line, sizeof line, spec, t, pd_step_sign_,
+                                    anchor, pd_lo_, pd_hi_));
+      return;
+    }
+    const double t_start =
+        marker_->t_released + spec.candidate_a_step_delay_s;
+    // Engaged, enabled, finite, nonzero, none set: startStep accepts it.
+    if (pd_->startStep(spec.joint, t_start, amplitude)) {
+      pd_move_started = true;
+      pd_move_t0 = t_start;
+      pd_move_amplitude = amplitude;
+      pd_step_pending_ = true;
     }
   }
 
@@ -1529,6 +1689,8 @@ struct FloatLogObserver : arm::CycleObserver {
   arm::JointPd* pd_ = nullptr;  // x7_pd only
   const PdJointSpec* pd_spec_ = nullptr;  // x7_pd only: the PD's joint
   bool pd_move_ = false;
+  int pd_step_sign_ = 0;           // x7_pd --step: its direction, 0 without
+  bool pd_step_pending_ = false;   // ... set, and not yet taken
   double pd_lo_ = 0.0;  // the PD joint's soft limits [rad]
   double pd_hi_ = 0.0;
   bool pd_engage_seen_ = false;  // the engaging cycle has been observed
@@ -1555,6 +1717,9 @@ struct PdOutcome {
   double move_t0 = -1.0;  // [s] the motion's start, -1 when none
   double move_amplitude = 0.0;  // [rad] signed, as started; 0 when none
   bool move_refused = false;    // no room either way at the anchor
+  // x7_pd --step (recorded in the move's fields above): the time of the
+  // cycle that took the step [s], -1 when the run ended before it or none
+  double step_effect_t = -1.0;
   bool engaged = false;         // the feedback engaged (after the marker)
   double engage_t = -1.0;       // [s] the engaging sample's, -1 when none
   // Logged rows on which the limiter clamped or gated the joint's command.
@@ -1570,6 +1735,7 @@ PdOutcome pdOutcome(const arm::JointPd& pd, const PdRun& run,
   out.move_t0 = observer.pd_move_t0;
   out.move_amplitude = observer.pd_move_amplitude;
   out.move_refused = observer.pd_move_refused;
+  out.step_effect_t = observer.pd_step_effect_t;
   out.engaged = pd.engaged();
   out.engage_t = pd.engaged() ? pd.engageTime() : -1.0;
   out.limiter_clamped_rows = observer.pd_limiter_clamped_rows;
@@ -1648,7 +1814,26 @@ void printPdSummary(const PdOutcome& pd, const PdRun& run) {
               run.velocity_hysteresis ? " (velocity hysteresis on)" : "",
               run.capNm(),
               static_cast<unsigned long long>(pd.clamped_updates));
-  if (!run.move) {
+  if (run.step()) {
+    // x7_pd --step (candidate A's reference step).
+    const double degrees = spec.candidate_a_step_rad * 180.0 / M_PI;
+    if (pd.move_started && pd.step_effect_t >= 0.0) {
+      std::printf("; reference step of %.0f degrees in the %s direction, "
+                  "in effect from t=%.2f s\n",
+                  degrees, directionName(run.step_sign), pd.step_effect_t);
+    } else if (pd.move_started) {
+      std::printf("; reference step of %.0f degrees in the %s direction set "
+                  "for t=%.2f s; the run ended before it\n",
+                  degrees, directionName(run.step_sign), pd.move_t0);
+    } else if (pd.move_refused) {
+      std::printf("; reference step REFUSED (too little room to the joint's "
+                  "limit on its side, or the joint outside its limits, at "
+                  "the release posture; the %s was held there)\n",
+                  spec.name);
+    } else {
+      std::printf("; reference step never set (no release marker)\n");
+    }
+  } else if (!run.move) {
     std::printf("; hold (no reference motion)\n");
   } else if (pd.move_started) {
     std::printf("; reference motion started at t=%.2f s, in the %s "
@@ -2480,6 +2665,34 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                   1e3 * x7::gravity::kStopSpeedWindowS,
                   x7::gravity::kStopDisplacementRad * 180.0 / M_PI);
     }
+    if (pd->step()) {
+      // Candidate A's reference step (--step), from its constants. The
+      // direction is joint 3's sign, as --breakaway names it, with what the
+      // operator sees the joint do (PdJointSpec::step_*_does).
+      const double degrees = spec.candidate_a_step_rad * 180.0 / M_PI;
+      std::printf("%.0f s after your first ENTER the program moves the %s's "
+                  "reference by %.0f degrees in the %s direction of joint "
+                  "%d (%s), all at once.\n"
+                  "The forearm then swings about %.0f degrees that way by "
+                  "itself, fast (up to about %g rad/s in simulation), or "
+                  "does not move at all if the joint's friction holds it: "
+                  "the PD then keeps pushing with %.1f Nm until the run "
+                  "ends, and the forearm may swing when it is touched.\n"
+                  "Keep your hands off the arm until the forearm has been at "
+                  "rest for a few seconds.\n"
+                  "With less than %.0f degrees of room to the joint's limit "
+                  "on that side at your first ENTER, the step is refused "
+                  "and the %s just holds.\n",
+                  spec.candidate_a_step_delay_s, spec.name, degrees,
+                  directionName(pd->step_sign), spec.joint,
+                  pd->step_sign > 0 ? spec.step_positive_does
+                                    : spec.step_negative_does,
+                  degrees, kCandidateAReturnSpeedSimRadS, pd->capNm(),
+                  (spec.candidate_a_step_rad +
+                   spec.candidate_a_step_clearance_rad) *
+                      180.0 / M_PI,
+                  spec.name);
+    }
     if (pd->move) {
       std::printf("%.0f s after your first ENTER %s about %.0f degrees "
                   "(%.1f rad) out and back, slowly (at most %.1f rad/s), "
@@ -2573,8 +2786,18 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
     // level, or level=A for candidate A with its own cap), and the motion:
     // its UNSIGNED amplitude, 0 for a hold (the direction is chosen at the
     // release marker; the summary records the signed amplitude started).
+    // Candidate A's reference step (--step) is motion=step with the
+    // unsigned step and the step's delay in move_delay_s (the same keys;
+    // the summary records the signed step). peak_speed_rad_s is the
+    // table's in every case.
     // anchor=release: the reference is anchored at the sample after the
     // release marker, not at the first cycle (earlier logs carry no key).
+    const char* motion = pd->move ? "move" : pd->step() ? "step" : "hold";
+    const double amplitude = pd->move     ? spec.move_amplitude
+                             : pd->step() ? spec.candidate_a_step_rad
+                                          : 0.0;
+    const double delay =
+        pd->step() ? spec.candidate_a_step_delay_s : kMoveDelayS;
     log.appendf(
         "# pd: joint=%d level=%s kp=%.9g kd=%.9g cap_nm=%.9g "
         "vel_tau_s=%.9g vel_hyst_rad=%.9g vel_res_tau_s=%.9g ramp_s=%.9g "
@@ -2584,9 +2807,7 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
         spec.velocity_filter_tau,
         pd->velocity_hysteresis ? spec.velocity_hysteresis_rad : 0.0,
         pd->velocity_hysteresis ? spec.velocity_residual_tau : 0.0,
-        spec.ramp_s, pd->move ? "move" : "hold",
-        pd->move ? spec.move_amplitude : 0.0, spec.move_peak_speed,
-        kMoveDelayS);
+        spec.ramp_s, motion, amplitude, spec.move_peak_speed, delay);
     // The motion stop's limits (gravity/motion_envelope.hpp), measured on
     // the arm joints from the release posture (the engaging sample). Its
     // presence marks this header generation (earlier logs carry no line).
@@ -2753,6 +2974,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   bool pd_breakaway_given = false;  // --breakaway (x7_pd's breakaway probe)
   bool pd_ceiling_given = false;    // --breakaway-ceiling (its ceiling)
   std::string pd_ceiling_token;     // ... as given, for the messages
+  bool pd_step_given = false;       // --step (candidate A's reference step)
   const auto& rest = cli.rest;
   for (std::size_t i = 0; i < rest.size(); ++i) {
     if (std::strcmp(rest[i], "--feel") == 0) {
@@ -2850,6 +3072,29 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         return 1;
       }
       pd_ceiling_given = true;
+    } else if (wrist_pd_app && std::strcmp(rest[i], "--step") == 0) {
+      if (i + 1 >= rest.size() ||
+          std::strncmp(rest[i + 1], "--", 2) == 0) {
+        std::fprintf(stderr,
+                     "--step requires a value (positive or negative)\n");
+        return 1;
+      }
+      if (pd_step_given) {
+        std::fprintf(stderr, "--step given more than once\n");
+        return 1;
+      }
+      // The direction on joint 3, in --breakaway's words and sign.
+      const std::string direction = rest[++i];
+      if (direction == "positive") {
+        pd_run.step_sign = 1;
+      } else if (direction == "negative") {
+        pd_run.step_sign = -1;
+      } else {
+        std::fprintf(stderr, "--step must be positive or negative, not %s\n",
+                     direction.c_str());
+        return 1;
+      }
+      pd_step_given = true;
     } else if (wrist_pd_app && std::strcmp(rest[i], "--move") == 0) {
       pd_run.move = true;
     } else if (wrist_pd_app &&
@@ -2922,6 +3167,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         std::fprintf(stderr, "usage: x7_pd [--config path] [--port dev] "
                              "[--log out.csv] [--joint wrist|elbow] "
                              "--level N|A [--move] "
+                             "[--step positive|negative] "
                              "[--velocity-hysteresis] "
                              "[--evaluation-time seconds] --loop "
                              "grid|reply [--rt-priority N --rt-cpu C] "
@@ -2929,7 +3175,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "only, no --velocity-hysteresis; --joint elbow: "
                              "--loop reply only, no "
                              "--velocity-hysteresis; --level A: candidate A, "
-                             "--joint elbow only, no --move)\n"
+                             "--joint elbow only, no --move; --step "
+                             "positive|negative: with --level A only)\n"
                              "       x7_pd [--config path] [--port dev] "
                              "[--log out.csv] --joint elbow --breakaway "
                              "positive|negative|positive-negative|"
@@ -2956,6 +3203,40 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   // x7_pd: the joint is known now (--joint, wrist by default), and the
   // options that depend on it are checked against its table.
   const PdJointSpec& pd_spec = *pd_run.spec;
+  // x7_pd --step: candidate A's reference step, on the elbow at --level A
+  // only (hence the reply-paced loop, checked below for A). Checked first,
+  // so that each refusal names the step's own reason, before any bus
+  // contact and before the log is created.
+  if (wrist_pd_app && pd_run.step()) {
+    if (pd_run.breakaway()) {
+      std::fprintf(stderr,
+                   "x7_pd --step refuses --breakaway: the breakaway probe has "
+                   "no feedback and no reference to step\n");
+      return 1;
+    }
+    if (pd_spec.candidate_a == nullptr) {
+      std::fprintf(stderr,
+                   "x7_pd --step is offered on the elbow only, with "
+                   "candidate A (--joint elbow --level A), not on the %s\n",
+                   pd_spec.name);
+      return 1;
+    }
+    if (!pd_level_given || pd_level_token != "A") {
+      const std::string given =
+          pd_level_given ? " (given: --level " + pd_level_token + ")" : "";
+      std::fprintf(stderr,
+                   "x7_pd --step requires --level A: the reference step is "
+                   "candidate A's trial, not a gain level's%s\n",
+                   given.c_str());
+      return 1;
+    }
+    if (pd_run.move) {
+      std::fprintf(stderr,
+                   "x7_pd --step refuses --move: one reference change per "
+                   "run, the step or the motion\n");
+      return 1;
+    }
+  }
   // x7_pd --breakaway-ceiling: the breakaway probe's own setting.
   if (wrist_pd_app && pd_ceiling_given && !pd_run.breakaway()) {
     std::fprintf(stderr,
@@ -3448,6 +3729,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         reply_observer->attachPd(&*reply_pd, pd_run.spec, pd_run.move,
                                  session.arm->softLimitLo()[pd_spec.joint],
                                  session.arm->softLimitHi()[pd_spec.joint]);
+        if (pd_run.step()) reply_observer->attachStep(pd_run.step_sign);
         if (pd_run.breakaway()) {
           reply_observer->attachProbe(pd_run.breakaway_sign,
                                       pd_run.breakaway_ceiling_nm,
@@ -3578,6 +3860,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         observer.attachPd(&controller, pd_run.spec, pd_run.move,
                           session.arm->softLimitLo()[pd_spec.joint],
                           session.arm->softLimitHi()[pd_spec.joint]);
+        if (pd_run.step()) observer.attachStep(pd_run.step_sign);
         ran = arm::run(robot, controller, duration_s, &observer, &report);
         arm_end = x7::captureArmEnd(*session.arm);
         clean = shutdown.run();
