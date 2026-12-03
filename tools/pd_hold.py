@@ -49,9 +49,19 @@ largest |pd_v| and the rows with pd_clamped = 1 in the window.
 Contact is not recorded: this scores the rows, not whether the hands were
 off.
 
+A step run (motion=step, x7_pd --step: its reference steps move_delay_s
+after the marker; pd_step.py scores the return) holds hands-off before
+the step, and its window is scored as a hold's when the window ends at or
+before the step row (the first row whose pd_q_ref differs from the
+anchor's): the output says the log is a step run and by how many seconds
+the window ends before the step. A step row inside the window (or before
+it) makes the run INDETERMINATE. A refused step (pd_q_ref never steps) is
+scored as a hold, and said so. In a step run the reference is checked to
+be constant from the engaging row to the step and from the step on.
+
 Refused (nothing scored, exit status 3): wrong arguments, a log without
-rows, not an x7_pd log, a log whose motion is not hold, and a breakaway
-probe log (level=0).
+rows, not an x7_pd log, a log whose motion is neither hold nor step (a
+move log), and a breakaway probe log (level=0).
 
 usage: pd_hold.py LOG.csv [--json]
 exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused
@@ -64,8 +74,8 @@ import sys
 
 USAGE = ("usage: pd_hold.py LOG.csv [--json]\n"
          "exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused (nothing "
-         "scored: wrong arguments, not an x7_pd hold log, a breakaway probe "
-         "log)")
+         "scored: wrong arguments, not an x7_pd hold or step log, a "
+         "breakaway probe log)")
 LSB = 2.0 * math.pi / 4096.0  # one encoder count [rad]
 H1_ENCODER_COUNTS = 1     # H1: readings within this many counts of the ref.
 H2_ANSWER_NM = 0.12       # H2: the largest |pd_tau| [Nm]
@@ -136,10 +146,12 @@ def read_log(path):
                                      for c in comments):
         raise Refused(f"{path}: a breakaway probe log (level=0), not a PD "
                       "hold")
-    if pd.get("motion") != "hold":
-        raise Refused(f"{path}: motion={pd.get('motion')}, not a hold")
+    if pd.get("motion") not in ("hold", "step"):
+        raise Refused(f"{path}: motion={pd.get('motion')}, not a hold or a "
+                      "step run")
     stop = [c for c in comments if c.startswith("# motion_stop_summary:")]
-    return header, rows, pd, key_values(stop[0]) if stop else {}
+    return (header, rows, pd, key_values(summary[0]),
+            key_values(stop[0]) if stop else {})
 
 
 def columns_of(path, header, rows, joint):
@@ -156,7 +168,8 @@ def columns_of(path, header, rows, joint):
 
 
 def analyse(path):
-    header, rows, pd, stop = read_log(path)
+    header, rows, pd, summary, stop = read_log(path)
+    step_run = pd.get("motion") == "step"
     try:
         joint = int(pd["joint"])
         setting = {"level": pd["level"], "kp": float(pd["kp"]),
@@ -193,6 +206,11 @@ def analyse(path):
     result["t_engage"] = t[engage]
     change = next((i for i in range(engage, len(rows))
                    if q_ref[i] != q_ref[engage]), None)
+    step = None
+    if step_run and change is not None:
+        # the step row; the reference is constant when it changes no more
+        step, change = change, next((i for i in range(change, len(rows))
+                                     if q_ref[i] != q_ref[change]), None)
     result["reference"] = {
         "pd_q_ref": q_ref[engage], "count": count(q_ref[engage]),
         "constant": change is None,
@@ -200,6 +218,15 @@ def analyse(path):
 
     w0 = tn[engage] + ns(setting["ramp_s"]) + ns(WINDOW_DELAY_S)
     w1 = w0 + ns(WINDOW_S)
+    if step_run:
+        result["step"] = {
+            "t": None if step is None else t[step],
+            "signed_rad": None if step is None
+            else q_ref[step] - q_ref[engage],
+            "window_end_before_step_s": None if step is None
+            else (tn[step] - w1) / 1e9,
+            "refused": summary.get("move_refused") == "1",
+            "move_started": summary.get("move_started")}
     idx = [i for i in range(len(rows)) if w0 <= tn[i] < w1]
     gaps = [(tn[i + 1] - tn[i], i) for i in range(len(rows) - 1)
             if tn[i] < w1 and tn[i + 1] > w0]
@@ -229,6 +256,10 @@ def analyse(path):
                    f"the rows at t={t[gap_at]:.4f} and "
                    f"{t[gap_at + 1]:.4f} s (more than "
                    f"{MAX_ROW_GAP_S * 1e3:g} ms)")
+    if step is not None and tn[step] < w1:
+        why.append(f"the reference steps at t={t[step]:.4f} s, before the "
+                   f"window's end at t={w1 / 1e9:.4f} s (a step run's "
+                   "window must end at or before its step)")
     if not idx:
         return result
 
@@ -314,6 +345,23 @@ def miss_names(cr):
     return out
 
 
+def step_text(st):
+    """The line a step run's output adds below the window's."""
+    if st["t"] is None:
+        why = ("the step was refused (move_refused=1)" if st["refused"]
+               else f"pd_q_ref never steps (move_started="
+               f"{st['move_started']})")
+        return f"step run: {why}; scored as a hold"
+    margin = st["window_end_before_step_s"]
+    where = (f"the window lies before the step: it ends {margin:.4f} s "
+             "before the step row" if margin >= 0 else
+             f"the window does NOT lie before the step: it ends "
+             f"{-margin:.4f} s after the step row")
+    return (f"step run: pd_q_ref steps by "
+            f"{math.degrees(st['signed_rad']):+.4f} deg at "
+            f"t={st['t']:.4f} s; {where}")
+
+
 def render(r):
     s = r["setting"]
     lines = [f"{r['log']}: PD hold on joint {r['joint']}, level={s['level']} "
@@ -323,9 +371,13 @@ def render(r):
     if r["t_engage"] is None:
         lines.append("  no engaging row: no window")
     else:
-        constant = ("constant from the engaging row on" if ref["constant"]
-                    else "NOT constant from the engaging row on: it first "
-                    f"changes at t={ref['first_change_t']:.4f} s")
+        stepped = r.get("step") is not None and r["step"]["t"] is not None
+        span = ("from the engaging row to the step and from the step on"
+                if stepped else "from the engaging row on")
+        constant = (f"constant {span}" if ref["constant"]
+                    else f"NOT constant {span}: it "
+                    f"{'changes again' if stepped else 'first changes'} at "
+                    f"t={ref['first_change_t']:.4f} s")
         lines.append(f"  engaging row t={r['t_engage']:.4f} s; reference "
                      f"pd_q_ref {ref['pd_q_ref']:+.6f} rad = count "
                      f"{ref['count']:+d}, {constant}")
@@ -334,6 +386,9 @@ def render(r):
                f"{w['largest_gap_s'] * 1e3:.1f} ms")
         lines.append(f"  window [{w['start']:.4f}, {w['end']:.4f}) s: "
                      f"{w['rows']} rows{gap}")
+        st = r.get("step")
+        if st is not None:
+            lines.append(f"  {step_text(st)}")
     if r["verdict"] == "INDETERMINATE":
         lines.append("verdict: INDETERMINATE (earns nothing)")
         lines += [f"  why: {x}" for x in r["indeterminate"]]

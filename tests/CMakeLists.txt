@@ -350,6 +350,18 @@ set_tests_properties(pd_hold_regressions PROPERTIES
   PASS_REGULAR_EXPRESSION "pd hold regressions OK"
   LABELS unit)
 
+# The return of an x7_pd step run scored against the owner's criteria (C1
+# to C4 over the 4 s after the reference step, C5 recorded; PASS, MISS or
+# INDETERMINATE) on synthetic logs.
+add_test(NAME pd_step_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_step.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_step_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd step regressions OK"
+  LABELS unit)
+
 # x7_pd --breakaway logs read back (interval, still position, approach,
 # current medians, repeatability) on synthetic logs.
 add_test(NAME breakaway_regressions

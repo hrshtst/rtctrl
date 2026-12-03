@@ -13,6 +13,18 @@ Phases, from the log's own records:
   move       the reference motion (out and back)
   recovery   the motion's end .. the last row
 
+A step run (motion=step, x7_pd --step: the reference steps once and
+stays) has instead
+
+  supported  first row .. the release marker
+  released   the marker .. the row before the step row
+  step       the step row .. the last row
+
+where the step row is the first row whose pd_q_ref differs from the
+anchor's (pd_q_ref on the row after the marker, where the PD engages). A
+refused step (pd_q_ref never leaves the anchor) gives the phases of a
+hold: supported and released.
+
 The log does not record contact: the operator takes hold of the arm again
 before ending a run, and may touch it in any phase. This tool says when a
 joint moved, never why.
@@ -65,13 +77,30 @@ def read_log(path):
             key_values(stop[0]) if stop else {})
 
 
-def phases_of(t, released, pd, summary):
+def step_row(q_ref, engage):
+    """The first row whose pd_q_ref differs from the anchor's (the
+    engaging row's), or None."""
+    if engage >= len(q_ref):
+        return None
+    return next((i for i in range(engage + 1, len(q_ref))
+                 if q_ref[i] != q_ref[engage]), None)
+
+
+def phases_of(t, released, q_ref, pd, summary):
     """[(name, first row, last row)], rows inclusive."""
     last = len(t) - 1
     marker = next((i for i, r in enumerate(released) if r == 1), None)
     if marker is None:
         return [("supported", 0, last)]
     out = [("supported", 0, marker)]
+    if pd.get("motion") == "step":
+        step = step_row(q_ref, marker + 1)
+        if step is None:
+            out.append(("released", marker, last))
+        else:
+            out.append(("released", marker, step - 1))
+            out.append(("step", step, last))
+        return out
     if summary.get("move_started") != "1":
         out.append(("released", marker, last))
         return out
@@ -97,7 +126,7 @@ def analyse(path):
     pd_joint = int(pd["joint"])
     q_ref = [float(r[col["pd_q_ref"]]) for r in rows]
     result = {"log": path, "pd_joint": pd_joint, "phases": []}
-    for name, a, b in phases_of(t, released, pd, summary):
+    for name, a, b in phases_of(t, released, q_ref, pd, summary):
         joints = []
         for j in range(DOF):
             seg = q[j][a:b + 1]

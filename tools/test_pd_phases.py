@@ -14,7 +14,11 @@ motion stop ended the run (its line and JSON key, absent when the summary
 says stopped=0), x7_pd --breakaway logs of the newest form (one direction
 and both in one launch: the probe's columns with probe_leg, a second
 summary line) read as the hold log of the same rows, and the refusals (no
-rows, not an x7_pd log, wrong arguments).
+rows, not an x7_pd log, wrong arguments). A step run (motion=step, the
+reference stepping 10 degrees after 11 s and staying): three phases,
+released ending on the row before the step row and step from it to the
+end, the PD joint's 10 degree error at the step row in the step phase,
+the limits counted in released; a refused step: the phases of a hold.
 """
 
 import json
@@ -27,6 +31,7 @@ import tempfile
 TOOL = "tools/pd_phases.py"
 DT = 0.01
 LEG = 15.0 / 8.0 * 0.3 / 0.5  # 1.125 s
+STEP = 0.174532925  # a step run's amplitude_rad
 
 COLUMNS = (["t", "released"]
            + [f"{n}{j}" for j in range(8) for n in ("q", "clamped", "gated")]
@@ -40,14 +45,24 @@ def blend(u):
 def write_log(d, name, *, marker: float | None = 3.0,
               move_t0: float | None = 5.0, t_end=10.0,
               summary_amplitude=None, pd_line=True, rows=True,
-              elbow=False, motion_stop=None, probe_legs=None):
+              elbow=False, motion_stop=None, probe_legs=None,
+              step_t: float | None = None, refused=False):
     """probe_legs 1 or 2: an x7_pd --breakaway log of the newest form (the
     probe's five columns, probe_leg last, and its summary lines between the
-    PD's and the motion stop's: two with probe_legs 2)."""
+    PD's and the motion stop's: two with probe_legs 2). step_t: a step run
+    (pass move_t0=None) whose reference steps by STEP on the first row
+    after step_t, the PD joint following it in 0.5 s to 0.005 rad short;
+    refused: a step run whose step was refused (no step_t)."""
     mode = "elbow-breakaway" if probe_legs else (
         f"{'elbow' if elbow else 'wrist'}-pd")
     lines = [f"# run_mode: {mode}"]
-    if pd_line:
+    stepping = step_t is not None or refused
+    if pd_line and stepping:
+        lines.append(f"# pd: joint={3 if elbow else 6} level=1 kp=1.2 "
+                     "kd=0.1 cap_nm=0.5 vel_tau_s=0.003 ramp_s=0.5 "
+                     f"motion=step amplitude_rad={STEP} "
+                     "peak_speed_rad_s=0.5 move_delay_s=8")
+    elif pd_line:
         lines.append(f"# pd: joint={3 if elbow else 6} level=1 kp=1.2 "
                      "kd=0.1 cap_nm=0.5 "
                      "vel_tau_s=0.003 ramp_s=0.5 motion="
@@ -85,6 +100,9 @@ def write_log(d, name, *, marker: float | None = 3.0,
         moving = move_t0 is not None and move_t0 < t < move_t0 + 2.0 * LEG
         after = move_t0 is not None and t >= move_t0 + 2.0 * LEG
         q[6] = q_ref - (0.02 if moving else 0.005 if after else 0.0)
+        if step_t is not None and t > step_t + 1e-9:
+            q_ref = float(f"{STEP:.6f}")
+            q[6] = (STEP - 0.005) * min(1.0, (t - step_t - DT) / 0.5)
         cells = [f"{t:.4f}", str(released)]
         for j in range(8):
             clamped = int(j == 6 and 6.0 <= t < 6.05)   # 5 rows, in the move
@@ -105,6 +123,12 @@ def write_log(d, name, *, marker: float | None = 3.0,
                f"move_t0={move_t0 if started else -1}")
     if summary_amplitude is not None:
         summary += f" move_amplitude={summary_amplitude}"
+    if stepping:
+        summary = (f"# pd_summary: clamped_updates=3 move_started="
+                   f"{int(not refused)} move_t0="
+                   f"{-1 if refused else f'{step_t:.6f}'} engaged=1 "
+                   f"engage_t=3.010000 move_amplitude="
+                   f"{0 if refused else STEP} move_refused={int(refused)}")
     lines.append(summary)
     if probe_legs:
         lines.append("# probe_summary: state=ceiling sign=+1 t_start=3.01")
@@ -228,6 +252,41 @@ with tempfile.TemporaryDirectory() as d:
         assert phases(path) == hold, legs
         r = run(path)
         assert r.returncode == 0 and "PD on joint 3" in r.stdout, r
+
+    # a step run: supported, released to the row before the step row,
+    # step from it to the end; the joints' history in the released phase
+    # as in the hold, the PD joint 10 degrees from its new reference on
+    # the step row
+    path = write_log(d, "step.csv", move_t0=None, step_t=11.0, t_end=14.0)
+    ph = phases(path)
+    assert list(ph) == ["supported", "released", "step"], list(ph)
+    near(ph["supported"]["t_end"], 3.0)
+    near(ph["released"]["t_start"], 3.0)
+    near(ph["released"]["t_end"], 11.0)
+    near(ph["step"]["t_start"], 11.01)
+    near(ph["step"]["t_end"], 14.0)
+    near(ph["released"]["joints"][4]["peak_deg"], 5.0)
+    near(ph["released"]["joints"][4]["final_deg"], 3.0)
+    near(ph["step"]["joints"][4]["peak_deg"], 0.0)
+    near(ph["step"]["joints"][6]["peak_deg"], math.degrees(STEP - 0.005))
+    near(ph["step"]["joints"][6]["final_deg"], math.degrees(STEP - 0.005))
+    near(ph["released"]["joints"][6]["peak_deg"], 0.0)
+    near(ph["step"]["pd_max_error_deg"], 10.0)
+    near(ph["released"]["pd_max_error_deg"], 0.0)
+    assert [ph[n]["pd_cap_rows"] for n in ph] == [0, 3, 0]
+    assert [ph[n]["limiter_clamped_rows"] for n in ph] == [0, 5, 0]
+    assert [ph[n]["limiter_gated_rows"] for n in ph] == [0, 2, 0]
+    r = run(path)
+    assert r.returncode == 0, r.stderr
+    assert "  step       PD joint: largest |q - q_ref| 10.00 deg" in r.stdout
+    assert "  step        11.01.. 14.00  " in r.stdout, r.stdout
+
+    # a refused step: the phases of a hold
+    ph = phases(write_log(d, "step_refused.csv", move_t0=None, refused=True,
+                          t_end=14.0))
+    assert list(ph) == ["supported", "released"], list(ph)
+    near(ph["released"]["t_end"], 14.0)
+    near(ph["released"]["pd_max_error_deg"], 0.0)
 
     # refusals
     r = run(write_log(d, "empty.csv", rows=False))
