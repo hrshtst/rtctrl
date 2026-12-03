@@ -42,7 +42,13 @@
 // the release from 10 degrees with dry friction, a sustained load and its
 // unloading, the motion stop, and the hands-off hold (tag [elbow_pd_a]),
 // and a hidden exploratory comparison of the flexible joint's hold at
-// other gains (tag [elbow_pd_a_hold]); its section ends the file.
+// other gains (tag [elbow_pd_a_hold]).
+//
+// Part 6, regular: candidate A's return after a STEP of its reference
+// (JointPd::startStep), the first trial of the return on the arm, against
+// the same figures (tag [elbow_pd_a_step]), and a hidden exploratory run
+// of the step over the screen's whole grid (tag [elbow_pd_a_step_screen]);
+// its section ends the file.
 //
 // A pass is necessary, never sufficient.
 #include <catch2/catch_test_macros.hpp>
@@ -1132,6 +1138,10 @@ TEST_CASE("flexible joint: NO elbow level decays on a 4.5 Hz mode planted at "
 //  * The app's motion stop runs alongside as an observer only: the first
 //    sample at which it would have ended the run is reported, and the run
 //    goes on.
+//  * Part 6 runs the same harness in a step mode (FrictionCase::step):
+//    no hand; the PD's reference steps instead, and everything after the
+//    step is measured as after a release. The speed estimate of the arm's
+//    log (FrictionResult::est_speed) is computed in both modes.
 // Not in this sim: gear flexibility, backlash, stiction that depends on
 // dwell time, load or temperature, presliding displacement.
 namespace {
@@ -1179,7 +1189,43 @@ struct FrictionCase {
   // toward the reference (aiding the return), negative against it. A
   // sensitivity to an error of the gravity term, not a claim about the arm.
   double load_nm = 0.0;
+  // Part 6's step mode (off in Parts 3 and 5): no hand. The elbow rests on
+  // its reference with the PD engaged, and step_delay_s after the engaging
+  // sample the PD's reference steps by sign x step_rad
+  // (JointPd::startStep). `sign` is then the STEP's direction (+ the elbow
+  // angle increases): the elbow starts step_rad from the new reference on
+  // the side -sign. load_nm (positive aiding the motion toward the new
+  // reference) acts from the engaging sample on. d_deg is not used.
+  bool step = false;
+  double step_rad = 0.0;      // [rad]
+  double step_delay_s = 0.0;  // [s after the engaging sample]
 };
+
+// The arm log's speed estimate (the scoring tool's): windows [s].
+constexpr double kEstWindowsS[] = {0.010, 0.020, 0.050};
+constexpr int kEstWindows = 3;
+
+// For each sample of `history` ((time [s], encoder reading [counts]) in
+// time order), the first later sample at least `window` on: the encoder's
+// displacement between the two [rad] over the time between them. The
+// largest [rad/s]; 0 when no sample has a partner.
+double encoderSpeed(const std::vector<std::pair<double, long>>& history,
+                    double window) {
+  double best = 0.0;
+  std::size_t j = 0;
+  for (std::size_t i = 0; i < history.size(); ++i) {
+    j = std::max(j, i + 1);
+    while (j < history.size() &&
+           history[j].first < history[i].first + window - 1e-9) {
+      ++j;
+    }
+    if (j >= history.size()) break;
+    const double d = kPosLsb * static_cast<double>(std::labs(
+                                   history[j].second - history[i].second));
+    best = std::max(best, d / (history[j].first - history[i].first));
+  }
+  return best;
+}
 
 struct FrictionResult {
   bool done = false;   // the run went on to 4 s after the release
@@ -1211,6 +1257,18 @@ struct FrictionResult {
   std::uint64_t clamped = 0;     // PD updates in which the cap acted
   std::uint64_t samples = 0;     // PD updates
   MotionEnvelope::Stop stop;     // the first, had the stop been running
+  // The step mode (Part 6), where "the release" above reads "the step":
+  // the step's sample is the first whose update used the new reference
+  // (its reading is the joint's before the step's torque acts).
+  bool on_reference_at_step = false;  // its reading on the anchor's count
+  double step_after_engage_s = 0.0;   // [s] its time after the engaging one
+  // The arm log's speed estimate in both modes (encoderSpeed over the
+  // reading the PD sees, from the release or the step on), per window of
+  // kEstWindowsS [rad/s]. peak_speed above is the true joint speed.
+  double est_speed[kEstWindows] = {};
+  // [rad/s] the motion stop's own largest mean speed over the arm joints
+  // within its limits, from the engagement on (its margin to 2 rad/s)
+  double stop_speed = 0.0;
 };
 
 struct FrictionProbe : CycleObserver {
@@ -1221,7 +1279,8 @@ struct FrictionProbe : CycleObserver {
         case_(c),
         result_(r),
         hand_damping_(2.0 * std::sqrt(kHandStiffness *
-                                      (kElbowLinkInertia + c.rotor))) {
+                                      (kElbowLinkInertia + c.rotor))),
+        push_(c.step ? -c.sign : c.sign) {
     history_.reserve(static_cast<std::size_t>(kAfterReleaseS / 0.001) + 16);
   }
 
@@ -1246,15 +1305,64 @@ struct FrictionProbe : CycleObserver {
     last_tau_pd_ = pd_.telemetry(e).tau_pd;
     const double q = truth.q[e];
     const double v = truth.dq[e];
-    const double q_ref = pd_.anchor(e);
-    const double dev = case_.sign * (q - q_ref);  // [rad] along the push
+    // the reference the joint returns to (the step mode: the new one)
+    const double q_ref =
+        case_.step ? pd_.anchor(e) + case_.sign * case_.step_rad
+                   : pd_.anchor(e);
+    // [rad] along the push (the step mode: against the step), so positive
+    // short of the reference
+    const double dev = push_ * (q - q_ref);
     const long counts = std::lround(state.q[e] / kPosLsb);
     bool still = true;
     for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
       if (truth.dq[i] != 0.0) still = false;
     }
 
-    if (phase_ == Phase::kRamp &&
+    if (case_.step && phase_ == Phase::kRamp) {
+      // The engaging sample: ask for the step, relative to the anchor, and
+      // put the load on (from this sample's step on). Not earlier: the
+      // loop's first cycle applies the zero-current preload (LaggedArm),
+      // gravity uncompensated for 1 ms, which knocks the elbow loose for
+      // an instant; with sliding at a tenth of the breakaway level a load
+      // there keeps it sliding (measured 2026-12-03: 2 to 4 degrees from
+      // the anchor at the step). Here every arm joint is at rest.
+      if (!pd_.startStep(e, pd_.engageTime() + case_.step_delay_s,
+                         case_.sign * case_.step_rad)) {
+        return false;  // not done: the scenario's check reports it
+      }
+      sim_.setDisturbance(e, -push_ * case_.load_nm);
+      phase_ = Phase::kWait;
+    }
+    if (phase_ == Phase::kWait) {
+      for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
+        if (i == e) continue;
+        result_.hand_other_deg =
+            std::max(result_.hand_other_deg,
+                     kRadToDeg * std::fabs(truth.q[i] - q_engage_[i]));
+      }
+      if (!still) {
+        still_since_ = -1.0;
+      } else if (still_since_ < 0.0) {
+        still_since_ = t;
+      }
+      if (pd_.telemetry(e).q_ref == pd_.anchor(e)) return true;
+      // the step's sample: the first update with the new reference
+      phase_ = Phase::kReturn;
+      result_.rest_at_release = still_since_ >= 0.0 &&
+                                t - still_since_ >= kStillBeforeReleaseS - 1e-9;
+      result_.on_reference_at_step =
+          counts == std::lround(pd_.anchor(e) / kPosLsb);
+      result_.step_after_engage_s = t - pd_.engageTime();
+      result_.t_release = t;
+      result_.d_actual_deg = kRadToDeg * dev;
+      t_release_ = t;
+      counts_release_ = counts;
+      clamped_release_ = pd_.clampedUpdates(e);
+      for (int i = 0; i < kCanonicalDof; ++i) q_release_[i] = truth.q[i];
+      history_.emplace_back(0.0, counts);
+      return true;
+    }
+    if (!case_.step && phase_ == Phase::kRamp &&
         t >= pd_.engageTime() + elbow::kRampS + kHandStartS) {
       phase_ = Phase::kHand;
       t_hand_ = t;
@@ -1310,7 +1418,7 @@ struct FrictionProbe : CycleObserver {
     }
     // toward the reference = against the push
     if (since <= kStartWindowS + 1e-9 &&
-        -case_.sign * (counts - counts_release_) > kMovedCounts) {
+        -push_ * (counts - counts_release_) > kMovedCounts) {
       result_.started = true;
     }
     for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
@@ -1336,17 +1444,27 @@ struct FrictionProbe : CycleObserver {
         break;
       }
     }
+    for (int w = 0; w < kEstWindows; ++w) {
+      result_.est_speed[w] = encoderSpeed(history_, kEstWindowsS[w]);
+    }
+    for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
+      result_.stop_speed = std::max(result_.stop_speed, envelope_.maxSpeed(i));
+    }
     result_.done = true;
     return false;
   }
 
-  enum class Phase { kRamp, kHand, kReturn };
+  // kWait: the step mode's, engaged and waiting for the step (no kHand)
+  enum class Phase { kRamp, kHand, kWait, kReturn };
 
   SimArm& sim_;
   JointPd& pd_;
   const FrictionCase& case_;
   FrictionResult& result_;
   const double hand_damping_;  // [Nm s/rad]
+  // the side of the reference the joint starts on: the push (the step
+  // mode: against the step)
+  const int push_;
   MotionEnvelope envelope_;
   Phase phase_ = Phase::kRamp;
   bool engage_asked_ = false;
@@ -3278,4 +3396,723 @@ TEST_CASE("elbow PD candidate A: the flexible joint's hold at the ladder's "
       CHECK(h.n > 0);
     }
   }
+}
+
+// ------------------------------------------- candidate A's step (regular)
+//
+// Part 6: regular regression cases for candidate A's return after a STEP
+// of its reference. The first trial of A's return ON THE ARM is made
+// without a hand (owner's decision): after a hands-off hold the program
+// steps the elbow's reference by elbow::kCandidateAStepRad (10 degrees)
+// elbow::kCandidateAStepDelayS after the release marker
+// (JointPd::startStep: from the first update after that time the
+// reference is the anchor plus the step, all at once, and stays), and the
+// forearm swings to the new reference. These cases are there so that what
+// goes to the arm is what was simulated.
+//
+// A step is not the same experiment as a hand letting go. With the hand
+// (Parts 3 and 5) the PD is already pushing, at its cap, against the hand
+// and the gear is wound up before the release; with the step the joint
+// rests at its reference with no feedback torque, and the torque jumps
+// from 0 to the cap in one update (acting one cycle later, the loop's dead
+// time). The owner's figures were set for the release and are applied to
+// the step unchanged. (The rigid simulation has no gear to wind up; the
+// flexible joint of the last case is stepped from rest.)
+//
+// The owner's figures (fixed), with "the release" read as "the step":
+//   For the step of 10 degrees on the screen's friction assumptions
+//   (breakaway 0.4 to 0.9 Nm, sliding friction 0.5 to 1.0 of it, no extra
+//   load):
+//     C1 started: within 0.5 s of the step the encoder is more than 2
+//        counts toward the NEW reference from its reading at the step;
+//     C2 at rest within 2 s of the step (Part 5's coded definition);
+//     C3 peak speed at most 2.0 rad/s, and the motion stop never fires;
+//     C4 overshoot (the largest excursion past the new reference) at most
+//        5 degrees;
+//     C5 the residual is recorded (printed), no limit.
+//   Beyond the screen's assumptions (sliding friction a tenth of the
+//   breakaway level; a constant load of 0.12 Nm on the elbow aiding or
+//   opposing the motion): required only that the motion stop never
+//   fires; the rest is printed. The accepted limit: with 0.9 Nm of
+//   breakaway and 0.12 Nm opposing, A does not start (asserted as in
+//   Part 5: the PD at its cap on every update after the step).
+//
+// As coded: Part 3's harness in its step mode (FrictionCase::step), the
+// release's setting otherwise unchanged (the raised-forearm posture, dry
+// friction on every arm joint, the elbow's simulator viscous damping at
+// zero, the reply-paced 1 kHz loop with one cycle of dead time, missed
+// ticks, the encoder in whole counts, the default velocity estimate, the
+// 0.5 s gain ramp and the deferred engagement at the marker). The step's
+// sample is the first whose update used the new reference; its reading
+// is "the reading at the step", and every time below counts from it. C1
+// to C4 are Part 5's definitions (checkReturn) with the new reference in
+// place of the old: the residual is + short of it and - past it; the run
+// goes on for 4 s after the step. The motion stop runs as the screen's
+// observer with its reference posture taken at the ENGAGEMENT, not at the
+// step (on the arm it is the release posture). The load acts from the
+// engaging sample on (not from the run's first: see FrictionProbe),
+// positive toward the new reference; 0.12 Nm is below every breakaway
+// level, and each run checks (checkStepScenario) that at the step the
+// gain ramp had completed, every arm joint had been still for 0.2 s, and
+// the elbow's reading was on its anchor's count, 10 degrees from the new
+// reference.
+//
+// THE WAIT IS SHORTENED: the step comes kAStepWaitS (2 s) after the
+// engaging sample, not elbow::kCandidateAStepDelayS (8 s). In this
+// simulation every arm joint sits exactly still from the engagement on
+// (exact gravity compensation, each joint held by its friction), and the
+// velocity estimate and the feedback torque are exactly zero, so the 6 s
+// more change nothing but the pattern of missed ticks after the step; at
+// the full wait the regular runs would take about 1.5 s each instead of
+// 0.8 s and the tag over 90 s. The gain ramp completes 0.5 s after the
+// engagement, 1.5 s before the step. The hidden screen case below repeats
+// the 16 corners at the full 8 s and prints the differences (measured
+// 2026-12-03: at most 0.001 rad/s in peak speed, 0.017 degree in
+// overshoot, 0.010 s in settling, 0.021 degree in residual and 0.056
+// rad/s in the 10 ms estimate; no run started differently).
+//
+// The speed the arm's log will be scored with is not the true joint speed:
+// the scoring tool takes the encoder's displacement over a 10 ms window
+// (for each sample, the first later sample at least 10 ms on; the
+// encoder readings' difference in rad over the time between them; the
+// largest over the samples from the step on). encoderSpeed computes it
+// from the reading the PD sees, over 10, 20 and 50 ms; the cases print it
+// beside the true peak speed (C3's figure) and assert nothing on it.
+//
+// The flexible joint (x7::TwoMassArm, the 13 Hz mode of Part 5's hold
+// (c)) has no friction: the owner's C2 to C4 are not expected to hold on
+// it and are not applied there. A pass is necessary, never sufficient.
+namespace {
+
+constexpr double kAStepWaitS = 2.0;  // [s after the engaging sample]
+static_assert(kAStepWaitS >= elbow::kRampS + kStillBeforeReleaseS,
+              "the ramp completes and the joint rests before the step");
+
+// Part 3's harness in its step mode at candidate A: the step's direction
+// `sign`, the load toward the new reference.
+FrictionCase aStep(double fs, double ratio, double rotor, int sign,
+                   double load_nm, double wait_s = kAStepWaitS) {
+  FrictionCase c = aRelease(fs, ratio, rotor, sign, load_nm);
+  c.step = true;
+  c.step_rad = elbow::kCandidateAStepRad;
+  c.step_delay_s = wait_s;
+  return c;
+}
+
+// The step scenario's preconditions, not its outcome.
+void checkStepScenario(const FrictionCase& c, const FrictionResult& r) {
+  INFO("step Fs " << c.fs << " ratio " << c.ratio << " rotor " << c.rotor
+                  << " step " << c.sign * kRadToDeg * c.step_rad << " load "
+                  << c.load_nm << " wait " << c.step_delay_s << ": "
+                  << rtctrl::arm::describe(r.end));
+  CHECK(r.done);  // 4 s after the step
+  CHECK(r.step_after_engage_s >= elbow::kRampS);  // the ramp has completed
+  CHECK(r.rest_at_release);       // every arm joint still for 0.2 s
+  CHECK(r.on_reference_at_step);  // the elbow on its anchor's count
+  CHECK(std::fabs(r.d_actual_deg - kRadToDeg * c.step_rad) < 0.5);
+}
+
+void printStep(const FrictionCase& c, const FrictionResult& r) {
+  char joint[16] = "-";  // no other joint moved at all
+  if (r.other_joint >= 0) {
+    std::snprintf(joint, sizeof joint, "j%d", r.other_joint);
+  }
+  char stop[96] = "";
+  if (r.stop.kind != MotionEnvelope::Kind::kNone) {
+    std::snprintf(stop, sizeof stop, " | motion stop: %s j%d %+.3f s",
+                  x7::gravity::motionStopKindName(r.stop.kind), r.stop.joint,
+                  r.stop.t - r.t_release);
+  }
+  std::printf(
+      "step kp %4.1f kd %.2f cap %.1f Fs %.2f Fk %.4f rotor %.3f step %+3.0f "
+      "load %+.2f | step %.3f s (%.3f after the engagement) at %+6.2f deg "
+      "still %d on ref %d others %.3f deg | moved %d started %d residual "
+      "%+6.2f deg overshoot %5.2f deg peak %5.2f rad/s est 10/20/50 ms "
+      "%5.2f %5.2f %5.2f stop's speed %5.3f settle %5.3f s rest %d | "
+      "others %6.3f deg %s | capped %4llu of %4llu%s%s\n",
+      c.kp, c.kd, c.cap, c.fs, c.ratio * c.fs, c.rotor,
+      c.sign * kRadToDeg * c.step_rad, c.load_nm, r.t_release,
+      r.step_after_engage_s, r.d_actual_deg, r.rest_at_release ? 1 : 0,
+      r.on_reference_at_step ? 1 : 0, r.hand_other_deg, r.moved ? 1 : 0,
+      r.started ? 1 : 0, r.residual_deg, r.overshoot_deg, r.peak_speed,
+      r.est_speed[0], r.est_speed[1], r.est_speed[2], r.stop_speed,
+      r.settle_s, r.rest_end ? 1 : 0, r.other_deg, joint,
+      static_cast<unsigned long long>(r.clamped),
+      static_cast<unsigned long long>(r.samples), stop,
+      r.done ? "" : " | INCOMPLETE");
+}
+
+FrictionResult runStepAndPrint(const FrictionCase& c) {
+  const FrictionResult r = runFriction(c);
+  printStep(c, r);
+  checkStepScenario(c, r);
+  return r;
+}
+
+// The speed estimate minus the true peak speed over a set of runs.
+struct EstSpread {
+  int runs = 0;
+  double lo[kEstWindows] = {};
+  double hi[kEstWindows] = {};
+
+  void add(const FrictionResult& r) {
+    for (int w = 0; w < kEstWindows; ++w) {
+      const double d = r.est_speed[w] - r.peak_speed;
+      lo[w] = runs == 0 ? d : std::min(lo[w], d);
+      hi[w] = runs == 0 ? d : std::max(hi[w], d);
+    }
+    ++runs;
+  }
+  void print(const char* what) const {
+    std::printf(
+        "elbow PD A %s, the log's speed estimate minus the true peak speed "
+        "over %d runs [rad/s]:",
+        what, runs);
+    for (int w = 0; w < kEstWindows; ++w) {
+      std::printf(" %.0f ms %+.3f..%+.3f%s", 1e3 * kEstWindowsS[w], lo[w],
+                  hi[w], w + 1 < kEstWindows ? ";" : "\n");
+    }
+  }
+};
+
+// The corners of the screen's friction, as Part 5's first case.
+bool aCorner(const FrictionCase& c) {
+  return (c.fs == 0.4 || c.fs == 0.9) && (c.ratio == 1.0 || c.ratio == 0.5) &&
+         (c.rotor == kRotors[0] || c.rotor == kRotors[2]);
+}
+
+// ----- the flexible joint's step
+
+struct FlexStepResult {
+  bool done = false;           // the run went on to 4 s after the step
+  double t_step = -1.0;        // [s] the step's sample (as in the step mode)
+  bool on_reference = false;   // the link's reading on the anchor's count
+  double rest_speed = 0.0;     // [rad/s] largest |link speed| from the
+                               // engagement to the step
+  double peak_speed = 0.0;     // [rad/s] largest |link speed| after it
+  double est10 = 0.0;          // [rad/s] the log's estimate, 10 ms, link
+  double peak_deflection = 0.0;  // [rad] largest |q_m - q_l| after it
+  double overshoot_deg = 0.0;  // the link past the new reference
+  double residual_deg = 0.0;   // + short of the new reference, - past it
+  double settle_s = 0.0;       // [s after the step] the last sample with
+                               // the link's encoder more than 2 counts from
+                               // its final reading (0 when never)
+  double pp_before = 0.0;      // [rad] the link's peak-to-peak (true) over
+  double pp_last = 0.0;        //   the second before the last, the last
+  long enc_pp_before = 0;      // [counts] the same on its encoder
+  long enc_pp_last = 0;
+  bool capped_end = false;     // the PD's last update was capped
+  std::uint64_t capped_last = 0;  // capped updates in the last second
+  std::uint64_t clamped = 0;   // after the step
+  std::uint64_t samples = 0;
+  MotionEnvelope::Stop stop;   // the first, had the stop been running
+  double stop_speed = 0.0;     // [rad/s] its largest mean speed inside
+                               // its limits (FrictionResult::stop_speed)
+};
+
+// The app's timing on the flexible joint: the deferred engagement at the
+// marker, the gain ramp, the step elbow::kCandidateAStepDelayS after the
+// engaging sample (the full wait: this fixture is cheap), 4 s after it.
+// The motion stop runs as an observer over the link's measured position
+// from the engaging sample on (FlexProbe's, armed at the engagement).
+struct FlexStepProbe : CycleObserver {
+  FlexStepProbe(x7::TwoMassArm& plant, JointPd& pd, int joint, int sign,
+                FlexStepResult& r)
+      : plant_(plant), pd_(pd), joint_(joint), sign_(sign), r_(r) {
+    history_.reserve(static_cast<std::size_t>(kAfterReleaseS / 0.001) + 16);
+  }
+
+  bool observe(double t, const JointState& state, const CommandSnapshot&,
+               const JointCommand&, const CommandReceipt&) override {
+    const int j = joint_;
+    if (!engage_asked_ && t >= kEngageS) engage_asked_ = pd_.engage();
+    if (!pd_.engaged()) return true;
+    double measured[kCanonicalDof];
+    for (int i = 0; i < kCanonicalDof; ++i) measured[i] = state.q[i];
+    if (!envelope_.armed()) {
+      envelope_.arm(t, measured);
+      if (!pd_.startStep(j, pd_.engageTime() + elbow::kCandidateAStepDelayS,
+                         sign_ * elbow::kCandidateAStepRad)) {
+        return false;  // not done
+      }
+    } else if (!envelope_.stopped() && envelope_.update(t, measured)) {
+      r_.stop = envelope_.stop();
+    }
+    const double link = plant_.linkPos(j);
+    const double q_ref = pd_.anchor(j) + sign_ * elbow::kCandidateAStepRad;
+    const long counts = std::lround(state.q[j] / kPosLsb);
+    if (r_.t_step < 0.0) {
+      r_.rest_speed = std::max(r_.rest_speed, std::fabs(plant_.linkVel(j)));
+      if (pd_.telemetry(j).q_ref == pd_.anchor(j)) return true;
+      r_.t_step = t;
+      r_.on_reference = counts == std::lround(pd_.anchor(j) / kPosLsb);
+      clamped_step_ = pd_.clampedUpdates(j);
+      history_.emplace_back(0.0, counts);
+      return true;
+    }
+    const double since = t - r_.t_step;
+    ++r_.samples;
+    r_.peak_speed = std::max(r_.peak_speed, std::fabs(plant_.linkVel(j)));
+    r_.peak_deflection = std::max(r_.peak_deflection,
+                                  std::fabs(plant_.motorPos(j) - link));
+    r_.overshoot_deg =
+        std::max(r_.overshoot_deg, kRadToDeg * sign_ * (link - q_ref));
+    history_.emplace_back(since, counts);
+    if (since >= kAfterReleaseS - 2.0 && since < kAfterReleaseS - 1.0) {
+      before_.add(link, counts);
+    } else if (since >= kAfterReleaseS - 1.0) {
+      last_.add(link, counts);
+      if (pd_.telemetry(j).clamped) ++r_.capped_last;
+    }
+    if (since < kAfterReleaseS - 1e-9) return true;
+    // the end: 4 s after the step
+    r_.residual_deg = -kRadToDeg * sign_ * (link - q_ref);
+    r_.capped_end = pd_.telemetry(j).clamped;
+    r_.clamped = pd_.clampedUpdates(j) - clamped_step_;
+    for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
+      if (std::labs(it->second - counts) > kMovedCounts) {
+        r_.settle_s = it->first;
+        break;
+      }
+    }
+    r_.est10 = encoderSpeed(history_, kEstWindowsS[0]);
+    r_.pp_before = before_.hi - before_.lo;
+    r_.pp_last = last_.hi - last_.lo;
+    r_.enc_pp_before = before_.c_hi - before_.c_lo;
+    r_.enc_pp_last = last_.c_hi - last_.c_lo;
+    for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
+      r_.stop_speed = std::max(r_.stop_speed, envelope_.maxSpeed(i));
+    }
+    r_.done = true;
+    return false;
+  }
+
+  struct Range {
+    double lo = 1e9, hi = -1e9;
+    long c_lo = 0, c_hi = 0;
+    bool any = false;
+    void add(double q, long c) {
+      lo = std::min(lo, q);
+      hi = std::max(hi, q);
+      c_lo = any ? std::min(c_lo, c) : c;
+      c_hi = any ? std::max(c_hi, c) : c;
+      any = true;
+    }
+  };
+
+  x7::TwoMassArm& plant_;
+  JointPd& pd_;
+  const int joint_;
+  const int sign_;
+  FlexStepResult& r_;
+  MotionEnvelope envelope_;
+  bool engage_asked_ = false;
+  std::uint64_t clamped_step_ = 0;
+  Range before_, last_;
+  std::vector<std::pair<double, long>> history_;  // (since, counts)
+};
+
+// runFlex's fixture (c's plant, loop and encoder) without the initial gear
+// deflection (c.deflect is not used: the joint rests from the start), with
+// the app's engagement and ramp, stepped in the direction `sign`.
+FlexStepResult runFlexStep(const FlexCase& c, int sign) {
+  x7::TwoMassArm::Options topt;
+  topt.control_dt = 0.001;
+  topt.joints[c.joint] =
+      x7::TwoMassArm::plantMode(c.j_l, c.j_m, c.f_hz, c.zeta);
+  topt.joints[c.joint].b_l = c.b_l;
+  x7::TwoMassArm plant{topt};
+  x7::LaggedArmOptions lag;
+  lag.delay_cycles = c.delay_cycles;
+  lag.first_passthrough = false;
+  lag.quantize_pos = c.quantize;
+  x7::LaggedArm lagged{plant, kVelTau, lag};
+  ChainModel model{kModelPath};
+  model.scaleMassProperties(1e-9);  // no gravity, as runFlex
+  JointMap map{model};
+  JointPd pd{model, map};
+  pd.setJoint(c.joint, c.kp, c.kd, c.cap);
+  pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  pd.setRampTime(elbow::kRampS);
+  pd.setDeferredEngage(true);
+
+  FlexStepResult r;
+  REQUIRE(plant.setMode(ControlMode::Current));
+  REQUIRE(plant.activate());
+  FlexStepProbe probe{plant, pd, c.joint, sign, r};
+  RunReport report;
+  const double run_cap_s =  // a backstop: the probe ends the run
+      kEngageS + elbow::kCandidateAStepDelayS + kAfterReleaseS + 1.0;
+  (void)rtctrl::arm::run(lagged, pd, run_cap_s, &probe, &report,
+                         rtctrl::arm::replyPaced1kHzPolicy());
+  return r;
+}
+
+}  // namespace
+
+// (No commas in Part 6's names: a Catch2 filter splits there.)
+TEST_CASE("elbow PD candidate A step: by 10 degrees on the screen's friction "
+          "the elbow starts and rests within 2 s below 2 rad/s and at most 5 "
+          "degrees past the new reference",
+          "[joint_pd][elbow][sim][1khz][elbow_pd_a_step]") {
+  // Part 5's first case with the step: breakaway 0.4 and 0.9 Nm, sliding
+  // 1.0 and 0.5 times it, rotor inertia 0.005 and 0.05 kg m^2, both
+  // directions: 16 runs. The hidden screen case below ran the step over
+  // the screen's 54 runs (2026-12-03): every worst figure is on these
+  // corners: peak speed 1.63 rad/s (0.4 Nm, 0.5, 0.005), overshoot 3.77
+  // degrees and settling 0.60 s (0.4 Nm, 0.5, 0.05), residual +5.26
+  // degrees (0.9 Nm, 1.0, 0.005) and -2.65 degrees (0.4 Nm, 0.5, 0.005).
+  AWorst worst;
+  EstSpread spread;
+  for (double fs : {0.4, 0.9}) {
+    for (double ratio : {1.0, 0.5}) {
+      for (double rotor : {kRotors[0], kRotors[2]}) {
+        for (int sign : kSigns) {
+          const FrictionCase c = aStep(fs, ratio, rotor, sign, 0.0);
+          const FrictionResult r = runStepAndPrint(c);
+          worst.add(r);
+          spread.add(r);
+          INFO("Fs " << fs << " ratio " << ratio << " rotor " << rotor
+                     << " step " << sign * kRadToDeg * c.step_rad);
+          checkReturn(r.started, r.settle_s, r.rest_end, r.peak_speed, r.stop,
+                      r.overshoot_deg);
+        }
+      }
+    }
+  }
+  worst.print("step on the screen's friction");
+  spread.print("step on the screen's friction");
+}
+
+TEST_CASE("elbow PD candidate A step: beyond the screen's friction the motion "
+          "stop never fires and the elbow stays put only where breakaway and "
+          "an opposing load reach the cap",
+          "[joint_pd][elbow][sim][1khz][elbow_pd_a_step]") {
+  // Part 5's second case with the step: the lightest rotor inertia, both
+  // directions, breakaway 0.4 and 0.9 Nm, sliding a tenth of it with no
+  // load and with 0.12 Nm aiding or opposing the motion toward the new
+  // reference, and sliding half of it with the load either way: 20 runs.
+  // The load acts from the engaging sample on; checkStepScenario checks
+  // that the elbow is still at rest on its reference at the step.
+  // Required: the motion stop never fires. The rest is printed. Measured
+  // 2026-12-03: it does not fire, but at breakaway 0.4 Nm, sliding a tenth
+  // of it, with the load aiding, the stop's own largest mean speed is
+  // 1.994 rad/s, 0.006 rad/s inside its limit (true peak 2.03 rad/s,
+  // overshoot 5.66 degrees: beyond the screen, printed only).
+  struct Variant {
+    double ratio, load;
+  };
+  const Variant variants[] = {{kAOffScreenRatio, 0.0},
+                              {kAOffScreenRatio, kAOffScreenLoadNm},
+                              {kAOffScreenRatio, -kAOffScreenLoadNm},
+                              {0.5, kAOffScreenLoadNm},
+                              {0.5, -kAOffScreenLoadNm}};
+  // By arithmetic, as in Part 5: 10 degrees from the new reference the PD
+  // asks Kp x 0.175 rad = 1.40 Nm and the cap passes 1.0 Nm; with the load
+  // the elbow feels 1.0 Nm + the load. Where that does not pass the
+  // breakaway level (0.88 Nm against 0.9 Nm) the elbow stays at the old
+  // reference, the PD at its cap on every update after the step: the
+  // accepted limit. Everywhere else the margin is 0.1 Nm or more.
+  const double pd_at_step =
+      std::min(kA.kp * elbow::kCandidateAStepRad, kA.cap);
+  AWorst worst;  // the runs that start
+  EstSpread spread;
+  int stays = 0;
+  for (double fs : {0.4, 0.9}) {
+    for (const Variant& v : variants) {
+      for (int sign : kSigns) {
+        const FrictionCase c = aStep(fs, v.ratio, kRotors[0], sign, v.load);
+        const FrictionResult r = runStepAndPrint(c);
+        INFO("Fs " << fs << " ratio " << v.ratio << " load " << v.load
+                   << " step " << sign * kRadToDeg * c.step_rad);
+        CHECK(r.stop.kind == MotionEnvelope::Kind::kNone);
+        if (pd_at_step + c.load_nm <= c.fs) {
+          ++stays;
+          std::printf(
+              "    did not start (the accepted limit): breakaway %.2f Nm "
+              "against the PD's %.1f Nm cap and a load of %+.2f Nm\n",
+              c.fs, kA.cap, c.load_nm);
+          CHECK_FALSE(r.started);
+          CHECK(r.samples > 0);
+          CHECK(r.clamped == r.samples);
+        } else {
+          CHECK(r.started);
+          worst.add(r);
+          spread.add(r);
+        }
+      }
+    }
+  }
+  // breakaway 0.9 Nm with the opposing load, both sliding ratios, both
+  // directions
+  CHECK(stays == 4);
+  worst.print(
+      "step beyond the screen's friction, the runs that start (printed, not "
+      "asserted)");
+  spread.print("step beyond the screen's friction, the runs that start");
+}
+
+TEST_CASE("elbow PD candidate A step: the step beside the release at the "
+          "screen's corners",
+          "[joint_pd][elbow][sim][1khz][elbow_pd_a_step]") {
+  // The 16 corners of the first case, each run twice: the release (Part
+  // 5's harness, from D) and the step toward the same side (the step's
+  // direction is -D's: the joint moves the same way in both). One table
+  // line per corner and the largest differences over the corners.
+  // Printed only: the checks are each scenario's preconditions.
+  struct Row {
+    FrictionCase release, step;
+    FrictionResult r_release, r_step;
+  };
+  std::vector<Row> rows;
+  for (double fs : {0.4, 0.9}) {
+    for (double ratio : {1.0, 0.5}) {
+      for (double rotor : {kRotors[0], kRotors[2]}) {
+        for (int sign : kSigns) {
+          Row row;
+          row.release = aRelease(fs, ratio, rotor, sign, 0.0);
+          row.step = aStep(fs, ratio, rotor, -sign, 0.0);
+          row.r_release = runAndPrint(row.release);
+          row.r_step = runStepAndPrint(row.step);
+          rows.push_back(row);
+        }
+      }
+    }
+  }
+  std::printf(
+      "\nelbow PD A release beside step: per corner the release from D and "
+      "the step of the opposite sign (the same direction of motion); "
+      "started (1/0); peak = the true peak speed, e10/e20/e50 = the log's "
+      "estimate over 10/20/50 ms [rad/s]; overshoot and residual [deg]; "
+      "settle [s]\n");
+  std::printf(
+      "%5s %5s %5s %4s %4s | release: %2s %5s %5s %5s %5s %5s %6s %6s | "
+      "step: %2s %5s %5s %5s %5s %5s %6s %6s | step - release: %6s %6s "
+      "%6s %6s %6s\n",
+      "Fs", "ratio", "rotor", "D", "step", "st", "peak", "e10", "e20", "e50",
+      "over", "settle", "resid", "st", "peak", "e10", "e20", "e50", "over",
+      "settle", "resid", "peak", "e10", "over", "settle", "resid");
+  constexpr int kFigures = 5;
+  const char* names[kFigures] = {"peak speed [rad/s]",
+                                 "10 ms estimate [rad/s]", "overshoot [deg]",
+                                 "settle [s]", "residual [deg]"};
+  double lo[kFigures] = {};
+  double hi[kFigures] = {};
+  int started_differs = 0;
+  bool first = true;
+  for (const Row& row : rows) {
+    const FrictionResult& a = row.r_release;
+    const FrictionResult& b = row.r_step;
+    const double d[kFigures] = {
+        b.peak_speed - a.peak_speed, b.est_speed[0] - a.est_speed[0],
+        b.overshoot_deg - a.overshoot_deg, b.settle_s - a.settle_s,
+        b.residual_deg - a.residual_deg};
+    for (int k = 0; k < kFigures; ++k) {
+      lo[k] = first ? d[k] : std::min(lo[k], d[k]);
+      hi[k] = first ? d[k] : std::max(hi[k], d[k]);
+    }
+    first = false;
+    if (a.started != b.started) ++started_differs;
+    std::printf(
+        "%5.2f %5.2f %5.3f %+4.0f %+4.0f | release: %2d %5.2f %5.2f %5.2f "
+        "%5.2f %5.2f %6.3f %+6.2f | step: %2d %5.2f %5.2f %5.2f %5.2f %5.2f "
+        "%6.3f %+6.2f | step - release: %+6.2f %+6.2f %+6.2f %+6.3f "
+        "%+6.2f\n",
+        row.release.fs, row.release.ratio, row.release.rotor,
+        row.release.sign * row.release.d_deg,
+        row.step.sign * kRadToDeg * row.step.step_rad, a.started ? 1 : 0,
+        a.peak_speed, a.est_speed[0], a.est_speed[1], a.est_speed[2],
+        a.overshoot_deg, a.settle_s, a.residual_deg, b.started ? 1 : 0,
+        b.peak_speed, b.est_speed[0], b.est_speed[1], b.est_speed[2],
+        b.overshoot_deg, b.settle_s, b.residual_deg, d[0], d[1], d[2], d[3],
+        d[4]);
+  }
+  std::printf(
+      "elbow PD A step - release over the %zu corners (lowest..highest):",
+      rows.size());
+  for (int k = 0; k < kFigures; ++k) {
+    std::printf(" %s %+.3f..%+.3f;", names[k], lo[k], hi[k]);
+  }
+  std::printf(" started differs in %d\n", started_differs);
+}
+
+TEST_CASE("elbow PD candidate A step: on the 13 Hz flexible joint the run "
+          "completes and the oscillation does not grow",
+          "[joint_pd][elbow][sim][1khz][flex][elbow_pd_a_step]") {
+  // Part 5's hold (c) fixture (x7::TwoMassArm, the planted 13 Hz mode,
+  // zeta 0.05, no link damping, one cycle of dead time, the encoder in
+  // whole counts, no flicker, no gravity) at every motor inertia, both
+  // directions: 6 runs. Engaged at the marker with the gain ramp, at rest
+  // (no initial gear deflection), stepped by elbow::kCandidateAStepRad
+  // elbow::kCandidateAStepDelayS after the engagement, 4 s after the step.
+  // FRICTIONLESS: the owner's C2 to C4 are not expected to hold here and
+  // are not applied. Asserted only: the run completes, and the oscillation
+  // does not grow (the link's peak-to-peak, true position, over the last
+  // second is no larger than over the second before it). Printed: the peak
+  // link speed (and the log's 10 ms estimate from the link's encoder), the
+  // peak gear deflection, the link's overshoot past the new reference, the
+  // time after which the link's encoder stays within 2 counts of its final
+  // reading, whether the PD is capped at the end, and the first sample at
+  // which the motion stop (an observer over the link's measured position,
+  // its posture taken at the engagement) would have ended the run.
+  // Measured 2026-12-03 (J_m 0.005, 0.02, 0.05; both directions alike):
+  // peak link speed 1.99, 1.82, 1.47 rad/s; peak gear deflection 55.6,
+  // 13.9, 5.6 mrad; overshoot 4.75, 5.36, 6.13 degrees; within 2 counts
+  // of the final reading after 1.12, 1.55, 2.55 s; not capped at the end;
+  // the motion stop never fires (its mean speed at most 1.87 rad/s).
+  for (double j_m : kRotors) {
+    for (int sign : kSigns) {
+      FlexCase c;
+      c.kp = kA.kp;
+      c.kd = kA.kd;
+      c.cap = kA.cap;
+      c.j_m = j_m;
+      const FlexStepResult r = runFlexStep(c, sign);
+      char stop[96] = "none";
+      if (r.stop.kind != MotionEnvelope::Kind::kNone) {
+        std::snprintf(stop, sizeof stop, "%s j%d %+.3f s, value %.3f",
+                      x7::gravity::motionStopKindName(r.stop.kind),
+                      r.stop.joint, r.stop.t - r.t_step, r.stop.value);
+      }
+      std::printf(
+          "elbow PD A flex step J_m %.3f step %+3.0f deg | step %.3f s, "
+          "before it: link speed <= %.2g rad/s, on ref %d | peak link speed "
+          "%5.3f rad/s (est 10 ms %5.3f), peak gear deflection %6.2f mrad, "
+          "overshoot %5.2f deg, residual %+6.3f deg, within 2 counts of the "
+          "final reading after %5.3f s | link p2p second before last %5.2f "
+          "mrad (%ld counts), last %5.2f mrad (%ld counts) | capped at the "
+          "end %d, in the last second %llu, after the step %llu of %llu | "
+          "motion stop: %s (its largest mean speed %5.3f rad/s)%s\n",
+          j_m, sign * kRadToDeg * elbow::kCandidateAStepRad, r.t_step,
+          r.rest_speed, r.on_reference ? 1 : 0, r.peak_speed, r.est10,
+          1e3 * r.peak_deflection, r.overshoot_deg, r.residual_deg,
+          r.settle_s, 1e3 * r.pp_before, r.enc_pp_before, 1e3 * r.pp_last,
+          r.enc_pp_last, r.capped_end ? 1 : 0,
+          static_cast<unsigned long long>(r.capped_last),
+          static_cast<unsigned long long>(r.clamped),
+          static_cast<unsigned long long>(r.samples), stop, r.stop_speed,
+          r.done ? "" : " | INCOMPLETE");
+      INFO("J_m " << j_m << " step " << sign);
+      CHECK(r.done);
+      CHECK(r.pp_last <= r.pp_before);
+    }
+  }
+}
+
+// Hidden, exploratory, not part of the suite: the step over the screen's
+// whole grid at A (breakaway 0.4, 0.65, 0.9 Nm; sliding 1.0, 0.75, 0.5
+// times it; rotor inertia 0.005, 0.02, 0.05 kg m^2; both directions: 54
+// runs at the regular cases' wait), to check that the regular case's 16
+// corners hold the grid's worst run for each figure; then the 16 corners
+// again at the app's full wait (elbow::kCandidateAStepDelayS), beside the
+// shortened wait's. Measurements only: the checks are the scenario's
+// preconditions.
+TEST_CASE("elbow PD candidate A step screen: the step over the screen's grid "
+          "and the corners at the app's wait",
+          "[.][elbow_pd_a_step_screen]") {
+  std::printf(
+      "\nelbow PD A step screen: Part 3's harness in its step mode (no "
+      "hand; the reference steps by %.1f deg %.1f s after the engaging "
+      "sample, the app's wait %.1f s in the last part). Exploratory: "
+      "nothing is asserted about the outcome.\n",
+      kRadToDeg * elbow::kCandidateAStepRad, kAStepWaitS,
+      elbow::kCandidateAStepDelayS);
+  struct Run {
+    FrictionCase c;
+    FrictionResult r;
+  };
+  std::vector<Run> runs;
+  AWorst all;
+  AWorst corners;
+  for (double fs : kBreakaways) {
+    for (double ratio : kSlidingRatios) {
+      for (double rotor : kRotors) {
+        for (int sign : kSigns) {
+          const FrictionCase c = aStep(fs, ratio, rotor, sign, 0.0);
+          const FrictionResult r = runStepAndPrint(c);
+          runs.push_back({c, r});
+          all.add(r);
+          if (aCorner(c)) corners.add(r);
+        }
+      }
+    }
+  }
+  all.print("step screen, the whole grid");
+  corners.print("step screen, the corners");
+  struct Figure {
+    const char* name;
+    double (*get)(const FrictionResult&);
+    int worse;  // +1: the largest is the worst, -1: the smallest
+  };
+  const Figure figures[] = {
+      {"peak speed [rad/s]",
+       [](const FrictionResult& r) { return r.peak_speed; }, 1},
+      {"10 ms estimate [rad/s]",
+       [](const FrictionResult& r) { return r.est_speed[0]; }, 1},
+      {"overshoot [deg]",
+       [](const FrictionResult& r) { return r.overshoot_deg; }, 1},
+      {"settle [s]", [](const FrictionResult& r) { return r.settle_s; }, 1},
+      {"residual highest [deg]",
+       [](const FrictionResult& r) { return r.residual_deg; }, 1},
+      {"residual lowest [deg]",
+       [](const FrictionResult& r) { return r.residual_deg; }, -1}};
+  for (const Figure& f : figures) {
+    const Run* grid = nullptr;
+    const Run* corner = nullptr;
+    for (const Run& run : runs) {
+      const double v = f.worse * f.get(run.r);
+      if (grid == nullptr || v > f.worse * f.get(grid->r)) grid = &run;
+      if (aCorner(run.c) &&
+          (corner == nullptr || v > f.worse * f.get(corner->r))) {
+        corner = &run;
+      }
+    }
+    REQUIRE(grid != nullptr);
+    REQUIRE(corner != nullptr);
+    std::printf(
+        "elbow PD A step screen, worst %-24s grid %+8.3f (Fs %.2f ratio %.2f "
+        "rotor %.3f step %+3.0f), corners %+8.3f (Fs %.2f ratio %.2f rotor "
+        "%.3f step %+3.0f): %s\n",
+        f.name, f.get(grid->r), grid->c.fs, grid->c.ratio, grid->c.rotor,
+        grid->c.sign * kRadToDeg * grid->c.step_rad, f.get(corner->r),
+        corner->c.fs, corner->c.ratio, corner->c.rotor,
+        corner->c.sign * kRadToDeg * corner->c.step_rad,
+        f.get(corner->r) == f.get(grid->r) ? "on a corner"
+                                           : "NOT ON A CORNER");
+  }
+  // the corners at the app's full wait, beside the regular cases' wait
+  std::printf(
+      "\nelbow PD A step, the corners at the app's wait (%.1f s) minus at "
+      "the regular cases' (%.1f s):\n",
+      elbow::kCandidateAStepDelayS, kAStepWaitS);
+  constexpr int kFigures = 5;
+  double worst_diff[kFigures] = {};
+  int started_differs = 0;
+  for (const Run& run : runs) {
+    if (!aCorner(run.c)) continue;
+    FrictionCase c = run.c;
+    c.step_delay_s = elbow::kCandidateAStepDelayS;
+    const FrictionResult r = runStepAndPrint(c);
+    const double d[kFigures] = {r.peak_speed - run.r.peak_speed,
+                                r.est_speed[0] - run.r.est_speed[0],
+                                r.overshoot_deg - run.r.overshoot_deg,
+                                r.settle_s - run.r.settle_s,
+                                r.residual_deg - run.r.residual_deg};
+    for (int k = 0; k < kFigures; ++k) {
+      worst_diff[k] = std::max(worst_diff[k], std::fabs(d[k]));
+    }
+    if (r.started != run.r.started) ++started_differs;
+    std::printf(
+        "    Fs %.2f ratio %.2f rotor %.3f step %+3.0f: peak %+.3f rad/s, "
+        "est 10 ms %+.3f rad/s, overshoot %+.3f deg, settle %+.3f s, "
+        "residual %+.3f deg, started %d -> %d\n",
+        c.fs, c.ratio, c.rotor, c.sign * kRadToDeg * c.step_rad, d[0], d[1],
+        d[2], d[3], d[4], run.r.started ? 1 : 0, r.started ? 1 : 0);
+  }
+  std::printf(
+      "elbow PD A step, the app's wait against the regular cases': largest "
+      "|difference| peak %.3f rad/s, est 10 ms %.3f rad/s, overshoot %.3f "
+      "deg, settle %.3f s, residual %.3f deg; started differs in %d\n",
+      worst_diff[0], worst_diff[1], worst_diff[2], worst_diff[3],
+      worst_diff[4], started_differs);
 }
