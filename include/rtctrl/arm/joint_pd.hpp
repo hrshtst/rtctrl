@@ -56,8 +56,8 @@ namespace rtctrl::arm {
 //    left visible (an integrator hunted against stiction on this arm at
 //    100 Hz, docs/theory/computed-torque.md).
 //  * One optional reference motion per joint: a minimum-jerk displacement
-//    out and back (startMove), or a step that stays (startStep). Until then
-//    the reference is the anchor.
+//    out and back (startMove), or a step that stays (startStep), taken
+//    only from rest on the anchor. Until then the reference is the anchor.
 //
 // Nothing here stops a run: the caller's loop keeps its own stop rules,
 // and the telemetry (reference, velocity estimate, feedback torque,
@@ -217,7 +217,7 @@ class JointPd : public Controller {
       return false;
     }
     if (deferred_ && !engaged()) return false;
-    if (j.step_set) return false;
+    if (j.step_state != StepState::kNone) return false;
     if (j.move_set && !moveOver(j, t_last_)) return false;
     j.move_set = true;
     j.move_t0 = t_start;
@@ -227,30 +227,68 @@ class JointPd : public Controller {
     return true;
   }
 
-  // Steps joint i's reference at run time t_start: from the first update
-  // after t_start on, the reference is the anchor plus `amplitude` [rad]
-  // (signed) and stays there; its rate stays zero. Nothing is blended: the
-  // feedback sees the whole displacement at once, as it would a joint let
-  // go at rest that far from its reference, and answers with up to its
-  // cap in that one update. One step per joint and never together with a
-  // motion: refused (returns false) when a step or a motion has been set
-  // on the joint, when the joint is not enabled, on a non-finite or zero
-  // amplitude or a non-finite time, and before a deferred controller has
-  // engaged (the step is relative to the anchor, which does not exist
-  // yet).
-  bool startStep(int i, double t_start, double amplitude) {
+  // The state of joint i's reference step (startStep).
+  enum class StepState {
+    kNone,       // no step asked for
+    kPending,    // asked for; its time has not come
+    kTaken,      // the reference has stepped and stays
+    kNotAtRest,  // its time came with the joint not at rest on its anchor:
+                 // dropped for good, the reference stays at the anchor
+  };
+
+  // Asks for a step of joint i's reference at run time t_start. The update
+  // that decides is the first one after t_start: when every reading of the
+  // joint in the updates of the rest_s seconds up to and including that
+  // one lay within rest_band [rad] of the anchor, the reference is the
+  // anchor plus `amplitude` [rad] (signed) from that update on and stays
+  // there (kTaken); otherwise the step is dropped for good and the
+  // reference stays at the anchor (kNotAtRest). Its rate stays zero either
+  // way. Nothing is blended: the feedback sees the whole displacement at
+  // once, as it would a joint let go at rest that far from its reference,
+  // and answers with up to its cap in that one update.
+  //
+  // The rest check is the step's starting condition (reviewer, 2026-12-03):
+  // a step is a displacement of `amplitude` only when the joint is on its
+  // anchor, and a joint that rests elsewhere, or moves, when the time comes
+  // would be sent a different one. Readings are watched from the update
+  // after this call on; a t_start so early that the rest_s seconds before
+  // the deciding update are not all watched counts as not at rest. (Asked
+  // for before the controller's first update, the watch begins with that
+  // update, and those rest_s seconds must begin after it.)
+  //
+  // One step per joint and never together with a motion: refused (returns
+  // false) when a step or a motion has been set on the joint, when the
+  // joint is not enabled, on a non-finite or zero amplitude, a non-finite
+  // time, a negative or non-finite rest_band or rest_s, and before a
+  // deferred controller has engaged (the step is relative to the anchor,
+  // which does not exist yet).
+  bool startStep(int i, double t_start, double amplitude, double rest_band,
+                 double rest_s) {
     checkJoint(i);
     Joint& j = joints_[i];
     if (!j.enabled || !std::isfinite(amplitude) || amplitude == 0.0 ||
-        !std::isfinite(t_start)) {
+        !std::isfinite(t_start) || !(rest_band >= 0.0) ||
+        !std::isfinite(rest_band) || !(rest_s >= 0.0) ||
+        !std::isfinite(rest_s)) {
       return false;
     }
     if (deferred_ && !engaged()) return false;
-    if (j.step_set || j.move_set) return false;
-    j.step_set = true;
+    if (j.step_state != StepState::kNone || j.move_set) return false;
+    j.step_state = StepState::kPending;
     j.step_t0 = t_start;
     j.step_amp = amplitude;
+    j.step_band = rest_band;
+    j.step_rest_s = rest_s;
+    j.step_watch_from = t_last_;
+    j.step_watch_set = started();
+    j.step_out_seen = false;
+    j.step_out_t = 0.0;
     return true;
+  }
+
+  StepState stepState(int i) const {
+    checkJoint(i);
+    return joints_[i].step_state;
   }
 
   // Run time at which joint i's motion ends (reference back at the
@@ -294,6 +332,12 @@ class JointPd : public Controller {
         Joint& j = joints_[i];
         const double q = zVecElemNC(state.q.get(), i);
         j.anchor = q;
+        if (!j.step_watch_set) {
+          // a step asked for before this sample: watched from here on, as
+          // one asked for right after it (the anchor's own reading)
+          j.step_watch_from = t;
+          j.step_watch_set = true;
+        }
         j.q_held = q;
         j.v = 0.0;
         j.v_fast = 0.0;
@@ -344,6 +388,21 @@ class JointPd : public Controller {
           telemetry_[i] = {true, q, 0.0, j.v, 0.0, false, tau_g, 0.0};
           continue;
         }
+        if (j.step_state == StepState::kPending) {
+          // the rest watch, and the decision in the first update after the
+          // step's time (startStep)
+          if (std::fabs(q - j.anchor) > j.step_band) {
+            j.step_out_seen = true;
+            j.step_out_t = t;
+          }
+          if (t > j.step_t0) {
+            const double from = t - j.step_rest_s;
+            const bool at_rest = j.step_watch_from < from &&
+                                 !(j.step_out_seen && j.step_out_t >= from);
+            j.step_state =
+                at_rest ? StepState::kTaken : StepState::kNotAtRest;
+          }
+        }
         double q_ref = j.anchor;
         double dq_ref = 0.0;
         reference(j, t, &q_ref, &dq_ref);
@@ -385,9 +444,15 @@ class JointPd : public Controller {
     double move_t0 = 0.0;
     double move_amp = 0.0;
     double move_T = 0.0;
-    bool step_set = false;
+    StepState step_state = StepState::kNone;
     double step_t0 = 0.0;
     double step_amp = 0.0;
+    double step_band = 0.0;        // [rad] the rest band about the anchor
+    double step_rest_s = 0.0;      // [s] how long before the step it holds
+    double step_watch_from = 0.0;  // readings after this time are watched
+    bool step_watch_set = false;   // ... known (else: the first sample's)
+    bool step_out_seen = false;    // a watched reading left the band ...
+    double step_out_t = 0.0;       // ... last at this time
     std::uint64_t clamped_updates = 0;
   };
 
@@ -409,8 +474,8 @@ class JointPd : public Controller {
   }
   static void reference(const Joint& j, double t, double* q_ref,
                         double* dq_ref) {
-    if (j.step_set) {  // never together with a motion (startStep)
-      if (t > j.step_t0) *q_ref = j.anchor + j.step_amp;
+    if (j.step_state != StepState::kNone) {  // never with a motion
+      if (j.step_state == StepState::kTaken) *q_ref = j.anchor + j.step_amp;
       return;
     }
     if (!j.move_set || t <= j.move_t0 || moveOver(j, t)) return;

@@ -164,6 +164,15 @@ inline constexpr double kCandidateATorqueCapNm = 1.0;
 inline constexpr double kCandidateAStepRad = 0.174532925199432958;  // 10 deg
 inline constexpr double kCandidateAStepDelayS = 8.0;
 inline constexpr double kCandidateAStepClearanceRad = 0.174532925199432958;
+// The step is taken only from rest on the anchor (JointPd::startStep's
+// rest check; reviewer, 2026-12-03): every reading of the
+// kCandidateAStepRestS seconds before it within kCandidateAStepRestCounts
+// encoder counts of the anchor's, the band the hands-off hold is scored
+// with. Otherwise it is dropped and the run stays a hold. The band in rad
+// is (kCandidateAStepRestCounts + 0.5) encoder counts: readings differ
+// from the anchor by whole counts.
+inline constexpr int kCandidateAStepRestCounts = 1;
+inline constexpr double kCandidateAStepRestS = 0.5;
 // Low-pass on the host velocity estimate [s]: the default estimate, as on
 // the wrist. The velocity hysteresis is not offered on this joint.
 inline constexpr double kVelocityFilterTau = 0.003;

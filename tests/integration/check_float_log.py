@@ -143,19 +143,38 @@ A candidate-A log may also say motion=step (x7_pd --level A --step: one
 reference step, elbow_pd::kCandidateAStepRad, kCandidateAStepDelayS):
 accepted at level=A only (refused at a ladder level, and on the wrist), with
 exactly amplitude_rad=0.174532925 (10 degrees, unsigned) and move_delay_s=8.
-The summary records it in the move's keys: move_started=1 with
-|move_amplitude| = 10 degrees (the sign is the operator's choice) and
-move_t0 8 s after the marker, or move_refused=1 (no room on the step's side
-at the anchor, or the anchor outside the soft limits), never both, one of
-them once the PD engaged on a logged row. The reference is recomputed as
-JointPd takes it: the anchor on every row through the step time (the
-marker's run time + 8 s), anchor + the signed move_amplitude from the first
-row after it on, and never back (the row times by the feedback stamps,
-printed to the microsecond; a row within their rounding of the step time
-may be either); with move_refused=1 the anchor on every row; pd_dq_ref 0
+The summary records it in the move's keys. Refused at the engagement:
+move_refused=1 (no room on the step's side at the anchor, or the anchor
+outside the soft limits), move_t0=-1 and move_amplitude=0. Otherwise, once
+the PD engaged on a logged row, the step is set: move_t0 8 s after the
+marker and |move_amplitude| = 10 degrees (the sign is the operator's
+choice), and JointPd's rest check decides it at the first update after
+move_t0: taken (move_started=1) only when every reading of the elbow in the
+0.5 s up to and including that update lay within 1 encoder count of the
+anchor's (elbow_pd::kCandidateAStepRestCounts, kCandidateAStepRestS),
+otherwise dropped as not at rest (move_refused=2); move_started=0 and
+move_refused=0 with the step set when the run ended before that update.
+move_refused=2 is refused on a log that is not a step log and together
+with move_started=1. The soft limits are not in the log, so a refusal at
+the engagement (move_refused=1) is not recomputed against the room. The
+rest check is recomputed from the rows as JointPd makes it: the deciding
+row is the first whose run time is after move_t0, the window every row
+whose run time is within 0.5 s before it, its own included (one row per
+update; run times by the feedback stamps, printed to the microsecond), and
+each reading in counts from the engaging row's (whole counts: the band is
+1.5 counts in rad); the step must be taken (in force from the deciding row)
+when every reading in the window lies within the band and must not be
+taken otherwise, the outcome accepted either way only where it depends on
+a row within the stamps' rounding of the step time or of the window's
+start. The reference is recomputed as JointPd takes it: the anchor on
+every row through the step time (the marker's run time + 8 s), anchor + the
+signed move_amplitude from the first row after it on, and never back (a row
+within the stamps' rounding of the step time may be either); with the step
+refused, dropped or not yet decided, the anchor on every row; pd_dq_ref 0
 throughout; and the law with A's cap on every row. The summary line says
-"step of +0.174533 rad at t=... s" (or "step refused", "step never started")
-where a move says "move of ...".
+"step of +0.174533 rad at t=... s" (or "step refused", "step not taken (not
+at rest: N counts away)" with N the deciding row's distance from the
+anchor in counts, "step never started") where a move says "move of ...".
 The summary line says "anchor at release" or "anchor at start", and ends
 with "NEVER acceptance evidence".
 
@@ -779,8 +798,19 @@ ELBOW_PD_CANDIDATE_A_CAP_NM = 1.0
 ELBOW_PD_CANDIDATE_A_STEP_RAD = math.radians(10.0)
 ELBOW_PD_CANDIDATE_A_STEP_DELAY_S = 8.0
 PD_STEP_PRINT_TOL = 1e-9
+# The step's rest check (JointPd::startStep), mirroring
+# elbow_pd::kCandidateAStepRestCounts and kCandidateAStepRestS: taken only
+# when every reading of the 0.5 s up to and including the deciding update
+# lay within 1 encoder count of the anchor's (a band of 1.5 counts in rad).
+# Not in the log: the checker's own constants.
+ELBOW_PD_CANDIDATE_A_STEP_REST_COUNTS = 1
+ELBOW_PD_CANDIDATE_A_STEP_REST_S = 0.5
+# A summary's move_refused=2: the step dropped when its time came, the
+# joint not at rest on its anchor (1: refused at the engagement).
+PD_STEP_NOT_AT_REST = 2
 # Each run mode's table (candidate_a: (kp, kd) and its cap, or None;
-# candidate_a_step: the step's size and delay, or None).
+# candidate_a_step: the step's size, delay, rest counts and rest time, or
+# None).
 PD_TABLES = {
     "wrist-pd": {
         "name": "wrist", "title": "the wrist rotation joint",
@@ -801,7 +831,9 @@ PD_TABLES = {
         "candidate_a": ELBOW_PD_CANDIDATE_A,
         "candidate_a_cap": ELBOW_PD_CANDIDATE_A_CAP_NM,
         "candidate_a_step": (ELBOW_PD_CANDIDATE_A_STEP_RAD,
-                             ELBOW_PD_CANDIDATE_A_STEP_DELAY_S)},
+                             ELBOW_PD_CANDIDATE_A_STEP_DELAY_S,
+                             ELBOW_PD_CANDIDATE_A_STEP_REST_COUNTS,
+                             ELBOW_PD_CANDIDATE_A_STEP_REST_S)},
 }
 # x7_pd --breakaway (run_mode elbow-breakaway): the elbow's table, run with
 # zero gains (level 0) and the breakaway probe on top.
@@ -1147,6 +1179,18 @@ if pd:
         assert raw_fields[key].isdigit(), f"--pd: {key} is not a count"
         pd_fields[key] = int(raw_fields[key])
     for key in flags:
+        if key == "move_refused" and raw_fields[key] == "2":
+            # A step dropped when its time came (not at rest on the anchor):
+            # a step log's only, and never together with the step taken.
+            assert pd_motion == "step", (
+                "--pd: pd_summary move_refused=2 (a step dropped as not at "
+                f"rest) in a motion={pd_motion} log: only a step log "
+                "(motion=step) drops its step")
+            assert raw_fields["move_started"] != "1", (
+                "--pd: pd_summary move_refused=2 (the step dropped as not "
+                "at rest) together with move_started=1 (the step taken)")
+            pd_fields[key] = PD_STEP_NOT_AT_REST
+            continue
         assert raw_fields[key] in ("0", "1"), f"--pd: {key} is not 0 or 1"
         pd_fields[key] = int(raw_fields[key])
     for key in times_keys:
@@ -1485,6 +1529,76 @@ if pd:
                 "--pd: motion_stop_summary armed=0 with a nonzero largest "
                 "displacement or speed")
         pd_motion_stopped = pd_stop["stopped"]
+
+
+def step_rest_candidates(rows, q_col, k_marker, k_engage, anchor, delay,
+                         rest_counts, rest_s):
+    """JointPd::startStep's rest check recomputed from a step log's rows
+    (x7_pd --step), as the controller makes it: the deciding update is the
+    first after the step time (the marker's run time + delay), and the
+    joint was at rest when every reading of the rest_s seconds up to and
+    including it (t - rest_s included) lay within rest_counts + 0.5 encoder
+    counts of the anchor (readings are whole counts), every one of them
+    watched (after the engaging row: the engaging cycle's observer set the
+    step). Run times are differences of the feedback stamps (%.6f: within
+    STAMP_TOL), positions are %.6f (within PD_Q_TOL), one row per update.
+
+    Returns the rows that may be the deciding one, in order, each as (k,
+    definite, at_rest, culprit): definite when row k lies after the step
+    time beyond the stamps' rounding (the last of the list), otherwise
+    within it (the next candidate decides when this one is not after);
+    at_rest True or False, or None when the outcome depends on a row within
+    the stamps' rounding of the window's start or on a reading within print
+    rounding of the band's edge; culprit the row that keeps the joint from
+    rest (the latest outside the band in the window, or such an undecided
+    row), -1 when the window reaches the engaging row (not watched), None
+    when at rest. An empty list: no row lies after the step time."""
+    n = len(rows)
+    ft = [float(r["feedback_time"]) for r in rows]
+    limit = rest_counts + 0.5
+    eps = PD_Q_TOL / ENCODER_COUNT_RAD
+
+    def in_band(k):
+        """True within the band, False outside it, None within print
+        rounding of its edge."""
+        d = abs(float(rows[k][q_col]) - anchor) / ENCODER_COUNT_RAD
+        if d < limit - eps:
+            return True
+        if d > limit + eps:
+            return False
+        return None
+
+    def at_rest(k_d):
+        watched = ft[k_d] - ft[k_engage] - rest_s
+        if watched < -STAMP_TOL:
+            return False, -1
+        result, culprit = True, None
+        if watched <= STAMP_TOL:
+            result, culprit = None, -1
+        for k in range(k_d, k_engage, -1):
+            gap = ft[k_d] - ft[k] - rest_s
+            if gap > STAMP_TOL:
+                break  # before the window, and so is every earlier row
+            band = in_band(k)
+            if band:
+                continue
+            if band is False and gap < -STAMP_TOL:
+                return False, k
+            result = None
+            if culprit is None:
+                culprit = k
+        return result, culprit
+
+    out = []
+    for k in range(k_engage + 1, n):
+        after = ft[k] - ft[k_marker] - delay
+        if after <= -STAMP_TOL:
+            continue
+        definite = after > STAMP_TOL
+        out.append((k, definite) + at_rest(k))
+        if definite:
+            break
+    return out
 
 
 def motion_stop_candidates(fb, history, lo, k):
@@ -2917,11 +3031,16 @@ if reply:
                     and logged[k_end] == P_ABORTED):
                 probe_written += 1
     # x7_pd --step writes no line when it is set, but one in the cycle that
-    # took it (the first row after the marker + the step's delay, by the
-    # feedback stamps; none when the run ended before it or the motion stop
-    # tripped on that row), or its refusal at the engaging row.
+    # decided it, taken or dropped as not at rest (the first row after the
+    # marker + the step's delay, by the feedback stamps; none when the run
+    # ended before it or the motion stop tripped on that row), or its
+    # refusal at the engaging row (move_refused=1; a move's refusal too).
     started_written = pd_fields["move_started"] if pd else 0
-    if pd and pd_motion == "step" and started_written:
+    refused_written = (1 if pd and pd_anchor_release
+                       and pd_fields["move_refused"] == 1 else 0)
+    if pd and pd_motion == "step" and (
+            started_written
+            or pd_fields.get("move_refused") == PD_STEP_NOT_AT_REST):
         started_written = 0
         k_m = next((k for k, r in enumerate(rows) if r["released"] == "1"),
                    None)
@@ -2934,9 +3053,7 @@ if reply:
                 started_written = 1
     written = (1 + (0 if t_marker is None else 1) + count["ignored_presses"]
                + (event_rows if is_feel else 0)
-               + started_written
-               + (pd_fields["move_refused"] if pd and pd_anchor_release
-                  else 0)
+               + started_written + refused_written
                + (1 if pd_motion_stopped else 0) + probe_written)
     assert dropped <= written, (
         f"{dropped} console lines dropped, {written} written")
@@ -3131,6 +3248,11 @@ if pd:
     k_engage = None  # the engaging row (anchor at release)
     move_started = pd_fields["move_started"] == 1
     move_t0 = pd_fields["move_t0"]
+    # x7_pd --step: dropped when its time came, not at rest on the anchor
+    # (move_refused=2), and set at the engagement (taken, dropped, or not
+    # yet decided when the run ended: move_t0 and move_amplitude recorded).
+    step_dropped = False
+    step_set = False
     if not pd_anchor_release:
         # Anchor at start: the first update anchors the reference at that
         # sample and adds no torque (JointPd).
@@ -3212,27 +3334,41 @@ if pd:
                 "last row)"
         # The motion: decided once, by the engaging row's observer, from
         # the anchor: started kMoveDelayS after the marker, or refused. The
-        # step (x7_pd --step) is decided the same way, its delay after the
-        # marker, and recorded in the same keys.
+        # step (x7_pd --step) is set or refused the same way, its delay
+        # after the marker, and recorded in the same keys; once set, its
+        # time and signed step are recorded, and JointPd's rest check
+        # decides it when its time comes: taken (move_started=1) or dropped
+        # as not at rest (move_refused=2), neither when the run ended before
+        # it (recomputed from the rows below).
         what = "step" if pd_motion == "step" else "motion"
+        step_dropped = pd_fields["move_refused"] == PD_STEP_NOT_AT_REST
         assert not (move_started and move_refused), (
             f"pd_summary: the {what} both started (move_started=1) and was "
             "refused (move_refused=1)")
+        step_set = pd_motion == "step" and not move_refused and (
+            move_started or step_dropped or move_t0 != -1.0)
         if pd_motion == "hold":
             assert not move_started and not move_refused, (
                 "pd_summary: a hold run reports a motion (move_started="
                 f"{pd_fields['move_started']}, move_refused="
                 f"{pd_fields['move_refused']})")
         elif k_engage is not None:
-            assert move_started or move_refused, (
-                f"a {pd_motion} run whose PD engaged on a logged row neither "
-                f"started nor refused its {what}")
+            if pd_motion == "step":
+                assert step_set or move_refused, (
+                    "a step run whose PD engaged on a logged row neither set "
+                    "nor refused its step (move_t0=-1, move_refused=0)")
+            else:
+                assert move_started or move_refused, (
+                    f"a {pd_motion} run whose PD engaged on a logged row "
+                    f"neither started nor refused its {what}")
         else:
-            assert not move_started and not move_refused, (
-                "pd_summary: a motion decided (move_started="
-                f"{pd_fields['move_started']}, move_refused="
-                f"{pd_fields['move_refused']}) without an engaging row")
-        if move_started:
+            assert not move_started and not move_refused \
+                and not step_set, (
+                    "pd_summary: a motion decided (move_started="
+                    f"{pd_fields['move_started']}, move_refused="
+                    f"{pd_fields['move_refused']}, move_t0={move_t0}) "
+                    "without an engaging row")
+        if move_started or step_set:
             if pd_motion == "step":
                 # Candidate A's step, signed: 10 degrees either way.
                 assert abs(abs(amplitude) - step_rad) <= PD_STEP_PRINT_TOL, (
@@ -3245,6 +3381,11 @@ if pd:
                 <= PD_TIME_TOL, (
                 f"the {what} starts at {move_t0} s, not "
                 f"{pd_move_delay:g} s after the marker at {t_marker} s")
+        elif pd_motion == "step" and move_refused:
+            assert move_t0 == -1.0 and amplitude == 0.0, (
+                "pd_summary: the step was refused at the engagement "
+                f"(move_refused=1), but move_t0={move_t0} and "
+                f"move_amplitude={amplitude} record a step set")
         else:
             assert move_t0 == -1.0 and amplitude == 0.0, (
                 f"pd_summary: no motion started, but move_t0={move_t0} and "
@@ -3287,6 +3428,82 @@ if pd:
                 f"not that row's {q_col} {r[q_col]} before the PD engaged")
         anchor = (float(rows[k_engage][q_col]) if k_engage is not None
                   else None)
+        if step_set:
+            # x7_pd --step: JointPd's rest check, recomputed from the rows
+            # (step_rest_candidates), against the outcome the summary
+            # records. A taken step's deciding row is its first stepped row
+            # when that row may be the deciding one (otherwise the
+            # reference's timing is refused row by row below); a dropped
+            # step's is one of the rows that may be it.
+            rest_counts, rest_s = pd_table["candidate_a_step"][2:4]
+            deciding = step_rest_candidates(
+                rows, q_col, k_marker, k_engage, anchor, pd_move_delay,
+                rest_counts, rest_s)
+
+            def where(k):
+                return f"row {k} (t={rows[k]['t']})"
+
+            def counts_from_anchor(k):
+                return round(abs(float(rows[k][q_col]) - anchor)
+                             / ENCODER_COUNT_RAD)
+
+            band_words = (f"within {rest_counts} "
+                          f"count{'' if rest_counts == 1 else 's'} of the "
+                          f"anchor's {rows[k_engage][q_col]}")
+            if move_started:
+                assert deciding, (
+                    "pd_summary: the step taken (move_started=1), but no row "
+                    f"is after its time (marker at {t_marker} s + "
+                    f"{pd_move_delay:g} s)")
+                k_step = next((k for k in range(k_engage + 1, len(rows))
+                               if abs(float(rows[k]["pd_q_ref"]) - anchor)
+                               > 1e-9), None)
+                assert k_step is not None, (
+                    "pd_summary: the step taken (move_started=1), but the "
+                    f"reference stays at the anchor {anchor} on every row")
+                for k_d, _, at_rest, culprit in deciding:
+                    if k_d != k_step:
+                        continue
+                    assert culprit != -1 or at_rest is not False, (
+                        "the step was taken (move_started=1) although the "
+                        f"{rest_s:g} s before it reach back to the engaging "
+                        f"{where(k_engage)}, whose reading is not watched "
+                        f"(the step in force from {where(k_d)})")
+                    assert at_rest is not False, (
+                        "the step was taken (move_started=1) with a reading "
+                        f"outside the rest band in the {rest_s:g} s before "
+                        f"it: {where(culprit)} {q_col} "
+                        f"{rows[culprit][q_col]} is "
+                        f"{counts_from_anchor(culprit)} counts from the "
+                        f"anchor's {rows[k_engage][q_col]} (the band: within "
+                        f"{rest_counts} "
+                        f"count{'' if rest_counts == 1 else 's'}; the step "
+                        f"in force from {where(k_d)})")
+            elif step_dropped:
+                assert deciding, (
+                    "pd_summary: the step dropped as not at rest "
+                    "(move_refused=2), but no row is after its time (marker "
+                    f"at {t_marker} s + {pd_move_delay:g} s)")
+                not_at_rest = [c for c in deciding if c[2] is not True]
+                k_d = deciding[-1][0]
+                assert not_at_rest, (
+                    "the step was not taken (move_refused=2) although every "
+                    f"reading of {q_col} in the {rest_s:g} s before the step "
+                    f"time lay {band_words} (the deciding {where(k_d)})")
+                # The deciding row, for the verdict (the console's "N counts
+                # away at the step's time"): the first that may have dropped
+                # it.
+                k_decided = not_at_rest[0][0]
+                dropped_counts = counts_from_anchor(k_decided)
+            else:
+                # set, and not yet decided when the run ended
+                k_after = next((k for k, definite, _, _ in deciding
+                                if definite), None)
+                assert k_after is None, (
+                    f"pd_summary: the step set for t={move_t0} s was neither "
+                    "taken nor dropped (move_started=0, move_refused=0), "
+                    f"but {where(k_after)} is after its time (the update "
+                    "that decides it)")
     leg = max(WRIST_PD_MIN_LEG_S,
               (15.0 / 8.0) * abs(amplitude) / pd_table["peak_speed"])
     move_end = move_t0 + 2.0 * leg
@@ -3354,7 +3571,10 @@ if pd:
                 assert at_anchor, (
                     f"row {k} (t={t}): the reference {q_ref} is not the "
                     f"anchor {anchor} (the step was "
-                    f"{'refused' if move_refused else 'never set'})")
+                    + ("refused" if move_refused
+                       else "not taken: not at rest" if step_dropped
+                       else "not yet decided" if step_set
+                       else "never set") + ")")
             else:
                 stepped = abs(q_ref - step_target) <= PD_Q_TOL
                 after = (float(r["feedback_time"]) - ft_marker
@@ -3458,10 +3678,20 @@ if pd:
                    f"{pd_fields['limiter_gated_rows']} gated rows")
     if pd_motion == "step":
         # x7_pd --step, in the move's words.
-        if move_started and step_row is not None:
+        if move_started:
+            # taken: in force from a row (the rest check above)
+            assert step_row is not None, (
+                "the step taken (move_started=1) is in force on no row")
             motion = (f"step of {amplitude:+g} rad at t={move_t0:g} s, in "
                       f"force from the row at t={rows[step_row]['t']} s")
-        elif move_started:
+        elif step_dropped:
+            # dropped as not at rest: the deciding row's distance from the
+            # anchor, as the console's line gives it
+            motion = (f"step not taken (not at rest: {dropped_counts} "
+                      f"count{'' if dropped_counts == 1 else 's'} away), "
+                      f"decided at the row t={rows[k_decided]['t']} s, the "
+                      f"step of {amplitude:+g} rad set for t={move_t0:g} s")
+        elif step_set:
             motion = (f"step of {amplitude:+g} rad at t={move_t0:g} s, the "
                       "run ended before it")
         elif move_refused:

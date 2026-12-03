@@ -1217,7 +1217,12 @@ except `--feel`, plus:
   swapped: with less than 20 degrees (the step plus 10 degrees of
   clearance) between the elbow and its soft limit on that side at the
   marker, or with the elbow outside its limits, the step is refused (one
-  console line) and the elbow holds for the whole run. One console line
+  console line) and the elbow holds for the whole run. The step is taken
+  only from rest: when its time comes, every reading of the elbow in the
+  last 0.5 s must lie within 1 encoder count of where it was at the
+  marker; otherwise it is dropped for good (one console line with the
+  elbow's distance in counts, `move_refused=2` in the log's summary) and
+  the run goes on as a hold. One console line
   marks the cycle in which the step takes effect. `--step` is refused
   before any bus contact without `--level A` (with a gain level, or on
   the wrist), with `--move` or `--breakaway`, with any other word, or
@@ -1269,17 +1274,23 @@ with the measured torque and the velocity estimate beside, and exits 0,
 A step run is scored too: its window ends before the step.
 It scores the rows only: whether the hands were off is not recorded.
 
-`tools/pd_step.py LOG.csv` scores candidate A's reference step against
-the owner's criteria for the return, over the 4 s after the step: started
-(more than 2 counts toward the new reference within 0.5 s), at rest
-within 2 s, peak speed at most 2.0 rad/s with the motion stop not
-firing, overshoot at most 5 degrees, and the residual recorded. The speed
-is the encoder's displacement over a 10 ms window; the same over 20 and
-50 ms, the servo's own velocity reading and the host's estimate are
-printed beside it. A joint that never starts is a `MISS` and is reported
-as "did not start". The run is `INDETERMINATE` when it ends less than 4 s
-after the step, when the step was refused, when rows are missing, or when
-the elbow was not at rest before the step. Exit statuses as `pd_hold.py`.
+`tools/pd_step.py LOG.csv` scores candidate A's reference-step response
+against the owner's criteria, over the 4 s after the step: started (more
+than 2 counts toward the new reference within 0.5 s), at rest within 2 s,
+peak 10 ms encoder speed at most 2.0 rad/s with the motion stop not
+firing, overshoot at most 5 degrees, and the residual recorded. The peak
+10 ms encoder speed is the encoder's displacement over 10 ms, both
+readings inside the 4 s; the same over 20 and 50 ms, the servo's own
+velocity reading and the host's estimate are printed beside it. A joint
+that never starts is a `MISS` and is reported as "did not start". A
+motion stop recorded within the 4 s is always a `MISS` on the speed
+criterion, whatever else the rows lack. Otherwise the run is
+`INDETERMINATE` when it ends less than 4 s after the step, when the step
+was refused or not taken, when rows are missing from 0.5 s before the
+step on, or when a reading of the 0.5 s before the step lies more than
+1 count from the anchor's. It scores the response to a step of the
+reference; recovery from an external push is a separate capability. Exit
+statuses as `pd_hold.py`.
 
 `--breakaway positive|negative` (with `--joint elbow --loop reply` only)
 probes the elbow's response to a growing bias torque instead of running a

@@ -242,22 +242,37 @@
 //      sample decides it as it decides a move: when the anchor just taken
 //      has room for the step and its clearance on the step's side within
 //      the joint's soft limits (gravity/wrist_pd_support.hpp: stepHasRoom),
-//      JointPd::startStep steps the reference kCandidateAStepDelayS after
-//      the marker (marker_->t_released + delay, the move's time base): from
-//      the first update after that time the reference is the anchor plus
-//      the signed step, all at once, and stays there (its rate stays 0);
+//      JointPd::startStep sets the step for kCandidateAStepDelayS after
+//      the marker (marker_->t_released + delay, the move's time base);
 //      otherwise the step is REFUSED, the joint holds for the whole run,
 //      and one console line says why (no room on that side, or the anchor
-//      outside the limits), as for a refused move. The cycle whose update
-//      took the step writes one line through the non-blocking console
-//      (droppable; none when the motion stop tripped on that sample).
-//      The log records a step as a move is recorded: the "# pd:" line says
-//      motion=step with the UNSIGNED step in amplitude_rad and the step's
-//      delay in move_delay_s (the same keys, in the same order;
-//      peak_speed_rad_s as for a hold), the "# pd_summary:" line
-//      move_started, move_t0 (the step's time), the signed step in
-//      move_amplitude, or move_refused. The instructions add what the step
-//      does, how the forearm may answer, and when to keep hands off. The
+//      outside the limits), as for a refused move. The step is taken only
+//      from rest on the anchor (reviewer, 2026-12-03: the tested starting
+//      condition): the first update after the step's time decides, and
+//      only when every reading of the joint in the
+//      kCandidateAStepRestS (0.5 s) up to and including that update lay
+//      within kCandidateAStepRestCounts (1) encoder count of the anchor's
+//      (a band of 1.5 counts in rad, PdJointSpec::candidate_a_step_rest_*)
+//      is the reference the anchor plus the signed step from that update
+//      on, all at once, and stays there (its rate stays 0). Otherwise the
+//      step is dropped for good and the run goes on as a hold at the
+//      anchor (JointPd's kNotAtRest). The cycle whose update decided
+//      writes one line through the non-blocking console (droppable; none
+//      when the motion stop tripped on that sample): the step taken, or
+//      NOT taken with the reading's distance from the anchor in counts in
+//      that cycle. The log records a step as a move is recorded: the
+//      "# pd:" line says motion=step with the UNSIGNED step in
+//      amplitude_rad and the step's delay in move_delay_s (the same keys,
+//      in the same order; peak_speed_rad_s as for a hold), the
+//      "# pd_summary:" line move_t0 (the step's time) and the signed step
+//      in move_amplitude once the step is set, move_started=1 only once it
+//      was TAKEN, and move_refused=1 for the refusal at the engagement
+//      (move_t0=-1, move_amplitude=0) or move_refused=2 for a step dropped
+//      when its time came (not at rest). A step set but not yet decided
+//      when the run ended has move_started=0 and move_refused=0 with its
+//      move_t0 and move_amplitude. The instructions add what the step
+//      does, how the forearm may answer, when to keep hands off, and that
+//      the step is taken only from rest. The
 //      motion stop (its posture stays the release posture: the step is
 //      inside its 30 degrees), the cap, the gain ramp, the backstops, the
 //      second ENTER and the shutdown are unchanged. --level A without
@@ -326,7 +341,8 @@
 //      pd_q_ref, pd_dq_ref, pd_v, pd_tau, pd_clamped (JointPd's telemetry
 //      for the joint from this cycle's update), and after the reply loop's
 //      footer a "# pd_summary:" line (the cap's count, the motion: started,
-//      its start and signed amplitude, or refused; the engagement: engaged,
+//      its start and signed amplitude, or refused, and --step's step taken,
+//      refused, or dropped as not at rest; the engagement: engaged,
 //      the engaging sample's time; and the rows on which the limiter
 //      clamped or gated the joint's command, its clampedN/gatedN columns,
 //      separate from the PD cap) and a "# motion_stop_summary:" line (did
@@ -593,6 +609,12 @@ struct PdJointSpec {
   double candidate_a_step_rad;
   double candidate_a_step_delay_s;
   double candidate_a_step_clearance_rad;
+  // The step's rest check (JointPd::startStep): every reading of the
+  // joint in the last candidate_a_step_rest_s [s] before the step within
+  // candidate_a_step_rest_counts encoder counts of the anchor's
+  // (elbow_pd::kCandidateAStepRest*); 0 where candidate A is not offered.
+  int candidate_a_step_rest_counts;
+  double candidate_a_step_rest_s;
   // What the operator sees the joint do on a positive and on a negative
   // step, whatever the posture (the elbow's angle is 0 with the arm
   // straight and negative when bent, limits -161 to 0 degrees); null where
@@ -627,6 +649,8 @@ constexpr PdJointSpec kWristPdSpec{
     0.0,                             // candidate_a_step_rad
     0.0,                             // candidate_a_step_delay_s
     0.0,                             // candidate_a_step_clearance_rad
+    0,                               // candidate_a_step_rest_counts
+    0.0,                             // candidate_a_step_rest_s
     nullptr,                         // step_positive_does
     nullptr,                         // step_negative_does
 };
@@ -657,6 +681,8 @@ constexpr PdJointSpec kElbowPdSpec{
     elbow_pd::kCandidateAStepRad,      // candidate_a_step_rad
     elbow_pd::kCandidateAStepDelayS,   // candidate_a_step_delay_s
     elbow_pd::kCandidateAStepClearanceRad,  // candidate_a_step_clearance_rad
+    elbow_pd::kCandidateAStepRestCounts,    // candidate_a_step_rest_counts
+    elbow_pd::kCandidateAStepRestS,         // candidate_a_step_rest_s
     "the elbow straightens",       // step_positive_does
     "the elbow bends further",     // step_negative_does
 };
@@ -945,6 +971,34 @@ std::size_t formatPdStep(char* buf, std::size_t size, const PdJointSpec& spec,
       "joint %d, all at once; %s\n",
       spec.name, t, spec.candidate_a_step_rad * 180.0 / M_PI,
       directionName(sign), spec.joint, spec.motion_start);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// x7_pd --step: the rest check's band about the anchor [rad] (JointPd::
+// startStep's rest_band): the spec's counts plus half a count, since
+// readings differ from the anchor by whole encoder counts.
+double stepRestBandRad(const PdJointSpec& spec) {
+  return (spec.candidate_a_step_rest_counts + 0.5) *
+         x7::gravity::kEncoderCountRad;
+}
+
+// x7_pd --step: the line of the cycle whose update DROPPED candidate A's
+// step (JointPd's kNotAtRest: the joint not at rest on its anchor for the
+// rest time before it), through the non-blocking console; `counts` is the
+// joint's distance from the anchor in that cycle's reading, in whole
+// encoder counts. A statement only: the run goes on as a hold. (No "now"
+// in it: the console's let-go guard in pd_smoke.sh reads any NOW as one.)
+std::size_t formatPdStepNotTaken(char* buf, std::size_t size,
+                                 const PdJointSpec& spec, double t,
+                                 long counts) {
+  const int rest_counts = spec.candidate_a_step_rest_counts;
+  const int n = std::snprintf(
+      buf, size,
+      "%s reference step NOT taken at t=%.2f s: the %s was not within %d "
+      "count%s of where it was at your first ENTER for the %g s before (%ld "
+      "count%s away at the step's time); it is held there, with no step\n",
+      spec.name, t, spec.name, rest_counts, rest_counts == 1 ? "" : "s",
+      spec.candidate_a_step_rest_s, counts, counts == 1 ? "" : "s");
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
@@ -1339,18 +1393,13 @@ struct FloatLogObserver : arm::CycleObserver {
         // (peak_after_rad; review finding 3: that sample is the largest
         // displacement of all, and without it the record stopped short of
         // the stop); otherwise the probe takes this sample.
-        // x7_pd --step: the cycle whose update took the step (JointPd
+        // x7_pd --step: the cycle whose update decided the step (JointPd
         // compares the same t with the same start time: the first update
-        // after it), once. Its line unless the motion stop tripped on this
+        // after it), once: taken, or dropped as not at rest on the anchor
+        // (its rest check). Its line unless the motion stop tripped on this
         // sample (its line says what happens now).
         if (pd_step_pending_ && t > pd_move_t0) {
-          pd_step_pending_ = false;
-          pd_step_effect_t = t;
-          if (!motion_stop) {
-            char line[256];
-            say(line, formatPdStep(line, sizeof line, *pd_spec_, t,
-                                   pd_step_sign_));
-          }
+          decidePdStep(t, q, motion_stop);
         }
         if (probe_attached_) {
           if (tripped) {
@@ -1547,17 +1596,23 @@ struct FloatLogObserver : arm::CycleObserver {
   std::uint64_t console_lines_dropped = 0;
   // x7_pd --move: the reference motion was started after the marker, its
   // start time [s] (-1 until then) and signed amplitude [rad] (0 until
-  // then); or it was refused (no room either way at the anchor). x7_pd
-  // --step records its step here the same way (started: set for its time,
-  // with the signed step; refused: no room on its side, or the anchor
-  // outside the limits).
+  // then); or it was refused (1: no room either way at the anchor). x7_pd
+  // --step records its step in the same fields: its time and the signed
+  // step once it is set (pd_step_set), started only once it was TAKEN, and
+  // refused 1 (no room on its side, or the anchor outside the limits, at
+  // the engagement) or 2 (dropped when its time came: not at rest on the
+  // anchor, JointPd's kNotAtRest).
   bool pd_move_started = false;
   double pd_move_t0 = -1.0;
   double pd_move_amplitude = 0.0;
-  bool pd_move_refused = false;
-  // x7_pd --step: the time of the cycle whose update took the step [s]; -1
-  // until then (and when the run ended before it).
-  double pd_step_effect_t = -1.0;
+  int pd_move_refused = 0;
+  // x7_pd --step: set (startStep accepted it at the engagement); the time
+  // of the cycle whose update decided it [s], -1 until then (and when the
+  // run ended before it); and for a dropped step, the joint's distance
+  // from the anchor in that cycle's reading [whole encoder counts].
+  bool pd_step_set = false;
+  double pd_step_decided_t = -1.0;
+  long pd_step_dropped_counts = 0;
   // x7_pd: logged rows on which the limiter clamped (clampedN) or gated
   // (gatedN) the PD joint's command.
   std::uint64_t pd_limiter_clamped_rows = 0;
@@ -1574,7 +1629,7 @@ struct FloatLogObserver : arm::CycleObserver {
                                                 spec.move_amplitude);
     char line[256];
     if (sign == 0) {
-      pd_move_refused = true;
+      pd_move_refused = 1;
       say(line, formatPdMotionRefused(line, sizeof line, spec, t, anchor,
                                       pd_lo_, pd_hi_));
       return;
@@ -1594,17 +1649,17 @@ struct FloatLogObserver : arm::CycleObserver {
   // x7_pd --step, in the engaging cycle: candidate A's step in the chosen
   // direction, kept only with room for it and its clearance on its side
   // from the anchor just taken (and the anchor inside the soft limits). It
-  // takes effect at the first update after kCandidateAStepDelayS past the
-  // marker (no line now: the instructions said when; the line comes in that
-  // cycle), or is refused (the joint holds at the anchor; one line says
-  // why).
+  // is decided at the first update after kCandidateAStepDelayS past the
+  // marker, by JointPd's rest check (no line now: the instructions said
+  // when; the line comes in that cycle), or is refused now (the joint holds
+  // at the anchor; one line says why).
   void startPdStep(double t) {
     const PdJointSpec& spec = *pd_spec_;
     const double anchor = pd_->anchor(spec.joint);
     const double amplitude = pd_step_sign_ * spec.candidate_a_step_rad;
     if (!x7::gravity::stepHasRoom(anchor, pd_lo_, pd_hi_, amplitude,
                                   spec.candidate_a_step_clearance_rad)) {
-      pd_move_refused = true;
+      pd_move_refused = 1;
       char line[320];
       say(line, formatPdStepRefused(line, sizeof line, spec, t, pd_step_sign_,
                                     anchor, pd_lo_, pd_hi_));
@@ -1612,12 +1667,46 @@ struct FloatLogObserver : arm::CycleObserver {
     }
     const double t_start =
         marker_->t_released + spec.candidate_a_step_delay_s;
-    // Engaged, enabled, finite, nonzero, none set: startStep accepts it.
-    if (pd_->startStep(spec.joint, t_start, amplitude)) {
-      pd_move_started = true;
+    // Engaged, enabled, finite, nonzero, valid band and rest time, none
+    // set: startStep accepts it.
+    if (pd_->startStep(spec.joint, t_start, amplitude, stepRestBandRad(spec),
+                       spec.candidate_a_step_rest_s)) {
+      pd_step_set = true;
       pd_move_t0 = t_start;
       pd_move_amplitude = amplitude;
       pd_step_pending_ = true;
+    }
+  }
+
+  // x7_pd --step, in the cycle whose update decided the step (the first
+  // after its time; q is this cycle's sample): JointPd took it (the step's
+  // line) or dropped it as not at rest on the anchor (the NOT-taken line
+  // with the joint's distance from the anchor now, in counts; the run goes
+  // on as a hold). No line when the motion stop tripped on this sample.
+  // Still pending (not expected: the controller decides with the same t)
+  // waits for the next cycle.
+  void decidePdStep(double t, const double* q, bool motion_stop) {
+    const PdJointSpec& spec = *pd_spec_;
+    const arm::JointPd::StepState state = pd_->stepState(spec.joint);
+    if (state == arm::JointPd::StepState::kPending) return;
+    pd_step_pending_ = false;
+    pd_step_decided_t = t;
+    char line[320];
+    if (state == arm::JointPd::StepState::kTaken) {
+      pd_move_started = true;
+      if (!motion_stop) {
+        say(line, formatPdStep(line, sizeof line, spec, t, pd_step_sign_));
+      }
+      return;
+    }
+    // kNotAtRest (kNone cannot follow a step that was set)
+    pd_move_refused = 2;
+    pd_step_dropped_counts =
+        std::lround(std::fabs(q[spec.joint] - pd_->anchor(spec.joint)) /
+                    x7::gravity::kEncoderCountRad);
+    if (!motion_stop) {
+      say(line, formatPdStepNotTaken(line, sizeof line, spec, t,
+                                     pd_step_dropped_counts));
     }
   }
 
@@ -1716,10 +1805,17 @@ struct PdOutcome {
   bool move_started = false;
   double move_t0 = -1.0;  // [s] the motion's start, -1 when none
   double move_amplitude = 0.0;  // [rad] signed, as started; 0 when none
-  bool move_refused = false;    // no room either way at the anchor
-  // x7_pd --step (recorded in the move's fields above): the time of the
-  // cycle that took the step [s], -1 when the run ended before it or none
-  double step_effect_t = -1.0;
+  // 0, or 1: no room either way at the anchor (--step: on its side, or the
+  // anchor outside the limits), or 2 (--step only): the step dropped when
+  // its time came, the joint not at rest on its anchor
+  int move_refused = 0;
+  // x7_pd --step (recorded in the move's fields above: move_t0 and
+  // move_amplitude once set, move_started once taken): set; the time of the
+  // cycle that decided it [s], -1 when the run ended before it or none; a
+  // dropped step's distance from the anchor then [counts]
+  bool step_set = false;
+  double step_decided_t = -1.0;
+  long step_dropped_counts = 0;
   bool engaged = false;         // the feedback engaged (after the marker)
   double engage_t = -1.0;       // [s] the engaging sample's, -1 when none
   // Logged rows on which the limiter clamped or gated the joint's command.
@@ -1735,7 +1831,9 @@ PdOutcome pdOutcome(const arm::JointPd& pd, const PdRun& run,
   out.move_t0 = observer.pd_move_t0;
   out.move_amplitude = observer.pd_move_amplitude;
   out.move_refused = observer.pd_move_refused;
-  out.step_effect_t = observer.pd_step_effect_t;
+  out.step_set = observer.pd_step_set;
+  out.step_decided_t = observer.pd_step_decided_t;
+  out.step_dropped_counts = observer.pd_step_dropped_counts;
   out.engaged = pd.engaged();
   out.engage_t = pd.engaged() ? pd.engageTime() : -1.0;
   out.limiter_clamped_rows = observer.pd_limiter_clamped_rows;
@@ -1746,14 +1844,18 @@ PdOutcome pdOutcome(const arm::JointPd& pd, const PdRun& run,
 // x7_pd: the summary line, after the run (and after the reply loop's
 // footer; the motion stop's summary follows it). The keys after move_t0
 // came with the engagement at the release marker (the header's
-// anchor=release).
+// anchor=release). A --step's time and signed step are recorded once it is
+// set (move_t0, move_amplitude), also when it was dropped as not at rest
+// (move_refused=2) or never decided (the run ended before it); a motion's
+// once started.
 bool appendPdSummary(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
   const auto u = [](std::uint64_t v) {
     return static_cast<unsigned long long>(v);
   };
+  const bool timed = pd.move_started || pd.step_set;
   log.appendf("# pd_summary: clamped_updates=%llu move_started=%d ",
               u(pd.clamped_updates), pd.move_started ? 1 : 0);
-  if (pd.move_started) {
+  if (timed) {
     log.appendf("move_t0=%.6f", pd.move_t0);
   } else {
     log.appendf("move_t0=-1");
@@ -1767,7 +1869,7 @@ bool appendPdSummary(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
   log.appendf(
       " move_amplitude=%.9g move_refused=%d limiter_clamped_rows=%llu "
       "limiter_gated_rows=%llu\n",
-      pd.move_started ? pd.move_amplitude : 0.0, pd.move_refused ? 1 : 0,
+      timed ? pd.move_amplitude : 0.0, pd.move_refused,
       u(pd.limiter_clamped_rows), u(pd.limiter_gated_rows));
   return log.commitRow();
 }
@@ -1817,11 +1919,21 @@ void printPdSummary(const PdOutcome& pd, const PdRun& run) {
   if (run.step()) {
     // x7_pd --step (candidate A's reference step).
     const double degrees = spec.candidate_a_step_rad * 180.0 / M_PI;
-    if (pd.move_started && pd.step_effect_t >= 0.0) {
+    const int rest_counts = spec.candidate_a_step_rest_counts;
+    if (pd.move_started) {
       std::printf("; reference step of %.0f degrees in the %s direction, "
                   "in effect from t=%.2f s\n",
-                  degrees, directionName(run.step_sign), pd.step_effect_t);
-    } else if (pd.move_started) {
+                  degrees, directionName(run.step_sign), pd.step_decided_t);
+    } else if (pd.move_refused == 2) {
+      std::printf("; reference step of %.0f degrees in the %s direction NOT "
+                  "taken at t=%.2f s: the %s was not within %d count%s of "
+                  "where it was at the first ENTER for the %g s before (%ld "
+                  "count%s away then); it was held there, with no step\n",
+                  degrees, directionName(run.step_sign), pd.step_decided_t,
+                  spec.name, rest_counts, rest_counts == 1 ? "" : "s",
+                  spec.candidate_a_step_rest_s, pd.step_dropped_counts,
+                  pd.step_dropped_counts == 1 ? "" : "s");
+    } else if (pd.step_set) {
       std::printf("; reference step of %.0f degrees in the %s direction set "
                   "for t=%.2f s; the run ended before it\n",
                   degrees, directionName(run.step_sign), pd.move_t0);
@@ -2692,6 +2804,14 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                    spec.candidate_a_step_clearance_rad) *
                       180.0 / M_PI,
                   spec.name);
+      // The step's rest check (JointPd::startStep; reviewer, 2026-12-03).
+      std::printf("The step is taken only if the %s has stayed within %d "
+                  "count%s of where it was at your first ENTER for the last "
+                  "%g s before it; otherwise there is no step and the %s "
+                  "just holds.\n",
+                  spec.name, spec.candidate_a_step_rest_counts,
+                  spec.candidate_a_step_rest_counts == 1 ? "" : "s",
+                  spec.candidate_a_step_rest_s, spec.name);
     }
     if (pd->move) {
       std::printf("%.0f s after your first ENTER %s about %.0f degrees "

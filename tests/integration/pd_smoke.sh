@@ -119,10 +119,12 @@
 #     all at once, kCandidateAStepDelayS = 8 s after the marker), each run
 #     on a fresh emulator with the elbow placed at -pi/2 unless said
 #     otherwise. Every run's console carries A's two sentences and the
-#     step's four (the step, the forearm's swing or the PD pushing on, hands
-#     off until it rests, the refusal with too little room), and its log the
-#     "# pd:" line with motion=step amplitude_rad=0.174532925 ...
-#     move_delay_s=8 and validates with --pd:
+#     step's five (the step, the forearm's swing or the PD pushing on, hands
+#     off until it rests, the refusal with too little room, and the step
+#     taken only if the elbow stayed within 1 count of where it was at the
+#     first ENTER for the last 0.5 s before it), and its log the "# pd:"
+#     line with motion=step amplitude_rad=0.174532925 ... move_delay_s=8 and
+#     validates with --pd:
 #     D1. positive, the second ENTER 12 s after the first: a hand
 #         (dxl_emu --ramp) carries the elbow +0.17 rad over 0.2 s from
 #         about 0.1 s after the step. From the rows: pd_tau exactly 0
@@ -149,6 +151,36 @@
 #         from about 0.1 s after it): the step's line, then the MOTION STOP
 #         line, the closing block, the verified shutdown, exit 1, and the
 #         checker's verdict;
+#     D5 to D7: the step's rest check (JointPd::startStep, reviewer
+#         2026-12-03: taken only when every reading of the elbow in the
+#         0.5 s up to and including the deciding update lay within 1 count
+#         of the anchor's), each positive and ended by the operator (exit
+#         0). D1 to D4 above are at rest on the anchor at the step, so each
+#         is taken (or refused before it) as before;
+#     D5. still but off the anchor: the elbow carried +0.0874 rad (57
+#         counts, 5 degrees) about 2 s after the release and left there,
+#         at rest long before the step's time. The step is NOT taken: one
+#         console line "elbow reference step NOT taken at t=... s: the
+#         elbow was not within 1 count of where it was at your first ENTER
+#         for the 0.5 s before (57 counts away at the step's time); it is
+#         held there, with no step", no step line, the closing summary in
+#         words; pd_q_ref
+#         the anchor on every row, pd_tau the hold's law on every row (8 x
+#         57 counts = -0.6995 Nm, never capped, the same string on every row
+#         from before the window to the end: no jump at the step's time),
+#         move_started=0 move_refused=2 with the step's time and signed
+#         step, and the checker's "step not taken (not at rest: 57 counts
+#         away)";
+#     D6. moving at the step's time: the elbow on its anchor's count until a
+#         slow ramp (2.5 counts per 0.1 s) began about 0.3 s before the
+#         step's time (asserted from the stamps: within its 0.5 s window),
+#         still moving at it: D5's record, with the line's count the
+#         deciding row's distance;
+#     D7. back in the band in time: the elbow carried 5 counts off early
+#         and back onto the anchor's count about 1.4 s before the step's
+#         time (asserted: more than 0.5 s), then carried as in D1 after the
+#         step: the step IS taken, with D1's console, summary, rows and
+#         verdict;
 #  4. tampered copies of the valid logs, each refused by --pd (including
 #     copies breaking the anchor=release rules, the motion stop's lines and
 #     its recomputation from the rows, the elbow's table, candidate A's
@@ -158,7 +190,11 @@
 #     amplitude_rad=0.2, move_delay_s=2, the stepped rows one row early or
 #     late, a row put back at the anchor, a drift, the summary's sign
 #     flipped, motion=hold, and a refused step's log whose reference steps
-#     anyway), each for its own reason, and copies of a legacy header), and
+#     anyway), the step's rest check (D1's log with one reading 2 counts
+#     off within the 0.5 s before the step, D5's with every reading on the
+#     anchor, D5's relabelled move_refused=1, D1's relabelled
+#     move_refused=2, and candidate A's hold relabelled move_refused=2),
+#     each for its own reason, and copies of a legacy header), and
 #     legacy copies (the three earlier header generations) still
 #     validating: "anchor at start" for the first two, "anchor at release"
 #     without the motion stop for the third;
@@ -177,7 +213,8 @@
 #  6. (reply only) tools/rate_limits.py reads the reply-paced PD logs (the
 #     elbow's and candidate A's holds too) and calls their ends normal, and
 #     tools/pd_phases.py reads candidate A's C1 and C2 logs (the stopped
-#     one's MOTION STOP line); neither reads D's step logs.
+#     one's MOTION STOP line); tools/pd_phases.py, pd_hold.py and
+#     pd_step.py read D1 to D7's step logs.
 # The reply-paced phases run alone (RUN_SERIAL in ctest), as the float's do.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
@@ -235,11 +272,14 @@ LINK10="$OUT/tty10"
 LINK11="$OUT/tty11"
 LINK12="$OUT/tty12"
 LINK13="$OUT/tty13"
+LINK14="$OUT/tty14"
+LINK15="$OUT/tty15"
+LINK16="$OUT/tty16"
 STALLED="$(dirname "$0")/stalled_reader.py"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
 rm -f "$LINK" "$LINK2" "$LINK3" "$LINK4" "$LINK5" "$LINK6" "$LINK7" \
-  "$LINK8" "$LINK9" "$LINK10" "$LINK11" "$LINK12" "$LINK13" "$OUT"/*.csv \
-  "$OUT"/*.txt
+  "$LINK8" "$LINK9" "$LINK10" "$LINK11" "$LINK12" "$LINK13" "$LINK14" \
+  "$LINK15" "$LINK16" "$OUT"/*.csv "$OUT"/*.txt
 EMU_PIDS=""
 trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
 
@@ -1203,14 +1243,14 @@ EOF
   # emulator with the elbow placed at -pi/2 (1024 pulses, as in C1) unless
   # said otherwise. The step's ramps start 10.95 s of emulator time after
   # torque-on: the step takes effect about 11.45 s into the run (the marker
-  # about 3.45 s in), and emulator time runs about 5.7 % slower than the
-  # run's (about 11.57 s of run time), so the elbow moves only after the
-  # step, about 0.13 s after it (step_rows checks the order and prints the
-  # interval).
+  # about 3.45 s in), and emulator time runs about 5.3 to 5.7 % slower than
+  # the run's (about 11.53 s of run time), so the elbow moves only after the
+  # step, about 0.07 to 0.13 s after it (step_rows checks the order and
+  # prints the interval).
   STEP_HEADER='^# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=step amplitude_rad=0.174532925 peak_speed_rad_s=0.3 move_delay_s=8 anchor=release$'
   # step_said RUN DIRECTION: the console of a step run in DIRECTION: the
-  # headline, A's instructions and two sentences, the step's four, and the
-  # motion stop's sentence; never a ladder level.
+  # headline, A's instructions and two sentences, the step's five (with the
+  # rest condition), and the motion stop's sentence; never a ladder level.
   step_said() {
     local run="$1" dir="$2" does line
     does="the elbow straightens"
@@ -1224,6 +1264,7 @@ EOF
       "^The forearm then swings about 10 degrees that way by itself, fast (up to about 2 rad/s in simulation), or does not move at all if the joint's friction holds it: the PD then keeps pushing with 1.0 Nm until the run ends, and the forearm may swing when it is touched.$" \
       "^Keep your hands off the arm until the forearm has been at rest for a few seconds.$" \
       "^With less than 20 degrees of room to the joint's limit on that side at your first ENTER, the step is refused and the elbow just holds.$" \
+      "^The step is taken only if the elbow has stayed within 1 count of where it was at your first ENTER for the last 0.5 s before it; otherwise there is no step and the elbow just holds.$" \
       "$STOP_SENTENCE"; do
       echo "$run" | grep -q -- "$line" || {
         echo "step run ($dir): missing the console line $line"; exit 1;
@@ -1238,7 +1279,9 @@ EOF
   # the console said and what the emulator did. KIND: swing (the elbow
   # carried +0.17 rad over 0.2 s after the step), still (never moved), stop
   # (moved fast after the step: the motion stop), refused (the step refused
-  # at the engaging row).
+  # at the engaging row), returned (moved a few counts off its anchor after
+  # the engagement and back onto the anchor's count more than 0.5 s before
+  # the step: the step taken, then as swing).
   step_rows() {
     python3 - "$@" <<'EOF'
 import csv
@@ -1349,7 +1392,27 @@ assert abs(float(m.group(1)) - float(rows[k_s]["t"])) <= 0.005 + 1e-4, (
     m.group(1), rows[k_s]["t"])
 # The elbow still at its placed posture on the first stepped row: the cap
 # from there while it stays (the error is the full 10 degrees).
-held = next((k for k in range(n) if rows[k]["q3"] != q_start), n)
+pre = ""
+if kind == "returned":
+    # Off the anchor's count after the engagement by at least 2 counts (out
+    # of the 1-count rest band), and back on it on every row from more than
+    # 0.5 s before the step time (by the stamps) to the first stepped row.
+    COUNT = 2.0 * math.pi / 4096.0
+    off = [k for k in range(e, k_s) if rows[k]["q3"] != anchor]
+    assert off, "the elbow never left its anchor before the step"
+    k_back = off[-1] + 1
+    far = max(round(abs(float(rows[k]["q3"]) - a) / COUNT) for k in off)
+    assert far >= 2, f"the elbow went only {far} counts off its anchor"
+    assert after[k_back] < -0.5 - STAMP_TOL, (
+        f"back on the anchor's count only at t={rows[k_back]['t']}, "
+        f"{-after[k_back]:.6f} s before the step time")
+    pre = (f"; before it the elbow went {far} counts off its anchor from "
+           f"t={rows[off[0]]['t']} s and was back on the anchor's count from "
+           f"t={rows[k_back]['t']} s, {-after[k_back]:.3f} s before the step "
+           "time")
+    held = next((k for k in range(k_s, n) if rows[k]["q3"] != anchor), n)
+else:
+    held = next((k for k in range(n) if rows[k]["q3"] != q_start), n)
 assert held > k_s, (
     f"the elbow moved at row {held} (t={rows[held]['t']}), before the "
     f"step's first row {k_s} (t={rows[k_s]['t']})")
@@ -1362,7 +1425,7 @@ head = (f"step {want} rad: set for t={summary['move_t0']} s (marker "
         f"{rows[k_s]['t']} s ({1e3 * after[k_s]:.3f} ms after the step time "
         f"by the stamps; the row before {1e3 * after[k_s - 1]:+.3f} ms), the "
         f"console's line at t={m.group(1)} s; reference {anchor} -> "
-        f"{rows[k_s]['pd_q_ref']}")
+        f"{rows[k_s]['pd_q_ref']}") + pre
 if kind == "still":
     # Never moved: the cap on every row from the step to the end.
     assert held == n, f"the elbow moved at row {held}"
@@ -1371,7 +1434,8 @@ if kind == "still":
           f"on all {n - k_s} rows from the step to the end "
           f"(t={rows[k_s]['t']}..{rows[-1]['t']} s)")
     raise SystemExit(0)
-# swing and stop: carried towards the new reference after the step.
+# swing, returned and stop: carried towards the new reference after the
+# step (returned: as swing).
 v_max = max(sign * float(r["pd_v"]) for r in rows[held:])
 lag = float(rows[held]["t"]) - float(rows[k_s]["t"])
 if kind == "stop":
@@ -1421,6 +1485,170 @@ print(f"{head}; the elbow held {lag:.4f} s at the cap ({held - k_s} rows), "
       f"{rows[k_last]['pd_v']}), never within 0.125 rad (from t="
       f"{rows[inside[0]]['t']} s); at rest {end_moved:+.4f} rad from the "
       f"anchor, pd_tau {rows[-1]['pd_tau']}")
+EOF
+  }
+  # dropped_rows LOG CONSOLE SIGN KIND: the rows of a step run whose step
+  # was NOT taken (JointPd's rest check: not at rest on the anchor when its
+  # time came) against what the console said and what the emulator did.
+  # KIND: still_off (moved 57 counts off its anchor about 2 s after the
+  # release and at rest there long before the step's time), moving (on its
+  # anchor's count until a slow ramp began less than 0.5 s before the
+  # step's time, still moving at it).
+  dropped_rows() {
+    python3 - "$@" <<'EOF'
+import csv
+import math
+import re
+import sys
+
+log, console, sign, kind = sys.argv[1], sys.argv[2], int(sys.argv[3]), \
+    sys.argv[4]
+lines = open(log).read().splitlines()
+rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
+# The PD's summary, the last line but the motion stop's.
+summary = dict(tok.split("=") for tok in lines[-2].split(":", 1)[1].split())
+said = open(console).read().splitlines()
+KP, KD, CAP, RAMP_S = 8.0, 0.25, 1.0, 0.5  # elbow_pd::kCandidateA, its cap
+DELAY = 8.0  # kCandidateAStepDelayS
+REST_COUNTS, REST_S = 1, 0.5  # kCandidateAStepRestCounts, ...RestS
+COUNT = 2.0 * math.pi / 4096.0  # one encoder count [rad]
+LAW_TOL = 3e-4  # check_float_log.py's PD_LAW_TOL
+STAMP_TOL = 2e-6  # check_float_log.py's: %.6f stamps, one rounding each
+n = len(rows)
+k_marker = next(k for k, r in enumerate(rows) if r["released"] == "1")
+e = k_marker + 1
+t_marker = float(rows[k_marker]["t"])
+t_e = float(summary["engage_t"])
+assert abs(float(rows[e]["t"]) - t_e) <= 1e-4, (rows[e]["t"], t_e)
+anchor = rows[e]["q3"]
+a = float(anchor)
+q_start = rows[0]["q3"]
+
+
+def counts(k):
+    """Row k's elbow reading, in whole counts from the anchor's."""
+    return round(abs(float(rows[k]["q3"]) - a) / COUNT)
+
+
+# No feedback through the engaging row (pd_tau exactly 0), the reference
+# speed 0 on every row, and the limiter never on the elbow.
+early = [k for k in range(e + 1) if float(rows[k]["pd_tau"]) != 0.0
+         or rows[k]["pd_clamped"] != "0"]
+assert not early, f"PD feedback through the engaging row: {early[:5]}"
+moving = [k for k, r in enumerate(rows) if float(r["pd_dq_ref"]) != 0.0]
+assert not moving, f"a reference speed on rows {moving[:5]}"
+flagged = [k for k, r in enumerate(rows)
+           if r["clamped3"] != "0" or r["gated3"] != "0"]
+assert not flagged, f"the limiter flagged the elbow at rows {flagged[:5]}"
+# The summary: the step set for the marker + 8 s with its signed step, NOT
+# taken (move_started=0) and dropped as not at rest (move_refused=2); the
+# cap never acted.
+want = "0.174532925" if sign > 0 else "-0.174532925"
+assert summary["move_started"] == "0" and summary["move_refused"] == "2" \
+    and summary["move_amplitude"] == want \
+    and summary["clamped_updates"] == "0" \
+    and summary["limiter_clamped_rows"] == "0" \
+    and summary["limiter_gated_rows"] == "0", summary
+assert abs(float(summary["move_t0"]) - (t_marker + DELAY)) <= 1e-4, (
+    summary["move_t0"], t_marker)
+# The reference at the anchor on every row from the engaging one to the
+# end, and the hold's law on every row after it (ramped over 0.5 s from
+# it), below the cap: never clamped.
+off_ref = [k for k in range(e, n) if rows[k]["pd_q_ref"] != anchor]
+assert not off_ref, f"the reference left the anchor at rows {off_ref[:5]}"
+for k in range(e + 1, n):
+    r = rows[k]
+    ramp = min(1.0, (float(r["t"]) - t_e) / RAMP_S)
+    raw = ramp * (KP * (a - float(r["q3"])) + KD * (0.0 - float(r["pd_v"])))
+    assert abs(raw) < CAP - LAW_TOL, (r["t"], raw)
+    assert abs(float(r["pd_tau"]) - raw) <= LAW_TOL \
+        and r["pd_clamped"] == "0", (
+        f"t={r['t']}: pd_tau {r['pd_tau']} is not the hold's law {raw:.4f}")
+# The deciding row: the first whose run time (by the feedback stamps) is
+# after the marker's + 8 s; a row within the stamps' rounding of that time
+# may be it, or the next.
+ft = [float(r["feedback_time"]) for r in rows]
+after = [f - ft[k_marker] - DELAY for f in ft]
+k_d = next(k for k in range(e, n) if after[k] > STAMP_TOL)
+deciding = [k for k in range(e, k_d + 1) if after[k] > -STAMP_TOL]
+# The rest check from the rows: a reading outside the 1-count band in the
+# 0.5 s up to and including the deciding row (rows surely inside it).
+window = [k for k in range(e + 1, k_d + 1)
+          if ft[k_d] - ft[k] < REST_S - STAMP_TOL]
+outside = [k for k in window if counts(k) > REST_COUNTS]
+assert outside, "every reading of the window within 1 count of the anchor"
+# One NOT-taken line, in the deciding row's cycle, with that row's distance
+# from the anchor; no step line.
+dropped = [ln for ln in said if ln.startswith("elbow reference step NOT")]
+assert len(dropped) == 1, dropped
+m = re.fullmatch(r"elbow reference step NOT taken at t=([0-9.]+) s: the "
+                 r"elbow was not within 1 count of where it was at your "
+                 r"first ENTER for the 0.5 s before \(([0-9]+) counts? away "
+                 r"at the step's time\); it is held there, with no step",
+                 dropped[0])
+assert m, dropped[0]
+said_t, said_n = float(m.group(1)), int(m.group(2))
+assert any(abs(said_t - float(rows[k]["t"])) <= 0.005 + 1e-4
+           and said_n == counts(k) for k in deciding), (
+    dropped[0], [(rows[k]["t"], counts(k)) for k in deciding])
+taken = [ln for ln in said if re.match(r"elbow reference step at", ln)]
+assert not taken, taken
+# No jump at the deciding row: its feedback is the hold's law on the
+# anchor (above), whatever the step would have asked for.
+jump = float(rows[k_d]["pd_tau"]) - float(rows[k_d - 1]["pd_tau"])
+head = (f"step {want} rad set for t={summary['move_t0']} s (marker t="
+        f"{rows[k_marker]['t']} s + 8), NOT taken: the deciding row t="
+        f"{rows[k_d]['t']} s ({1e3 * after[k_d]:.3f} ms after the step time "
+        f"by the stamps), {len(outside)} of the {len(window)} readings of "
+        f"its 0.5 s outside the 1-count band; the console's line at t="
+        f"{said_t:.2f} s, {said_n} counts away; reference at the anchor "
+        f"{anchor} on all {n - e} rows from the engaging one; pd_tau "
+        f"{rows[k_d - 1]['pd_tau']} -> {rows[k_d]['pd_tau']} at the deciding "
+        f"row ({jump:+.4f} Nm)")
+if kind == "still_off":
+    # Moved 57 counts off after the engagement, and at rest there (one
+    # reading, the velocity estimate settled to 0) from before the window
+    # to the end: the hold's law, 8 x 57 counts = 0.6995 Nm against the
+    # displacement, the same on every one of those rows, so no jump.
+    first = next(k for k in range(n) if rows[k]["q3"] != q_start)
+    assert first > e, f"the elbow moved at row {first}, before the engagement"
+    last = rows[-1]["q3"]
+    rest = n - 1
+    while rest > 0 and rows[rest - 1]["q3"] == last:
+        rest -= 1
+    settled = next(k for k in range(rest, n) if float(rows[k]["pd_v"]) == 0.0)
+    assert after[settled] < -REST_S - 0.1, (
+        f"at rest and settled only from t={rows[settled]['t']}, "
+        f"{-after[settled]:.3f} s before the step time")
+    assert counts(n - 1) == 57, counts(n - 1)
+    hold = rows[settled]["pd_tau"]
+    assert abs(abs(float(hold)) - KP * 57 * COUNT) <= LAW_TOL, hold
+    assert all(rows[k]["pd_tau"] == hold and float(rows[k]["pd_v"]) == 0.0
+               for k in range(settled, n)), "the hold's torque changed"
+    print(f"{head}; the elbow moved from t={rows[first]['t']} s "
+          f"({after[first]:+.3f} s from the step time) and rested 57 counts "
+          f"off from t={rows[rest]['t']} s: pd_tau {hold} (8 x 57 counts) "
+          f"on every row from t={rows[settled]['t']} s to the end, never "
+          "clamped")
+    raise SystemExit(0)
+assert kind == "moving", kind
+# On the anchor's count until the ramp began, within the 0.5 s before the
+# step time (by the stamps), out of the band before the step time, and
+# still moving at it.
+first = next(k for k in range(n) if rows[k]["q3"] != q_start)
+assert -REST_S + STAMP_TOL < after[first] < -STAMP_TOL, (
+    f"the elbow left its anchor's count at t={rows[first]['t']}, "
+    f"{after[first]:+.6f} s from the step time")
+out = next(k for k in range(n) if counts(k) > REST_COUNTS)
+assert after[out] < -STAMP_TOL, (rows[out]["t"], after[out])
+later = next((k for k in range(k_d + 1, n)
+              if rows[k]["q3"] != rows[k_d]["q3"]), None)
+assert later is not None, "the elbow did not move after the deciding row"
+print(f"{head}; the elbow left its anchor's count at t={rows[first]['t']} "
+      f"s ({after[first]:+.3f} s from the step time), out of the band from "
+      f"t={rows[out]['t']} s ({after[out]:+.3f} s), still moving at the step "
+      f"(moved on at t={rows[later]['t']} s), at rest {counts(n - 1)} counts "
+      "off at the end")
 EOF
   }
 
@@ -1584,12 +1812,171 @@ EOF
   step_rows "$OUT/elbow_a_step_stop.csv" "$OUT/elbow_a_step_stop.txt" 1 stop
   echo "the motion stop ends a step run by the verified shutdown, exit 1"
   GOOD="$GOOD elbow_a_step elbow_a_step_neg elbow_a_step_refused elbow_a_step_stop"
+
+  # D5 to D7: the step's rest check (JointPd::startStep; reviewer,
+  # 2026-12-03): taken only when every reading of the elbow in the 0.5 s up
+  # to and including the deciding update lay within 1 count of the anchor's.
+  # Each run positive, ended by the operator's second ENTER 12 s after the
+  # first (exit 0), on its own emulator. The ramps' emulator times map onto
+  # the run's as above (run time about 1.053 x emulator time; the marker
+  # about 3.45 s and the step about 11.45 s into the run).
+  # dropped_said RUN COUNTS: the console of a run whose step was NOT taken:
+  # the step's instructions, one NOT-taken line (COUNTS: the elbow's distance
+  # in that cycle, a number or a pattern), no step line, the closing summary
+  # in words, the operator's normal end and no fault.
+  dropped_said() {
+    local run="$1" counts="$2"
+    step_said "$run" positive
+    [ "$(echo "$run" | grep -c "^elbow reference step NOT taken at t=[0-9.]* s: the elbow was not within 1 count of where it was at your first ENTER for the 0.5 s before ($counts counts away at the step's time); it is held there, with no step$")" -eq 1 ] || {
+      echo "not one NOT-taken line ($counts counts)"; exit 1;
+    }
+    echo "$run" | grep -q "^elbow PD candidate A: the 1.00 Nm cap acted in 0 updates; reference step of 10 degrees in the positive direction NOT taken at t=[0-9.]* s: the elbow was not within 1 count of where it was at the first ENTER for the 0.5 s before ($counts counts away then); it was held there, with no step$" || {
+      echo "missing the dropped step's PD summary"; exit 1;
+    }
+    echo "$run" | grep -q "^  limiter on joint 3 (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$" || {
+      echo "dropped step run: the limiter acted on the elbow"; exit 1;
+    }
+    echo "$run" | grep -q "^run ended by the operator at t=.*NOT acceptance evidence" || {
+      echo "dropped step run: missing the operator-end message"; exit 1;
+    }
+    echo "$run" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+      echo "dropped step run: missing the verified shutdown"; exit 1;
+    }
+    if echo "$run" | grep -q "MOTION STOP\|DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE\|step refused\|reference step at"; then
+      echo "the dropped step run did not end cleanly, or stepped"; exit 1
+    fi
+    no_let_go "$run"
+  }
+  # dropped_log NAME COUNTS: the log of a run whose step was NOT taken: the
+  # header, the summary (set for its time with the signed step, NOT taken:
+  # move_started=0 move_refused=2, the cap never acting), the motion stop
+  # never tripped, the operator's end, and the checker's verdict.
+  dropped_log() {
+    local name="$1" counts="$2"
+    grep -q "$STEP_HEADER" "$OUT/$name.csv"
+    grep -q '^# reply_paced: .* operator_end=1 ' "$OUT/$name.csv"
+    pd_summary_of "$OUT/$name.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=0.174532925 move_refused=2 limiter_clamped_rows=0 limiter_gated_rows=0$"
+    stop_summary_of "$OUT/$name.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
+    python3 "$CHECK" --pd "$OUT/$name.csv" >"$OUT/$name.check"
+    cat "$OUT/$name.check"
+    grep -q "^elbow-PD log ok: .*, ended by the operator [0-9.]* s later, .*, elbow PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step not taken (not at rest: $counts counts away), decided at the row t=[0-9.]* s, the step of +0.174533 rad set for t=[0-9.]* s; velocity estimate default; max |pd_tau| [0-9.]* Nm, cap 1 Nm acted on 0 rows; limiter on joint 3: 0 clamped rows, 0 gated rows; motion stop armed, not tripped" \
+      "$OUT/$name.check"
+  }
+
+  # D5: still but off the anchor: the emulated elbow carried +0.0874 rad
+  # (57 counts, 5 degrees) over 0.3 s from 5.2 s of emulator time (about
+  # 2 s after the release) and left there, at rest about 5.6 s before the
+  # step's time: the step is NOT taken (57 counts away), the reference
+  # stays at the anchor, and the feedback is the hold's law (8 x 57 counts
+  # = -0.6995 Nm, under the cap) through the step's time with no jump.
+  start_emu "$LINK14" "$OUT/emu14.log" --ramp 5:5.2:0.0874:0.3
+  grep -q "^ramp on id 5: +0.0874 rad over 0.300 s, 5.200 s after torque-on in current mode" \
+    "$OUT/emu14.log"
+  place_servo "$LINK14" 5 1024
+  set +e
+  RUN=$( (sleep 4; echo; sleep 12; echo) | "$PD" --config "$CONFIG" \
+    --port "$LINK14" "${LOOP[@]}" --joint elbow --level A --step positive \
+    --log "$OUT/elbow_a_step_off.csv" --evaluation-time 25 35 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  echo "$RUN" >"$OUT/elbow_a_step_off.txt"
+  [ "$RC" -eq 0 ] || { echo "still-off step run failed (exit $RC)"; exit 1; }
+  dropped_said "$RUN" 57
+  dropped_log elbow_a_step_off 57
+  dropped_rows "$OUT/elbow_a_step_off.csv" "$OUT/elbow_a_step_off.txt" 1 \
+    still_off
+  refused_by_float_modes "$OUT/elbow_a_step_off.csv" elbow
+  echo "candidate A's step is NOT taken with the elbow at rest 57 counts off its anchor; the elbow holds there"
+
+  # D6: moving at the step's time: the emulated elbow on its anchor's count
+  # until a slow ramp (+0.03 rad, 20 counts, over 0.8 s: 2.5 counts per
+  # 0.1 s) from 10.6 s of emulator time, about 0.3 s before the step's time
+  # (inside its 0.5 s window, measured from the stamps by dropped_rows), and
+  # still moving at it: the step is NOT taken.
+  start_emu "$LINK15" "$OUT/emu15.log" --ramp 5:10.6:0.03:0.8
+  grep -q "^ramp on id 5: +0.0300 rad over 0.800 s, 10.600 s after torque-on in current mode" \
+    "$OUT/emu15.log"
+  place_servo "$LINK15" 5 1024
+  set +e
+  RUN=$( (sleep 4; echo; sleep 12; echo) | "$PD" --config "$CONFIG" \
+    --port "$LINK15" "${LOOP[@]}" --joint elbow --level A --step positive \
+    --log "$OUT/elbow_a_step_moving.csv" --evaluation-time 25 35 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  echo "$RUN" >"$OUT/elbow_a_step_moving.txt"
+  [ "$RC" -eq 0 ] || { echo "moving step run failed (exit $RC)"; exit 1; }
+  dropped_said "$RUN" "[0-9]*"
+  dropped_log elbow_a_step_moving "[0-9]*"
+  dropped_rows "$OUT/elbow_a_step_moving.csv" "$OUT/elbow_a_step_moving.txt" \
+    1 moving
+  echo "candidate A's step is NOT taken with the elbow moving at its time; the elbow holds"
+
+  # D7: back in the band in time: the emulated elbow carried +0.0077 rad (5
+  # counts) over 0.2 s from 5.2 s of emulator time and back by as much over
+  # 0.2 s from 9.3 s (onto the anchor's count about 1.4 s before the step's
+  # time), then carried as in D1 after the step: the step IS taken, with
+  # D1's console, log and row checks (step_rows' returned: swing after the
+  # return).
+  start_emu "$LINK16" "$OUT/emu16.log" --ramp 5:5.2:0.0077:0.2 \
+    --ramp 5:9.3:-0.0077:0.2 --ramp 5:10.95:0.17:0.2
+  grep -q "^ramp on id 5: +0.0077 rad over 0.200 s, 5.200 s after torque-on in current mode" \
+    "$OUT/emu16.log"
+  grep -q "^ramp on id 5: -0.0077 rad over 0.200 s, 9.300 s after torque-on in current mode" \
+    "$OUT/emu16.log"
+  grep -q "^ramp on id 5: +0.1700 rad over 0.200 s, 10.950 s after torque-on in current mode" \
+    "$OUT/emu16.log"
+  place_servo "$LINK16" 5 1024
+  set +e
+  RUN=$( (sleep 4; echo; sleep 12; echo) | "$PD" --config "$CONFIG" \
+    --port "$LINK16" "${LOOP[@]}" --joint elbow --level A --step positive \
+    --log "$OUT/elbow_a_step_back.csv" --evaluation-time 25 35 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  echo "$RUN" >"$OUT/elbow_a_step_back.txt"
+  [ "$RC" -eq 0 ] || { echo "returned step run failed (exit $RC)"; exit 1; }
+  step_said "$RUN" positive
+  [ "$(echo "$RUN" | grep -c "^elbow reference step at t=[0-9.]* s: 10 degrees in the positive direction of joint 3, all at once; the forearm swings$")" -eq 1 ] || {
+    echo "not one step line (returned)"; exit 1;
+  }
+  echo "$RUN" | grep -q "^elbow PD candidate A: the 1.00 Nm cap acted in [0-9]* updates; reference step of 10 degrees in the positive direction, in effect from t=[0-9.]* s$" || {
+    echo "missing the returned step run's PD summary"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  limiter on joint 3 (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$" || {
+    echo "returned step run: the limiter acted on the elbow"; exit 1;
+  }
+  echo "$RUN" | grep -q "^run ended by the operator at t=.*NOT acceptance evidence" || {
+    echo "returned step run: missing the operator-end message"; exit 1;
+  }
+  echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+    echo "returned step run: missing the verified shutdown"; exit 1;
+  }
+  if echo "$RUN" | grep -q "MOTION STOP\|DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE\|step refused\|NOT taken"; then
+    echo "the returned step run did not end cleanly, or dropped its step"
+    exit 1
+  fi
+  no_let_go "$RUN"
+  grep -q "$STEP_HEADER" "$OUT/elbow_a_step_back.csv"
+  grep -q '^# reply_paced: .* operator_end=1 ' "$OUT/elbow_a_step_back.csv"
+  pd_summary_of "$OUT/elbow_a_step_back.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=1 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=0.174532925 move_refused=0 limiter_clamped_rows=0 limiter_gated_rows=0$"
+  stop_summary_of "$OUT/elbow_a_step_back.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
+  step_rows "$OUT/elbow_a_step_back.csv" "$OUT/elbow_a_step_back.txt" 1 \
+    returned
+  python3 "$CHECK" --pd "$OUT/elbow_a_step_back.csv" >"$OUT/elbow_a_step_back.check"
+  cat "$OUT/elbow_a_step_back.check"
+  grep -q '^elbow-PD log ok: .*, ended by the operator [0-9.]* s later, .*, elbow PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step of +0.174533 rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate default; max |pd_tau| 1.0000 Nm, cap 1 Nm acted on [0-9]* rows; limiter on joint 3: 0 clamped rows, 0 gated rows; motion stop armed, not tripped' \
+    "$OUT/elbow_a_step_back.check"
+  echo "candidate A's step is taken after the elbow came back onto its anchor's count more than 0.5 s before it"
+  GOOD="$GOOD elbow_a_step_off elbow_a_step_moving elbow_a_step_back"
 fi
 
 # Phase 4: tampered copies, each refused by --pd. Rows are edited in place
 # (header and footer kept where they are).
 tamper() {
   python3 - "$@" <<'EOF'
+import math
 import sys
 src, dst, what = sys.argv[1:4]
 lines = open(src).read().splitlines()
@@ -1710,8 +2097,23 @@ elif what.startswith("step_"):
         # The stepped reference drifting 1 mrad from the middle on.
         for r in rows[(ks + len(rows)) // 2:]:
             r[col["pd_q_ref"]] = f"{float(r[col['pd_q_ref']]) + 1e-3:.6f}"
+    elif what == "step_rest_out":
+        # A taken step that should not have been: one reading of the elbow
+        # 2 counts off its anchor (outside the 1-count rest band) about
+        # 0.25 s before the first stepped row, inside the 0.5 s the rest
+        # check watches.
+        ft_s = float(rows[ks][col["feedback_time"]])
+        k = max(j for j in range(marker + 2, ks)
+                if float(rows[j][col["feedback_time"]]) <= ft_s - 0.25)
+        count = 2.0 * math.pi / 4096.0
+        rows[k][col["q3"]] = f"{float(rows[k][col['q3']]) + 2 * count:.6f}"
     else:
         raise SystemExit(f"unknown tampering {what}")
+elif what == "rest_all_on_anchor":
+    # A dropped step that should have been taken: every reading of the
+    # elbow after the engaging row put on the anchor (the engaging row's).
+    for r in rows[marker + 2:]:
+        r[col["q3"]] = rows[marker + 1][col["q3"]]
 elif what == "refused_stepped":
     # A refused step's log whose reference steps anyway (+10 degrees from
     # the middle row on).
@@ -1888,6 +2290,18 @@ if [ "$MODE" = reply ]; then
   bad_sed bad_step_as_hold elbow_a_step \
     's/^\(# pd: .*\) motion=step /\1 motion=hold /'
   bad bad_step_refused_stepped elbow_a_step_refused refused_stepped
+  # the step's rest check (D5 to D7): a taken step with a reading 2 counts
+  # off within the 0.5 s before it, a dropped step whose every reading is on
+  # the anchor, the dropped step relabelled as refused at the engagement,
+  # the taken step relabelled as dropped, and a hold relabelled as dropped.
+  bad bad_step_rest_out elbow_a_step step_rest_out
+  bad bad_step_rest_all_on elbow_a_step_off rest_all_on_anchor
+  bad_sed bad_step_dropped_refused1 elbow_a_step_off \
+    's/^\(# pd_summary: .*\) move_refused=2 /\1 move_refused=1 /'
+  bad_sed bad_step_taken_dropped elbow_a_step \
+    's/^\(# pd_summary: .*\) move_refused=0 /\1 move_refused=2 /'
+  bad_sed bad_step_dropped_on_hold elbow_a \
+    's/^\(# pd_summary: .*\) move_refused=0 /\1 move_refused=2 /'
 fi
 # The reason each candidate A copy must be refused for (empty: any).
 expected_reason() {
@@ -1910,6 +2324,11 @@ expected_reason() {
     bad_step_sign) echo "is not the anchor + the summary's step -0.174532925 = " ;;
     bad_step_as_hold) echo "--pd: candidate A declares move_delay_s=8, the tuning table says 2" ;;
     bad_step_refused_stepped) echo "(the step was refused)" ;;
+    bad_step_rest_out) echo "the step was taken (move_started=1) with a reading outside the rest band in the 0.5 s before it: row " ;;
+    bad_step_rest_all_on) echo "the step was not taken (move_refused=2) although every reading of q3 in the 0.5 s before the step time lay within 1 count of the anchor's " ;;
+    bad_step_dropped_refused1) echo "pd_summary: the step was refused at the engagement (move_refused=1), but move_t0=" ;;
+    bad_step_taken_dropped) echo "--pd: pd_summary move_refused=2 (the step dropped as not at rest) together with move_started=1 (the step taken)" ;;
+    bad_step_dropped_on_hold) echo "--pd: pd_summary move_refused=2 (a step dropped as not at rest) in a motion=hold log: only a step log (motion=step) drops its step" ;;
     *) echo "" ;;
   esac
 }
@@ -2132,46 +2551,95 @@ else
   # is a miss on the speed criterion. A tool's own rules are in its
   # regressions (tools/test_pd_*.py); this is the app's output through
   # them.
-  tool_status() {  # tool log expected-status
-    local tool="$1" log="$2" want="$3" got=0
+  # tool_status TOOL LOG STATUS [PATTERN...]: the tool's exit status on the
+  # log and, with it, each PATTERN (grep) in its output.
+  #
+  # One exception, said aloud when it applies: the tools call a log with
+  # more than 2 ms between two rows of their window INDETERMINATE (exit
+  # status 2), and this host, not a real-time one, now and then holds the
+  # emulated loop that long (5.2 ms once in a hold's window, 2026-12-03).
+  # Where a verdict was expected (status 0 or 1) and the tool answers
+  # INDETERMINATE with missing rows as its ONLY reason, the verdict and
+  # the patterns are not asserted for that log: the tool said the right
+  # thing about a log this test cannot make gap-free. Any other reason
+  # fails as before.
+  tool_status() {
+    local tool="$1" log="$2" want="$3" got=0 out pat
+    shift 3
+    out="$OUT/${tool}_$log.txt"
     uv run --project tools python "tools/$tool.py" "$OUT/$log.csv" \
-      >"$OUT/${tool}_$log.txt" 2>&1 || got=$?
+      >"$out" 2>&1 || got=$?
+    if [ "$got" -eq 2 ] && [ "$want" -ne 2 ] &&
+       grep -q "^verdict: INDETERMINATE" "$out" &&
+       grep -q "^  why: rows missing " "$out" &&
+       ! grep "^  why: " "$out" | grep -qv "^  why: rows missing "; then
+      grep "^  why: " "$out"
+      echo "NOTE: $tool.py on $log.csv: rows more than 2 ms apart on this host; its verdict is not asserted in this run"
+      return 0
+    fi
     [ "$got" -eq "$want" ] || {
-      cat "$OUT/${tool}_$log.txt"
+      cat "$out"
       echo "$tool.py on $log.csv: exit status $got, expected $want"; exit 1
     }
+    for pat in "$@"; do
+      grep -q -- "$pat" "$out" || {
+        cat "$out"
+        echo "$tool.py on $log.csv: no line matching: $pat"; exit 1
+      }
+    done
   }
   for log in elbow_a_step elbow_a_step_neg elbow_a_step_stop; do
-    tool_status pd_phases "$log" 0
-    grep -q "^  step  " "$OUT/pd_phases_$log.txt" || {
-      cat "$OUT/pd_phases_$log.txt"; echo "pd_phases.py: no step phase in $log"
-      exit 1
-    }
-    tool_status pd_hold "$log" 0
-    grep -q "^verdict: PASS$" "$OUT/pd_hold_$log.txt"
-    grep -q "the window lies before the step" "$OUT/pd_hold_$log.txt"
+    tool_status pd_phases "$log" 0 "^  step  "
+    tool_status pd_hold "$log" 0 "^verdict: PASS$" \
+      "the window lies before the step"
   done
   tool_status pd_phases elbow_a_step_refused 0
   if grep -q "^  step  " "$OUT/pd_phases_elbow_a_step_refused.txt"; then
     echo "pd_phases.py found a step phase in the refused step's log"; exit 1
   fi
-  tool_status pd_step elbow_a_step 0
-  grep -q "^verdict: PASS$" "$OUT/pd_step_elbow_a_step.txt"
-  grep -q "step +10.0000 deg" "$OUT/pd_step_elbow_a_step.txt"
+  tool_status pd_step elbow_a_step 0 "^verdict: PASS$" "step +10.0000 deg"
   cat "$OUT/pd_step_elbow_a_step.txt"
-  tool_status pd_step elbow_a_step_stop 1
-  grep -q "^verdict: MISS (C3 speed: .*the motion stop fired" \
-    "$OUT/pd_step_elbow_a_step_stop.txt"
-  tool_status pd_step elbow_a_step_refused 2
-  grep -q "the step was refused" "$OUT/pd_step_elbow_a_step_refused.txt"
+  tool_status pd_step elbow_a_step_stop 1 \
+    "^verdict: MISS (C3 speed: .*the motion stop fired"
+  tool_status pd_step elbow_a_step_refused 2 "the step was refused"
+  # The steps of the rest check (D5 to D7). A dropped step earns nothing
+  # from pd_step.py, which prints how far off the anchor the elbow was;
+  # pd_phases.py finds no step phase; pd_hold.py scores the run as a hold
+  # and says the step was not taken: a miss where the emulated elbow was
+  # moved off inside the hold's window (D5), a pass where it moved after
+  # it (D6). The step taken after the elbow came back (D7) passes
+  # pd_step.py while the excursion inside the hold's window misses
+  # pd_hold.py: the two verdicts are separate.
+  NOT_TAKEN="step run: the step was not taken (move_refused=2: not at rest when its time came); scored as a hold"
+  for log in elbow_a_step_off elbow_a_step_moving; do
+    tool_status pd_step "$log" 2 \
+      "why: the step was not taken: the elbow was not at rest on its anchor when its time came (move_refused=2)" \
+      "^  step due at t=[0-9.]* s (the summary's move_t0), not taken; .*the largest |reading - anchor's count| is [0-9]* counts"
+    tool_status pd_phases "$log" 0
+    if grep -q "^  step  " "$OUT/pd_phases_$log.txt"; then
+      echo "pd_phases.py found a step phase in the dropped step's log $log"
+      exit 1
+    fi
+  done
+  grep -q "the largest |reading - anchor's count| is 57 counts: +57 counts" \
+    "$OUT/pd_step_elbow_a_step_off.txt"
+  cat "$OUT/pd_step_elbow_a_step_off.txt"
+  tool_status pd_hold elbow_a_step_off 1 "^verdict: MISS (H1 encoder 57 counts" \
+    "$NOT_TAKEN"
+  tool_status pd_hold elbow_a_step_moving 0 "^verdict: PASS$" "$NOT_TAKEN"
+  tool_status pd_step elbow_a_step_back 0 "^verdict: PASS$" \
+    "on the step row 0 counts (the starting condition: at most 1 count)"
+  tool_status pd_phases elbow_a_step_back 0 "^  step  "
+  tool_status pd_hold elbow_a_step_back 1 "^verdict: MISS (H1 encoder 5 counts"
   # The elbow that stays: a miss on "started" when the run lasted 4 s after
-  # the step, otherwise not scored for that reason alone.
+  # the step, otherwise not scored: the run too short, or (this host) rows
+  # more than 2 ms apart.
   got=0
   uv run --project tools python tools/pd_step.py "$OUT/elbow_a_step_neg.csv" \
     >"$OUT/pd_step_elbow_a_step_neg.txt" 2>&1 || got=$?
   case "$got" in
     1) grep -q "did not start" "$OUT/pd_step_elbow_a_step_neg.txt" ;;
-    2) grep -q "the window is not fully inside the run" \
+    2) grep -q "the window is not fully inside the run\|rows missing around the step" \
          "$OUT/pd_step_elbow_a_step_neg.txt" ;;
     *) cat "$OUT/pd_step_elbow_a_step_neg.txt"
        echo "pd_step.py on the elbow that stays: exit status $got"; exit 1 ;;
