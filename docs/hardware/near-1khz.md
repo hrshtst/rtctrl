@@ -2085,7 +2085,125 @@ What it says:
 stop as an observer and goes on; from 20 degrees the stop "would have
 ended" 8 to 36 of the 54 runs, not "ends" them.
 
-Open at this point: the revised acceptance figures for the 10 degree
-release and the definition of a clean hands-off hold (the owner's), then
-the regression cases for A and its selection in the app. Nothing is set
-in `tuning::elbow_pd`.
+### Candidate A: the owner's criteria, the regression cases and the app (2026-12-03)
+
+Candidate A is 8 Nm/rad and 0.25 Nm s/rad with the feedback torque
+capped at 1.0 Nm. It has not run on the arm.
+
+**The owner's acceptance figures** (decided 2026-12-03; the earlier ones
+were 1 rad/s and 3 degrees, before he accepted a fast return):
+
+| | Criterion |
+|---|---|
+| Release from 10 degrees, on the screen's friction | |
+| Started | scored apart from "settled": a joint that never moves has not passed |
+| At rest | within 2 s of the release |
+| Peak speed | at most 2.0 rad/s, and the motion stop never fires |
+| Overshoot | at most 5 degrees |
+| Residual | recorded, no limit |
+| Beyond the screen's friction (sliding at a tenth, 0.12 Nm of load) | only: the motion stop never fires; the rest is reported |
+| Hands-off hold | |
+| Encoder | within one count either side of the reference's count |
+| PD's answer | within 0.12 Nm |
+| Ripple | RMS of the PD's answer over the last 2 s at most 1.5 times the first 2 s |
+
+**An accepted limit:** A does not start where breakaway friction plus an
+opposing load reach the 1.0 Nm cap. Such a run is reported as "did not
+start".
+
+**The hold's encoder criterion was reworded once.** My first wording was
+"two adjacent counts". It was tighter than the ladder's own
+flexible-joint case, which allows motion within one count either side,
+and tighter than the arm: in the level-1 hands-off hold of 2026-12-01
+the encoder sat on two counts for 17.8 s except one sample on the third.
+I had not checked the wording against that log before proposing it.
+
+**Regression cases** (`joint_pd_elbow_sim_test.cpp`, tag `[elbow_pd_a]`,
+regular; 52 runs in about 40 s):
+
+| Case | Runs | Start | At rest | Peak speed | Overshoot | Motion stop |
+|---|---|---|---|---|---|---|
+| 10 degrees, the screen's corners | 16 | 16 | within 0.60 s | 1.61 rad/s | 3.75 deg | never |
+| Beyond the screen (not asserted but the stop and the starts) | 20 | 16 | within 0.41 s | 2.02 rad/s | 5.6 deg | never |
+| A load that breaks the elbow loose, then unloading | 8 | 8 | within 0.26 s | 0.60 rad/s | none | never |
+
+- **The screen's corners** contain the full screen's worst run for every
+  figure. Residuals: 2.6 degrees past to 5.3 degrees short.
+- **Beyond the screen,** the four runs with 0.9 Nm of breakaway and
+  0.12 Nm opposing do not start, with the PD at its cap on every update;
+  that is asserted as the accepted limit.
+- **The load** is the sliding friction plus what 8 Nm/rad answers at
+  half the cap's deflection (0.9 and 0.825 Nm). Under it the elbow comes
+  to rest 5.0 to 5.7 degrees away with the PD inside its cap. The
+  ladder's 0.15 Nm load never moves a joint with dry friction.
+- **The motion stop at A:** 2 Nm on the held elbow ends the run on speed
+  after 0.12 to 0.13 s, and 1 Nm on the floating forearm twist after
+  0.13 s, both within the ladder's bounds.
+
+**The hands-off hold** (6 s windows):
+
+| Situation | From the reference | Largest answer | RMS first / last 2 s |
+|---|---|---|---|
+| Rigid joint, dry friction 0.4 Nm | 0 counts | 0 | 0 / 0 |
+| Rigid joint, no friction, coin-toss flicker | 1 count | **0.200 Nm (not met)** | 73.6 / 72.9 mNm |
+| 13 Hz flexible joint, rotor 0.005 | 1 count | 0.109 Nm | 37.3 / 37.5 mNm |
+| 13 Hz flexible joint, rotor 0.02 | 1 count | 0.108 Nm | 10.5 / 11.8 mNm |
+| 13 Hz flexible joint, rotor 0.05 | 1 count | 0.108 Nm | 7.4 / 7.4 mNm |
+
+- **The one miss: 0.200 Nm with coin-toss flicker.** The model lets a
+  reading jump two counts in one sample, and the damping gain answers
+  each count with about 0.1 Nm. It depends on the damping gain alone;
+  the ladder's top level has the same. The owner keeps the 0.12 Nm
+  figure and records this as a miss in a model harsher than the arm. It
+  is printed by the case and not asserted.
+- **What the arm's encoder did.** In the level-1 hold of 2026-12-01
+  (17,762 samples) every step was one count. A's gains answering those
+  recorded readings give at most 0.109 Nm. That is an open-loop figure
+  (the answer's effect on the joint is not in it), and it leaves little
+  room under 0.12 Nm.
+- **On the flexible joint the encoder's counts keep a small cycle
+  alive:** the reference's count and both neighbours. A hidden case
+  compares the ladder (`[.][elbow_pd_a_hold]`):
+    - The steady 13 Hz cycle on the lightest rotor goes with the damping
+      gain. The ladder's top level shows it too (306 changes in 6 s,
+      against A's 301), and A's stiffness with 0.20 or 0.15 Nm s/rad
+      does not sustain it.
+    - Sparse single-count excursions go with the stiffness. They appear
+      on every rotor at 8 Nm/rad and hardly at all on the ladder.
+- **Not modelled:** the flexible-joint fixture has no friction, so what
+  the elbow's friction does to that cycle is not shown here. The powered
+  hold answers it.
+
+**The app.** `x7_pd --joint elbow --loop reply --level A` selects A by
+name, outside the three-level ladder:
+
+- **Refused before any bus contact:** on the wrist, with `--move`, with
+  any other spelling.
+- **The cap is the run's.** The log's `# pd:` line says `level=A kp=8
+  kd=0.25 cap_nm=1`; the instructions before the switch state the gains
+  and the cap and say that the return is fast and can reach the motion
+  stop.
+- **The checker** accepts `level=A` on the elbow only, with exactly these
+  values and as a hold, and recomputes the PD's law with A's cap.
+- **Unchanged:** the ladder's levels, the motion stop, the release
+  protocol, the backstops, the shutdown.
+
+**Emulator test** (`pd_smoke.sh`, reply mode, three launched runs at A):
+
+| What | Shown by |
+|---|---|
+| Selection | the log line, the console's instructions and summary, the checker's verdict; a ladder run beside it still says 0.5 Nm |
+| Deferred engagement | no feedback and the reference following the joint until the release; the elbow carried 0.18 rad (and 0.13 rad) before it without effect |
+| Gain ramp | the feedback equal to the elapsed fraction of 0.5 s times the law on every row |
+| The 1.0 Nm cap | exactly +1.0 Nm and exactly -1.0 Nm on more than 3,400 rows each in both runs, flagged, with errors up to 0.33 rad |
+| Headroom, gravity positive | gravity term 1.16 to 1.33 Nm; totals 0.16 to 2.33 Nm sent unchanged |
+| Headroom, gravity negative | gravity term -1.10 to -1.32 Nm; totals -0.10 to -2.32 Nm sent unchanged |
+| Largest current | 393 counts (1.06 A) against the limiter's 648 counts (1.74 A); the limiter acted on no row |
+| Motion stop | the elbow moved at 4 rad/s after the release: stopped on speed at 2.06 rad/s, verified shutdown, exit status 1 |
+| Normal end | the operator's second ENTER, verified shutdown, exit status 0 |
+| Refused logs | seven altered copies (another cap, other gains, the wrist, a reference motion, an unknown level, a ladder log relabelled) |
+
+The emulator's servos do not model the arm's dynamics: these runs show
+what the program computes and sends, not how the elbow answers.
+
+Full suite: 756 of 756.
