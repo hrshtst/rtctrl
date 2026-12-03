@@ -54,6 +54,20 @@ window (the reviewer's case: MISS C3, C1, C2 and C4 not scored with the
 gap named, text pinned), with the joint not at rest before the step and
 with a gap before the step (MISS C3, the condition named); a stop after
 the window on a run not at rest (INDETERMINATE, the stop noted).
+
+The row gap rule from the feedback_time stamps (logs with the column; the
+fixtures above have none): 1.584 ms by the stamps where t shows 1.5 ms
+(scored, printed to the microsecond with its source); 2.0 ms by t and
+2.049 ms by the stamps, in the window and before the step
+(INDETERMINATE); 2.1 ms by t and 1.960 ms by the stamps, in both places
+(scored; INDETERMINATE by t without the column); exactly 2 ms by the
+stamps (scored); a stamp in the span equal to the previous row's, before
+it, not a number or missing (INDETERMINATE, the rows named); such stamps
+outside the span (nothing), and next to its edges (INDETERMINATE); a
+recorded motion stop with a gap by the stamps or a stamp that repeats
+(MISS C3, the condition named); a log with and without the column, the
+stamps on t's grid or realistic (t their rounding): the same verdict and
+figures, the gap line and fields apart.
 """
 
 import json
@@ -194,7 +208,7 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
               summary_started=None, summary_refused=None, move_t0=None,
               motion="step", setting="level=A kp=8 kd=0.25 cap_nm=1",
               pd_line=True, probe=False, rows=True, drop=(), stop=None,
-              override=None):
+              override=None, stamps=None):
     """path: (pos, vel) of the PD joint as functions of su, the time after
     the step row in 0.1 ms units (negative before it; pos returns rad or
     the cell's text; at rest on the anchor when not given); ref(su):
@@ -205,7 +219,8 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
     move_refused whatever the rows; drop: the su of rows left out; stop
     (kind, value, limit, su): the motion stop ended the run on that row;
     override(su): {column: cell text} replacing that row's cells, or
-    None."""
+    None; stamps(su): the feedback_time cell (the column, right after t as
+    in x7_pd's logs, is there only when stamps is given)."""
     pos, vel = path if path is not None else (
         lambda su: float(anchor), lambda su: 0.0)
     times = list(range(0, end_u + 1, 10)) if times is None else times
@@ -231,7 +246,9 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
                      "speed_window_s=0.05 joints=0-6 from=release")
     if probe:
         lines.append("# probe: joint=3 sign=+1 ceiling_nm=0.6 legs=1")
-    lines.append(",".join(COLUMNS))
+    columns = (COLUMNS if stamps is None else
+               COLUMNS[:1] + ["feedback_time"] + COLUMNS[1:])
+    lines.append(",".join(columns))
     fixed = {}
     for u in times if rows else []:
         su = u - u_step
@@ -254,7 +271,9 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
             raw = KP * (q_ref - float(q_text)) - KD * v
             tau = max(-CAP, min(CAP, raw))
             clamped = int(abs(raw) > CAP)
-        cells = [f"{u / 10000:.4f}", str(int(marker and u >= u_marker)), "0"]
+        cells = [f"{u / 10000:.4f}"]
+        cells += [] if stamps is None else [stamps(su)]
+        cells += [str(int(marker and u >= u_marker)), "0"]
         for j in range(8):
             if j == joint:
                 dq = round(v / SERVO_VEL_LSB) * SERVO_VEL_LSB
@@ -268,7 +287,7 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
                   str(clamped)]
         for column, text in ((override(su) if override else None)
                              or {}).items():
-            cells[COLUMNS.index(column)] = text
+            cells[columns.index(column)] = text
         lines.append(",".join(cells))
     started = int(stepped) if summary_started is None else summary_started
     if summary_amplitude is None:
@@ -557,6 +576,52 @@ OFF_REST = ("not a step from the tested starting condition: the reading at "
             "tampered one, or a defect)")
 GAP = ("rows missing around the step: 5.0 ms between the rows at t={where} "
        "s (more than 2 ms, from 0.5 s before the step to the window's end)")
+GAP_FB = ("rows missing around the step: {ms} ms between the rows at "
+          "t={where} s by their feedback_time stamps (more than 2 ms, from "
+          "0.5 s before the step to the window's end)")
+NOT_GIVEN = ("interval between rows not established around the step: no "
+             "feedback_time interval between the rows at t={where} s ({why}; "
+             "{more}from 0.5 s before the step to the window's end)")
+
+U_STEP = 100010         # the step row's time in 0.1 ms units (10.0010 s)
+BASE_US = 69519019458   # the stamps' origin [us] (69519.019458 s)
+
+
+def stamp(us):
+    """A feedback_time cell us microseconds after BASE_US (6 decimals)."""
+    us += BASE_US
+    return f"{us // 1000000}.{us % 1000000:06d}"
+
+
+def stamps_with(cells=None):
+    """Stamps on t's grid (the row at su, U_STEP + su in 0.1 ms units after
+    BASE_US) but for the rows in cells {su: microseconds added to that, or
+    the cell's text}."""
+    cells = cells or {}
+
+    def f(su):
+        x = cells.get(su, 0)
+        return x if isinstance(x, str) else stamp((U_STEP + su) * 100 + x)
+    return f
+
+
+def jitter(k):
+    """-45 to +45 us off t's grid on the k-th millisecond's row: realistic
+    stamps, whose 0.1 ms rounding is t (as in x7_pd's logs); consecutive
+    ones 1.037 or 0.946 ms apart."""
+    return (k * 37) % 91 - 45
+
+
+def realistic(su):
+    u = U_STEP + su
+    return stamp(u * 100 + jitter(u // 10))
+
+
+def retimed(moves):
+    """The rows' default times (one per millisecond) with the rows in moves
+    {su: the su it moves to} moved."""
+    return sorted(U_STEP + moves.get(u - U_STEP, u - U_STEP)
+                  for u in range(0, END_U + 1, 10))
 
 with tempfile.TemporaryDirectory() as d:
     # a clean return, positive: PASS, text pinned, the JSON's figures
@@ -1094,6 +1159,174 @@ with tempfile.TemporaryDirectory() as d:
     assert res["lacking_evidence"] == [], res
     assert res["notes"] == ["the motion stop ended the run at t=14.2010 s "
                             "(displacement, joint 3), after the window"]
+
+    # The row gap rule from the feedback_time stamps when the log has them
+    # (the reviewer's finding of 2026-12-03: t's 0.1 ms rounding showed the
+    # hardware hold's 1.584 ms interval as 1.5 ms), over the same span from
+    # 0.5 s before the step to the window's end, chosen by t. 1.584 ms by
+    # the stamps where t shows 1.5 ms: scored, printed to the microsecond
+    # with its source
+    swung = {"path": on_grid(swing())}
+    assert scored(write_log(d, "fb_u_step.csv", **swung))[1]["step"]["t"] \
+        == U_STEP / 1e4
+    path = write_log(d, "fb_1584.csv", times=retimed({15010: 15015}),
+                     stamps=stamps_with({15015: 84}), **swung)
+    status, res = scored(path)
+    assert status == 0 and states(res) == MET, res
+    w = res["window"]
+    assert w["gap_source"] == "feedback_time" and w["rows"] == 4001, w
+    near(w["largest_gap_s"], 0.001584)
+    near(w["largest_gap_from_t"], 11.501)
+    near(w["largest_gap_to_t"], 11.5025)
+    assert ("; largest interval between rows from 0.5 s before the step "
+            "1.584 ms (feedback_time)\nverdict: PASS\n") in run(path).stdout
+    # 2.0 ms apart by t (not more than 2 ms: gap2.csv above) but 2.049 ms
+    # by the stamps, in the window and in the 0.5 s before the step:
+    # INDETERMINATE
+    for name, su, where in (("fb_2049.csv", 15000, "11.5010 and 11.5030"),
+                            ("fb_2049_before.csv", -3000,
+                             "9.7010 and 9.7030")):
+        status, res = scored(write_log(d, name, drop={su + 10},
+                                       stamps=stamps_with({su + 20: 49}),
+                                       **swung))
+        assert status == 2 and states(res) == ["not scored"] * 4, (name, res)
+        assert res["indeterminate"] == [GAP_FB.format(ms="2.049",
+                                                      where=where)], res
+    # 2.1 ms apart by t but 1.960 ms by the stamps, in the window and
+    # before the step: scored (without the column the same rows are
+    # INDETERMINATE, by t)
+    for name, su, where in (("fb_1960.csv", 15000, "11.5010 and 11.5031"),
+                            ("fb_1960_before.csv", -3000,
+                             "9.7010 and 9.7031")):
+        rows_at = {"drop": {su + 10}, "times": retimed({su + 20: su + 21})}
+        status, res = scored(write_log(d, name,
+                                       stamps=stamps_with({su + 21: -140}),
+                                       **rows_at, **swung))
+        assert status == 0 and states(res) == MET, (name, res)
+        near(res["window"]["largest_gap_s"], 0.00196)
+        status, res = scored(write_log(d, "t_" + name, **rows_at, **swung))
+        assert status == 2 and res["indeterminate"] == [
+            f"rows missing around the step: 2.1 ms between the rows at "
+            f"t={where} s (more than 2 ms, from 0.5 s before the step to the "
+            "window's end)"], (name, res)
+    # exactly 2.000000 ms by the stamps: scored (the rule is more than 2 ms)
+    path = write_log(d, "fb_2000.csv", drop={15010}, stamps=stamps_with(),
+                     **swung)
+    status, res = scored(path)
+    assert status == 0 and states(res) == MET, res
+    assert res["window"]["largest_gap_s"] == 0.002
+    assert "before the step 2.000 ms (feedback_time)\n" in run(path).stdout
+    # an interval in the span that the stamps cannot give: INDETERMINATE,
+    # the rows named. A stamp equal to the previous row's (before the
+    # step), one before it, one that is not a number (text, NaN) and one
+    # missing (in the window)
+    nan_13 = "the row at t=13.0010 s has the stamp \"{}\", not a number"
+    for name, cells, where, why, more in (
+            ("fb_repeat.csv", {-3000: -1000}, "9.7000 and 9.7010",
+             "the stamps 69528.719458 and 69528.719458 s do not increase",
+             ""),
+            ("fb_back.csv", {19990: 500, 20000: -600}, "12.0000 and 12.0010",
+             "the stamps 69531.019958 and 69531.019858 s do not increase",
+             ""),
+            ("fb_text.csv", {30000: "abc"}, "13.0000 and 13.0010",
+             nan_13.format("abc"), "2 such intervals "),
+            ("fb_nan.csv", {30000: "nan"}, "13.0000 and 13.0010",
+             nan_13.format("nan"), "2 such intervals "),
+            ("fb_empty.csv", {30000: ""}, "13.0000 and 13.0010",
+             "the row at t=13.0010 s has no stamp", "2 such intervals ")):
+        status, res = scored(write_log(d, name, stamps=stamps_with(cells),
+                                       **swung))
+        assert status == 2 and states(res) == ["not scored"] * 4, (name, res)
+        assert res["indeterminate"] == [NOT_GIVEN.format(
+            where=where, why=why, more=more)], (name, res)
+        assert res["window"]["largest_gap_s"] <= 0.002, (name, res)
+    # ... while the stamps outside the span do not count: one that is not a
+    # number on the last row whose intervals both end by the span's start
+    # (0.501 s before the step) and on the first whose intervals both start
+    # at or after the window's end (4.001 s after the step), a repeat
+    # 6 s before the step and a backward stamp after the window: PASS. On
+    # the rows next to them (0.5 s before the step, 4.0 s after it) one
+    # interval lies in the span: INDETERMINATE
+    status, res = scored(write_log(d, "fb_outside.csv", stamps=stamps_with(
+        {-5010: "abc", 40010: "abc", -60000: -1000, 42000: -1500}), **swung))
+    assert status == 0 and states(res) == MET, res
+    assert res["indeterminate"] == [], res
+    near(res["window"]["largest_gap_s"], 0.001)
+    for name, su, where, row in (
+            ("fb_edge_first.csv", -5000, "9.5010 and 9.5020", "9.5010"),
+            ("fb_edge_last.csv", 40000, "14.0000 and 14.0010", "14.0010")):
+        status, res = scored(write_log(d, name,
+                                       stamps=stamps_with({su: "abc"}),
+                                       **swung))
+        assert status == 2 and res["indeterminate"] == [NOT_GIVEN.format(
+            where=where, why=f"the row at t={row} s has the stamp \"abc\", "
+            "not a number", more="")], (name, res)
+    # a recorded motion stop keeps its C3 miss with a gap by the stamps
+    # (2.0 ms by t, 2.049 ms by them) or an interval they cannot give: MISS
+    # on C3, C1, C2 and C4 not scored, the condition named (without the
+    # column, the 2.0 ms gap leaves only the run's end)
+    ends = ("the window is not fully inside the run: its last row is at "
+            "t=10.3010 s, 0.3000 s of the window's 4 s after the step")
+    stopped = {"path": urad(STOPPED), "stop": ("speed", 2.083185, 2.0, 3000)}
+    for name, kwargs, lacking, tag in (
+            ("fb_stop_gap.csv",
+             {"drop": {1010}, "stamps": stamps_with({1020: 49})},
+             GAP_FB.format(ms="2.049", where="10.1010 and 10.1030"),
+             "2.049 ms between the rows at t=10.1010 and 10.1030 s by their "
+             "feedback_time stamps"),
+            ("fb_stop_repeat.csv", {"stamps": stamps_with({1020: -1000})},
+             NOT_GIVEN.format(where="10.1020 and 10.1030", why="the stamps "
+                              "69529.121458 and 69529.121458 s do not "
+                              "increase", more=""),
+             "no feedback_time interval between the rows at t=10.1020 and "
+             "10.1030 s")):
+        path = write_log(d, name, **kwargs, **stopped)
+        status, res = scored(path)
+        assert status == 1 and res["verdict"] == "MISS", (name, res)
+        assert states(res) == ["not scored", "not scored", "not met",
+                               "not scored"], (name, states(res))
+        assert res["indeterminate"] == [], res
+        assert res["lacking_evidence"] == [ends, lacking], res
+        because = ["the run ends 0.3000 s after the step", tag]
+        assert all(res["criteria"][k]["not_scored_because"] == because
+                   for k in ("C1", "C2", "C4")), res["criteria"]
+        r = run(path)
+        assert ("limit 2 rad/s)); the other figures lack evidence: C1, C2 "
+                f"and C4 not scored ({'; '.join(because)})\n  why not "
+                f"scored: {ends}\n  why not scored: {lacking}\n") \
+            in r.stdout, r.stdout
+    status, res = scored(write_log(d, "t_stop_gap.csv", drop={1010},
+                                   **stopped))
+    assert status == 1 and res["lacking_evidence"] == [ends], res
+    # with and without the column, the stamps regular (on t's grid, or
+    # realistic: off it by up to 45 us, t their rounding): the same verdict
+    # and figures, the gap line and fields apart (the clean response's
+    # pinned text). The realistic stamps put the window's last row 20 us
+    # late and the step row 14 us early, so a window timed by the stamps
+    # would end before its last row
+    assert jitter((U_STEP + 40000) // 10) == 20 and jitter(U_STEP // 10) == -14
+    clean = {"others": drifting, "path": on_grid(swing(), 1, tail)}
+    plain = scored(write_log(d, "leak_t.csv", **clean))[1]
+    gap_fields = ("largest_gap_s", "largest_gap_from_t", "largest_gap_to_t",
+                  "gap_source")
+    for name, stamps, interval in (("leak_regular.csv", stamps_with(), 1.0),
+                                   ("leak_realistic.csv", realistic, 1.037)):
+        path = write_log(d, name, stamps=stamps, **clean)
+        r = run(path)
+        assert r.returncode == 0, (name, r)
+        assert r.stdout == PINNED_PASS.format(log=path).replace(
+            "before the step 1.0 ms\n",
+            f"before the step {interval:.3f} ms (feedback_time)\n"), r.stdout
+        status, res = scored(path)
+        assert res["window"]["gap_source"] == "feedback_time", res["window"]
+        near(res["window"]["largest_gap_s"], interval / 1e3)
+        for x in (res, plain):
+            x["log"] = None
+        assert {k: v for k, v in res["window"].items() if k not in
+                gap_fields} == {k: v for k, v in plain["window"].items()
+                                if k not in gap_fields}, (name, res)
+        assert {k: v for k, v in res.items() if k != "window"} == \
+            {k: v for k, v in plain.items() if k != "window"}, (name, res)
 
     # refusals: exit 3, nothing scored
     for name, kwargs, word in (

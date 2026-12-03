@@ -36,6 +36,18 @@ INDETERMINATE run are still printed, over the rows it has, as "not
 scored". The tool checks that pd_q_ref stays constant from the engaging
 row on and says so when it does not.
 
+The row gap rule measures each interval as the difference of the two
+rows' feedback_time stamps (the cycle's feedback, 6 decimals) when the
+log has that column, and of their t otherwise: t is printed to 0.1 ms,
+and the reviewer found on 2026-12-03 that this rounding showed a
+1.584 ms interval in the window of the first hardware hold at candidate A
+as 1.5 ms. Which intervals count is still decided by t, as is everything
+else (the window, its rows, the step row); nothing else reads
+feedback_time. An interval in the window that the stamps cannot give (a
+stamp missing or not a number, or one not after the previous row's)
+makes the run INDETERMINATE as well, naming the rows. The output says
+which column the intervals came from.
+
 Printed beside, with no criterion on them: the encoder readings visited
 (counts from the reference's count, samples on each; past 7 counts, a run
 that moved, the text gives their range and the five most visited, the
@@ -74,6 +86,7 @@ import csv
 import json
 import math
 import sys
+from decimal import Decimal, InvalidOperation
 
 USAGE = ("usage: pd_hold.py LOG.csv [--json]\n"
          "exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused (nothing "
@@ -110,6 +123,55 @@ def ns(seconds):
     """Whole nanoseconds, so that the window's edges and the row gaps
     compare exactly (the log prints t to 0.1 ms)."""
     return round(seconds * 1e9)
+
+
+def stamp_ns(text):
+    """A feedback_time cell in whole nanoseconds, read exactly (so that an
+    interval of exactly 2 ms compares as 2 ms), or None when the cell is
+    empty or not a finite number."""
+    try:
+        x = Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
+    return int(x.scaleb(9).to_integral_value()) if x.is_finite() else None
+
+
+def stamps_of(header, rows):
+    """The rows' feedback_time cells (stripped text) when the log has that
+    column, else None."""
+    k = {name: i for i, name in enumerate(header)}.get("feedback_time")
+    if k is None:
+        return None
+    return [r[k].strip() if k < len(r) else "" for r in rows]
+
+
+def row_intervals(tn, fn, pairs):
+    """The row gap rule over the pairs of consecutive rows (i, i + 1), i in
+    pairs: (the largest interval [ns] and its i, or None and None; the i
+    whose interval the stamps do not give). The interval is the
+    difference of the rows' feedback_time stamps fn [ns] when the log has
+    them, of their t [ns] (tn) otherwise."""
+    if fn is None:
+        known, unknown = [(tn[i + 1] - tn[i], i) for i in pairs], []
+    else:
+        def given(i):
+            return (fn[i] is not None and fn[i + 1] is not None
+                    and fn[i + 1] > fn[i])
+        known = [(fn[i + 1] - fn[i], i) for i in pairs if given(i)]
+        unknown = [i for i in pairs if not given(i)]
+    gap, at = max(known) if known else (None, None)
+    return gap, at, unknown
+
+
+def unknown_cause(t, texts, fn, i):
+    """Why the feedback_time stamps of the rows i and i + 1 give no
+    interval."""
+    bad = [f"the row at t={t[k]:.4f} s " + (
+        f"has the stamp \"{texts[k]}\", not a number" if texts[k]
+        else "has no stamp") for k in (i, i + 1) if fn[k] is None]
+    if bad:
+        return "; ".join(bad)
+    return f"the stamps {texts[i]} and {texts[i + 1]} s do not increase"
 
 
 def count(q):
@@ -183,6 +245,9 @@ def analyse(path):
                       "kd, cap_nm or ramp_s") from None
     c = columns_of(path, header, rows, joint)
     t, tn = c["t"], [ns(x) for x in c["t"]]
+    # the row gap rule's interval lengths only (see the docstring)
+    texts = stamps_of(header, rows)
+    fn = None if texts is None else [stamp_ns(x) for x in texts]
     q, q_ref, tau = c[f"q{joint}"], c["pd_q_ref"], c["pd_tau"]
     result = {"log": path, "joint": joint, "setting": setting,
               "anchor": "release" if pd.get("anchor") == "release"
@@ -232,14 +297,16 @@ def analyse(path):
             "move_started": summary.get("move_started"),
             "move_refused": summary.get("move_refused")}
     idx = [i for i in range(len(rows)) if w0 <= tn[i] < w1]
-    gaps = [(tn[i + 1] - tn[i], i) for i in range(len(rows) - 1)
-            if tn[i] < w1 and tn[i + 1] > w0]
-    gap, gap_at = max(gaps) if gaps else (None, None)
+    pairs = [i for i in range(len(rows) - 1)
+             if tn[i] < w1 and tn[i + 1] > w0]
+    gap, gap_at, unknown = row_intervals(tn, fn, pairs)
+    source = "t" if fn is None else "feedback_time"
     result["window"] = {
         "start": w0 / 1e9, "end": w1 / 1e9, "rows": len(idx),
         "largest_gap_s": None if gap is None else gap / 1e9,
         "largest_gap_from_t": None if gap is None else t[gap_at],
-        "largest_gap_to_t": None if gap is None else t[gap_at + 1]}
+        "largest_gap_to_t": None if gap is None else t[gap_at + 1],
+        "gap_source": source}
 
     why = result["indeterminate"]
     if stop.get("stopped") == "1":
@@ -256,10 +323,24 @@ def analyse(path):
                    f"is at t={t[-1]:.4f} s, {available:.3f} s of the "
                    f"window's {WINDOW_S:g} s available")
     if gap is not None and gap > ns(MAX_ROW_GAP_S):
-        why.append(f"rows missing in the window: {gap / 1e6:.1f} ms between "
-                   f"the rows at t={t[gap_at]:.4f} and "
-                   f"{t[gap_at + 1]:.4f} s (more than "
-                   f"{MAX_ROW_GAP_S * 1e3:g} ms)")
+        if fn is None:
+            why.append(f"rows missing in the window: {gap / 1e6:.1f} ms "
+                       f"between the rows at t={t[gap_at]:.4f} and "
+                       f"{t[gap_at + 1]:.4f} s (more than "
+                       f"{MAX_ROW_GAP_S * 1e3:g} ms)")
+        else:
+            why.append(f"rows missing in the window: {gap / 1e6:.3f} ms "
+                       f"between the rows at t={t[gap_at]:.4f} and "
+                       f"{t[gap_at + 1]:.4f} s by their feedback_time "
+                       f"stamps (more than {MAX_ROW_GAP_S * 1e3:g} ms)")
+    if unknown:
+        i = unknown[0]
+        more = ("" if len(unknown) == 1
+                else f"; {len(unknown)} such intervals in the window")
+        why.append(f"interval between rows not established in the window: "
+                   f"no feedback_time interval between the rows at "
+                   f"t={t[i]:.4f} and {t[i + 1]:.4f} s "
+                   f"({unknown_cause(t, texts, fn, i)}{more})")
     if step is not None and tn[step] < w1:
         why.append(f"the reference steps at t={t[step]:.4f} s, before the "
                    f"window's end at t={w1 / 1e9:.4f} s (a step run's "
@@ -349,6 +430,14 @@ def miss_names(cr):
     return out
 
 
+def interval_text(w):
+    """The window's largest interval between rows, as printed: to 0.1 ms
+    from t, to the microsecond from the feedback_time stamps."""
+    if w["gap_source"] == "t":
+        return f"{w['largest_gap_s'] * 1e3:.1f} ms"
+    return f"{w['largest_gap_s'] * 1e3:.3f} ms ({w['gap_source']})"
+
+
 def step_text(st):
     """The line a step run's output adds below the window's."""
     if st["t"] is None:
@@ -388,8 +477,7 @@ def render(r):
                      f"pd_q_ref {ref['pd_q_ref']:+.6f} rad = count "
                      f"{ref['count']:+d}, {constant}")
         gap = ("" if w["largest_gap_s"] is None else
-               f", largest interval between rows "
-               f"{w['largest_gap_s'] * 1e3:.1f} ms")
+               f", largest interval between rows {interval_text(w)}")
         lines.append(f"  window [{w['start']:.4f}, {w['end']:.4f}) s: "
                      f"{w['rows']} rows{gap}")
         st = r.get("step")
