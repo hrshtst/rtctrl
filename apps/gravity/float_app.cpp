@@ -271,8 +271,16 @@
 //      when its time came (not at rest). A step set but not yet decided
 //      when the run ended has move_started=0 and move_refused=0 with its
 //      move_t0 and move_amplitude. The instructions add what the step
-//      does, how the forearm may answer, when to keep hands off, and that
-//      the step is taken only from rest. The
+//      does, how the forearm may answer, that hands stay off until the run
+//      is over, and that the step is taken only from rest. A step run is
+//      ENDED WITH THE ARM UNTOUCHED (reviewer, 2026-12-03; the owner
+//      catches the arm as it goes limp): at its end the joint may still be
+//      pushed by the PD, with up to the cap after a step it could not
+//      follow, or with the hold's answer after a step not taken with the
+//      joint off its anchor, and a hand on the arm can break it loose. The
+//      instructions and the marker's line say so in place of the hold's
+//      "take hold of the arm, then ENTER"; the program's behaviour at the
+//      second ENTER is the same. The
 //      motion stop (its posture stays the release posture: the step is
 //      inside its 30 degrees), the cap, the gain ramp, the backstops, the
 //      second ENTER and the shutdown are unchanged. --level A without
@@ -885,10 +893,21 @@ std::size_t formatReady(char* buf, std::size_t size, double t) {
 
 // The acknowledgement of the operator's own release marker, saying how the
 // run ends (feel-check: that torque stays enabled). Never an instruction
-// to let go: the operator has already decided that.
+// to let go: the operator has already decided that. `untouched`: x7_pd
+// --step, whose run is ended with the arm untouched (the joint may still
+// be pushed by the PD at its end; see the instructions before the switch).
 std::size_t formatMarker(char* buf, std::size_t size, bool feel, double t,
-                         double outer_deadline_s,
-                         double evaluation_window_s) {
+                         double outer_deadline_s, double evaluation_window_s,
+                         bool untouched) {
+  if (untouched) {
+    const int n = std::snprintf(
+        buf, size,
+        "release marker recorded (t=%.2f s): to end the run press ENTER "
+        "again WITHOUT touching the arm (it goes limp at once: catch it "
+        "then); without it the run ends at t=%.2f s and the arm goes limp\n",
+        t, t + evaluation_window_s);
+    return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+  }
   const int n =
       feel ? std::snprintf(buf, size,
                            "release marker recorded (t=%.2f s): FEEL-CHECK "
@@ -1325,9 +1344,10 @@ struct FloatLogObserver : arm::CycleObserver {
         marker_->released = true;
         marker_->t_released = t;
         t_last_enter_ = t;
-        char line[256];
+        char line[320];
         say(line, formatMarker(line, sizeof line, feel_, t,
-                               outer_deadline_s_, evaluation_window_s_));
+                               outer_deadline_s_, evaluation_window_s_,
+                               pd_step_sign_ != 0));
         // x7_pd: the feedback engages now. The controller ran before this
         // observer, on this thread, so the NEXT cycle's sample anchors the
         // reference and starts the gain ramp (see the motion below).
@@ -2790,8 +2810,8 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                   "does not move at all if the joint's friction holds it: "
                   "the PD then keeps pushing with %.1f Nm until the run "
                   "ends, and the forearm may swing when it is touched.\n"
-                  "Keep your hands off the arm until the forearm has been at "
-                  "rest for a few seconds.\n"
+                  "Keep your hands off the arm from your first ENTER until "
+                  "the run is over.\n"
                   "With less than %.0f degrees of room to the joint's limit "
                   "on that side at your first ENTER, the step is refused "
                   "and the %s just holds.\n",
@@ -2838,6 +2858,25 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 "and press ENTER at each notch to log an EVENT MARK; the "
                 "arm then goes limp.\n",
                 kMarkerDeadlineS, duration_s);
+  } else if (pd != nullptr && pd->step()) {
+    // A step run ends with the arm untouched (reviewer, 2026-12-03): at
+    // its end the joint may still be pushed by the PD, after a step it
+    // could not follow (up to the cap) or after a step not taken with the
+    // joint off its anchor, and a hand on the arm can break it loose.
+    std::printf("To end the run, do NOT take hold of the arm first. The %s "
+                "may still be pushing with up to %.2f Nm (a step it could "
+                "not follow, or a step not taken with the %s off its "
+                "place), and a touch can set the forearm moving.\n"
+                "Press ENTER a second time with the arm untouched: the "
+                "whole arm goes limp at once. Catch it then, and handle it "
+                "freely only after RUN OVER is printed (an ENTER within "
+                "%.0f s of another is ignored).\n"
+                "Without a second ENTER the run ends %.1f s after the "
+                "first; without any ENTER it ends %.0f s after the start. "
+                "Either way the arm then goes limp: stay ready to catch "
+                "it.\n",
+                pd->spec->name, pd->capNm(), pd->spec->name, kEndGuardS,
+                evaluation_window_s, kMarkerDeadlineS);
   } else {
     std::printf("To end the run, take hold of the arm again and then press "
                 "ENTER a second time: the arm goes limp in your hands (an "

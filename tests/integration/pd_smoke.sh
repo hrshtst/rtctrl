@@ -1132,6 +1132,17 @@ EOF
   if echo "$RUN" | grep -q "MOTION STOP\|DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE"; then
     echo "candidate A's hold run did not end cleanly"; exit 1
   fi
+  # a hold keeps its end: the arm taken hold of, then the second ENTER
+  # (only a step run is ended with the arm untouched)
+  echo "$RUN" | grep -q "^To end the run, take hold of the arm again and then press ENTER a second time: the arm goes limp in your hands (an ENTER within 1 s of another is ignored).$" || {
+    echo "candidate A's hold: missing the hold's end-of-run sentence"; exit 1;
+  }
+  echo "$RUN" | grep -q "^release marker recorded (t=[0-9.]* s): to end the run, hold the arm and press ENTER again; without it the run ends at t=[0-9.]* s and the arm goes limp$" || {
+    echo "candidate A's hold: missing the hold's marker line"; exit 1;
+  }
+  if echo "$RUN" | grep -q "WITHOUT touching\|do NOT take hold"; then
+    echo "candidate A's hold: the step run's end-of-run words"; exit 1
+  fi
   no_let_go "$RUN"
   python3 "$CHECK" --pd "$OUT/elbow_a.csv" >"$OUT/elbow_a.check"
   cat "$OUT/elbow_a.check"
@@ -1250,7 +1261,9 @@ EOF
   STEP_HEADER='^# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=step amplitude_rad=0.174532925 peak_speed_rad_s=0.3 move_delay_s=8 anchor=release$'
   # step_said RUN DIRECTION: the console of a step run in DIRECTION: the
   # headline, A's instructions and two sentences, the step's five (with the
-  # rest condition), and the motion stop's sentence; never a ladder level.
+  # rest condition), the end of the run with the arm untouched (two
+  # sentences and the marker's line), and the motion stop's sentence; never
+  # a ladder level, never the hold's "take hold of the arm" end.
   step_said() {
     local run="$1" dir="$2" does line
     does="the elbow straightens"
@@ -1262,14 +1275,24 @@ EOF
       "^A return that fast can trip the motion stop (2 rad/s averaged over 50 ms, 30 degrees), which ends the run with the whole arm limp.$" \
       "^8 s after your first ENTER the program moves the elbow's reference by 10 degrees in the $dir direction of joint 3 ($does), all at once.$" \
       "^The forearm then swings about 10 degrees that way by itself, fast (up to about 2 rad/s in simulation), or does not move at all if the joint's friction holds it: the PD then keeps pushing with 1.0 Nm until the run ends, and the forearm may swing when it is touched.$" \
-      "^Keep your hands off the arm until the forearm has been at rest for a few seconds.$" \
+      "^Keep your hands off the arm from your first ENTER until the run is over.$" \
       "^With less than 20 degrees of room to the joint's limit on that side at your first ENTER, the step is refused and the elbow just holds.$" \
       "^The step is taken only if the elbow has stayed within 1 count of where it was at your first ENTER for the last 0.5 s before it; otherwise there is no step and the elbow just holds.$" \
+      "^To end the run, do NOT take hold of the arm first. The elbow may still be pushing with up to 1.00 Nm (a step it could not follow, or a step not taken with the elbow off its place), and a touch can set the forearm moving.$" \
+      "^Press ENTER a second time with the arm untouched: the whole arm goes limp at once. Catch it then, and handle it freely only after RUN OVER is printed (an ENTER within 1 s of another is ignored).$" \
+      "^release marker recorded (t=[0-9.]* s): to end the run press ENTER again WITHOUT touching the arm (it goes limp at once: catch it then); without it the run ends at t=[0-9.]* s and the arm goes limp$" \
       "$STOP_SENTENCE"; do
       echo "$run" | grep -q -- "$line" || {
         echo "step run ($dir): missing the console line $line"; exit 1;
       }
     done
+    # a step run is ended with the arm untouched (reviewer, 2026-12-03: the
+    # elbow may still be pushed by the PD at the end): never the hold's
+    # "take hold of the arm, then ENTER"
+    if echo "$run" | grep -q "take hold of the arm again\|hold the arm and press ENTER again\|limp in your hands"; then
+      echo "step run ($dir): told to take hold of the arm before the second ENTER"
+      exit 1
+    fi
     if echo "$run" | grep -q "PD level\|, level [0-9]\|(level [0-9]\|hold (no reference motion)\|reference motion"; then
       echo "step run ($dir): a ladder level, a hold's or a motion's words"
       exit 1
@@ -2563,13 +2586,20 @@ else
   # the patterns are not asserted for that log: the tool said the right
   # thing about a log this test cannot make gap-free. Any other reason
   # fails as before.
+  #
+  # The exception is never made where the verdict itself is the regression
+  # under test (reviewer, 2026-12-03): TOOL_STRICT=1 asserts the status and
+  # the patterns whatever the host did. pd_step.py on the step ended by
+  # the motion stop is such a case: a recorded stop is a miss on C3 with
+  # or without missing rows, and a host stall must not waive that.
   tool_status() {
     local tool="$1" log="$2" want="$3" got=0 out pat
     shift 3
     out="$OUT/${tool}_$log.txt"
     uv run --project tools python "tools/$tool.py" "$OUT/$log.csv" \
       >"$out" 2>&1 || got=$?
-    if [ "$got" -eq 2 ] && [ "$want" -ne 2 ] &&
+    if [ "${TOOL_STRICT:-0}" -eq 0 ] &&
+       [ "$got" -eq 2 ] && [ "$want" -ne 2 ] &&
        grep -q "^verdict: INDETERMINATE" "$out" &&
        grep -q "^  why: rows missing " "$out" &&
        ! grep "^  why: " "$out" | grep -qv "^  why: rows missing "; then
@@ -2599,8 +2629,9 @@ else
   fi
   tool_status pd_step elbow_a_step 0 "^verdict: PASS$" "step +10.0000 deg"
   cat "$OUT/pd_step_elbow_a_step.txt"
-  tool_status pd_step elbow_a_step_stop 1 \
-    "^verdict: MISS (C3 speed: .*the motion stop fired"
+  TOOL_STRICT=1 tool_status pd_step elbow_a_step_stop 1 \
+    "^verdict: MISS (C3 speed: .*the motion stop fired" \
+    "^  C3 speed: .*: NOT MET$"
   tool_status pd_step elbow_a_step_refused 2 "the step was refused"
   # The steps of the rest check (D5 to D7). A dropped step earns nothing
   # from pd_step.py, which prints how far off the anchor the elbow was;

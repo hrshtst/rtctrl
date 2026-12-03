@@ -1212,8 +1212,13 @@ except `--feel`, plus:
   about 10 degrees by itself, fast (about 2 rad/s in simulation), or does
   not move at all if friction holds it; either way the PD keeps pushing
   with up to 1.0 Nm until the run ends, and the forearm may swing when it
-  is touched. Keep hands off the arm until the forearm has been at rest
-  for a few seconds. The direction is the operator's choice, never
+  is touched. A step run is therefore ended with the arm untouched: hands
+  stay off from the marker on, the second ENTER is pressed without taking
+  hold, the whole arm goes limp at once and is caught then (the console's
+  instructions and the marker's line say so, in place of the hold's "take
+  hold, then ENTER"). The same holds after a step that was not taken with
+  the elbow off its place: the hold still pushes it back. The direction is
+  the operator's choice, never
   swapped: with less than 20 degrees (the step plus 10 degrees of
   clearance) between the elbow and its soft limit on that side at the
   marker, or with the elbow outside its limits, the step is refused (one
@@ -1268,7 +1273,9 @@ count of the reference's (H1), the PD's feedback torque within 0.12 Nm
 (H2), and its RMS over the last 2 s at most 1.5 times that over the first
 2 s (H3). It prints `PASS`, `MISS` (naming each criterion missed) or
 `INDETERMINATE` (no release marker, the run or the motion stop ending
-before the window's end, or more than 2 ms between rows in the window),
+before the window's end, or more than 2 ms between rows in the window,
+measured on the log's `feedback_time` stamps where it has them, since the
+`t` column is rounded to 0.1 ms),
 with the measured torque and the velocity estimate beside, and exits 0,
 1 or 2 accordingly (3 for a log it refuses: a move or a breakaway probe).
 A step run is scored too: its window ends before the step.
