@@ -1232,6 +1232,18 @@ validate only with `check_float_log.py --pd`. The design, the gain levels
 and the simulation results are on the
 [near-1 kHz page](../hardware/near-1khz.md).
 
+`tools/pd_hold.py LOG.csv` scores a hold log (either joint, any level)
+against the owner's criteria for a hands-off hold, over the 6 s that start
+0.5 s after the gain ramp has completed: every encoder reading within one
+count of the reference's (H1), the PD's feedback torque within 0.12 Nm
+(H2), and its RMS over the last 2 s at most 1.5 times that over the first
+2 s (H3). It prints `PASS`, `MISS` (naming each criterion missed) or
+`INDETERMINATE` (no release marker, the run or the motion stop ending
+before the window's end, or more than 2 ms between rows in the window),
+with the measured torque and the velocity estimate beside, and exits 0,
+1 or 2 accordingly (3 for a log it refuses: a move or a breakaway probe).
+It scores the rows only: whether the hands were off is not recorded.
+
 `--breakaway positive|negative` (with `--joint elbow --loop reply` only)
 probes the elbow's response to a growing bias torque instead of running a
 PD. The elbow floats like every other joint (no feedback at all). Once the

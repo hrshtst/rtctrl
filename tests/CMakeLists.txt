@@ -338,6 +338,18 @@ set_tests_properties(pd_phases_regressions PROPERTIES
   PASS_REGULAR_EXPRESSION "pd phases regressions OK"
   LABELS unit)
 
+# The hands-off hold of an x7_pd log scored against the owner's criteria
+# (H1 to H3 over the 6 s window; PASS, MISS or INDETERMINATE) on synthetic
+# logs.
+add_test(NAME pd_hold_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_hold.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_hold_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd hold regressions OK"
+  LABELS unit)
+
 # x7_pd --breakaway logs read back (interval, still position, approach,
 # current medians, repeatability) on synthetic logs.
 add_test(NAME breakaway_regressions

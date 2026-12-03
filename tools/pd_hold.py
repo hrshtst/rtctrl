@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""The hands-off hold of an x7_pd log, scored: PASS, MISS or INDETERMINATE.
+
+The three criteria H1 to H3 below and their 6 s window are the owner's
+criteria of 2026-12-03 for candidate A's first hands-off hold; the same
+three measures as the simulation's hold cases in
+tests/integration/joint_pd_elbow_sim_test.cpp, Part 5. They score any hold
+log of either joint (the ladder's levels as well as candidate A), so that
+earlier logs can be checked against them.
+
+The window is [t_engage + ramp_s + 0.5, t_engage + ramp_s + 6.5) s, where
+t_engage is the time of the engaging row (the first row after the first
+row with released = 1: the PD anchors its reference pd_q_ref there and
+ramps its gains in over ramp_s from the "# pd:" line). On the PD joint's
+columns (the "# pd:" line's joint: q3 on the elbow, q6 on the wrist):
+
+  H1 encoder  every reading within one count either side of the
+              reference's count, max |round(q/LSB) - round(pd_q_ref/LSB)|
+              <= 1 with LSB = 2 pi / 4096 rad, each row against its own
+              pd_q_ref, rounded half away from zero as the simulation's
+              std::lround;
+  H2 answer   max |pd_tau| <= 0.12 Nm (the PD's feedback torque after its
+              cap);
+  H3 ripple   RMS(pd_tau over the window's last 2 s) <= 1.5 x RMS(pd_tau
+              over its first 2 s), applied as written: 0 and 0 meet it,
+              0 followed by anything above 0 does not (a note says so).
+
+Verdict: PASS when all three are met; MISS when one or more is not (each
+named with its value and figure); INDETERMINATE, which earns nothing, when
+the release marker is missing, the last row is before the window's end
+(how much of the window there is is reported), the motion stop ended the
+run before the window's end, or more than 2 ms separate two consecutive
+rows anywhere in the window (any interval between rows that overlaps the
+window; the largest is reported, with where). The measures of an
+INDETERMINATE run are still printed, over the rows it has, as "not
+scored". The tool checks that pd_q_ref stays constant from the engaging
+row on and says so when it does not.
+
+Printed beside, with no criterion on them: the encoder readings visited
+(counts from the reference's count, samples on each; past 7 counts, a run
+that moved, the text gives their range and the five most visited, the
+JSON every one), the number of
+reading changes and of changes by two counts or more (one two-count step
+can exceed 0.12 Nm without visible movement), when the largest |pd_tau|
+came; the measured torque tau_meas<j> (mean, RMS about each 2 s span's own
+mean over the first and last 2 s, peak-to-peak over the window), the
+largest |pd_v| and the rows with pd_clamped = 1 in the window.
+
+Contact is not recorded: this scores the rows, not whether the hands were
+off.
+
+Refused (nothing scored, exit status 3): wrong arguments, a log without
+rows, not an x7_pd log, a log whose motion is not hold, and a breakaway
+probe log (level=0).
+
+usage: pd_hold.py LOG.csv [--json]
+exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused
+"""
+
+import csv
+import json
+import math
+import sys
+
+USAGE = ("usage: pd_hold.py LOG.csv [--json]\n"
+         "exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused (nothing "
+         "scored: wrong arguments, not an x7_pd hold log, a breakaway probe "
+         "log)")
+LSB = 2.0 * math.pi / 4096.0  # one encoder count [rad]
+H1_ENCODER_COUNTS = 1     # H1: readings within this many counts of the ref.
+H2_ANSWER_NM = 0.12       # H2: the largest |pd_tau| [Nm]
+H3_RIPPLE_GROWTH = 1.5    # H3: RMS(pd_tau) last 2 s / first 2 s, at most
+WINDOW_DELAY_S = 0.5      # the window starts this long after the ramp ends
+WINDOW_S = 6.0            # the window's length
+RMS_SPAN_S = 2.0          # H3's first and last spans of the window
+MAX_ROW_GAP_S = 0.002     # more between rows in the window: INDETERMINATE
+LISTED_COUNTS = 7         # the text lists every count visited up to this
+EXIT_PASS, EXIT_MISS, EXIT_INDETERMINATE, EXIT_REFUSED = 0, 1, 2, 3
+CLOSING = ("contact is not recorded: this scores the rows, not whether the "
+           "hands were off")
+
+
+class Refused(Exception):
+    pass
+
+
+def key_values(line):
+    out = {}
+    for token in line.split(":", 1)[1].split():
+        if "=" in token:
+            key, value = token.split("=", 1)
+            out[key] = value
+    return out
+
+
+def ns(seconds):
+    """Whole nanoseconds, so that the window's edges and the row gaps
+    compare exactly (the log prints t to 0.1 ms)."""
+    return round(seconds * 1e9)
+
+
+def count(q):
+    """Whole encoder counts, half away from zero (std::lround)."""
+    c = int(math.floor(abs(q) / LSB + 0.5))
+    return c if q >= 0 else -c
+
+
+def rms(values, about=0.0):
+    if not values:
+        return None
+    return math.sqrt(math.fsum((x - about) ** 2 for x in values)
+                     / len(values))
+
+
+def read_log(path):
+    comments, rows, header = [], [], None
+    try:
+        with open(path, newline="") as f:
+            for line in f:
+                if line.startswith("#"):
+                    comments.append(line.rstrip("\n"))
+                elif header is None:
+                    header = next(csv.reader([line]))
+                else:
+                    rows.append(next(csv.reader([line])))
+    except OSError as e:
+        raise Refused(f"{path}: {e.strerror}") from None
+    if header is None or not rows:
+        raise Refused(f"{path}: no rows")
+    pd = [c for c in comments if c.startswith("# pd:")]
+    summary = [c for c in comments if c.startswith("# pd_summary:")]
+    if len(pd) != 1 or len(summary) != 1:
+        raise Refused(f"{path}: not an x7_pd log (pd/pd_summary lines)")
+    pd = key_values(pd[0])
+    if pd.get("level") == "0" or any(c.startswith("# probe:")
+                                     for c in comments):
+        raise Refused(f"{path}: a breakaway probe log (level=0), not a PD "
+                      "hold")
+    if pd.get("motion") != "hold":
+        raise Refused(f"{path}: motion={pd.get('motion')}, not a hold")
+    stop = [c for c in comments if c.startswith("# motion_stop_summary:")]
+    return header, rows, pd, key_values(stop[0]) if stop else {}
+
+
+def columns_of(path, header, rows, joint):
+    col = {name: i for i, name in enumerate(header)}
+    names = ["t", "released", f"q{joint}", f"tau_meas{joint}", "pd_q_ref",
+             "pd_v", "pd_tau", "pd_clamped"]
+    missing = [n for n in names if n not in col]
+    if missing:
+        raise Refused(f"{path}: no column {', '.join(missing)}")
+    try:
+        return {n: [float(r[col[n]]) for r in rows] for n in names}
+    except (ValueError, IndexError):
+        raise Refused(f"{path}: a row that does not parse") from None
+
+
+def analyse(path):
+    header, rows, pd, stop = read_log(path)
+    try:
+        joint = int(pd["joint"])
+        setting = {"level": pd["level"], "kp": float(pd["kp"]),
+                   "kd": float(pd["kd"]), "cap_nm": float(pd["cap_nm"]),
+                   "ramp_s": float(pd["ramp_s"])}
+    except (KeyError, ValueError):
+        raise Refused(f"{path}: a \"# pd:\" line without joint, level, kp, "
+                      "kd, cap_nm or ramp_s") from None
+    c = columns_of(path, header, rows, joint)
+    t, tn = c["t"], [ns(x) for x in c["t"]]
+    q, q_ref, tau = c[f"q{joint}"], c["pd_q_ref"], c["pd_tau"]
+    result = {"log": path, "joint": joint, "setting": setting,
+              "anchor": "release" if pd.get("anchor") == "release"
+              else "start",
+              "t_engage": None, "reference": None, "window": None,
+              "verdict": "INDETERMINATE", "scored": False,
+              "indeterminate": [], "criteria": None, "notes": [],
+              "encoder": None, "beside": None, "contact": CLOSING}
+    if result["anchor"] == "start":
+        result["notes"].append(
+            "anchor at start (an earlier log): its PD engaged at the first "
+            "row; the window is still timed from the row after the release "
+            "marker")
+    marker = next((i for i, r in enumerate(c["released"]) if r == 1), None)
+    if marker is None:
+        result["indeterminate"].append(
+            "no release marker: released never goes from 0 to 1")
+        return result
+    engage = marker + 1
+    if engage == len(rows):
+        result["indeterminate"].append(
+            "the run ends on the release marker's row: no engaging row")
+        return result
+    result["t_engage"] = t[engage]
+    change = next((i for i in range(engage, len(rows))
+                   if q_ref[i] != q_ref[engage]), None)
+    result["reference"] = {
+        "pd_q_ref": q_ref[engage], "count": count(q_ref[engage]),
+        "constant": change is None,
+        "first_change_t": None if change is None else t[change]}
+
+    w0 = tn[engage] + ns(setting["ramp_s"]) + ns(WINDOW_DELAY_S)
+    w1 = w0 + ns(WINDOW_S)
+    idx = [i for i in range(len(rows)) if w0 <= tn[i] < w1]
+    gaps = [(tn[i + 1] - tn[i], i) for i in range(len(rows) - 1)
+            if tn[i] < w1 and tn[i + 1] > w0]
+    gap, gap_at = max(gaps) if gaps else (None, None)
+    result["window"] = {
+        "start": w0 / 1e9, "end": w1 / 1e9, "rows": len(idx),
+        "largest_gap_s": None if gap is None else gap / 1e9,
+        "largest_gap_from_t": None if gap is None else t[gap_at],
+        "largest_gap_to_t": None if gap is None else t[gap_at + 1]}
+
+    why = result["indeterminate"]
+    if stop.get("stopped") == "1":
+        stop_t = float(stop["t"])
+        what = (f"the motion stop ended the run at t={stop_t:.4f} s "
+                f"({stop.get('kind')}, joint {stop.get('joint')})")
+        if ns(stop_t) < w1:
+            why.append(f"{what}, before the window's end")
+        else:
+            result["notes"].append(f"{what}, after the window")
+    if tn[-1] < w1:
+        available = max(0, tn[-1] - w0) / 1e9
+        why.append(f"the window is not fully inside the run: its last row "
+                   f"is at t={t[-1]:.4f} s, {available:.3f} s of the "
+                   f"window's {WINDOW_S:g} s available")
+    if gap is not None and gap > ns(MAX_ROW_GAP_S):
+        why.append(f"rows missing in the window: {gap / 1e6:.1f} ms between "
+                   f"the rows at t={t[gap_at]:.4f} and "
+                   f"{t[gap_at + 1]:.4f} s (more than "
+                   f"{MAX_ROW_GAP_S * 1e3:g} ms)")
+    if not idx:
+        return result
+
+    readings = [count(q[i]) for i in idx]
+    offsets = [count(q[i]) - count(q_ref[i]) for i in idx]
+    steps = [(abs(readings[k] - readings[k - 1]), idx[k])
+             for k in range(1, len(idx)) if readings[k] != readings[k - 1]]
+    big = [i for s, i in steps if s >= 2]
+    peak = max(idx, key=lambda i: abs(tau[i]))
+    first = [tau[i] for i in idx if tn[i] < w0 + ns(RMS_SPAN_S)]
+    last = [tau[i] for i in idx if tn[i] >= w1 - ns(RMS_SPAN_S)]
+    rms_first, rms_last = rms(first), rms(last)
+    h1 = max(abs(o) for o in offsets)
+    h2 = abs(tau[peak])
+    h3 = (None if rms_first is None or rms_last is None
+          else rms_last <= H3_RIPPLE_GROWTH * rms_first)
+    scored = not why
+    result["scored"] = scored
+    result["criteria"] = {
+        "H1": {"value": h1, "figure": H1_ENCODER_COUNTS,
+               "met": h1 <= H1_ENCODER_COUNTS if scored else None},
+        "H2": {"value": h2, "figure": H2_ANSWER_NM,
+               "met": h2 <= H2_ANSWER_NM if scored else None},
+        "H3": {"rms_last": rms_last, "rms_first": rms_first,
+               "ratio": (rms_last / rms_first if rms_first else None),
+               "figure": H3_RIPPLE_GROWTH,
+               "met": h3 if scored else None}}
+    if scored:
+        met = [x["met"] for x in result["criteria"].values()]
+        result["verdict"] = "PASS" if all(met) else "MISS"
+        if h3 is False and rms_first == 0:
+            result["notes"].append(
+                f"H3's miss comes from a quiet first window: RMS 0 over the "
+                f"first {RMS_SPAN_S:g} s, {rms_last:.5f} Nm over the last "
+                f"{RMS_SPAN_S:g} s")
+    result["encoder"] = {
+        "readings": [{"offset": o, "samples": offsets.count(o)}
+                     for o in sorted(set(offsets))],
+        "changes": len(steps), "steps_two_or_more": len(big),
+        "first_two_count_step_t": t[big[0]] if big else None,
+        "max_abs_pd_tau_t": t[peak], "pd_tau_at_max": tau[peak]}
+
+    meas = c[f"tau_meas{joint}"]
+    span_first = [meas[i] for i in idx if tn[i] < w0 + ns(RMS_SPAN_S)]
+    span_last = [meas[i] for i in idx if tn[i] >= w1 - ns(RMS_SPAN_S)]
+    window_meas = [meas[i] for i in idx]
+
+    def spread(values):
+        return rms(values, math.fsum(values) / len(values)) if values else None
+
+    result["beside"] = {
+        "tau_meas": {"column": f"tau_meas{joint}",
+                     "mean": math.fsum(window_meas) / len(window_meas),
+                     "rms_first": spread(span_first),
+                     "rms_last": spread(span_last),
+                     "peak_to_peak": max(window_meas) - min(window_meas)},
+        "max_abs_pd_v": max(abs(c["pd_v"][i]) for i in idx),
+        "pd_clamped_rows": sum(1 for i in idx if c["pd_clamped"][i] == 1)}
+    return result
+
+
+def counts(n):
+    return f"{n} count" if n == 1 else f"{n} counts"
+
+
+def number(x, digits, unit):
+    return "n/a" if x is None else f"{x:.{digits}f} {unit}"
+
+
+def miss_names(cr):
+    out = []
+    if cr["H1"]["met"] is False:
+        out.append(f"H1 encoder {counts(cr['H1']['value'])}, figure "
+                   f"{counts(cr['H1']['figure'])}")
+    if cr["H2"]["met"] is False:
+        out.append(f"H2 answer {cr['H2']['value']:.4f} Nm, figure "
+                   f"{cr['H2']['figure']:g} Nm")
+    if cr["H3"]["met"] is False:
+        h3 = cr["H3"]
+        out.append(f"H3 ripple last 2 s RMS {h3['rms_last']:.5f} Nm, figure "
+                   f"{h3['figure']:g} x first = "
+                   f"{h3['figure'] * h3['rms_first']:.5f} Nm")
+    return out
+
+
+def render(r):
+    s = r["setting"]
+    lines = [f"{r['log']}: PD hold on joint {r['joint']}, level={s['level']} "
+             f"kp={s['kp']:g} kd={s['kd']:g} cap_nm={s['cap_nm']:g} "
+             f"ramp_s={s['ramp_s']:g}"]
+    ref, w = r["reference"], r["window"]
+    if r["t_engage"] is None:
+        lines.append("  no engaging row: no window")
+    else:
+        constant = ("constant from the engaging row on" if ref["constant"]
+                    else "NOT constant from the engaging row on: it first "
+                    f"changes at t={ref['first_change_t']:.4f} s")
+        lines.append(f"  engaging row t={r['t_engage']:.4f} s; reference "
+                     f"pd_q_ref {ref['pd_q_ref']:+.6f} rad = count "
+                     f"{ref['count']:+d}, {constant}")
+        gap = ("" if w["largest_gap_s"] is None else
+               f", largest interval between rows "
+               f"{w['largest_gap_s'] * 1e3:.1f} ms")
+        lines.append(f"  window [{w['start']:.4f}, {w['end']:.4f}) s: "
+                     f"{w['rows']} rows{gap}")
+    if r["verdict"] == "INDETERMINATE":
+        lines.append("verdict: INDETERMINATE (earns nothing)")
+        lines += [f"  why: {x}" for x in r["indeterminate"]]
+    elif r["verdict"] == "MISS":
+        lines.append(f"verdict: MISS ({'; '.join(miss_names(r['criteria']))})")
+    else:
+        lines.append("verdict: PASS")
+    cr = r["criteria"]
+    if cr is not None:
+        def state(met):
+            return "not scored" if met is None else "met" if met else \
+                "NOT MET"
+        h1, h2, h3 = cr["H1"], cr["H2"], cr["H3"]
+        lines.append(f"  H1 encoder: largest |reading - reference's count| "
+                     f"{counts(h1['value'])} (figure: at most "
+                     f"{counts(h1['figure'])}): {state(h1['met'])}")
+        lines.append(f"  H2 answer:  largest |pd_tau| {h2['value']:.4f} Nm "
+                     f"(figure: at most {h2['figure']:g} Nm): "
+                     f"{state(h2['met'])}")
+        ratio = ("n/a" if h3["ratio"] is None else f"{h3['ratio']:.4f}")
+        bound = (None if h3["rms_first"] is None
+                 else h3["figure"] * h3["rms_first"])
+        lines.append(f"  H3 ripple:  RMS of pd_tau, last 2 s "
+                     f"{number(h3['rms_last'], 5, 'Nm')}, first 2 s "
+                     f"{number(h3['rms_first'], 5, 'Nm')}, ratio {ratio} "
+                     f"(figure: last at most {h3['figure']:g} x first = "
+                     f"{number(bound, 5, 'Nm')}): {state(h3['met'])}")
+    lines += [f"  note: {x}" for x in r["notes"]]
+    e = r["encoder"]
+    if e is not None:
+        seen = e["readings"]
+        if len(seen) > LISTED_COUNTS:
+            most = sorted(sorted(seen, key=lambda x: -x["samples"])[:5],
+                          key=lambda x: x["offset"])
+            seen_text = (f"{len(seen)} distinct counts between "
+                         f"{seen[0]['offset']:+d} and {seen[-1]['offset']:+d} "
+                         f"(every one in --json), the five most visited ")
+        else:
+            most, seen_text = seen, ""
+        visited = ", ".join(f"{x['offset']:+d} ({x['samples']})"
+                            for x in most)
+        lines.append(f"  encoder readings, counts from the reference's "
+                     f"count (samples): {seen_text}{visited}")
+        big = ("" if e["first_two_count_step_t"] is None else
+               f", the first at t={e['first_two_count_step_t']:.4f} s")
+        lines.append(f"  {e['changes']} reading changes, "
+                     f"{e['steps_two_or_more']} by two counts or more{big}")
+        lines.append(f"  largest |pd_tau| at t={e['max_abs_pd_tau_t']:.4f} "
+                     f"s: pd_tau {e['pd_tau_at_max']:+.4f} Nm")
+    b = r["beside"]
+    if b is not None:
+        m = b["tau_meas"]
+        lines.append("  beside, with no criterion on them:")
+        lines.append(f"    {m['column']}: mean {m['mean']:+.4f} Nm; RMS "
+                     f"about each span's mean, first 2 s "
+                     f"{number(m['rms_first'], 5, 'Nm')}, last 2 s "
+                     f"{number(m['rms_last'], 5, 'Nm')}; peak-to-peak "
+                     f"{m['peak_to_peak']:.4f} Nm")
+        lines.append(f"    largest |pd_v| {b['max_abs_pd_v']:.4f} rad/s; rows "
+                     f"with pd_clamped = 1: {b['pd_clamped_rows']}")
+    lines.append(f"  {r['contact']}")
+    return "\n".join(lines)
+
+
+def main(argv):
+    args = [a for a in argv[1:] if a != "--json"]
+    if len(args) != 1 or args[0].startswith("--"):
+        print(USAGE, file=sys.stderr)
+        return EXIT_REFUSED
+    try:
+        result = analyse(args[0])
+    except Refused as e:
+        print(e, file=sys.stderr)
+        return EXIT_REFUSED
+    print(json.dumps(result, indent=1) if "--json" in argv else render(result))
+    return {"PASS": EXIT_PASS, "MISS": EXIT_MISS}.get(result["verdict"],
+                                                      EXIT_INDETERMINATE)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
