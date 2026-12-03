@@ -2246,3 +2246,155 @@ saved emulator logs. His position:
   cannot be assigned afterwards to an off-screen simulation case.
 
 `tools/pd_hold.py` scores a hold log by these rules.
+
+### Candidate A's return as a reference step (2026-12-03)
+
+The reviewer's two conditions for a hand-displaced release (an
+observable let-go, a usable 10 degree limit) were put to the owner as
+three options: a reference step in software, a hand release with a key
+mark and a live angle readout, or a hand release with a synchronized
+video. **The owner chose the step:** no hand is part of the measurement,
+and the time and the angle are exact in the log. It is a controller
+change and goes to the reviewer before any use on the arm.
+
+**What it is.** `x7_pd --joint elbow --loop reply --level A --step
+positive|negative`:
+
+- **The step:** 8 s after the release marker the elbow's reference moves
+  by 10 degrees in the named direction, all at once, and stays
+  (`JointPd::startStep`). Positive straightens the elbow, negative bends
+  it further. Nothing is blended: the feedback sees the whole
+  displacement in one update and answers with its cap, as it would for a
+  joint let go at rest that far from its reference.
+- **Why 8 s:** the hands-off hold's scored window ends 7 s after the
+  marker, so every step run carries a scored hold before its step.
+- **Why 10 degrees:** it is the displacement of the owner's figures. At
+  it A asks for 1.4 Nm and the cap passes 1.0 Nm.
+- **Room:** the step needs 20 degrees to the elbow's soft limit on its
+  side (the step and 10 degrees more; the return overshot by up to 5.7
+  degrees in simulation). Without that room it is refused at the marker
+  and the run is a plain hold. The direction is never swapped.
+- **Offered only so:** on the elbow, with candidate A, without `--move`
+  and without the probe. Each other use is refused before any bus
+  contact.
+- **If the elbow does not start,** the PD pushes with 1.0 Nm until the
+  run ends, and the forearm may swing when it is touched. The console's
+  instructions say so before the switch.
+- **Unchanged:** the motion stop (its reference posture is the release
+  posture; 10 degrees is inside its 30), the cap, the gain ramp, the
+  backstops, the second ENTER and the shutdown.
+
+**A step is not the same experiment as a release.** With a hand, the PD
+already pushes at its cap before the let-go; with the step, the torque
+goes from zero to the cap in one update. The owner's figures for the
+release are applied to the step unchanged, with "the release" read as
+"the step". The two are compared below.
+
+**The speed estimate, stated beforehand.** The 2.0 rad/s figure is
+scored on the encoder's displacement over a 10 ms window: for each row,
+the first later row at least 10 ms on, and the difference of the two
+readings over the time between them.
+
+| Estimate | Against the true peak speed, 16 simulated corners |
+|---|---|
+| 10 ms window (the criterion) | 0.01 to 0.14 rad/s above |
+| 20 ms window | 0.01 below to 0.06 above |
+| 50 ms window (the motion stop's) | 0.05 below to 0.01 above |
+
+- **Why 10 ms:** it never read below the true peak, and it moves in
+  steps of one count per 10 ms (0.15 rad/s), so it errs on the strict
+  side by up to one step.
+- **On the arm's earlier logs** it read well above the servo's own
+  velocity at brief peaks (2.45 against 1.89 rad/s, 1.99 against 1.44,
+  1.53 against 1.18). The 20 ms and 50 ms estimates, the servo's reading
+  and the host's estimate are printed beside it, with no figure on them.
+
+**Simulation** (`joint_pd_elbow_sim_test.cpp`, tag `[elbow_pd_a_step]`,
+regular; the friction harness with a step in place of the hand):
+
+| Case | Runs | Start | At rest | Peak speed | Overshoot | Motion stop |
+|---|---|---|---|---|---|---|
+| Step on the screen's corners, both signs | 16 | 16 | within 0.60 s | 1.63 rad/s | 3.77 deg | never |
+| Beyond the screen (only the stop and the starts asserted) | 20 | 16 | within 0.41 s | 2.03 rad/s | 5.7 deg | never |
+
+- **Residuals on the corners:** 2.7 degrees past to 5.3 degrees short.
+- **The full 54-run grid** (hidden, run once) has every worst figure on
+  a corner.
+- **The four runs that do not start** are the release's four: 0.9 Nm of
+  breakaway with 0.12 Nm opposing.
+- **The motion stop has almost no room beyond the screen.** With 0.4 Nm
+  of breakaway, sliding friction at a tenth of it and the load aiding,
+  the stop's own 50 ms average reached 1.994 rad/s against its limit of
+  2.0. A swing only slightly faster than that would end the run by the
+  motion stop, which is a miss on the speed criterion.
+- **The wait before the step is 2 s in these cases,** not the app's 8 s,
+  to keep the suite short. Every run is checked to rest on its
+  reference's count with the ramp complete at the step. The 16 corners
+  rerun once at 8 s differed by at most 0.001 rad/s, 0.02 degrees and
+  0.01 s.
+
+**The step beside the release** (the same 16 corners; step minus
+release):
+
+| Figure | Difference |
+|---|---|
+| Peak speed | 0.00 to +0.02 rad/s |
+| Overshoot | -0.01 to +0.06 deg |
+| Settling time | 0.00 to +0.18 s |
+| Residual | -0.07 to +1.79 deg |
+| Started | the same in every corner |
+
+The two largest differences come from one corner (0.4 Nm, sliding at
+half, the lightest rotor, the negative direction): after overshooting by
+2.6 degrees the elbow slips back once, where the released one stays.
+
+**On the 13 Hz flexible joint** (no friction in this fixture, so the
+owner's figures are not applied to it; both directions agree):
+
+| Rotor | Peak link speed | Gear deflection | Overshoot | Within 2 counts after |
+|---|---|---|---|---|
+| 0.005 | 1.99 rad/s | 56 mrad | 4.8 deg | 1.1 s |
+| 0.02 | 1.82 rad/s | 14 mrad | 5.4 deg | 1.6 s |
+| 0.05 | 1.47 rad/s | 5.6 mrad | 6.1 deg | 2.6 s |
+
+- The oscillation decays in every run (asserted), the PD leaves its cap
+  after 42 to 65 updates, and the motion stop does not fire (its largest
+  average 1.87 rad/s).
+- Applied to this frictionless joint, the owner's figures would be
+  missed on the two heavier rotors (overshoot, and the settling time on
+  the heaviest). The arm's elbow has friction; how much of this it
+  removes is not shown.
+
+**Emulator** (`pd_smoke.sh`, reply mode, four launched runs):
+
+| Run | Shown by the rows and the console |
+|---|---|
+| Positive step, the emulated elbow then moved to the new reference | the reference at the anchor up to the step and 10 degrees on from the first row after marker + 8 s; +1.0 Nm, flagged, from that row until the error is within the cap's reach; the limiter never acting; a normal end |
+| Negative step, the elbow never moved | -1.0 Nm, flagged, on every row from the step to the end; a normal end |
+| Refused step (the elbow 8 degrees from its limit) | the refusal line, the reference at the anchor on every row |
+| Step ended by the motion stop | the step's line, then the stop at 2.06 rad/s, the verified shutdown, exit status 1 |
+
+- **Refusals before any bus contact:** with a ladder level or none, on
+  the wrist, with `--move`, with the probe, another word, twice.
+- **The checker** recomputes the step (its row, its size and sign, the
+  law with A's cap) and refuses eleven altered copies: other gains,
+  another size or delay, the step a row early or late, a row put back,
+  a drift, the sign flipped, a step log declared a hold, a refused step
+  that steps anyway.
+- The emulator's servos do not model the arm's dynamics: the "swing"
+  is a programmed ramp that stands in for it.
+
+**Tools.**
+
+- **`tools/pd_step.py`** scores a step log over the 4 s after the step:
+  PASS, MISS (a joint that never starts is a miss, reported as "did not
+  start"), or INDETERMINATE (the run ended early, the step was refused,
+  rows are missing, the elbow was not at rest before the step).
+- **`tools/pd_hold.py`** scores the hold before the step of the same
+  log.
+- **`tools/pd_phases.py`** shows the step as a phase of its own.
+- All three run on the emulator's step logs in the smoke test.
+
+**Not covered:** the step has not run on the arm; friction on the
+flexible joint; a friction that falls with speed.
+
