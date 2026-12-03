@@ -150,6 +150,20 @@ inline constexpr double kTorqueCapNm = 0.5;
 // NOT yet run on the arm.
 inline constexpr PdLevel kCandidateA = {8.0, 0.25};
 inline constexpr double kCandidateATorqueCapNm = 1.0;
+// Candidate A's reference step (JointPd::startStep; x7_pd --level A
+// --step): the trial of its return without a hand in the measurement
+// (owner's choice 2026-12-03; the reviewer asked that the let-go time and
+// the angle of a release be observable, and a step has both in the log).
+// 10 degrees is the displacement of the owner's acceptance figures; at it
+// A asks for 1.4 Nm and the cap passes 1.0 Nm. The step comes
+// kCandidateAStepDelayS after the release marker: after the hands-off
+// hold's scored window (gain ramp 0.5 s, 0.5 s more, 6 s) with 1 s to
+// spare. It needs the step's size plus kCandidateAStepClearanceRad of room
+// to the joint's soft limit on its side: the return overshot by up to 5.6
+// degrees in simulation. NOT yet run on the arm.
+inline constexpr double kCandidateAStepRad = 0.174532925199432958;  // 10 deg
+inline constexpr double kCandidateAStepDelayS = 8.0;
+inline constexpr double kCandidateAStepClearanceRad = 0.174532925199432958;
 // Low-pass on the host velocity estimate [s]: the default estimate, as on
 // the wrist. The velocity hysteresis is not offered on this joint.
 inline constexpr double kVelocityFilterTau = 0.003;

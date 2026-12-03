@@ -56,7 +56,8 @@ namespace rtctrl::arm {
 //    left visible (an integrator hunted against stiction on this arm at
 //    100 Hz, docs/theory/computed-torque.md).
 //  * One optional reference motion per joint: a minimum-jerk displacement
-//    out and back (startMove). Until then the reference is the anchor.
+//    out and back (startMove), or a step that stays (startStep). Until then
+//    the reference is the anchor.
 //
 // Nothing here stops a run: the caller's loop keeps its own stop rules,
 // and the telemetry (reference, velocity estimate, feedback torque,
@@ -216,12 +217,39 @@ class JointPd : public Controller {
       return false;
     }
     if (deferred_ && !engaged()) return false;
+    if (j.step_set) return false;
     if (j.move_set && !moveOver(j, t_last_)) return false;
     j.move_set = true;
     j.move_t0 = t_start;
     j.move_amp = amplitude;
     j.move_T = std::max(kMinMoveLegS,
                         (15.0 / 8.0) * std::fabs(amplitude) / peak_speed);
+    return true;
+  }
+
+  // Steps joint i's reference at run time t_start: from the first update
+  // after t_start on, the reference is the anchor plus `amplitude` [rad]
+  // (signed) and stays there; its rate stays zero. Nothing is blended: the
+  // feedback sees the whole displacement at once, as it would a joint let
+  // go at rest that far from its reference, and answers with up to its
+  // cap in that one update. One step per joint and never together with a
+  // motion: refused (returns false) when a step or a motion has been set
+  // on the joint, when the joint is not enabled, on a non-finite or zero
+  // amplitude or a non-finite time, and before a deferred controller has
+  // engaged (the step is relative to the anchor, which does not exist
+  // yet).
+  bool startStep(int i, double t_start, double amplitude) {
+    checkJoint(i);
+    Joint& j = joints_[i];
+    if (!j.enabled || !std::isfinite(amplitude) || amplitude == 0.0 ||
+        !std::isfinite(t_start)) {
+      return false;
+    }
+    if (deferred_ && !engaged()) return false;
+    if (j.step_set || j.move_set) return false;
+    j.step_set = true;
+    j.step_t0 = t_start;
+    j.step_amp = amplitude;
     return true;
   }
 
@@ -357,6 +385,9 @@ class JointPd : public Controller {
     double move_t0 = 0.0;
     double move_amp = 0.0;
     double move_T = 0.0;
+    bool step_set = false;
+    double step_t0 = 0.0;
+    double step_amp = 0.0;
     std::uint64_t clamped_updates = 0;
   };
 
@@ -378,6 +409,10 @@ class JointPd : public Controller {
   }
   static void reference(const Joint& j, double t, double* q_ref,
                         double* dq_ref) {
+    if (j.step_set) {  // never together with a motion (startStep)
+      if (t > j.step_t0) *q_ref = j.anchor + j.step_amp;
+      return;
+    }
     if (!j.move_set || t <= j.move_t0 || moveOver(j, t)) return;
     const double s = t - j.move_t0;
     if (s < j.move_T) {  // out

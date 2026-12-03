@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
+#include "rtctrl/arm/crane_x7_tuning.hpp"
 #include "rtctrl/arm/gravity_comp.hpp"
 #include "rtctrl/arm/joint_pd.hpp"
 #include "rtctrl/model/chain_model.hpp"
@@ -509,6 +511,246 @@ TEST_CASE("JointPd's reference motion goes out and back within the peak "
   CHECK(f.pd.telemetry(kWrist).q_ref == anchor);
   CHECK(f.pd.telemetry(kWrist).dq_ref == 0.0);
   CHECK(f.pd.startMove(kWrist, 4.5, 0.1, peak));
+}
+
+// JointPd::startStep: the reference step of x7_pd --level A --step, on the
+// elbow with candidate A's gains, cap and step (crane_x7_tuning.hpp).
+namespace {
+namespace elbow_pd = rtctrl::arm::tuning::elbow_pd;
+constexpr int kElbowJoint = elbow_pd::kJoint;
+}  // namespace
+
+TEST_CASE("JointPd's reference step: the anchor through t_start, the anchor "
+          "plus the step after it, for either sign, and it stays",
+          "[joint_pd]") {
+  const double kp = elbow_pd::kCandidateA.kp;
+  const double kd = elbow_pd::kCandidateA.kd;
+  const double cap = elbow_pd::kCandidateATorqueCapNm;
+  const double step = elbow_pd::kCandidateAStepRad;
+  // A asks for 8 x 0.1745 = 1.40 Nm at the step: the cap passes 1.0 Nm.
+  REQUIRE(kp * step > cap);
+  for (const double sign : {1.0, -1.0}) {
+    INFO("sign " << sign);
+    Fixture f;
+    f.pd.setJoint(kElbowJoint, kp, kd, cap);
+    f.pd.setRampTime(0.0);
+    f.step(0.0);
+    const double anchor = f.state.q[kElbowJoint];
+    const double t_start = 1.0;
+    REQUIRE(f.pd.startStep(kElbowJoint, t_start, sign * step));
+    CHECK(f.pd.moveEnd(kElbowJoint) < 0.0);  // a step is not a motion
+    // The joint stays where it is (nothing moves it here).
+    bool first_after = true;
+    for (int k = 1; k <= 4000; ++k) {
+      const double t = k * kDt;
+      f.step(t);
+      const auto& tm = f.pd.telemetry(kElbowJoint);
+      INFO("t " << t);
+      REQUIRE(tm.dq_ref == 0.0);
+      if (t <= t_start) {
+        // up to and including t_start: the anchor, no feedback
+        REQUIRE(tm.q_ref == anchor);
+        REQUIRE(tm.tau_pd == 0.0);
+        REQUIRE_FALSE(tm.clamped);
+        continue;
+      }
+      // from the first update after t_start on: the whole step, at once,
+      // and never back
+      REQUIRE(tm.q_ref == anchor + sign * step);
+      // the error is the whole step: the cap, in the step's direction
+      REQUIRE(tm.tau_pd == sign * cap);
+      REQUIRE(tm.clamped);
+      REQUIRE(f.cmd.tau[kElbowJoint] == f.ref.tau[kElbowJoint] + sign * cap);
+      if (first_after) {
+        CHECK(k == 1001);  // the first update after t_start = 1.0 s
+        first_after = false;
+      }
+    }
+    CHECK_FALSE(first_after);
+    CHECK(f.pd.clampedUpdates(kElbowJoint) == 3000);
+    // every other joint is gravity alone throughout
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      if (i != kElbowJoint) CHECK(f.cmd.tau[i] == f.ref.tau[i]);
+    }
+  }
+}
+
+TEST_CASE("JointPd's reference step within the cap is the law, and follows "
+          "the joint as it arrives",
+          "[joint_pd]") {
+  const double step = elbow_pd::kCandidateAStepRad;
+  const double cap = elbow_pd::kCandidateATorqueCapNm;
+  for (const double sign : {1.0, -1.0}) {
+    INFO("sign " << sign);
+    // Gains that do not saturate at the step: 2 x 0.1745 = 0.35 Nm.
+    Fixture f;
+    const double kp = 2.0;
+    f.pd.setJoint(kElbowJoint, kp, 0.0, cap);
+    f.pd.setRampTime(0.0);
+    f.step(0.0);
+    const double anchor = f.state.q[kElbowJoint];
+    REQUIRE(f.pd.startStep(kElbowJoint, 0.5, sign * step));
+    f.step(0.5);
+    CHECK(f.pd.telemetry(kElbowJoint).tau_pd == 0.0);
+    f.step(0.501);
+    const auto& tm = f.pd.telemetry(kElbowJoint);
+    CHECK(tm.q_ref == anchor + sign * step);
+    CHECK_THAT(tm.tau_pd, WithinAbs(sign * kp * step, 1e-12));
+    CHECK_FALSE(tm.clamped);
+    CHECK(f.pd.clampedUpdates(kElbowJoint) == 0);
+    // The joint arrives at the new reference: the error, and the
+    // feedback, go to zero (the reference stays).
+    f.state.q[kElbowJoint] = anchor + sign * step;
+    for (int k = 1; k <= 100; ++k) f.step(0.501 + k * kDt);
+    CHECK(f.pd.telemetry(kElbowJoint).q_ref == anchor + sign * step);
+    CHECK_THAT(f.pd.telemetry(kElbowJoint).tau_pd, WithinAbs(0.0, 1e-12));
+    // and with candidate A's gains the cap holds until the error is within
+    // cap / kp, then the law
+    Fixture g;
+    const double kp_a = elbow_pd::kCandidateA.kp;
+    g.pd.setJoint(kElbowJoint, kp_a, 0.0, cap);
+    g.pd.setRampTime(0.0);
+    g.step(0.0);
+    const double anchor_g = g.state.q[kElbowJoint];
+    REQUIRE(g.pd.startStep(kElbowJoint, 0.0005, sign * step));
+    double t = 0.0;
+    for (int k = 0; k <= 100; ++k) {
+      t += kDt;
+      // the joint walks to the new reference over 0.1 s
+      g.state.q[kElbowJoint] = anchor_g + sign * step * (k / 100.0);
+      g.step(t);
+      const double error = step * (1.0 - k / 100.0);
+      const auto& tg = g.pd.telemetry(kElbowJoint);
+      INFO("k " << k << " error " << error);
+      if (kp_a * error > cap) {
+        CHECK(tg.tau_pd == sign * cap);
+        CHECK(tg.clamped);
+      } else {
+        CHECK_THAT(tg.tau_pd, WithinAbs(sign * kp_a * error, 1e-12));
+        CHECK_FALSE(tg.clamped);
+      }
+    }
+  }
+}
+
+TEST_CASE("JointPd's gain ramp scales the feedback of a step that comes "
+          "inside it",
+          "[joint_pd]") {
+  const double step = elbow_pd::kCandidateAStepRad;
+  // not deferred: the ramp counts from the first sample (t = 0)
+  {
+    Fixture f;
+    const double kp = 2.0;
+    f.pd.setJoint(kElbowJoint, kp, 0.0, 1.0);
+    f.pd.setRampTime(0.5);
+    f.step(0.0);
+    REQUIRE(f.pd.startStep(kElbowJoint, 0.1, step));
+    f.step(0.1);
+    CHECK(f.pd.telemetry(kElbowJoint).tau_pd == 0.0);
+    f.step(0.125);
+    CHECK_THAT(f.pd.telemetry(kElbowJoint).tau_pd,
+               WithinAbs(0.25 * kp * step, 1e-12));
+    f.step(0.25);
+    CHECK_THAT(f.pd.telemetry(kElbowJoint).tau_pd,
+               WithinAbs(0.5 * kp * step, 1e-12));
+    f.step(0.75);
+    CHECK_THAT(f.pd.telemetry(kElbowJoint).tau_pd, WithinAbs(kp * step, 1e-12));
+  }
+  // deferred: the ramp counts from the engaging sample, and the capped law
+  // is ramped before the cap (A asks for 1.40 Nm: ramped to 0.35 at a
+  // quarter, under the cap)
+  {
+    Fixture f;
+    const double kp = elbow_pd::kCandidateA.kp;
+    const double cap = elbow_pd::kCandidateATorqueCapNm;
+    f.pd.setJoint(kElbowJoint, kp, 0.0, cap);
+    f.pd.setRampTime(0.5);
+    f.pd.setDeferredEngage(true);
+    f.step(0.0);
+    f.step(1.0);
+    REQUIRE(f.pd.engage());
+    f.step(2.0);  // the engaging sample
+    REQUIRE(f.pd.engaged());
+    REQUIRE(f.pd.startStep(kElbowJoint, 2.0, -step));
+    f.step(2.125);
+    CHECK_THAT(f.pd.telemetry(kElbowJoint).tau_pd,
+               WithinAbs(-0.25 * kp * step, 1e-12));
+    CHECK_FALSE(f.pd.telemetry(kElbowJoint).clamped);
+    f.step(2.5);
+    CHECK(f.pd.telemetry(kElbowJoint).tau_pd == -cap);
+    CHECK(f.pd.telemetry(kElbowJoint).clamped);
+  }
+}
+
+TEST_CASE("JointPd refuses a step that cannot be taken", "[joint_pd]") {
+  const double step = elbow_pd::kCandidateAStepRad;
+  const double nan = std::nan("");
+  const double inf = std::numeric_limits<double>::infinity();
+  // before a deferred controller has engaged: there is no anchor yet
+  {
+    Fixture f;
+    f.pd.setJoint(kElbowJoint, 8.0, 0.25, 1.0);
+    f.pd.setDeferredEngage(true);
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 5.0, step));  // before the start
+    f.step(0.0);
+    f.step(0.001);
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 5.0, step));
+    REQUIRE(f.pd.engage());
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 5.0, step));  // requested, not yet
+    f.step(0.002);
+    CHECK(f.pd.startStep(kElbowJoint, 5.0, step));  // engaged: accepted
+  }
+  // on a joint without PD, and invalid amplitudes and times; none of them
+  // uses up the joint's one step
+  {
+    Fixture f;
+    f.pd.setJoint(kElbowJoint, 8.0, 0.25, 1.0);
+    f.step(0.0);
+    CHECK_FALSE(f.pd.startStep(kWrist, 1.0, step));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 1.0, 0.0));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 1.0, -0.0));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 1.0, nan));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 1.0, inf));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 1.0, -inf));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, nan, step));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, inf, step));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, -inf, step));
+    CHECK_THROWS_AS(f.pd.startStep(-1, 1.0, step), std::out_of_range);
+    CHECK_THROWS_AS(f.pd.startStep(kCanonicalDof, 1.0, step),
+                    std::out_of_range);
+    // the refused calls left no step: the reference stays at the anchor
+    const double anchor = f.state.q[kElbowJoint];
+    f.step(1.5);
+    CHECK(f.pd.telemetry(kElbowJoint).q_ref == anchor);
+    // the first valid one is accepted, a second (either sign) is refused,
+    // and the first stays in force
+    CHECK(f.pd.startStep(kElbowJoint, 2.0, step));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 3.0, -step));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 2.0, step));
+    f.step(4.0);
+    CHECK(f.pd.telemetry(kElbowJoint).q_ref == anchor + step);
+    // and a motion after a step is refused as well
+    CHECK_FALSE(f.pd.startMove(kElbowJoint, 5.0, 0.2, 0.3));
+    CHECK(f.pd.moveEnd(kElbowJoint) < 0.0);
+    f.step(6.0);
+    CHECK(f.pd.telemetry(kElbowJoint).q_ref == anchor + step);
+    CHECK(f.pd.telemetry(kElbowJoint).dq_ref == 0.0);
+  }
+  // after a motion: refused while it is pending, running, and once it is
+  // over (one reference change per joint)
+  {
+    Fixture f;
+    f.pd.setJoint(kElbowJoint, 8.0, 0.25, 1.0);
+    f.step(0.0);
+    REQUIRE(f.pd.startMove(kElbowJoint, 1.0, 0.2, 0.3));
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 0.5, step));  // pending
+    f.step(1.5);
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 2.0, step));  // running
+    f.step(f.pd.moveEnd(kElbowJoint) + 0.1);
+    CHECK_FALSE(f.pd.startStep(kElbowJoint, 10.0, step));  // over
+    f.step(11.0);
+    CHECK(f.pd.telemetry(kElbowJoint).q_ref == f.state.q[kElbowJoint]);
+  }
 }
 
 TEST_CASE("JointPd refuses invalid settings", "[joint_pd]") {
