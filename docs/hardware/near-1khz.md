@@ -2207,3 +2207,42 @@ The emulator's servos do not model the arm's dynamics: these runs show
 what the program computes and sends, not how the elbow answers.
 
 Full suite: 756 of 756.
+
+### The reviewer's reading of candidate A's checks (2026-12-03)
+
+The reviewer read `616f9f3`, reran the five candidate A cases, the probe
+and sequence unit cases and the report regressions, and replayed the
+saved emulator logs. His position:
+
+- **The crossing fix is confirmed** and closes his finding.
+- **A meets the simulation and emulator checks he asked for,** with the
+  one known hold miss (0.200 Nm with coin-toss flicker). He found no
+  controller change that has to come first.
+- **The reworded encoder criterion is a loosening,** not a correction: a
+  trace on the reference's count and both neighbours passes it and fails
+  "two adjacent counts". He holds it a reasonable, documented choice for
+  this trial, since the torque and ripple criteria judge the
+  controller's answer separately.
+- **The 0.12 Nm figure stays on the arm.** The 0.109 Nm from the arm's
+  earlier readings supports trying the hold; only the closed-loop hold
+  at A can show whether it passes. Scoring the commanded answer and
+  reporting the measured current beside it is appropriate.
+- **Next is a hands-off hold, in a run of its own,** scored before
+  anyone pushes the elbow: a fixed 6 s window after the gain ramp, the
+  three figures applied as written, and the session ended at the hold if
+  any of them misses. A single two-count step can pass 0.12 Nm without
+  visible movement.
+- **Before a hand-displaced release, two things have to be settled:**
+    - The let-go must be observable. The first ENTER anchors the PD
+      before the hand moves the elbow, and the log cannot tell when the
+      hand let go, least of all when the elbow never starts.
+    - The 10 degree limit must be usable before the let-go (a visible
+      angle reference or a live readout), and the speed estimate and its
+      window stated beforehand. The simulation uses the true joint
+      speed; the motion stop a 50 ms average.
+- **Scoring rules for that release:** figures whose let-go time or angle
+  is uncertain count as indeterminate. The first trial's limits apply to
+  the run as observed: the arm's sliding friction is unknown, so a miss
+  cannot be assigned afterwards to an off-screen simulation case.
+
+`tools/pd_hold.py` scores a hold log by these rules.
