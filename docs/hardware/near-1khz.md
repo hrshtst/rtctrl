@@ -2301,9 +2301,10 @@ readings over the time between them.
 | 20 ms window | 0.01 below to 0.06 above |
 | 50 ms window (the motion stop's) | 0.05 below to 0.01 above |
 
-- **Why 10 ms:** it never read below the true peak, and it moves in
-  steps of one count per 10 ms (0.15 rad/s), so it errs on the strict
-  side by up to one step.
+- **Why 10 ms:** on these 16 corners it never read below the true
+  peak, and it moves in steps of one count per 10 ms (0.15 rad/s), so it
+  errs on the strict side by up to one step. Beyond the corners it does
+  read below (the next section).
 - **On the arm's earlier logs** it read well above the servo's own
   velocity at brief peaks (2.45 against 1.89 rad/s, 1.99 against 1.44,
   1.53 against 1.18). The 20 ms and 50 ms estimates, the servo's reading
@@ -2398,3 +2399,129 @@ owner's figures are not applied to it; both directions agree):
 **Not covered:** the step has not run on the arm; friction on the
 flexible joint; a friction that falls with speed.
 
+
+### The reviewer's reading of the reference step, and the step's rest check (2026-12-03)
+
+The reviewer read the step at `2437b4a` and reproduced the simulation
+figures, the paired comparison with the release, the hold scoring on the
+arm's two earlier logs, the four emulator logs and the eleven altered
+copies. His reading:
+
+- **The hands-off hold at A is ready for the owner's decision,** in a
+  run of its own. A passed scoring window and the decision to go on are
+  kept apart (a motion stop can come after the window), and a motion
+  stop is never a reason to repeat a run.
+- **The step may stand in for the hand release,** for the owner's aim.
+  The result on the arm is to be called a **reference-step response**:
+  recovery from an external push is a separate capability, because the
+  step was compared with a release on the rigid model only. The owner's
+  limits stay on the arm's run; the flexible joint's 6.1 degrees and
+  2.6 s are the reason.
+- **The speed figure is the "peak 10 ms encoder speed",** accepted as
+  the declared metric once its endpoints are fixed (below).
+- **Three corrections before the first powered step,** all made here.
+  After them and a successful hold: one direction, the log reviewed,
+  then the other.
+
+**1. The step is taken only from rest on the anchor.** The app checked
+the room at the engagement, scheduled the step 8 s ahead and applied it
+on time, wherever the elbow then was. The simulation started every step
+from rest on the anchor's count; nothing made the arm's run do so, and
+the scorer passed a synthetic trace resting 57 counts (5 degrees) off
+its anchor, a step of 15 degrees in effect.
+
+- **The controller decides** (`JointPd::startStep`, now with a rest band
+  and a rest time): in the first update after the step's time, the step
+  is taken only when every reading of the 0.5 s up to and including that
+  update lay within one encoder count of the anchor's. Otherwise it is
+  dropped for good: the reference stays at the anchor and the run goes
+  on as a hold. The band is the hold criterion's own.
+- **"Still" is this band and nothing else.** No speed is tested. An
+  elbow that starts to creep just before the step and is still within
+  one count when its time comes is stepped.
+- **The record:** one console line in the deciding cycle (`elbow
+  reference step NOT taken at t=... s: ... (57 counts away at the step's
+  time); it is held there, with no step`), and in `# pd_summary:`
+  `move_started=0 move_refused=2`. `move_refused=1` remains the step
+  refused at the release for want of room; `move_started=1` now means
+  the step was taken.
+- **The checker** recomputes the check from the rows and refuses a step
+  taken with a reading outside the band, a step dropped although every
+  reading was inside, and the summary's contradictions (five altered
+  copies).
+- **The scorer** applies the same condition to the rows of a taken step
+  and applies its gap rule over the whole 0.5 s before the step (it
+  looked at 0.1 s). A dropped step earns nothing; its output names how
+  far off the anchor the elbow was.
+
+| Where | Situation | Outcome |
+|---|---|---|
+| Unit | readings on the band's edge, one count off; an excursion ending the update before the window | taken |
+| Unit | one reading outside the band inside the window, or exactly at its start; two counts off throughout; a window that reaches before the watch began | not taken, no jump in the feedback, the anchor for good |
+| Simulation, friction | at rest 57 counts off its anchor (the PD answering 0.70 Nm against 0.9 Nm of breakaway), both signs | not taken; the elbow does not move, the answer does not jump |
+| Simulation, friction | dragged through the band at the step's time (on the anchor's count, 0.023 rad/s) | not taken |
+| Simulation, friction | an excursion of 20 counts, back on the anchor's count 0.70 s before | taken; the owner's figures met (1.62 rad/s, 2.64 deg, 0.20 s) |
+| Simulation, friction | the same excursion, back 0.30 s before | not taken |
+| Emulator | the elbow moved 57 counts 6 s before the step's time and left there | not taken; -0.6995 Nm before and after the deciding row; a normal end |
+| Emulator | the elbow leaving its anchor's count 0.28 s before the step's time | not taken (7 counts away) |
+| Emulator | 5 counts off, back 1.46 s before | taken, then as the first step run |
+
+The existing step cases are unchanged by the check: all 52 step lines,
+16 release lines and 6 flexible-joint lines print the same figures as
+before, every step taken.
+
+**2. Both ends of every speed pair lie inside the 4 s.** The scorer
+restricted the first reading of each pair to the scoring window and
+searched to the end of the log for the second. With every row inside the
+window held fixed and motion added right after it, the reviewer's peak
+went from 0.92 to 3.07 rad/s and the verdict from PASS to MISS. Both
+readings must now lie in the window, for the 10, 20 and 50 ms figures.
+A test compares four logs that differ only outside the window (before
+the 0.5 s, after the 4 s, both): text, figures and exit status must be
+equal. No other measure read a row outside. The simulation's own
+estimate got the same rule; none of its figures changed.
+
+**3. A recorded motion stop keeps its miss.** A step ended by the motion
+stop with a row gap was INDETERMINATE with the speed criterion "not
+scored". Now a stop recorded at or before the window's end on a taken
+step is always a miss on the speed criterion and the verdict is MISS;
+the criteria that lack evidence (a gap, the run's end, the starting
+condition) are "not scored", each with its reason.
+
+**The peak 10 ms encoder speed against the true peak, in simulation:**
+
+| Runs | Estimate minus true peak | Largest estimate |
+|---|---|---|
+| The 16 corners | +0.013 to +0.136 rad/s | 1.69 rad/s |
+| The full 54-run grid | -0.013 to +0.138 rad/s | 1.69 rad/s |
+| Beyond the screen (16 runs that start) | -0.016 to +0.130 rad/s | 2.15 rad/s |
+
+- It estimates the peak and does not bound it: off the corners it also
+  reads below the true peak, in the grid and beyond the screen.
+- **The 2.0 rad/s limit is now asserted on this estimate** for the 16
+  corners and the hidden grid, beside the true peak: it is what the arm
+  is scored with.
+- **Beyond the screen the estimate passes 2.0 rad/s** (2.15, with 0.4 Nm
+  of breakaway, sliding at a tenth, the load aiding; true peak 2.03).
+  The owner's figures do not apply to those runs in simulation. On the
+  arm such a reading is a miss on speed: the arm's sliding friction is
+  not known, and the reviewer has said a miss is not excused afterwards
+  by an off-screen case.
+
+**The two verdicts of one log are separate.** In the emulator run whose
+elbow was moved off and came back, the step passes `pd_step.py` and the
+hold before it misses `pd_hold.py` (5 counts inside the hold's window).
+
+**The emulator test and this host's timing.** The tools call a log with
+more than 2 ms between two rows of their window INDETERMINATE. The
+emulated loop runs on a host that is not a real-time one, and in one
+full-suite run a hold's window had a 5.2 ms interval: `pd_hold.py`
+answered INDETERMINATE, rightly, and the test, which expected PASS,
+failed. The test now says so and does not assert a tool's verdict on
+such a log, when missing rows are the tool's only reason; any other
+answer fails as before. The tools' own rules are unchanged, and their
+regressions run on synthetic logs.
+
+**Not covered:** neither the hold nor the step has run on the arm; the
+rest check tests no speed; friction on the flexible joint; a friction
+that falls with speed.
