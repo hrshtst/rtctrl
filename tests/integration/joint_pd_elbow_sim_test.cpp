@@ -344,6 +344,8 @@ struct HoldMeter {
   // the readings seen (sorted) and the samples on each
   std::vector<std::pair<long, int>> readings;
   int changes = 0;       // samples whose reading differs from the last
+  // the largest distance of a reading from the reference's count [counts]
+  long max_off = 0;
   double max_tau = 0.0;  // [Nm] largest |tau_pd|
   double sq_first = 0.0;  // sums of tau_pd^2 [Nm^2]
   double sq_last = 0.0;
@@ -351,9 +353,10 @@ struct HoldMeter {
   int n_first = 0;
   int n_last = 0;
 
-  void add(double t, double q_measured, double tau_pd) {
+  void add(double t, double q_measured, double q_ref, double tau_pd) {
     if (t < t0 || t >= t0 + span) return;
     const long count = std::lround(q_measured / kPosLsb);
+    max_off = std::max(max_off, std::labs(count - std::lround(q_ref / kPosLsb)));
     if (n == 0) {
       count_lo = count_hi = count;
     } else if (count != last_) {
@@ -434,7 +437,10 @@ struct FlexProbe : CycleObserver {
   bool observe(double t, const JointState& state, const CommandSnapshot&,
                const JointCommand&, const CommandReceipt&) override {
     const int j = case_.joint;
-    if (hold_ != nullptr) hold_->add(t, state.q[j], pd_.telemetry(j).tau_pd);
+    if (hold_ != nullptr) {
+      hold_->add(t, state.q[j], pd_.telemetry(j).q_ref,
+                 pd_.telemetry(j).tau_pd);
+    }
     const double d = plant_.motorPos(j) - plant_.linkPos(j);
     double measured[kCanonicalDof];
     for (int i = 0; i < kCanonicalDof; ++i) measured[i] = state.q[i];
@@ -1928,7 +1934,8 @@ struct CandidateProbe : CycleObserver {
     }
     const bool go_on = inner.observe(t, state, cmds, cmd, receipt);
     if (hold_ != nullptr && pd_.engaged()) {
-      hold_->add(t, state.q[j], pd_.telemetry(j).tau_pd);
+      hold_->add(t, state.q[j], pd_.telemetry(j).q_ref,
+                 pd_.telemetry(j).tau_pd);
     }
     if (!inner.unloaded_) return go_on;
     JointState truth;
@@ -2728,12 +2735,17 @@ TEST_CASE("elbow PD candidates: check 7 the out and back reference",
 //   else is printed, not asserted. One known, accepted limit: A does not
 //   start where breakaway friction plus an opposing load reach the 1.0 Nm
 //   cap (0.9 + 0.12 Nm); that run is reported as "did not start".
-//   A clean hands-off hold (no hand, no load, the joint at its reference):
-//     H1 the encoder reading stays on two adjacent counts (a one-count
-//        toggle is allowed);
+//   A clean hands-off hold (no hand, no load, the joint at its reference;
+//   the owner's wording of 2026-12-03, after the first wording of H1, "two
+//   adjacent counts", turned out tighter than the ladder's own flexible
+//   joint case and than the arm's level-1 hold of 2026-12-01, which sat on
+//   two counts for 17.8 s except one sample on the third):
+//     H1 the encoder reading stays within one count either side of the
+//        reference's count;
 //     H2 the PD's answer (its feedback torque tau_pd) stays within 0.12 Nm
 //        in magnitude;
-//     H3 the ripple does not grow over the hold.
+//     H3 the ripple does not grow over the hold: the RMS of tau_pd over the
+//        last 2 s is at most 1.5 times that over the first 2 s.
 //
 // As coded (true positions unless said otherwise; "the encoder" is the
 // reading the PD sees, in whole counts):
@@ -2752,13 +2764,14 @@ TEST_CASE("elbow PD candidates: check 7 the out and back reference",
 //                   only, Part 1 lets it end the run): it must not fire;
 //   overshoot (C4)  the largest excursion past the reference after the
 //                   release;
-//   hold (H1 to H3) over the hold window: the encoder's highest minus
-//                   lowest reading (H1: at most 1), the largest |tau_pd|
-//                   (H2), the RMS of tau_pd over the window's first and
-//                   last 2 s (H3).
+//   hold (H1 to H3) over the hold window: the largest distance of a
+//                   reading from the reference's count (H1: at most 1),
+//                   the largest |tau_pd| (H2), the RMS of tau_pd over the
+//                   window's first and last 2 s (H3).
 // Not met in this simulation (measured and printed, the assertion left
-// out; the values are in the hold case): H1 and H2 on the frictionless
-// rigid joint with encoder flicker, H1 on the 13 Hz flexible joint.
+// out; the value is in the hold case): H2 on the frictionless rigid joint
+// with coin-toss encoder flicker, a model harsher than the arm (owner's
+// decision 2026-12-03: recorded as a miss there, the figure kept).
 //
 // The simulation's friction is two-level dry friction (a breakaway level
 // that holds a joint at rest and a constant sliding level at or below it;
@@ -2775,7 +2788,9 @@ constexpr double kAPeakSpeed = 2.0;         // C3 [rad/s]
 constexpr double kAOvershootDeg = 5.0;      // C4
 constexpr double kAOffScreenRatio = 0.1;    // beyond the screen: sliding
 constexpr double kAOffScreenLoadNm = 0.12;  //   and the load
+constexpr long kAHoldCounts = 1;            // H1 [counts from the ref.]
 constexpr double kAHoldTorqueNm = 0.12;     // H2
+constexpr double kAHoldGrowth = 1.5;        // H3 [last RMS / first RMS]
 // The rigid holds' window: from 0.5 s after the gain ramp has completed.
 constexpr double kAHoldStartS = kLoadStartS;
 constexpr double kAHoldS = 6.0;
@@ -2858,9 +2873,11 @@ void printHold(const char* what, const HoldMeter& h, const char* who = "A") {
       h.readings.size());
   for (const auto& r : h.readings) std::printf(" %ld x%d", r.first, r.second);
   std::printf(
-      "; %d changes), max |tau_pd| %5.1f mNm, tau_pd RMS first 2 s %5.1f "
-      "mNm, last 2 s %5.1f mNm (%d samples)\n",
-      h.changes, 1e3 * h.max_tau, 1e3 * h.rmsFirst(), 1e3 * h.rmsLast(), h.n);
+      "; %d changes), at most %ld from the reference's count, max |tau_pd| "
+      "%5.1f mNm, tau_pd RMS first 2 s %5.1f mNm, last 2 s %5.1f mNm (%d "
+      "samples)\n",
+      h.changes, h.max_off, 1e3 * h.max_tau, 1e3 * h.rmsFirst(),
+      1e3 * h.rmsLast(), h.n);
 }
 
 // The hold (c) of the hands-off case at any gains: Part 4's check 5
@@ -3102,11 +3119,10 @@ TEST_CASE("elbow PD candidate A: the motion stop ends a run with good "
 TEST_CASE("elbow PD candidate A: the hands-off hold with dry friction and "
           "with encoder flicker and on the 13 Hz flexible joint",
           "[joint_pd][elbow][sim][1khz][flex][elbow_pd_a]") {
-  // No hand and no load; the measures of HoldMeter over 6 s. Where H1 or
-  // H2 is not met the measurement is printed and the assertion is left
-  // out, with the measured value below (owner's rule: not loosened, not
-  // dropped). H3 has no margin in the owner's criterion; it is asserted
-  // only where the measured values need none ((a)), and printed elsewhere.
+  // No hand and no load; the measures of HoldMeter over 6 s. Where a
+  // criterion is not met the measurement is printed and the assertion is
+  // left out, with the measured value below (owner's rule: not loosened,
+  // not dropped).
   SECTION("(a) the rigid joint with dry friction on the elbow") {
     // Part 1's setting (posture 0, the other joints floating without
     // friction) with Part 4's friction on the elbow alone: the screen's
@@ -3127,12 +3143,11 @@ TEST_CASE("elbow PD candidate A: the hands-off hold with dry friction and "
     printHold("(a) rigid, dry friction", h);
     REQUIRE(r.end == RunEnd::kCompleted);
     REQUIRE(h.n > 0);
-    CHECK(h.count_hi - h.count_lo <= 1);  // H1
-    CHECK(h.max_tau <= kAHoldTorqueNm);   // H2
-    // H3 without a margin: the friction holds the elbow on one count and
-    // the PD's answer is exactly zero in both windows (measured
-    // 2026-12-03), so there is no ripple that could grow unnoticed.
-    CHECK(h.rmsLast() <= h.rmsFirst());
+    CHECK(h.max_off <= kAHoldCounts);    // H1
+    CHECK(h.max_tau <= kAHoldTorqueNm);  // H2
+    // H3: the friction holds the elbow on one count and the PD's answer
+    // is exactly zero in both windows (measured 2026-12-03).
+    CHECK(h.rmsLast() <= kAHoldGrowth * h.rmsFirst());
   }
   SECTION("(b) the rigid joint without friction and with encoder flicker") {
     // The regular flicker case's setting (Part 1): every reading is one
@@ -3153,28 +3168,26 @@ TEST_CASE("elbow PD candidate A: the hands-off hold with dry friction and "
     printHold("(b) rigid, flicker 0.5", h);
     REQUIRE(r.end == RunEnd::kCompleted);
     REQUIRE(h.n > 0);
-    // H1 and H2 NOT asserted: both fail (measured 2026-12-03). H1: the
-    // readings span three counts (-856, -855, -854 on 1736, 2954 and 1216
-    // of 5906 samples): the frictionless elbow's true position sits on two
-    // adjacent counts (about 59 and 41 percent) and the flicker adds a
-    // count on top of the upper one. H2: the largest |tau_pd| is 0.200 Nm:
-    // when the true count changes in the same sample as the flicker, the
-    // reading jumps by two counts and the velocity estimate answers 2 x Kd
-    // x 0.38 rad/s = 0.19 Nm (a one-count jump: about 0.11 Nm). Both come
-    // from the injected flicker on a joint free to cross a count; with the
-    // elbow's dry friction under the same flicker, Part 4's check 3
-    // measured 0.105 Nm.
-    std::printf(
-        "    H1 NOT ASSERTED (not met): %ld counts from lowest to highest; "
-        "H2 NOT ASSERTED (not met): max |tau_pd| %.3f Nm\n",
-        h.count_hi - h.count_lo, h.max_tau);
-    // H3 not asserted: the owner's criterion has no margin, and this hold
-    // already fails H1 and H2. Measured 73.6 mNm over the first 2 s and
-    // 72.9 mNm over the last (2026-12-03).
-    std::printf(
-        "    H3 NOT ASSERTED: tau_pd RMS first 2 s %.1f mNm, last 2 s %.1f "
-        "mNm\n",
-        1e3 * h.rmsFirst(), 1e3 * h.rmsLast());
+    // H1: the readings span three counts (-856, -855, -854 on 1736, 2954
+    // and 1216 of 5906 samples, measured 2026-12-03): the frictionless
+    // elbow's true position sits on two adjacent counts and the flicker
+    // adds a count on top of the upper one.
+    CHECK(h.max_off <= kAHoldCounts);
+    // H2 NOT asserted: not met (measured 2026-12-03). The largest |tau_pd|
+    // is 0.200 Nm: when the true count changes in the same sample as the
+    // flicker, the reading jumps by two counts and the velocity estimate
+    // answers 2 x Kd x 0.38 rad/s = 0.19 Nm (a one-count jump: about 0.11
+    // Nm). It depends on the damping gain alone (the ladder's top level
+    // has the same), and on a flicker harsher than the arm's: in the arm's
+    // level-1 hold of 2026-12-01 every step was one count, and A's gains
+    // answering those readings give at most 0.109 Nm. With the elbow's dry
+    // friction under the same flicker, Part 4's check 3 measured 0.105 Nm.
+    // Owner's decision 2026-12-03: the figure stays, this is recorded as a
+    // miss in a model harsher than the arm.
+    std::printf("    H2 NOT ASSERTED (not met): max |tau_pd| %.3f Nm\n",
+                h.max_tau);
+    // H3: measured 73.6 and 72.9 mNm.
+    CHECK(h.rmsLast() <= kAHoldGrowth * h.rmsFirst());
   }
   SECTION("(c) the 13 Hz flexible joint") {
     // Part 4's check 5 (x7::TwoMassArm, the planted 13 Hz mode, zeta 0.05,
@@ -3199,20 +3212,18 @@ TEST_CASE("elbow PD candidate A: the hands-off hold with dry friction and "
       INFO("J_m " << j_m);
       REQUIRE(r.ran);
       REQUIRE(h.n > 0);
-      // H1 NOT asserted: it fails at every motor inertia (measured
-      // 2026-12-03): the link reading visits both neighbours of the
-      // reference count (-1, 0, +1), a limit cycle the encoder's counts
-      // keep alive: steady at 13 Hz on J_m 0.005 (301 changes in 6 s),
-      // bursts on 0.02 (28) and 0.05 (14); the same at 24 to 30 s.
-      std::printf(
-          "    H1 NOT ASSERTED (not met): %ld counts from lowest to "
-          "highest\n",
-          h.count_hi - h.count_lo);
-      CHECK(h.max_tau <= kAHoldTorqueNm);  // H2
-      // H3 not asserted: RMS first and last 2 s 37.3 and 37.5 mNm (J_m
-      // 0.005), 10.5 and 11.8 (0.02), 7.4 and 7.4 (0.05). The 12 percent
-      // on 0.02 is the phase of a periodic burst pattern (the same counts
-      // at 24 to 30 s), not growth, but no small margin covers it.
+      // H1: the link reading visits both neighbours of the reference's
+      // count (-1, 0, +1), a limit cycle the encoder's counts keep alive:
+      // steady at 13 Hz on J_m 0.005 (301 changes in 6 s), bursts on 0.02
+      // (28) and 0.05 (14); the same at 24 to 30 s (measured 2026-12-03).
+      // The ladder's top level, with the same damping gain, shows the
+      // steady cycle on J_m 0.005 too (the hidden comparison below).
+      CHECK(h.max_off <= kAHoldCounts);
+      CHECK(h.max_tau <= kAHoldTorqueNm);  // H2: at most 0.109 Nm
+      // H3: RMS first and last 2 s 37.3 and 37.5 mNm (J_m 0.005), 10.5
+      // and 11.8 (0.02, the phase of a periodic burst pattern), 7.4 and
+      // 7.4 (0.05).
+      CHECK(h.rmsLast() <= kAHoldGrowth * h.rmsFirst());
     }
   }
 }
