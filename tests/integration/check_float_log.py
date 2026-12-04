@@ -1140,12 +1140,17 @@ TRACK_SETTINGS = {
     "loss_error_rad": 0.349065850398865915,  # kTrackLossErrorRad (20 deg)
     "loss_time_s": 0.5,                      # kTrackLossTimeS
     "ff_rotor_kgm2": 0.02,                   # kTrackFfRotor
-    "ff_friction_nm": 0.5,                   # kTrackFfFrictionNm
+    "ff_friction_nm": 0.2,                   # kTrackFfFrictionNm
     "ff_blend_rad_s": 0.02,                  # TrackFeedforward::blend
     "ff_limit_nm": 1.0,                      # kTrackFfLimitNm
     "effort_limit_nm": 1.5,                  # kTrackEffortLimitNm
     "tail_s": 1.0,                           # kTrackTailS
 }
+# Earlier values of a setting that a log may still declare: the friction
+# level was 0.5 Nm until sitting 11's run (2026-12-04) showed the elbow's
+# sliding friction to be about 0.18 Nm. The rows are checked against the
+# level the log declares.
+TRACK_EARLIER_SETTINGS = {"ff_friction_nm": (0.5,)}
 # The run's speed stop (x7_pd --speed-stop): kTrackSpeedStopMinRadS to
 # kTrackSpeedStopRadS, the default.
 TRACK_SPEED_STOP_MIN = 0.5
@@ -1376,10 +1381,13 @@ if pd:
             assert track[key] == value, (
                 f"--pd: track {key}={raw_track[key]}, the setting is {value}")
         for key, value in TRACK_SETTINGS.items():
-            assert abs(track[key] - value) \
-                    <= TRACK_G9_REL * abs(value) + TRACK_EPS, (
+            allowed = (value,) + TRACK_EARLIER_SETTINGS.get(key, ())
+            assert any(abs(track[key] - v)
+                       <= TRACK_G9_REL * abs(v) + TRACK_EPS
+                       for v in allowed), (
                 f"--pd: track {key}={raw_track[key]}, the setting is "
-                f"{value:.9g}")
+                f"{value:.9g}"
+                + "".join(f" (earlier {v:.9g})" for v in allowed[1:]))
         # The motion: at least two frames, evenly spaced and positive, and
         # the spline's duration with its rests at both ends.
         assert track["frames"] >= 2, (
@@ -3368,7 +3376,7 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
     ff_limit = TRACK_SETTINGS["ff_limit_nm"]
     effort = TRACK_SETTINGS["effort_limit_nm"]
     rotor = TRACK_SETTINGS["ff_rotor_kgm2"]
-    friction = TRACK_SETTINGS["ff_friction_nm"]
+    friction = track["ff_friction_nm"]  # as declared (TRACK_EARLIER_SETTINGS)
     blend = TRACK_SETTINGS["ff_blend_rad_s"]
     law_tol = 2 * TRACK_F6_TOL * (kp + kd)
     ff_rows = effort_rows = 0

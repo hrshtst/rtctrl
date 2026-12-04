@@ -120,8 +120,15 @@ struct Scenario {
   const SplineTrajectory* motion = nullptr;
   double release_deg = 0.0;  // the elbow's release posture from the first
                              // frame
-  double fs = 0.65, ratio = 1.0, rotor = 0.02;  // the simulated elbow
+  // The simulated elbow: its breakaway friction [Nm], sliding friction
+  // as a share of it, and rotor inertia. The defaults are the arm as
+  // sitting 11's run reads (2026-12-04): about 0.18 Nm while sliding,
+  // under a breakaway near the 0.48 Nm of the position-mode log.
+  double fs = 0.48, ratio = 0.4, rotor = 0.02;
   bool feedforward = true;
+  // the feedforward's friction level [Nm] and its blend speed [rad/s]
+  double ff_friction = elbow::kTrackFfFrictionNm;
+  double ff_blend = JointPd::TrackFeedforward{}.blend;
   bool loss_watch = true;
   // A hand closes on the elbow `hand_after_s` after the home move's start
   // (hand_in_motion false) or the motion's (true), and opens
@@ -146,6 +153,9 @@ struct Result {
   double home_err_deg = 0.0;      // largest, true position against the
                                   // reference
   double track_err_deg = 0.0, track_rms_deg = 0.0;
+  // in the motion, where the reference moves faster than 0.1 rad/s: the
+  // mean error along the direction of travel [deg], positive ahead of it
+  double lead_deg = 0.0;
   double speed = 0.0;             // largest 50 ms mean, whole run [rad/s]
   double peak_applied = 0.0, peak_pd = 0.0, peak_ff = 0.0;  // [Nm]
   int over_limit = 0;             // updates with |tau_applied| > the limit
@@ -282,6 +292,10 @@ struct Probe : CycleObserver {
       r_.track_err_deg =
           std::max(r_.track_err_deg, kRadToDeg * std::fabs(err));
       sum_sq_ += err * err;
+      if (std::fabs(tel.dq_ref) > 0.1) {
+        ++n_lead_;
+        sum_lead_ += tel.dq_ref > 0.0 ? err : -err;
+      }
     }
     if ((st == State::kHeld || st == State::kNotArrived) && t > t_state_) {
       (void)held_.update(t, measured);
@@ -309,6 +323,9 @@ struct Probe : CycleObserver {
     r_.track_rms_deg =
         kRadToDeg * std::sqrt(sum_sq_ / static_cast<double>(
                                             std::max<std::uint64_t>(1, n_)));
+    if (n_lead_ > 0) {
+      r_.lead_deg = kRadToDeg * sum_lead_ / static_cast<double>(n_lead_);
+    }
     r_.speed = wide_.maxSpeed(kE);
     for (int i = 0; i < 7; ++i) {
       if (i == kE) continue;
@@ -347,6 +364,8 @@ struct Probe : CycleObserver {
   double t_home_ = 0.0, t_motion_ = -1.0, t_state_ = 0.0, t_freed_ = -1.0;
   double q_hand_ = 0.0, q_held_ = 0.0, q_freed_ = 0.0;
   double sum_sq_ = 0.0;
+  double sum_lead_ = 0.0;
+  long n_lead_ = 0;
   std::uint64_t n_ = 0;
 };
 
@@ -387,7 +406,8 @@ Result runTrack(const Scenario& c) {
   if (c.feedforward) {
     JointPd::TrackFeedforward ff;
     ff.rotor = elbow::kTrackFfRotor;
-    ff.friction = elbow::kTrackFfFrictionNm;
+    ff.friction = c.ff_friction;
+    ff.blend = c.ff_blend;
     ff.limit = elbow::kTrackFfLimitNm;
     pd.setTrackFeedforward(kE, ff);
     pd.setTrackModelFeedforward(true);
@@ -429,6 +449,9 @@ void print(const Scenario& c, const Result& r) {
       static_cast<unsigned long long>(r.ff_clamped),
       static_cast<unsigned long long>(r.effort_clamped), r.step_home,
       r.step_handoff, r.step_track, r.done ? "" : "  NOT DONE");
+  std::printf("      lead %+.2f deg (mean error along the travel, the "
+              "reference faster than 0.1 rad/s)\n",
+              r.lead_deg);
   std::printf("      floating joints: travel %.2f deg (joint %d), speed %.2f "
               "rad/s (joint %d)\n",
               r.others_travel_deg, r.others_travel_joint, r.others_speed,
@@ -516,6 +539,31 @@ TEST_CASE("elbow track: home, arrival and the motion, from near and far",
   }
 }
 
+TEST_CASE("elbow track: more sliding friction than the feedforward's level: "
+          "the motion is followed with a larger error, the feedback inside "
+          "its cap",
+          "[elbow_track]") {
+  // 0.65 Nm sliding against the level's 0.2 Nm: the feedback carries the
+  // difference (0.45 Nm is 3.2 degrees at 8 Nm/rad). Not the arm as
+  // measured; what a wrong level costs.
+  Scenario c;
+  c.motion = &made();
+  c.release_deg = 8.0;
+  c.fs = 0.65;
+  c.ratio = 1.0;
+  c.label = "stickier";
+  const Result r = runTrack(c);
+  print(c, r);
+  checkAlways(r);
+  CHECK(r.state == State::kDone);
+  CHECK(r.pd_clamped == 0);
+  CHECK(r.peak_pd < elbow::kCandidateATorqueCapNm);
+  // under the error at which the feedback's proportional term alone
+  // reaches its cap (1.0 Nm at 8 Nm/rad: 7.2 degrees)
+  CHECK(r.track_err_deg < 7.16);
+  CHECK(r.speed < 1.0);
+}
+
 TEST_CASE("elbow track: a hand that keeps the elbow short of the first "
           "frame: the motion does not start and the arm keeps holding",
           "[elbow_track]") {
@@ -559,9 +607,16 @@ TEST_CASE("elbow track: an elbow that cannot move loses the track and is "
     CHECK(r.state == State::kHeld);
     CHECK(r.loss.joint == kE);
     CHECK(r.home_T == 0.2);
-    // both bounds acted while it was stuck, and the hold dropped the push
-    CHECK(r.effort_clamped > 0);
-    CHECK(r.peak_applied == elbow::kTrackEffortLimitNm);
+    // While it was stuck the feedback sat at its cap with the
+    // feedforward on top, and the hold dropped the push. With the
+    // friction level at 0.2 Nm the sum stays inside the effort limit
+    // (at 0.5 Nm it reached it); the limit's own clamp is shown in
+    // JointPd's unit tests.
+    CHECK(r.pd_clamped > 0);
+    CHECK(r.peak_pd == elbow::kCandidateATorqueCapNm);
+    CHECK(r.peak_applied > elbow::kCandidateATorqueCapNm);
+    CHECK(r.peak_applied < elbow::kTrackEffortLimitNm);
+    CHECK(r.effort_clamped == 0);
     CHECK(r.held_travel_deg < 2.0);
     CHECK(r.held_pd < 0.25);
   }
@@ -577,7 +632,10 @@ TEST_CASE("elbow track: an elbow that cannot move loses the track and is "
     CHECK(r.state == State::kHeld);
     CHECK(r.loss.joint == kE);
     CHECK(r.step_handoff == 0.0);  // the motion never started
-    CHECK(r.effort_clamped > 0);
+    CHECK(r.pd_clamped > 0);
+    CHECK(r.peak_applied > elbow::kCandidateATorqueCapNm);
+    CHECK(r.peak_applied < elbow::kTrackEffortLimitNm);
+    CHECK(r.effort_clamped == 0);
     CHECK(r.held_travel_deg < 2.0);
     CHECK(r.held_pd < 0.25);
   }
@@ -612,6 +670,59 @@ TEST_CASE("elbow track: a hand stops the elbow in the motion and lets go "
   checkAlways(w);
   CHECK(w.state == State::kDone);
   CHECK(w.freed_travel_deg > 10.0);
+}
+
+// The feedforward's friction level and blend speed against the plants the
+// arm may be: RTCTRL_TRACK_FF="level,blend" (one setting per process).
+// Sitting 11's first run reads as a breakaway near 0.48 Nm with about
+// 0.18 Nm of sliding friction; its release was 26 degrees closed of the
+// first frame.
+TEST_CASE("elbow track explore: the friction feedforward's level and blend",
+          "[.][elbow_track_ff]") {
+  const std::unique_ptr<SplineTrajectory> motion = taught();
+  if (!motion) return;
+  const char* setting = std::getenv("RTCTRL_TRACK_FF");
+  if (setting == nullptr) {
+    std::printf("RTCTRL_TRACK_FF is not set: skipped\n");
+    return;
+  }
+  double level = 0.0, blend = 0.0;
+  REQUIRE(std::sscanf(setting, "%lf,%lf", &level, &blend) == 2);
+  std::printf("friction feedforward %.2f Nm, blend %.3f rad/s\n", level,
+              blend);
+  struct Plant {
+    double fs, ratio;
+  };
+  double worst_arrive = 0.0, worst_err = 0.0, worst_rms = 0.0;
+  double worst_speed = 0.0;
+  int not_done = 0;
+  for (const Plant& plant : {Plant{0.48, 0.4}, Plant{0.4, 0.5},
+                             Plant{0.4, 1.0}, Plant{0.65, 0.5},
+                             Plant{0.65, 1.0}, Plant{0.9, 0.5},
+                             Plant{0.9, 1.0}}) {
+    for (double release : {-26.0, 60.0}) {
+      Scenario c;
+      c.motion = motion.get();
+      c.release_deg = release;
+      c.fs = plant.fs;
+      c.ratio = plant.ratio;
+      c.ff_friction = level;
+      c.ff_blend = blend;
+      c.label = "ff";
+      const Result r = runTrack(c);
+      print(c, r);
+      checkAlways(r);
+      worst_arrive = std::max(worst_arrive, std::fabs(r.arrive_true_deg));
+      worst_err = std::max(worst_err, r.track_err_deg);
+      worst_rms = std::max(worst_rms, r.track_rms_deg);
+      worst_speed = std::max(worst_speed, r.speed);
+      if (r.state != State::kDone) ++not_done;
+    }
+  }
+  std::printf("SUMMARY %.2f Nm %.3f rad/s: arrival %.2f deg, error %.2f "
+              "deg, rms %.2f deg, speed %.2f rad/s, not done %d\n",
+              level, blend, worst_arrive, worst_err, worst_rms, worst_speed,
+              not_done);
 }
 
 TEST_CASE("elbow track explore: the taught motion on the elbow alone",

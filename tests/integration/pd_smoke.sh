@@ -201,8 +201,9 @@
 #         reference the deciding row's reading from it on; with joint 4
 #         carried 35 degrees slowly after the release (T6b): no motion stop;
 #     T3. the motion 40 degrees away: TRACK LOST during it (state 7), the
-#         effort limit reached before the hold, the reference the deciding
-#         row's reading from it on;
+#         feedback at its cap and the feedforward on top of it before the
+#         hold (inside the effort limit), the reference the deciding row's
+#         reading from it on;
 #     T4. placed 30 degrees off: TRACK LOST during the home move;
 #     T5. refused at the marker, held, no track: the anchor outside the
 #         servo's soft limits (an upper limit register set to -60 degrees,
@@ -221,8 +222,10 @@
 #         reason: pd_tau_applied or pd_tau_ff 1e-6 off on one row, a rest
 #         row put back to pending (an illegal pd_track_state change),
 #         displacement_rad=1 on the motion stop's line, the "# track:" line
-#         removed, effort_limit_nm=2, and the summary's motion_t0 10 ms
-#         late;
+#         removed, effort_limit_nm=2, ff_friction_nm=0.3 (neither the
+#         setting nor its earlier value), ff_friction_nm=0.5 (the earlier
+#         value, which the rows then contradict), and the summary's
+#         motion_t0 10 ms late;
 #  4. tampered copies of the valid logs, each refused by --pd (including
 #     copies breaking the anchor=release rules, the motion stop's lines and
 #     its recomputation from the rows, the elbow's table, candidate A's
@@ -2244,7 +2247,7 @@ def rle(values):
 # elbow_pd::kCandidateA's ramp and the kTrack* constants
 # (crane_x7_tuning.hpp), JointPd::TrackFeedforward's default blend.
 RAMP_S = 0.5
-FF_ROTOR, FF_FRICTION, FF_BLEND, FF_LIMIT = 0.02, 0.5, 0.02, 1.0
+FF_ROTOR, FF_FRICTION, FF_BLEND, FF_LIMIT = 0.02, 0.2, 0.02, 1.0
 EFFORT = 1.5
 HOME_SPEED, HOME_ACCEL, HOME_REST = 0.25, 1.0, 1.0
 LOSS = math.radians(20.0)
@@ -2575,14 +2578,19 @@ elif kind in ("lost_motion", "lost_home"):
         line_at(order[3], k4)
         absent("over", "not_arrived", "refused", "stop")
         assert float(trk["motion_t0"]) <= float(trk["loss_since"]), trk
-        # the effort limit reached while the motion pulled away, before
-        # the hold
-        at_limit = [k for k in range(k4, k7)
-                    if rows[k]["pd_effort_clamped"] == "1"
-                    and abs(abs(float(rows[k]["pd_tau_applied"])) - EFFORT)
-                    <= SUM_TOL]
-        assert at_limit, "the effort limit never reached before the hold"
-        reached = f"; the effort limit on {len(at_limit)} rows before it"
+        # the feedback at its cap while the motion pulled away, before
+        # the hold, and the feedforward on top of it: the torque applied
+        # is above the cap and inside the effort limit. (With the friction
+        # level at 0.5 Nm the limit itself was reached here; at 0.2 Nm a
+        # motion the app accepts cannot reach it on this joint, and the
+        # limit's clamp is JointPd's unit tests' to show.)
+        capped = [k for k in range(k4, k7) if rows[k]["pd_clamped"] == "1"]
+        assert capped, "the feedback never at its cap before the hold"
+        top = max(abs(float(rows[k]["pd_tau_applied"])) for k in capped)
+        assert 1.0 < top <= EFFORT + SUM_TOL, top
+        assert trk["effort_clamped_updates"] == "0", trk
+        reached = (f"; the feedback at its cap on {len(capped)} rows before "
+                   f"it, the torque applied up to {top:.4f} Nm")
     else:
         assert rle(state) == [0, 1, 2, 7], rle(state)
         order = [find(SET), find(HOME), find(LOST)]
@@ -2980,6 +2988,10 @@ EOF
   sed '/^# track: /d' "$TRACK_SRC" >"$OUT/track_bad_no_track_line.csv"
   sed 's/^\(# track: .*\) effort_limit_nm=1\.5 /\1 effort_limit_nm=2 /' \
     "$TRACK_SRC" >"$OUT/track_bad_effort.csv"
+  sed 's/^\(# track: .*\) ff_friction_nm=0\.2 /\1 ff_friction_nm=0.3 /' \
+    "$TRACK_SRC" >"$OUT/track_bad_friction.csv"
+  sed 's/^\(# track: .*\) ff_friction_nm=0\.2 /\1 ff_friction_nm=0.5 /' \
+    "$TRACK_SRC" >"$OUT/track_bad_friction_rows.csv"
   # track_refused NAME REASON: the copy differs and --pd refuses it with
   # REASON (a fixed string) in its message.
   track_refused() {
@@ -3005,6 +3017,9 @@ EOF
     "--pd: one '# track:' line expected (motion=track)"
   track_refused track_bad_effort \
     "--pd: track effort_limit_nm=2, the setting is 1.5"
+  track_refused track_bad_friction \
+    "--pd: track ff_friction_nm=0.3, the setting is 0.2 (earlier 0.5)"
+  track_refused track_bad_friction_rows " is not 0.5 x tanh(pd_dq_ref "
   track_refused track_bad_motion_t0 \
     ", the motion's first row's run time is "
   echo "tampered track logs correctly refused"

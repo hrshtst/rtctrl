@@ -192,10 +192,16 @@ inline constexpr double kCandidateAStepRestS = 0.5;
 //    kTrackLossTimeS ends the track in a powered hold where the arm is
 //    (the owner's choice: gross loss only).
 //  * The feedforward: the chain model's dynamic term, a rotor inertia on
-//    the reference's acceleration and a friction level on its direction
-//    (0.48 Nm in the arm's own position-mode log, 0.4 to 0.9 Nm in the
-//    breakaway probe), bounded by kTrackFfLimitNm; and feedback, bias and
-//    feedforward together by kTrackEffortLimitNm. With the largest
+//    the reference's acceleration and a friction level on its direction,
+//    bounded by kTrackFfLimitNm; and feedback, bias and feedforward
+//    together by kTrackEffortLimitNm. The friction level is the SLIDING
+//    friction: the term acts while the reference moves. It was 0.5 Nm in
+//    sitting 11's run (from breakaway figures: 0.48 Nm in the arm's
+//    position-mode log, 0.4 to 0.9 Nm in the probe); that run read about
+//    0.18 Nm of sliding friction, with the elbow some 2 degrees ahead of
+//    its reference and thrown about 8 degrees to and fro where the
+//    reference nearly pauses and the term reverses with its speed. Hence
+//    0.2 Nm (the owner's decision of 2026-12-04, after that run). With the largest
 //    gravity torque on this joint (1.32 Nm along the taught motion) that
 //    leaves 1.2 Nm to the 4.0 Nm effort limit.
 inline constexpr double kTrackStartDelayS = 3.0;
@@ -207,7 +213,7 @@ inline constexpr double kTrackArrivalTolRad = 0.0872664625997164788;  // 5 deg
 inline constexpr double kTrackArrivalSpeed = 0.5;  // [rad/s]
 inline constexpr double kTrackLossErrorRad = 0.349065850398865915;  // 20 deg
 inline constexpr double kTrackLossTimeS = 0.5;
-inline constexpr double kTrackFfFrictionNm = 0.5;
+inline constexpr double kTrackFfFrictionNm = 0.2;
 inline constexpr double kTrackFfRotor = 0.02;  // [kg m^2]
 inline constexpr double kTrackFfLimitNm = 1.0;
 inline constexpr double kTrackEffortLimitNm = 1.5;
