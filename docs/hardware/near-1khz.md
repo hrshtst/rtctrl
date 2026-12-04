@@ -2746,8 +2746,9 @@ and matched the four files against the archive manifest. His reading:
   it. Only RUN OVER confirms that the torque is off`, with a reported
   shutdown fault named as the case in which the arm is treated as
   powered; the
-  marker's line reads `it asks for the shutdown; the torque is off only
-  once RUN OVER is printed`. The console no longer tells the operator to
+  marker's line read `it asks for the shutdown; the torque is off only
+  once RUN OVER is printed` (reworded again after his second reading,
+  below). The console no longer tells the operator to
   catch the arm: catching it as it goes limp is the owner's own
   procedure, by his decision of 2026-12-03. The program's behaviour is
   unchanged, and the emulator test asserts the new lines and refuses
@@ -2770,9 +2771,9 @@ the law itself (candidate A: 8 Nm/rad, 0.25 Nm s/rad, velocity filter
 
 | Readings | RMS of the answer |
 |---|---|
-| One isolated one-sample excursion to the next count | peak 0.108 Nm, energy 0.01301 Nm^2 per excursion |
+| One isolated one-sample excursion to the next count | peak 0.108 Nm, sum of the squared command samples 0.01301 Nm^2 per excursion (0.00001301 Nm^2 s as a time integral at 1 ms) |
 | Two adjacent counts, each reading independent, half on each | 0.0574 Nm |
-| Two adjacent counts, alternating every sample (the worst of every periodic pattern up to period 20) | 0.0612 Nm |
+| Two adjacent counts, alternating every sample, at 1 ms updates (the largest of the periodic patterns up to period 20 that were searched; 0.0620 Nm at 0.9 ms): a nominal benchmark, not a bound | 0.0612 Nm |
 | Three counts, one-count steps, largest answer within 0.12 Nm | up to 0.085 Nm |
 | A 13 Hz cycle between two counts; of one count either side | 0.027 Nm; 0.038 Nm |
 
@@ -2788,26 +2789,39 @@ the law itself (candidate A: 8 Nm/rad, 0.25 Nm s/rad, velocity filter
   0.0378 against 0.0409 and 0.0380 Nm (negative, 15.0 % and 12.6 %);
   0.0564 and 0.0562 against 0.0566 and 0.0564 Nm (sitting 9, 41.4 % and
   40.3 %).
-- **The flicker is white.** The correlation between successive readings
-  being off the reference's count is -0.005, -0.012 and +0.006 in the
-  three holds: as noise at a count transition would be, and unlike a
-  cycle. Where within a count the elbow sat is still not shown.
-- **Why the ratio misleads.** The ripple goes as the square root of
-  p(1 - p). A drift of p by a factor of 2.25 moves the ratio past 1.5
-  whenever the first 2 s read under 0.038 Nm (0.057 / 1.5). In the
-  positive run p went from 0.35 % to 0.80 %.
+- **What that does and does not show.** The finding that stands is the
+  one above: the independent-reading model predicts each window's RMS
+  closely. The correlation between successive readings being off the
+  reference's count is -0.005, -0.012 and +0.006 in the three holds,
+  which agrees with independent readings and does not establish white
+  noise or exclude a cycle: a repeating 0, 0, 1, 1 also has zero
+  correlation at lag one over whole periods. Telling a periodic answer
+  apart in a given run takes several lags or the spectrum. Where within
+  a count the elbow sat is still not shown. (This bullet first read
+  "the flicker is white"; corrected after the reviewer's second reading.)
+- **Why the ratio misleads.** At low occupancy the ripple goes as the
+  square root of p, so a drift of p by a factor of 2.25 moves the ratio
+  to about 1.5: in the positive run p went from 0.35 % to 0.80 %. The
+  factor is an approximation for small p only: from 10 % to 22.5 % the
+  formula gives 0.0342 to 0.0477 Nm, a ratio of 1.39.
 - **What is given up.** No hold is failed for a ripple that grows inside
-  the window. While the readings stay on two adjacent counts the RMS
+  the window: the decision accepts that a growing or a sustained ripple
+  can pass the two kept figures. A two-count jump does not always fail
+  the largest-answer figure either: from rest, readings of 0, +1 and -1
+  counts at intervals of 1.0 and 1.5 ms answer -0.108 and +0.119 Nm,
+  both inside both figures (the reviewer's example; the filter's history
+  and the sample timing decide). The number of two-count jumps stays in
+  the report for that reason. While the readings stay on two adjacent counts the RMS
   cannot tell that growth from a drifting flicker (a 13 Hz cycle of one
   count either side reads 0.038 Nm, the negative run's white flicker
   0.038 to 0.041 Nm). An allowance of 0.062 Nm with the ratio kept, the
   version inside the reviewer's outline, would still have failed a
   ripple above it that grew by more than 1.5 times: a hold on three
   counts.
-- **Recorded beside the two figures,** once the tool is changed: the two
-  spans' RMS and their ratio, the share of readings on the neighbouring
-  count with the ripple predicted for it, and the correlation between
-  successive readings.
+- **Recorded beside the two figures:** the two spans' RMS and their
+  ratio, with what the earlier rule's figure would have said; the
+  readings off the reference's count in each span; and the number of
+  two-count jumps, as before.
 - **Scope.** The figures are for candidate A at 1 kHz. The largest-answer
   figure is tied to these gains too: one count of flicker already
   answers 0.108 Nm.
@@ -2884,9 +2898,14 @@ the simulator's own values here.
   term, as decided.
 - **The motion stop as built ends every run,** on the elbow's
   displacement, when the reference passes 30 degrees from the release
-  posture. On speed, the elbow's 50 ms mean reaches 1.0 rad/s at the
-  recorded speed and 1.7 at twice; at three times the jerks reach a
-  true 1.98 rad/s without the inertia feedforward.
+  posture. On speed, the elbow's 50 ms mean over the whole run reaches
+  1.0 rad/s at the recorded speed, where the reference's own peak is
+  0.5; at twice it reaches 1.7, and 2.02 with a friction feedforward
+  30 % too high, above the stop's 2 rad/s; at three times 1.96 without
+  the inertia feedforward. With both feedforwards it stays at 0.75, 1.02
+  and 1.50, near the reference's own. (Corrected: the first figures
+  came from the stop's own maximum, which freezes when the stop
+  latches; these are from a second instance whose limits never act.)
 
 Not covered: the other joints do not move, so no coupling between
 joints acts; the friction is two-level and the same in both directions
@@ -2894,3 +2913,204 @@ joints acts; the friction is two-level and the same in both directions
 term is the simulator's own; the feedforwards know the simulator's
 values except in the 30 % cases; the flexible joint is not in these
 runs. Nothing here has run on the arm.
+
+### The reviewer's reading of the ripple decision and the wording (2026-12-04)
+
+He verified the two corrections to the sitting 10 record and has no
+objection to the ripple figure being recorded with no pass or fail for
+future holds at candidate A. He replayed the three archived holds through
+the law himself (largest difference from the logged answer in a scored
+window 0.000076 Nm) and reproduced the post-step figures.
+
+- **One more console edit, made as he worded it.** The step run's
+  sentence about its automatic end told the operator to stay ready to
+  catch the arm, and the marker's line said the torque "is off only once
+  `RUN OVER` is printed", which confuses the event with its
+  confirmation. The step run now says `A timeout also requests shutdown.
+  Treat the arm as powered until RUN OVER confirms torque-off.`, and the
+  marker's line `it requests shutdown; treat the arm as powered until
+  RUN OVER confirms torque-off`. The hold's own wording is unchanged
+  (there the operator has taken hold of the arm before the second
+  ENTER). The emulator test asserts both lines and refuses the old ones.
+- **Four qualifications of the derivation,** all taken into the section
+  above: the correlation at lag one neither establishes white noise nor
+  excludes a cycle; the factor of 2.25 holds at low occupancy only;
+  0.062 Nm is a nominal benchmark, and 0.01301 Nm^2 is a sum of squared
+  samples; a two-count jump does not always fail the largest-answer
+  figure.
+- **The scorer names its rule.** `tools/pd_hold.py` takes `--rule`:
+  `2026-12-04` (the default: the encoder and largest-answer figures
+  decide, the ripple figure is recorded) and `2026-12-03` (all three
+  decide). Sitting 10's positive hold, replayed under `--rule
+  2026-12-03`, still returns its recorded MISS (ratio 1.5042); under the
+  default it passes, with the figure's outcome printed as `would be NOT
+  MET`. Both rules print the readings off the reference's count in the
+  first and last 2 s (7 and 16 of 2,000 there). The earlier rule's
+  output is unchanged but for the rule's line and that one, compared on
+  69 logs in text and JSON.
+- **A crash found on the way, fixed.** A run that ended before the last
+  2 s of the window, with a nonzero answer in the first 2 s, raised an
+  error in the tool in place of INDETERMINATE (a motion stop inside the
+  window does this), and an error's exit status reads as a MISS to a
+  script. No scored run was affected: sittings 9 and 10 ran through
+  their windows.
+
+### Seven joints follow the taught motion: simulation (2026-12-04)
+
+The owner's go for the next step: PD on every arm joint with a
+feedforward along the reference, all seven joints on the taught motion.
+
+**The law** (in `arm_track_explore_sim_test.cpp`, hidden cases, no
+controller change; per joint, the reference being the taught posture
+`q_d` with its rate and acceleration):
+
+```text
+tau = g(q)                                             gravity, at the measured posture
+    + clamp(ramp (Kp (q_d - q) + Kd (dq_d - v)), cap)  candidate A's feedback
+    + ramp (ID(q_d, dq_d, ddq_d) - g(q_d)              the model's inertia and coupling
+            + J_rotor ddq_d                            the rotor's reflected inertia
+            + F tanh(dq_d / 0.02))                     the sliding friction
+```
+
+**This is the computed torque method that `ComputedTorque` implements**
+(the inverse dynamics along the desired trajectory plus a PD in torque
+space, see [the theory page](../theory/computed-torque.md)), with five
+differences, each from what this study or the earlier campaign found:
+
+| | `ComputedTorque` as run by `x7_track` | Here |
+|---|---|---|
+| Loop | 100 or 200 Hz, about two cycles of delay | 1 kHz, one cycle |
+| Velocity in the D term | the servo's own estimate (about 50 ms behind) | differences of the position, 3 ms filter |
+| Feedback | 20 Nm/rad on every joint, no limit | candidate A, capped at 1.0 Nm |
+| Gravity | at the reference posture | at the measured posture |
+| Feedforward | the chain model alone | the model, the rotor's inertia and the friction |
+
+The chain model carries neither the rotor's inertia nor the friction,
+and here those two are most of the torque: the links' own inertia about
+the seven axes is 0.0001 to 0.13 kg m^2 along the motion, against a
+rotor assumed between 0.005 and 0.05, and the model's dynamic term peaks
+at 0.19 Nm at the recorded speed against friction levels of 0.05 to
+1.5 Nm. The earlier campaign's law left both to the feedback.
+
+**The feedback gains are candidate A's on all seven joints** (8 Nm/rad,
+0.25 Nm s/rad, capped at 1.0 Nm). Only the elbow's have passed the
+flexible-joint screen and run on the arm. The harness is the elbow
+exploration's (dry friction with sticking on every joint, breakaway 1.5,
+1.5, 0.6, 0.65, 0.05, 0.2 and 0.2 Nm, one cycle of dead time, encoder
+quantization, feedback gaps), every arm joint without the simulator's
+numeric damping. The law's copy gives `JointPd`'s command exactly on a
+hold of seven joints (4,000 updates, difference 0 Nm). The law's three
+model evaluations take 5 microseconds per update on this host.
+
+Error of the hand's position (the gripper base against where the
+reference puts it), largest and RMS [mm], and the largest joint error
+[deg], over the motion:
+
+| Case | x1 | x2 | x3 |
+|---|---|---|---|
+| A alone | 546 / 373, 114 | 545 / 373, 114 | 550 / 373, 114 |
+| A + friction | 11.5 / 3.3, 1.6 | 13.3 / 7.1, 4.4 | 30.5 / 12.7, 8.5 |
+| A + friction + model | 5.1 / 2.2, 1.6 | 6.0 / 3.1, 4.5 | 8.9 / 3.8, 8.6 |
+| A + friction + model + rotor | 4.8 / 2.3, 0.7 | 3.0 / 1.3, 0.4 | 2.1 / 0.9, 0.5 |
+| the same, friction 30 % low | 33.7 / 22.8, 4.5 | 34.5 / 21.8, 5.8 | 31.8 / 21.3, 5.9 |
+| the same, friction 30 % high | 59.1 / 30.4, 7.0 | 66.0 / 31.9, 7.3 | 67.2 / 33.9, 7.4 |
+| the same, sliding at half the breakaway | 37.8 / 20.4, 5.7 | 29.4 / 15.9, 4.3 | 19.4 / 7.4, 2.9 |
+| the same, true rotor 0.005 (0.02 assumed) | 6.0 / 2.4, 1.0 | 5.4 / 2.2, 3.0 | 6.1 / 2.8, 11.1 |
+| the same, true rotor 0.05 (0.02 assumed) | 5.1 / 2.6, 2.2 | 8.6 / 3.5, 5.7 | 12.1 / 5.4, 6.1 |
+| the same, model mass 10 % low | 17.4 / 11.7, 2.1 | 18.6 / 11.9, 2.0 | 19.6 / 11.8, 2.1 |
+| the same, model mass 10 % high | 17.5 / 11.7, 2.1 | 20.3 / 12.0, 2.2 | 19.9 / 11.6, 2.1 |
+
+- **Without a friction feedforward the two shoulder joints never
+  move:** their breakaway level here (1.5 Nm) is above the feedback's
+  1.0 Nm cap, and the hand ends half a metre from its place.
+- **With the three feedforward terms the hand stays within 5 mm** and
+  every joint within 0.8 degrees, up to three times the recorded speed;
+  the feedback then uses 0.1 to 0.2 Nm of its 1.0 Nm and its cap never
+  acts.
+- **The friction level is what the result hangs on.** 30 % off on every
+  joint puts the hand 3 to 7 cm away and the shoulder joints 4 to 7
+  degrees, too high being worse than too low (the cap then acts, for up
+  to 0.3 s in a run). A breakaway level twice the sliding level costs 2
+  to 4 cm.
+- **The rotor's inertia matters on the wrist joints at speed.** Joint 5
+  has almost no link inertia (0.0005 kg m^2) and the reference's largest
+  acceleration (10 rad/s^2 at x1, 90 at x3): with the rotor four times
+  lighter than assumed it overshoots by 11 degrees at x3 and its 50 ms
+  mean speed reaches 4.6 rad/s against the reference's 2.6.
+- **A gravity model 10 % off costs about 2 degrees on the shoulder's
+  lifting joint** and 12 mm RMS at the hand, at every speed: it is
+  carried by the feedback's stiffness alone (no integral term).
+- **At the end the joints rest where friction leaves them:** up to 0.8
+  degrees with the right friction level, up to 4 degrees with a wrong
+  one.
+- **The motion stop as built ends every run** on joint 0's displacement,
+  6.1 s into the x1 run. Measured from the reference instead, the
+  largest reading error is 0.7 degrees in the nominal case, 7.3 with a
+  wrong friction level and 11 with the light rotor at x3 (114 where the
+  shoulder never moved). On
+  speed: the reference's own peak is 0.86 rad/s (joint 5) at x1, 1.72 at
+  x2 and 2.58 at x3, so a 2 rad/s limit ends a faithful x3 run.
+
+Not covered: the flexible joint (no gains but the elbow's are screened);
+friction that differs by direction or with the posture; a gravity model
+wrong in shape and not only in scale; the gripper; the taught motion's
+first frame against the posture the arm is released in (here they are
+the same). Nothing here has run on the arm.
+
+**What the arm's own log of this motion says about the friction.** The
+servo's position mode followed the taught motion on the arm on
+2026-09-01, and that run's log carries each joint's measured torque (from
+the servo's current reading, 100 Hz). Against the model along the
+measured motion (the same hidden test file writes the gravity term and
+the dynamic term per frame), the torque left over, by direction of
+motion, in the torque units of this study's configuration:
+
+| Joint | Moving positive | Moving negative | Half the difference |
+|---|---|---|---|
+| 0 (shoulder pan) | +0.02 Nm | +0.00 Nm | 0.01 Nm |
+| 1 (shoulder lift) | +0.94 Nm | -0.57 Nm | 0.75 Nm |
+| 2 (upper-arm twist) | +0.02 Nm | -0.03 Nm | 0.03 Nm |
+| 3 (elbow) | +0.44 Nm | -0.51 Nm | 0.48 Nm |
+| 4 (lower-arm twist) | -0.01 Nm | +0.00 Nm | none seen |
+| 5 (lower-arm revolute part) | +0.10 Nm | -0.04 Nm | 0.07 Nm |
+| 6 (wrist joint) | (no rows) | +0.00 Nm | not seen |
+
+- **The elbow's 0.48 Nm agrees with the breakaway probe** in current
+  mode (0.4 to 0.9 Nm over sittings 7 and 8), which gives the reading
+  some standing on a loaded joint.
+- **The two joints that carry the arm's weight show friction; the
+  others show next to none.** That is what a gear friction growing with
+  the transmitted torque would look like, and also what a current
+  reading that is poor at small currents would look like. The log
+  cannot tell the two apart, and the 1.5, 0.6 and 0.2 Nm that the
+  screens assume on the unloaded joints have no measurement behind them
+  either way.
+- **A fit of the gravity scale, the rotor's inertia and a viscous term**
+  to the same rows is badly conditioned (the two directions are unevenly
+  filled and the gravity term barely varies) and is not used.
+
+The seven-joint cases again with friction on the two loaded joints only
+(0.75 and 0.5 Nm, 0.01 to 0.07 Nm elsewhere), hand error largest and RMS
+[mm] and largest joint error [deg]:
+
+| Case | x1 | x2 | x3 |
+|---|---|---|---|
+| A alone | 55 / 30, 6.8 | 56 / 29, 6.7 | 51 / 30, 10.8 |
+| A + model + rotor (no friction term) | 50 / 29, 6.4 | 49 / 28, 6.7 | 46 / 28, 6.8 |
+| A + friction + model + rotor | 4.4 / 1.7, 0.6 | 2.8 / 1.0, 0.3 | 1.7 / 0.7, 0.5 |
+| the same, friction 30 % low | 18 / 10, 2.2 | 23 / 11, 2.5 | 20 / 12, 2.9 |
+| the same, friction 30 % high | 28 / 11, 3.5 | 33 / 14, 3.6 | 31 / 15, 3.3 |
+| the same, true rotor 0.005 (0.02 assumed) | 4.8 / 1.8, 1.1 | 5.3 / 1.9, 3.6 | 5.9 / 2.7, 15.0 |
+| the same, true rotor 0.05 (0.02 assumed) | 4.6 / 2.1, 2.5 | 7.3 / 2.9, 6.6 | 11.6 / 5.1, 6.7 |
+| the same, model mass 10 % low | 17 / 12, 2.0 | 19 / 12, 2.0 | 20 / 12, 2.1 |
+
+- **With this friction candidate A alone follows,** 5 to 7 degrees
+  behind on the two loaded joints (they are held by their friction for
+  two thirds of the time their reference moves) and the hand 5 cm off;
+  the joints without friction follow within 1.7 degrees at the recorded
+  speed and do not ring.
+- **The conclusions above stand:** the friction term on the loaded
+  joints is what brings the hand from centimetres to millimetres, a
+  30 % error in it costs 2 to 3 cm, and the rotor's value decides joint
+  5 at speed (15 degrees and 5.5 rad/s at x3 with the light
+  rotor).
