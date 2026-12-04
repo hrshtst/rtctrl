@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Regressions for pd_osc.py, run under ctest.
+
+Synthetic x7_pd logs at 1 kHz with a known history of the PD joint
+(joint 5), the marker at 3 s. Checked: the reversal count itself; a quiet
+hold (no flag, exit 0); a hold that swings 20 counts at 5 Hz with its
+feedback capped (capped-at-rest and swinging-at-rest, exit 1); the same
+swing only from 13 s on, where the operator's hand is expected (no flag);
+a step that overshoots once and rests (the step row's time, no flag); a
+step that rings for 0.8 s and rests (rings alone); a step that keeps
+swinging at the cap (rings, at-the-cap, capped-at-rest and
+swinging-at-rest); a step the joint does not follow (off-reference); a
+step run without a step row (step-missing); a complete track (its spans
+from pd_track_state, no flag), one capped for 0.6 s of a second of its
+motion (at-the-cap), one in catches at 4 reversals a second (no flag)
+and at 16 (rings), one that ended in TRACK LOST and one never set
+(track-incomplete); the program's largest speed at 1.7 of 2 rad/s
+(near-the-stop) and a run the motion stop ended (motion-stop); a hold
+too short for a quiet window (no-quiet-window); the JSON output; a log
+without a marker (exit 3); and the refusals (not an x7_pd log, wrong
+arguments: exit 2).
+"""
+
+import json
+import math
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import pd_osc  # noqa: E402
+
+TOOL = "tools/pd_osc.py"
+DT = 0.001
+LSB = 2.0 * math.pi / 4096.0
+MARKER = 3.0
+STEP = 0.0872664626
+JOINT = 5
+
+
+def write_log(d, name, *, kind="hold", t_end=20.0,
+              marker: float | None = MARKER,
+              error=None, capped=None, step_t=None, follow=True,
+              states=None, track_set=1, final_state=5, speed=0.03,
+              stopped=0, pd_line=True):
+    """error(t) -> the joint's error [counts] added to its reference;
+    capped(t) -> bool; step_t: the reference steps by STEP on the first
+    row after it; states(t) -> pd_track_state of a track run."""
+    lines = ["# run_mode: elbow-pd"]
+    if pd_line:
+        lines.append(f"# pd: joint={JOINT} level=A kp=5 kd=0.25 cap_nm=0.5 "
+                     f"motion={kind} amplitude_rad=0 anchor=release")
+    lines.append("# motion_stop: displacement_rad=0.523599 speed_rad_s=2 "
+                 "speed_window_s=0.05 joints=0-6 from=release")
+    columns = ["t", "released", f"q{JOINT}", "pd_q_ref", "pd_tau",
+               "pd_clamped"]
+    if kind == "track":
+        columns.append("pd_track_state")
+    lines.append(",".join(columns))
+    n = int(round(t_end / DT)) + 1
+    for i in range(n):
+        t = i * DT
+        released = int(marker is not None and t >= marker - 1e-9)
+        ref = 0.5
+        if step_t is not None and t > step_t + 1e-9:
+            ref += STEP
+        e = error(t) if error and released else 0.0
+        q = ref + e * LSB
+        if step_t is not None and not follow:
+            q = 0.5
+        cap = int(bool(capped and released and capped(t)))
+        cells = [f"{t:.4f}", str(released), f"{q:.6f}", f"{ref:.6f}",
+                 f"{0.5 if cap else 0.05:.4f}", str(cap)]
+        if kind == "track":
+            cells.append(str(states(t) if states and released else 0))
+        lines.append(",".join(cells))
+    lines.append("# pd_summary: clamped_updates=0 engaged=1")
+    if kind == "track":
+        lines.append(f"# track_summary: set={track_set} refused=0 "
+                     f"state={final_state}")
+    speeds = ",".join(["0.0307"] * JOINT + [f"{speed:.4f}"]
+                      + ["0.0307"] * (6 - JOINT))
+    lines.append(f"# motion_stop_summary: stopped={stopped} kind=none "
+                 f"armed=1 max_speed_rad_s={speeds}")
+    path = pathlib.Path(d) / name
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+def run(*args):
+    p = subprocess.run([sys.executable, TOOL, *args], capture_output=True,
+                       text=True)
+    return p.returncode, p.stdout, p.stderr
+
+
+def flags(out):
+    return [line.split()[1].rstrip(":") for line in out.splitlines()
+            if line.startswith("FLAG ")]
+
+
+def swing(amplitude, hz, t0, t1=1e9):
+    def f(t):
+        if not t0 <= t < t1:
+            return 0.0
+        return amplitude * math.sin(2.0 * math.pi * hz * (t - t0))
+    return f
+
+
+def track_states(t):
+    s = t - MARKER
+    # waiting 3 s, home 2 s, rest 1 s, motion 6 s, after
+    return 1 if s < 3 else 2 if s < 5 else 3 if s < 6 else 4 if s < 12 else 5
+
+
+def check(cond, what):
+    if not cond:
+        print(f"FAIL: {what}")
+        sys.exit(1)
+
+
+def main():
+    # the reversal count
+    check(pd_osc.reversals([0, 1, 2, 5, 9, 9, 9], 3) == 0, "monotone")
+    check(pd_osc.reversals([0, 5, 9, 6, 5, 5], 3) == 1, "one overshoot")
+    check(pd_osc.reversals([0, 1, 0, 1, 0, 1, 0], 3) == 0, "flicker")
+    sine = [10.0 * math.sin(2.0 * math.pi * 5.0 * i * DT)
+            for i in range(1000)]
+    check(pd_osc.reversals(sine, 3) in (9, 10), "5 Hz for a second")
+
+    with tempfile.TemporaryDirectory() as d:
+        flicker = swing(0.6, 37.0, 0.0)
+
+        code, out, _ = run(write_log(d, "hold.csv", error=flicker))
+        check(code == 0 and "no flag" in out, f"quiet hold: {code}\n{out}")
+        check(out.count("| yes") == 10, f"a hold's ten quiet windows\n{out}")
+
+        code, out, _ = run(write_log(
+            d, "hold-swing.csv", error=swing(10.0, 5.0, 7.0),
+            capped=lambda t: 7.0 <= t < 9.0 and int(t * 1000) % 10 == 0))
+        check(code == 1 and flags(out) == ["capped-at-rest",
+                                           "swinging-at-rest"],
+              f"swinging hold: {code}\n{out}")
+
+        code, out, _ = run(write_log(d, "hold-hand.csv",
+                                     error=swing(40.0, 3.0, 16.0)))
+        check(code == 0, f"a hand after the quiet windows: {code}\n{out}")
+
+        def settle(t0, cycles_hz=0.0, ring_s=0.0, sustain=0.0):
+            def f(t):
+                s = t - t0
+                if s <= 0:
+                    return 0.0
+                # the joint starts one step behind its new reference
+                e = -STEP / LSB * math.exp(-s / 0.05) * math.cos(
+                    2.0 * math.pi * 3.0 * min(s, 0.25))
+                if cycles_hz and s < ring_s:
+                    e += 8.0 * math.sin(2.0 * math.pi * cycles_hz * s)
+                if sustain:
+                    e += sustain * math.sin(2.0 * math.pi * 4.0 * s)
+                return e
+            return f
+
+        step_t = MARKER + 8.0
+        code, out, _ = run(write_log(d, "step.csv", kind="step",
+                                     step_t=step_t, error=settle(step_t)))
+        check(code == 0 and "step row at 11.00 s (8.00 s after the marker)"
+              in out, f"settling step: {code}\n{out}")
+
+        code, out, _ = run(write_log(
+            d, "step-ring.csv", kind="step", step_t=step_t,
+            error=settle(step_t, cycles_hz=8.0, ring_s=0.8)))
+        check(code == 1 and flags(out) == ["rings"],
+              f"ringing step: {code}\n{out}")
+
+        code, out, _ = run(write_log(
+            d, "step-cycle.csv", kind="step", step_t=step_t,
+            error=settle(step_t, sustain=27.0),
+            capped=lambda t: t > step_t and int(t * 1000) % 5 < 3))
+        check(code == 1 and flags(out) == [
+            "capped-at-rest", "swinging-at-rest", "rings", "at-the-cap"],
+            f"limit cycle after a step: {code}\n{out}")
+
+        code, out, _ = run(write_log(d, "step-stuck.csv", kind="step",
+                                     step_t=step_t, follow=False))
+        check(code == 1 and flags(out) == ["off-reference"],
+              f"step not followed: {code}\n{out}")
+
+        code, out, _ = run(write_log(d, "step-none.csv", kind="step"))
+        check(code == 1 and flags(out) == ["step-missing"],
+              f"step run without a step: {code}\n{out}")
+
+        code, out, _ = run(write_log(d, "track.csv", kind="track",
+                                     states=track_states, error=flicker))
+        check(code == 0 and all(
+            f"\n{name} " in out for name in
+            ("waiting", "home", "rest", "motion", "after")),
+            f"complete track: {code}\n{out}")
+
+        code, out, _ = run(write_log(
+            d, "track-cap.csv", kind="track", states=track_states,
+            capped=lambda t: 10.0 <= t < 10.6))
+        check(code == 1 and flags(out) == ["at-the-cap"],
+              f"track at the cap: {code}\n{out}")
+
+        code, out, _ = run(write_log(
+            d, "track-catches.csv", kind="track", states=track_states,
+            error=swing(8.0, 2.0, 9.0, 15.0)))
+        check(code == 0, f"track in catches: {code}\n{out}")
+
+        code, out, _ = run(write_log(
+            d, "track-ring.csv", kind="track", states=track_states,
+            error=swing(8.0, 8.0, 9.0, 15.0)))
+        check(code == 1 and flags(out) == ["rings"],
+              f"track ringing: {code}\n{out}")
+
+        code, out, _ = run(write_log(
+            d, "track-lost.csv", kind="track", final_state=7,
+            states=lambda t: 7 if t > 12.0 else track_states(t)))
+        check(code == 1 and "track-incomplete" in flags(out),
+              f"track lost: {code}\n{out}")
+
+        code, out, _ = run(write_log(
+            d, "track-unset.csv", kind="track", track_set=0,
+            states=lambda _t: 0))
+        check(code == 1 and flags(out) == ["track-incomplete"],
+              f"track never set: {code}\n{out}")
+
+        code, out, _ = run(write_log(d, "fast.csv", speed=1.7))
+        check(code == 1 and flags(out) == ["near-the-stop"]
+              and "joint 5: 1.70 rad/s of 2" in out,
+              f"near the stop: {code}\n{out}")
+
+        code, out, _ = run(write_log(d, "stopped.csv", stopped=1))
+        check(code == 1 and flags(out) == ["motion-stop"],
+              f"motion stop: {code}\n{out}")
+
+        code, out, _ = run(write_log(d, "short.csv", t_end=4.5))
+        check(code == 1 and flags(out) == ["no-quiet-window"],
+              f"short hold: {code}\n{out}")
+
+        code, out, _ = run(write_log(d, "hold.csv", error=flicker),
+                           "--json")
+        r = json.loads(out)
+        check(code == 0 and r["joint"] == JOINT and r["flags"] == []
+              and len(r["windows"]) == 17 and r["windows"][2]["quiet"],
+              f"json: {code}")
+
+        code, out, _ = run(write_log(d, "nomarker.csv", marker=None))
+        check(code == 3 and "no release marker" in out,
+              f"no marker: {code}\n{out}")
+
+        code, _, err = run(write_log(d, "nopd.csv", pd_line=False))
+        check(code == 2 and "not an x7_pd log" in err, f"not x7_pd: {code}")
+        code, _, err = run()
+        check(code == 2 and "usage" in err, f"no arguments: {code}")
+        code, _, err = run("a.csv", "b.csv")
+        check(code == 2 and "usage" in err, f"two logs: {code}")
+        code, _, err = run(str(pathlib.Path(d) / "absent.csv"))
+        check(code == 2, f"absent log: {code}")
+
+    print("pd osc regressions OK")
+
+
+if __name__ == "__main__":
+    main()

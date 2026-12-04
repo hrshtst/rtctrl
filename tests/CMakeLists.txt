@@ -380,6 +380,18 @@ set_tests_properties(pd_track_regressions PROPERTIES
   PASS_REGULAR_EXPRESSION "pd track regressions OK"
   LABELS unit)
 
+# The second by second trace of the PD joint in an x7_pd log (the error's
+# swing, its reversals, the capped rows; the flags that stop a sitting
+# between two powered runs) on synthetic logs.
+add_test(NAME pd_osc_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_osc.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_osc_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd osc regressions OK"
+  LABELS unit)
+
 # x7_pd --breakaway logs read back (interval, still position, approach,
 # current medians, repeatability) on synthetic logs.
 add_test(NAME breakaway_regressions

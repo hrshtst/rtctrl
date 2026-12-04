@@ -3864,3 +3864,124 @@ a small joint's log that declares 10 degrees.
   on the forearm twist.
 - `pd_step.py` no longer scores the wrist rotation: its figures were
   chosen for the elbow's 10 degree step. No wrist step log existed.
+
+### The step and the taught track on a flexible joint, and the trace between two runs (2026-12-05)
+
+**The reviewer's reading of the plan for the three small joints.** He
+approved the first run alone (the wrist rotation's hold) and would have
+ended the sitting there to read its log. His reason: on the two-mass
+fixture, without friction, the 5 degree step can leave a small joint
+swinging at its cap while the motion stop never fires. His worst case:
+the wrist flex with a 13 Hz mode, a rotor of 0.020 kg m^2 and one cycle
+of delay swings 4.83 degrees peak to peak in the last second, its
+feedback capped on 615 updates of that second, with a peak link speed of
+3.32 rad/s. With 81 Nm/rad the same joint rests within 0.01 degrees. The
+stop measures the net displacement over 50 ms, so a joint that reverses
+within the window passes under it. He asked for a starting gain that
+decays in the flexible cases or evidence that narrows the stiffness, for
+the step and the taught track (with its feedforward) to be screened, and
+for the trace of each run to decide the next. He also read sitting 12:
+it supports keeping the elbow's friction level at 0.2 Nm; two runs do
+not establish that the error in the fast part is independent of
+friction.
+
+**His figures reproduce exactly.** Two hidden cases extend them:
+`[arm_flex_step]` in `joint_pd_elbow_sim_test.cpp` (the reference step
+on the two-mass joint, each joint at candidate A with its own step) and
+`[joint_flex_track]` in `joint_track_sim_test.cpp` (the joint alone on
+its column of the taught motion, with the table's feedforward). Both run
+rotors of 0.005, 0.01, 0.02 and 0.05 kg m^2, one and three cycles of
+delay, a mode damping of 0.05 and no friction, over a ladder of
+transmission stiffness.
+
+**The step: where the joint keeps swinging at its cap** (capped updates
+in the last second, the worse of both delays):
+
+| Joint (step, gains, cap) | Rotor 0.005 | Rotor 0.01 | Rotor 0.02 | Rotor 0.05 |
+|---|---|---|---|---|
+| Forearm twist (5 degrees, 5 and 0.25, 0.5 Nm) | 15 Nm/rad and softer | 5 and softer | 3 and softer | never |
+| Wrist flex (the same) | 20 and softer | 10 and softer | 5 and softer | never |
+| Wrist rotation (the same) | 10 and softer | 5 and softer | 1.5 and softer | never |
+| Elbow (10 degrees, 8 and 0.25, 1.0 Nm) | 15 and softer | 20 and softer | 20 and softer | 15 and softer |
+
+- **It takes a soft transmission and a light rotor together.** From
+  30 Nm/rad on every small-joint run rests (within 0.5 s up to a rotor
+  of 0.02, within 1.4 s at 0.05) with no capped update in the last
+  second and at most 1.3 rad/s over 50 ms.
+- **Every run that keeps swinging does so at the cap:** 346 capped
+  updates or more in the last second and 1.8 degrees or more peak to
+  peak. No small-joint run swings on below the cap.
+- The motion stop fires in the softest cases alone (5 Nm/rad and
+  softer).
+
+**The taught track with its feedforward has the same boundary.** The
+joint keeps swinging at the cap after the motion with 10 to 20 Nm/rad
+and softer at a rotor of 0.005, with 3 to 10 at 0.01, with 1.3 to 3.2 at
+0.02, never at 0.05. From 30 Nm/rad on every run completes with no
+capped update in the last second. The error stays within 1.6 degrees up
+to a rotor of 0.02; at 0.05 within 2.4 degrees on the forearm twist and
+4.9 degrees on the wrist flex (24 to 29 capped updates in its fast part,
+1.41 rad/s over 50 ms).
+
+**No other gain set rests over the whole range.** Ten other sets were
+tried on the step (Kd 0.15, 0.10, 0.05 and 0.03 with Kp 5, 3 and 2; the
+cap halved), 90 runs each on a shorter ladder. A selection:
+
+| Kp, Kd, cap | Still capped in the last second | Swinging on below the cap |
+|---|---|---|
+| 5, 0.25, 0.5 (candidate A) | 26 | 1 |
+| 5, 0.15, 0.5 | 14 | 1 |
+| 5, 0.10, 0.5 | 12 | 31 |
+| 5, 0.05, 0.5 | 4 | 59 |
+| 5, 0.03, 0.5 | 0 | 61 |
+| 3, 0.10, 0.5 | 12 | 31 |
+| 2, 0.03, 0.5 | 0 | 60 |
+| 5, 0.25, 0.25 | 26 | 0 |
+
+Less damping takes the soft cases off the cap and leaves the stiff ones
+ringing on (without friction the rigid mode is under-damped). Halving
+the cap halves the swing and changes nothing else.
+
+**What narrows the range is the elbow.** The elbow and the three small
+joints carry the same servo model (XM430-W350; `config/crane_x7.toml`).
+In the same model the elbow's own step keeps swinging up to 15 or
+20 Nm/rad at every rotor, with the motion stop firing, and is marginal
+at 30. On the arm (sitting 10) both of its steps rested after one swing
+within 0.23 s, with the cap acting on 50 and 40 rows right after the
+step. Within this model the servo's rotor and stiffness therefore lie
+outside the set in which a small joint keeps swinging. The model has no
+friction, and the elbow has more of it (0.2 to 0.5 Nm) than the small
+joints: the argument narrows the range and does not close it.
+
+**The wrist rotation has run at exactly these gains** (2026-11-30, 5 and
+0.25, cap 0.5 Nm): holds within one count, no capped row, at most
+0.34 Nm under twists by hand, quiet within a second after them and after
+a programmed move of 17 degrees.
+
+**The owner's decision:** the twelve runs of the confirmed sheet stay,
+with the log of each run checked before the next, and the sitting stops
+if a check or the arm shows something unfavourable.
+
+**The check is `tools/pd_osc.py`:** per window of one second from the
+release marker, the swing of the joint's error in counts, its reversals
+(the error turns back by 3 counts or more), the feedback torque and the
+capped rows. It raises a flag, fixed before the runs, when
+
+- a quiet window (hands off, nothing asked of the joint) has a capped
+  row, two or more reversals, or a mean error beyond 2 degrees;
+- the first second after a step has 6 or more reversals or more than 200
+  capped rows;
+- a window of a moving track has 12 or more reversals or more than 500
+  capped rows;
+- an arm joint reached 80 percent of the stop's speed, the motion stop
+  ended the run, the step was not taken, or the track did not reach the
+  hold after its motion.
+
+In the model every run that keeps swinging raises the first flag by a
+wide margin (346 capped rows or more where one is enough). On the archived logs
+the elbow's step and hold raise none. The elbow's two accepted track
+runs move in catches, up to 6 reversals in a second; the count asked of
+a moving track was first 6, flagged one of them, and was set to 12
+before any small-joint run. A slower swing that exists only while the
+track moves and stays below the cap is not flagged: the table shows it
+and the reader decides.
