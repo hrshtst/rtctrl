@@ -3591,3 +3591,75 @@ parallel, so the copy tampered to look like one was accepted. The same
 failure was seen once before under load; the test passed alone in the
 same build right after, and at `da464d3` in the full suite. The test is
 untouched and the cause is open.
+
+### Sitting 12: the repeat at 0.2 Nm (2026-12-04)
+
+One powered run, T2, at 19:23 on the operator's build at `94a100e`: the
+command, file, window and speed stop of sitting 11, the friction level at
+0.2 Nm. The reviewer had no objection left (his reply to MESSAGE-19).
+Two timing probes ran before it, at 18:46 and at 19:22, both with no read
+or write failure (1000.03 Hz each). A retyped probe command left one
+empty log file (`p1-probe-2.csv`): the tool refused the existing summary
+name after it had created the log.
+
+**Outcome:** COMPLETED. `check_float_log.py --pd` accepts the log (exit
+0). The loop ran at 1000.03 Hz with no read or write failure and a
+largest interval of 1.171 ms. No bound, limiter or stop acted. The owner
+released the elbow at a bend of 103.5 degrees, 32.8 degrees from the
+first posture (sitting 11: 97.0 and 26.3), with the shoulder lift at
+36.7 degrees (sitting 11: 52.2).
+
+| Figure | T1 (0.5 Nm) | T2 (0.2 Nm) | Simulated for 0.2 Nm |
+|---|---|---|---|
+| Home move: largest error [deg] | 3.6 | 3.5 | 1.8 |
+| Arrival error [deg] | +1.05 | -0.97 | -0.16 |
+| Tracking error, largest [deg] | 4.86 | 3.29 | 1.97 |
+| Tracking error, RMS [deg] | 2.02 | 1.30 | 0.69 |
+| Fastest 50 ms mean [rad/s] | 0.83 | 0.77 | 0.63 |
+| Elbow, peak 10 ms encoder speed [rad/s] | 1.23 | 0.92 | |
+| Feedback, largest [Nm] | 0.80 | 0.58 | 0.32 |
+| Feedforward, largest [Nm] | 0.77 | 0.47 | |
+| Applied beyond gravity, largest [Nm] | 0.83 | 0.79 | |
+| Largest change of the command in one update [Nm] | 0.21 | 0.27 | |
+| Residual after the motion [deg] | 0.07 | 0.23 | |
+
+**The comparison the reviewer asked for,** by his method (tracking rows
+with the reference faster than 0.1 rad/s, by direction; it reproduces
+his figures for T1):
+
+| | T1 | T2 |
+|---|---|---|
+| Mean error, positive travel [deg] | +2.92 (ahead) | -0.27 (behind) |
+| Mean error, negative travel [deg] | -1.48 (ahead) | +1.26 (behind) |
+| Mean feedback, positive travel [Nm] | -0.414 | +0.047 |
+| Mean feedback, negative travel [Nm] | +0.203 | -0.182 |
+| Directional half-difference of the torque beyond gravity, less model and rotor terms [Nm] | 0.191 | 0.314 |
+| The same split's offset [Nm] | -0.105 | -0.067 |
+| Error from 6.0 to 7.5 s into the motion [deg] | -3.43 to +4.86 | -0.41 to +1.44 |
+| Peak 10 ms speed there [rad/s] | 1.23 | 0.15 |
+| Error from 10.0 to 11.8 s into the motion [deg] | -2.92 to +3.15 | -3.06 to +3.29 |
+
+- **The to-and-fro at the near-pause is gone,** as simulated: a span of
+  1.9 degrees where T1 had 8.3, at 0.15 rad/s where T1 had 1.23.
+- **The elbow no longer leads; it now lags a little,** mostly in
+  negative travel. The feedback no longer opposes the friction term; it
+  adds to it.
+- **The two runs do not agree on the level.** The same estimate reads
+  0.19 Nm from T1 and 0.31 Nm from T2. The runs differ in the level
+  itself, in how the elbow moved (T1 ran ahead in catches), and in the
+  upper arm's posture. Two runs do not tell these apart.
+- **The largest error moved to the motion's fastest part** (10 to 12 s
+  into it, the reference between -0.42 and +0.50 rad/s). Its size is the
+  same in both runs (6.1 and 6.3 degrees of span), with the sign
+  reversed: ahead in T1, behind in T2.
+- **The error is larger than simulated** (3.3 against 2.0 degrees, RMS
+  1.3 against 0.7). The simulated plant was fitted to T1's 0.19 Nm.
+- **The largest command change,** 0.27 Nm, is again one update with a
+  two-count encoder change (against the direction of travel).
+- **The shoulder lift moved 2.8 degrees during the motion** and stayed
+  there, nearly all of it in the fastest part (1.5 degrees within one
+  second). In T1 it moved 0.8 degrees. It only floats. The other joints
+  moved 0.9 degrees or less.
+
+The owner saw and heard the run from the arm; his observations are not
+recorded here yet.
