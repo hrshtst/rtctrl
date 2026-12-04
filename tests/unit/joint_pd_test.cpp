@@ -1868,11 +1868,17 @@ TEST_CASE("JointPd's track: the motion starts at the deciding update when "
     for (int i : kTrkJoints) {
       INFO("joint " << i);
       const auto& tm = f.pd.telemetry(i);
-      // the first frame either way: the motion's time 0, with its own rate
-      // and acceleration there, or the hold on it
-      CHECK(tm.q_ref == q[i]);
-      CHECK(tm.dq_ref == dq[i]);
-      CHECK(tm.ddq_ref == ddq[i]);
+      if (c.want == TrackState::kTracking) {
+        // the motion's time 0, with its own rate and acceleration there
+        CHECK(tm.q_ref == q[i]);
+        CHECK(tm.dq_ref == dq[i]);
+        CHECK(tm.ddq_ref == ddq[i]);
+      } else {
+        // the hold on this update's own readings, at rest
+        CHECK(tm.q_ref == (i == kElbowJoint ? c.elbow_at : c.wrist_at));
+        CHECK(tm.dq_ref == 0.0);
+        CHECK(tm.ddq_ref == 0.0);
+      }
     }
     if (c.want == TrackState::kTracking) {
       CHECK(f.pd.trackMotionStart() == kTrkDecideK * kBinDt);
@@ -1897,12 +1903,16 @@ TEST_CASE("JointPd's track: the motion starts at the deciding update when "
 }
 
 TEST_CASE("JointPd's track: a joint off its first frame at the deciding "
-          "update keeps the arm on the first frame for good",
+          "update keeps the arm where it reads then, for good",
           "[joint_pd]") {
   const MinJerkTrajectory motion = trackMotion();
   Fixture f;
   REQUIRE(decideAt(f, motion, kElbowFirst, kWristFirst + 0.1) ==
           TrackState::kNotArrived);
+  // the deciding update itself already holds on its own readings: no
+  // position error is left to push against
+  CHECK(f.pd.telemetry(kElbowJoint).q_ref == kElbowFirst);
+  CHECK(f.pd.telemetry(kWrist).q_ref == kWristFirst + 0.1);
   // both joints on their first frames from the next update on: the motion
   // still never starts (the decision is made once)
   f.state.q[kElbowJoint] = kElbowFirst;
@@ -1914,13 +1924,19 @@ TEST_CASE("JointPd's track: a joint off its first frame at the deciding "
     REQUIRE(f.pd.trackMotionStart() < 0.0);
     for (int i : kTrkJoints) {
       const auto& tm = f.pd.telemetry(i);
-      REQUIRE(tm.q_ref == (i == kElbowJoint ? kElbowFirst : kWristFirst));
+      // the readings of the deciding update, not the first frame and not
+      // the readings since
+      REQUIRE(tm.q_ref ==
+              (i == kElbowJoint ? kElbowFirst : kWristFirst + 0.1));
       REQUIRE(tm.dq_ref == 0.0);
       REQUIRE(tm.ddq_ref == 0.0);
+      REQUIRE(tm.tau_ff == 0.0);
     }
   }
-  // the hold on the first frame: no feedback once there and still
-  CHECK_THAT(f.pd.telemetry(kWrist).tau_pd, WithinAbs(0.0, 1e-12));
+  // the wrist now reads 0.1 rad off that hold and is at rest: the
+  // feedback is the hold's own
+  CHECK_THAT(f.pd.telemetry(kWrist).tau_pd,
+             WithinAbs(std::clamp(2.0 * 0.1, -0.5, 0.5), 1e-9));
 }
 
 TEST_CASE("JointPd's track: the reference is the motion's sample at the "
@@ -2762,8 +2778,8 @@ TEST_CASE("JointPd's track arrival: a joint that moves in the dwell, within "
       CHECK(a.value == log.v[1][move_k]);
       CHECK(a.t == move_k * kBinDt);
       CHECK(f.pd.trackMotionStart() < 0.0);
-      // the hold on the first frame
-      CHECK(f.pd.telemetry(kWrist).q_ref == kWristFirst);
+      // the hold on the deciding update's reading
+      CHECK(f.pd.telemetry(kWrist).q_ref == f.state.q[kWrist]);
       CHECK(f.pd.telemetry(kWrist).dq_ref == 0.0);
     } else {
       CHECK(a.joint == -1);

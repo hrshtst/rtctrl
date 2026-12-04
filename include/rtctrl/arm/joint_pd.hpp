@@ -441,8 +441,8 @@ class JointPd : public Controller {
     kTracking,    // following the motion
     kDone,        // the motion is over: its last frame, at rest, for good
     kNotArrived,  // a joint was off its first frame, or too fast, in the
-                  // arrival watch (trackArrival): the first frame, at rest,
-                  // for good
+                  // arrival watch (trackArrival): every enabled joint's
+                  // reading of the deciding update, at rest, for good
     kHeld,        // a joint stayed far off its moving reference (trackLoss):
                   // every enabled joint's reading of that update, at rest,
                   // for good
@@ -489,8 +489,10 @@ class JointPd : public Controller {
   //    the motion's sample at the time since, with its rate and
   //    acceleration (kTracking), and from the first update at or past the
   //    motion's duration its last frame, at rest, for good (kDone).
-  //    Otherwise the reference stays on the first frame, at rest, for good
-  //    (kNotArrived): the arm keeps holding, and nothing here stops a run.
+  //    Otherwise every enabled joint's reference is its own reading of
+  //    the deciding update, at rest, for good (kNotArrived): the arm keeps
+  //    holding where it is, what is left of the way to the first frame is
+  //    dropped, and nothing here stops a run.
   //  - While the reference moves (kHome and kTracking), a joint whose
   //    reading is more than loss_error off its reference in every update
   //    over loss_time_s has lost the track (trackLoss): from that update
@@ -883,7 +885,14 @@ class JointPd : public Controller {
         track_state_ = TrackState::kTracking;
         trk_t0_ = t;
       } else {
+        // the arm keeps holding where it is: what is left of the way to
+        // the first frame is dropped, not pushed against
         track_state_ = TrackState::kNotArrived;
+        for (int i = 0; i < model::kCanonicalDof; ++i) {
+          if (!joints_[i].enabled) continue;
+          const double q = zVecElemNC(state.q.get(), i);
+          trk_hold_[i] = std::isfinite(q) ? q : trk_first_[i];
+        }
       }
     }
     // A value that is not finite must never reach the torque: the track
@@ -934,8 +943,11 @@ class JointPd : public Controller {
           break;
         }
         case TrackState::kHomeRest:
-        case TrackState::kNotArrived:
           q_ref = trk_first_[i];
+          break;
+        case TrackState::kNotArrived:
+        case TrackState::kHeld:
+          q_ref = trk_hold_[i];
           break;
         case TrackState::kTracking:
           q_ref = trk_mq_[i];
@@ -944,9 +956,6 @@ class JointPd : public Controller {
           break;
         case TrackState::kDone:
           q_ref = trk_last_[i];
-          break;
-        case TrackState::kHeld:
-          q_ref = trk_hold_[i];
           break;
       }
       trk_q_[i] = q_ref;
@@ -1058,7 +1067,8 @@ class JointPd : public Controller {
   double trk_loss_time_ = 0.0;   // [s] ... and how long it must last
   bool trk_loss_on_[model::kCanonicalDof] = {};  // beyond it now
   double trk_loss_since_[model::kCanonicalDof] = {};  // ... since
-  double trk_hold_[model::kCanonicalDof] = {};  // kHeld's references
+  // kNotArrived's and kHeld's references: the readings of their update
+  double trk_hold_[model::kCanonicalDof] = {};
   TrackLoss trk_loss_;  // the loss that ended the track in a hold
   double trk_t0_ = -1.0;        // [s] the motion's time 0; < 0 until then
   bool trk_bad_sample_ = false;  // the motion gave a non-finite value
