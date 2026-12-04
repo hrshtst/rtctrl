@@ -8,12 +8,22 @@ with its first 2 s on rows 3001 to 5000 and its last 2 s on rows 7001 to
 9000. Every joint but the PD's reads 3 counts from the reference, so a
 tool reading the wrong joint misses H1.
 
+The two rules (--rule): every case runs under the default, 2026-12-04
+(H1 and H2 decide, H3 recorded), but those about H3 deciding, which run
+under 2026-12-03 (H1, H2 and H3 decide) with their expectations from
+before the rules. Every JSON result is checked for its rule: "rule"
+named, H3's "decides" true and its "met" equal to
+"would_meet_2026_12_03" under 2026-12-03 only, "met" null otherwise. The
+H3 entry of met() below is "would_meet_2026_12_03" (the 2026-12-03
+figure's outcome, scored under either rule).
+
 Checked: a quiet hold (PASS, RMS 0 and 0); a one-count toggle with a
 constant-level answer (PASS, text pinned); a reading two counts from the
 reference (MISS H1 only); one pd_tau sample of 0.121 Nm (MISS H2 only) and
-of exactly 0.12 Nm (met); the last 2 s RMS exactly 1.5 times the first
-(met) and just above (MISS H3 only); a quiet first 2 s and a nonzero last
-(MISS H3 with the note, text pinned); two criteria missed, both named; a
+of exactly 0.12 Nm (met); under 2026-12-03, the last 2 s RMS exactly 1.5
+times the first (met) and just above (MISS H3 only), and a quiet first
+2 s and a nonzero last (MISS H3 with the note, text pinned; PASS without
+the note under the default); two criteria missed, both named; a
 run over 11 counts (the text shortened, the JSON whole); the run ending before the window's end, no release marker, a 5 ms gap in the
 window (a 2 ms one is fine), a motion stop before the window's end (each
 INDETERMINATE, exit 2); samples outside the window that would miss every
@@ -46,6 +56,23 @@ stamps outside the window (nothing), and next to its edges
 (INDETERMINATE); a log with and without the column, the stamps on t's
 grid or realistic (t their rounding): the same verdict and figures, the
 gap line and fields apart.
+
+The rules side by side: a hold that misses H3 alone (isolated one-count
+excursions, 7 in the first 2 s and 16 in the last, each answered with
+0.1 Nm: ratio 1.5119) is a MISS under 2026-12-03 and a PASS under the
+default, both texts pinned, with "decides" false and
+"would_meet_2026_12_03" false in the default's JSON; H1 or H2 missed
+together with H3's figure is a MISS under the default naming only H1 or
+H2 (under 2026-12-03 H3 too); the toggle that passes all three gives the
+same text under both rules but for the rule line and the H3 line, and
+the same JSON but for "rule" and H3's "met" and "decides"; --rule
+2026-12-04 given is the default; --json and --rule in any position; an
+unknown rule, a missing value and --rule twice are refused (exit 3,
+naming the two rules). The readings off the reference's count, exact: on
+a log with readings off on both sides of each 2 s span's edges (one
++1, one -1, one +2; a row left out of the first span), on one whose
+reference moves with the reading (none off: each row against its own
+pd_q_ref), and on the readings above pd_q_ref's count (all off).
 """
 
 import json
@@ -158,15 +185,34 @@ def run(*args):
                           text=True)
 
 
-def scored(path):
-    """(exit status, JSON result)"""
-    r = run(path, "--json")
+DEFAULT_RULE = "2026-12-04"
+RULE_03 = "  rule 2026-12-03: H1, H2 and H3 decide\n"
+RULE_04 = ("  rule 2026-12-04: H1 and H2 decide; H3 is recorded, with no "
+           "figure\n")
+
+
+def scored(path, rule=None):
+    """(exit status, JSON result) under the rule given (--rule), else the
+    default; the result's rule checked on the way (see the docstring)."""
+    r = run(path, "--json", *(() if rule is None else ("--rule", rule)))
     assert r.returncode in (0, 1, 2), (r.returncode, r.stderr)
-    return r.returncode, json.loads(r.stdout)
+    res = json.loads(r.stdout)
+    assert res["rule"] == (rule or DEFAULT_RULE), res["rule"]
+    if res["criteria"] is not None:
+        h3 = res["criteria"]["H3"]
+        decides = res["rule"] == "2026-12-03"
+        assert h3["decides"] is decides, h3
+        assert h3["met"] is (h3["would_meet_2026_12_03"] if decides
+                             else None), h3
+    return r.returncode, res
 
 
 def met(result):
-    return [result["criteria"][h]["met"] for h in ("H1", "H2", "H3")]
+    """H1's and H2's met, and H3's 2026-12-03 outcome (its met where H3
+    decides)."""
+    cr = result["criteria"]
+    return [cr["H1"]["met"], cr["H2"]["met"],
+            cr["H3"]["would_meet_2026_12_03"]]
 
 
 def near(a, b, tol=1e-9):
@@ -217,14 +263,18 @@ PINNED_PASS = """\
   engaging row t=2.0010 s; reference pd_q_ref -1.248660 rad = count -814, \
 constant from the engaging row on
   window [3.0010, 9.0010) s: 6000 rows, largest interval between rows 1.0 ms
+  rule 2026-12-04: H1 and H2 decide; H3 is recorded, with no figure
 verdict: PASS
   H1 encoder: largest |reading - reference's count| 1 count \
 (figure: at most 1 count): met
   H2 answer:  largest |pd_tau| 0.0123 Nm (figure: at most 0.12 Nm): met
   H3 ripple:  RMS of pd_tau, last 2 s 0.00868 Nm, first 2 s 0.00868 Nm, \
-ratio 1.0000 (figure: last at most 1.5 x first = 0.01302 Nm): met
+ratio 1.0000 (recorded, no figure; the 2026-12-03 rule's figure, last at \
+most 1.5 x first = 0.01302 Nm, would be met)
   encoder readings, counts from the reference's count (samples): \
 +0 (3000), +1 (3000)
+  readings off the reference's count: first 2 s 1000 of 2000 (50.00 %), \
+last 2 s 1000 of 2000 (50.00 %)
   120 reading changes, 0 by two counts or more
   largest |pd_tau| at t=3.0500 s: pd_tau -0.0123 Nm
   beside, with no criterion on them:
@@ -240,6 +290,7 @@ PINNED_MISS = """\
   engaging row t=2.0010 s; reference pd_q_ref -1.248660 rad = count -814, \
 constant from the engaging row on
   window [3.0010, 9.0010) s: 6000 rows, largest interval between rows 1.0 ms
+  rule 2026-12-03: H1, H2 and H3 decide
 verdict: MISS (H3 ripple last 2 s RMS 0.01000 Nm, figure 1.5 x first = \
 0.00000 Nm)
   H1 encoder: largest |reading - reference's count| 0 counts \
@@ -250,6 +301,8 @@ ratio n/a (figure: last at most 1.5 x first = 0.00000 Nm): NOT MET
   note: H3's miss comes from a quiet first window: RMS 0 over the first \
 2 s, 0.01000 Nm over the last 2 s
   encoder readings, counts from the reference's count (samples): +0 (6000)
+  readings off the reference's count: first 2 s 0 of 2000 (0.00 %), \
+last 2 s 0 of 2000 (0.00 %)
   0 reading changes, 0 by two counts or more
   largest |pd_tau| at t=7.0010 s: pd_tau +0.0100 Nm
   beside, with no criterion on them:
@@ -259,6 +312,61 @@ ratio n/a (figure: last at most 1.5 x first = 0.00000 Nm): NOT MET
   contact is not recorded: this scores the rows, not whether the hands \
 were off
 """
+
+H3_ONLY_RECORDED = ("(recorded, no figure; the 2026-12-03 rule's figure, "
+                    "last at most 1.5 x first = 0.00887 Nm, would be NOT "
+                    "MET)")
+PINNED_H3_ONLY = """\
+{log}: PD hold on joint 3, level=A kp=8 kd=0.25 cap_nm=1 ramp_s=0.5
+  engaging row t=2.0010 s; reference pd_q_ref -1.248660 rad = count -814, \
+constant from the engaging row on
+  window [3.0010, 9.0010) s: 6000 rows, largest interval between rows 1.0 ms
+  rule 2026-12-04: H1 and H2 decide; H3 is recorded, with no figure
+verdict: PASS
+  H1 encoder: largest |reading - reference's count| 1 count \
+(figure: at most 1 count): met
+  H2 answer:  largest |pd_tau| 0.1000 Nm (figure: at most 0.12 Nm): met
+  H3 ripple:  RMS of pd_tau, last 2 s 0.00894 Nm, first 2 s 0.00592 Nm, \
+ratio 1.5119 (recorded, no figure; the 2026-12-03 rule's figure, last at \
+most 1.5 x first = 0.00887 Nm, would be NOT MET)
+  encoder readings, counts from the reference's count (samples): \
++0 (5977), +1 (23)
+  readings off the reference's count: first 2 s 7 of 2000 (0.35 %), \
+last 2 s 16 of 2000 (0.80 %)
+  46 reading changes, 0 by two counts or more
+  largest |pd_tau| at t=3.2000 s: pd_tau -0.1000 Nm
+  beside, with no criterion on them:
+    tau_meas3: mean +0.5000 Nm; RMS about each span's mean, first 2 s \
+0.00000 Nm, last 2 s 0.00000 Nm; peak-to-peak 0.0000 Nm
+    largest |pd_v| 0.0000 rad/s; rows with pd_clamped = 1: 0
+  contact is not recorded: this scores the rows, not whether the hands \
+were off
+"""
+# the same log under 2026-12-03: these three lines differ
+PINNED_H3_ONLY_03 = (
+    (RULE_04, RULE_03),
+    ("verdict: PASS\n", "verdict: MISS (H3 ripple last 2 s RMS 0.00894 Nm, "
+     "figure 1.5 x first = 0.00887 Nm)\n"),
+    (H3_ONLY_RECORDED, "(figure: last at most 1.5 x first = 0.00887 Nm): "
+     "NOT MET"))
+
+
+def replaced(text, pairs):
+    """text with each (old, new) of pairs replaced, each old found once."""
+    for old, new in pairs:
+        assert text.count(old) == 1, (old, text)
+        text = text.replace(old, new)
+    return text
+
+
+# isolated one-count excursions, each answered with 0.1 Nm: 7 in the
+# window's first 2 s, none in its middle 2 s, 16 in its last 2 s
+FLICKER = ({3200 + 250 * i for i in range(7)}
+           | {7100 + 120 * i for i in range(16)})
+
+
+def flicker(k):
+    return int(k in FLICKER)
 
 
 with tempfile.TemporaryDirectory() as d:
@@ -339,29 +447,44 @@ with tempfile.TemporaryDirectory() as d:
     assert status == 0 and met(res) == [True, True, True], res
     assert res["criteria"]["H2"]["value"] == 0.12
 
-    # the last 2 s RMS exactly 1.5 times the first meets H3; just above
-    # misses it alone
+    # under 2026-12-03 (H3 decides): the last 2 s RMS exactly 1.5 times the
+    # first meets H3; just above misses it alone
     status, res = scored(write_log(
-        d, "h3_met.csv", tau=lambda k: 0.0625 if k < LAST_START else 0.09375))
+        d, "h3_met.csv", tau=lambda k: 0.0625 if k < LAST_START else 0.09375),
+        "2026-12-03")
     assert status == 0 and met(res) == [True, True, True], res
     assert res["criteria"]["H3"]["rms_first"] == 0.0625
     assert res["criteria"]["H3"]["rms_last"] == 0.09375
     status, res = scored(write_log(
-        d, "h3_miss.csv", tau=lambda k: 0.0625 if k < LAST_START else 0.0938))
+        d, "h3_miss.csv", tau=lambda k: 0.0625 if k < LAST_START else 0.0938),
+        "2026-12-03")
     assert status == 1 and met(res) == [True, True, False], res
     assert res["notes"] == [], res["notes"]
 
-    # a quiet first 2 s and a nonzero last: MISS on H3 with the note, text
-    # pinned
+    # under 2026-12-03: a quiet first 2 s and a nonzero last: MISS on H3
+    # with the note, text pinned
     path = write_log(d, "h3_quiet_first.csv",
                      tau=lambda k: 0.01 if k >= LAST_START else 0)
-    r = run(path)
+    r = run(path, "--rule", "2026-12-03")
     assert r.returncode == 1, (r.returncode, r.stderr)
     assert r.stdout == PINNED_MISS.format(log=path), r.stdout
-    status, res = scored(path)
+    status, res = scored(path, "2026-12-03")
     assert met(res) == [True, True, False]
     assert res["criteria"]["H3"]["ratio"] is None
     assert len(res["notes"]) == 1 and "quiet first window" in res["notes"][0]
+    # ... under the default H3 is recorded: PASS, without the note (it
+    # comes only where H3 decides), the 2026-12-03 figure's NOT MET said
+    r = run(path)
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    assert ("  H3 ripple:  RMS of pd_tau, last 2 s 0.01000 Nm, first 2 s "
+            "0.00000 Nm, ratio n/a (recorded, no figure; the 2026-12-03 "
+            "rule's figure, last at most 1.5 x first = 0.00000 Nm, would be "
+            "NOT MET)\n") in r.stdout, r.stdout
+    assert RULE_04 + "verdict: PASS\n" in r.stdout and "note:" not in \
+        r.stdout, r.stdout
+    status, res = scored(path)
+    assert status == 0 and res["verdict"] == "PASS", res
+    assert met(res) == [True, True, False] and res["notes"] == [], res
 
     # two criteria missed: the verdict names both
     path = write_log(d, "h1_h2.csv", offset=lambda k: 2 if k == 6000 else 0,
@@ -397,6 +520,24 @@ with tempfile.TemporaryDirectory() as d:
     r = run(path)
     assert "verdict: INDETERMINATE (earns nothing)" in r.stdout, r.stdout
     assert "not scored" in r.stdout and "NOT MET" not in r.stdout
+    # ... the same with an answer in the first 2 s and no row in the last
+    # 2 s: the ratio is not defined (this raised a TypeError until
+    # 2026-12-04, and a traceback's exit status 1 reads as a MISS), under
+    # either rule, in text and JSON ...
+    path = write_log(d, "short_answer.csv", end=6000, offset=toggle,
+                     tau=toggle_tau)
+    for rule in (None, "2026-12-03"):
+        status, res = scored(path, rule)
+        assert status == 2 and res["verdict"] == "INDETERMINATE", res
+        h3 = res["criteria"]["H3"]
+        assert h3["rms_first"] > 0 and h3["rms_last"] is None, h3
+        assert h3["ratio"] is None and h3["met"] is None, h3
+        assert res["encoder"]["off_reference"]["last"] == {
+            "rows": 0, "off": 0}, res
+        r = run(path, *(["--rule", rule] if rule else []))
+        assert r.returncode == 2 and r.stderr == "", r
+        assert "last 2 s n/a" in r.stdout and "ratio n/a" in r.stdout, r
+        assert "last 2 s 0 of 0 (n/a)" in r.stdout, r.stdout
     # ... no release marker ...
     status, res = scored(write_log(d, "no_marker.csv", marker=False))
     assert status == 2 and res["window"] is None and res["criteria"] is None
@@ -464,6 +605,10 @@ with tempfile.TemporaryDirectory() as d:
     assert res["criteria"]["H1"]["value"] == 2
     assert [x["offset"] for x in res["encoder"]["readings"]] == [1, 2]
     assert res["reference"]["count"] == REF
+    # ... and every reading off the reference's count
+    assert res["encoder"]["off_reference"] == {
+        "first": {"rows": 2000, "off": 2000},
+        "last": {"rows": 2000, "off": 2000}}, res["encoder"]
 
     # the wrist: the PD on joint 6 is scored from q6 and tau_meas6 (q3 sits
     # 3 counts off and tau_meas3 at 0.9 Nm)
@@ -516,7 +661,8 @@ with tempfile.TemporaryDirectory() as d:
     assert ("  window [3.0010, 9.0010) s: 6000 rows, largest interval between "
             "rows 1.0 ms\n  step run: pd_q_ref steps by +10.0000 deg at "
             "t=10.0010 s; the window lies before the step: it ends 1.0000 s "
-            "before the step row\nverdict: PASS\n") in r.stdout, r.stdout
+            "before the step row\n" + RULE_04 + "verdict: PASS\n") in \
+        r.stdout, r.stdout
     # a step row inside the window: INDETERMINATE (the window scores rows
     # before the step only)
     path = write_log(d, "step_inside.csv", motion="step", step=8000)
@@ -562,8 +708,8 @@ with tempfile.TemporaryDirectory() as d:
     assert r.returncode == 0, r
     assert ("  window [3.0010, 9.0010) s: 6000 rows, largest interval between "
             "rows 1.0 ms\n  step run: the step was not taken (move_refused=2: "
-            "not at rest when its time came); scored as a hold\nverdict: "
-            "PASS\n") in r.stdout, r.stdout
+            "not at rest when its time came); scored as a hold\n" + RULE_04
+            + "verdict: PASS\n") in r.stdout, r.stdout
     assert "constant from the engaging row on\n" in r.stdout
     hold = scored(write_log(d, "hold_not_taken_rows.csv", tau=toggle_tau,
                             offset=lambda k: 2 if 9600 <= k < 9700
@@ -596,8 +742,8 @@ with tempfile.TemporaryDirectory() as d:
     near(w["largest_gap_from_t"], 6.0)
     near(w["largest_gap_to_t"], 6.0015)
     assert ("  window [3.0010, 9.0010) s: 6000 rows, largest interval between "
-            "rows 1.584 ms (feedback_time)\nverdict: PASS\n") in \
-        run(path).stdout
+            "rows 1.584 ms (feedback_time)\n" + RULE_04 + "verdict: PASS\n") \
+        in run(path).stdout
     status, res = scored(write_log(d, "fb_1584_t.csv", **at_6_0015))
     assert status == 0 and res["window"]["gap_source"] == "t", res
     near(res["window"]["largest_gap_s"], 0.0015)
@@ -702,6 +848,146 @@ with tempfile.TemporaryDirectory() as d:
                                 if k not in gap_fields}, (name, res)
         assert {k: v for k, v in res.items() if k != "window"} == \
             {k: v for k, v in plain.items() if k != "window"}, (name, res)
+
+    # The rules side by side. A hold that misses H3 alone (FLICKER: ratio
+    # sqrt(16 / 7) = 1.5119; H1 and H2 met): PASS under the default, MISS
+    # under 2026-12-03 (the rule a log scored before 2026-12-04 replays
+    # under), both texts pinned
+    path = write_log(d, "h3_only.csv", offset=flicker,
+                     tau=lambda k: -0.1 * flicker(k))
+    r = run(path)
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    assert r.stdout == PINNED_H3_ONLY.format(log=path), r.stdout
+    r = run(path, "--rule", "2026-12-03")
+    assert r.returncode == 1, (r.returncode, r.stderr)
+    assert r.stdout == replaced(PINNED_H3_ONLY.format(log=path),
+                                PINNED_H3_ONLY_03), r.stdout
+    status, res = scored(path)
+    assert status == 0 and res["verdict"] == "PASS", res
+    h3 = res["criteria"]["H3"]
+    assert h3["decides"] is False and h3["met"] is None, h3
+    assert h3["would_meet_2026_12_03"] is False and h3["figure"] == 1.5, h3
+    near(h3["ratio"], math.sqrt(16 / 7))
+    near(h3["rms_first"], 0.1 * math.sqrt(7 / 2000))
+    near(h3["rms_last"], 0.1 * math.sqrt(16 / 2000))
+    assert res["encoder"]["off_reference"] == {
+        "first": {"rows": 2000, "off": 7},
+        "last": {"rows": 2000, "off": 16}}, res["encoder"]
+    assert res["encoder"]["changes"] == 46
+    assert res["encoder"]["steps_two_or_more"] == 0
+    status, old = scored(path, "2026-12-03")
+    assert status == 1 and old["verdict"] == "MISS", old
+    assert old["criteria"]["H3"]["decides"] is True
+    assert old["criteria"]["H3"]["met"] is False
+    # --rule 2026-12-04 given is the default; --json and --rule in any
+    # position
+    assert run(path, "--rule", "2026-12-04").stdout == \
+        PINNED_H3_ONLY.format(log=path)
+    for args in (("--json", "--rule", "2026-12-03", path),
+                 ("--rule", "2026-12-03", path, "--json"),
+                 (path, "--rule", "2026-12-03", "--json")):
+        r = run(*args)
+        assert r.returncode == 1 and json.loads(r.stdout) == old, args
+
+    # H1 or H2 missed together with H3's figure: under the default a MISS
+    # naming H1 or H2 alone (H3 is never in a MISS where it does not
+    # decide); under 2026-12-03 H3 is named too
+    def ripple(k):
+        return 0.0625 if k < LAST_START else 0.0938
+
+    for name, kwargs, named in (
+            ("h1_h3.csv", {"offset": lambda k: 2 if k == 6000 else 0,
+                           "tau": ripple},
+             "H1 encoder 2 counts, figure 1 count"),
+            ("h2_h3.csv", {"tau": lambda k: 0.121 if k == 6000
+                           else ripple(k)},
+             "H2 answer 0.1210 Nm, figure 0.12 Nm")):
+        path = write_log(d, name, **kwargs)
+        r = run(path)
+        assert r.returncode == 1, (name, r)
+        assert f"\nverdict: MISS ({named})\n" in r.stdout, r.stdout
+        r = run(path, "--rule", "2026-12-03")
+        assert r.returncode == 1, (name, r)
+        assert (f"\nverdict: MISS ({named}; H3 ripple last 2 s RMS 0.09380 "
+                "Nm, figure 1.5 x first = 0.09375 Nm)\n") in r.stdout, \
+            r.stdout
+        status, res = scored(path)
+        assert status == 1 and res["verdict"] == "MISS", (name, res)
+        assert res["criteria"]["H3"]["would_meet_2026_12_03"] is False
+
+    # a hold that passes all three (the toggle): the same text under both
+    # rules but for the rule line and the H3 line, the same JSON but for
+    # "rule" and H3's met and decides
+    path = write_log(d, "toggle_rules.csv", **toggled)
+    new, old = run(path), run(path, "--rule", "2026-12-03")
+    assert new.returncode == 0 and old.returncode == 0, (new, old)
+    assert new.stdout == PINNED_PASS.format(log=path), new.stdout
+    assert old.stdout == replaced(PINNED_PASS.format(log=path), (
+        (RULE_04, RULE_03),
+        ("(recorded, no figure; the 2026-12-03 rule's figure, last at most "
+         "1.5 x first = 0.01302 Nm, would be met)",
+         "(figure: last at most 1.5 x first = 0.01302 Nm): met"))), \
+        old.stdout
+    a, b = new.stdout.split("\n"), old.stdout.split("\n")
+    assert len(a) == len(b) and [i for i in range(len(a)) if a[i] != b[i]] \
+        == [3, 7], (a, b)
+    new, old = scored(path)[1], scored(path, "2026-12-03")[1]
+    assert new["criteria"]["H3"]["met"] is None, new
+    assert old["criteria"]["H3"]["met"] is True, old
+    for x in (new, old):
+        del x["rule"], x["criteria"]["H3"]["met"], \
+            x["criteria"]["H3"]["decides"]
+    assert new == old, (new, old)
+
+    # the readings off the reference's count, exact: +1 on the rows on
+    # both sides of each 2 s span's edges (3000 | 3001 and 5000 | 5001 for
+    # the first, 7000 | 7001 and 9000 | 9001 for the last), -1 on row 4000
+    # and +2 on row 8000 (one reading off each), row 4500 left out: 3 off
+    # of 1999 rows in the first 2 s, 3 of 2000 in the last
+    edges = {3000, 3001, 5000, 5001, 7000, 7001, 9000, 9001}
+    path = write_log(d, "off_edges.csv", drop=(4500,),
+                     offset=lambda k: 1 if k in edges else -1 if k == 4000
+                     else 2 if k == 8000 else 0)
+    status, res = scored(path)
+    assert status == 1 and met(res) == [False, True, True], res
+    assert res["encoder"]["off_reference"] == {
+        "first": {"rows": 1999, "off": 3},
+        "last": {"rows": 2000, "off": 3}}, res["encoder"]
+    assert ("  readings off the reference's count: first 2 s 3 of 1999 "
+            "(0.15 %), last 2 s 3 of 2000 (0.15 %)\n") in run(path).stdout
+    # each row against its own pd_q_ref: from row 8000 on the reference
+    # and the reading are one count up together, none off (against the
+    # anchor's count 1001 would be)
+    status, res = scored(write_log(
+        d, "off_own_ref.csv", offset=lambda k: int(k >= 8000),
+        ref_extra=lambda k: LSB if k >= 8000 else 0.0))
+    assert status == 0 and res["criteria"]["H1"]["value"] == 0, res
+    assert not res["reference"]["constant"], res["reference"]
+    assert res["encoder"]["off_reference"] == {
+        "first": {"rows": 2000, "off": 0},
+        "last": {"rows": 2000, "off": 0}}, res["encoder"]
+
+    # --rule refused (exit 3, nothing scored, the two rules named): a rule
+    # that does not exist, none given (at the end, before --json, before
+    # the log is taken as the rule), and --rule twice
+    path = write_log(d, "rule_refused.csv")
+    unknown = ("pd_hold.py: --rule {}: no such rule; the rules are "
+               "2026-12-03 and 2026-12-04 (the default)\n")
+    missing = ("pd_hold.py: --rule without a value: the rules are "
+               "2026-12-03 and 2026-12-04 (the default)\n")
+    for args, said in (
+            ((path, "--rule", "2026-12-05"), unknown.format("2026-12-05")),
+            ((path, "--rule", "2026-12-4"), unknown.format("2026-12-4")),
+            ((path, "--rule"), missing),
+            ((path, "--rule", "--json"), missing),
+            (("--rule", path), unknown.format(path)),
+            ((path, "--rule", "2026-12-03", "--rule", "2026-12-04"),
+             "pd_hold.py: --rule given 2 times: once at most\n")):
+        r = run(*args)
+        assert r.returncode == 3 and r.stdout == "", (args, r)
+        assert r.stderr.startswith(said), (args, r.stderr)
+        assert "usage: pd_hold.py LOG.csv [--rule 2026-12-03|2026-12-04] " \
+            "[--json]\n" in r.stderr, (args, r.stderr)
 
     # refusals: exit 3, nothing scored
     for name, kwargs, word in (

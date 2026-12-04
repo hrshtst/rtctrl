@@ -2574,7 +2574,12 @@ else
   # The tools on candidate A's step logs (phase D). pd_phases.py: a step
   # phase on the runs that stepped, a hold's phases on the refused one.
   # pd_hold.py: the hold before the step is scored (the emulated elbow
-  # rests there: PASS on the runs that lasted through its window).
+  # rests there: PASS on the runs that lasted through its window), under
+  # its default rule (2026-12-04: H1 and H2 decide, H3 is recorded). The
+  # emulated elbow's PASSes also meet H3's figure, as they did when H3
+  # decided (the 2026-12-03 rule): the H3 line says it "would be met".
+  # No log here misses H3 alone, so none has a different verdict under
+  # the two rules (test_pd_hold.py compares the rules).
   # pd_step.py: the stand-in swing passes, the elbow that stays is not
   # scored as a return (that run ends before the 4 s the score needs, or
   # misses "started"), the refused step earns nothing, and the motion stop
@@ -2625,10 +2630,12 @@ else
       }
     done
   }
+  HOLD_RULE="^  rule 2026-12-04: H1 and H2 decide; H3 is recorded, with no figure$"
+  H3_WOULD_MEET="^  H3 ripple:  .* (recorded, no figure; the 2026-12-03 rule's figure, last at most 1.5 x first = .*, would be met)$"
   for log in elbow_a_step elbow_a_step_neg elbow_a_step_stop; do
     tool_status pd_phases "$log" 0 "^  step  "
     tool_status pd_hold "$log" 0 "^verdict: PASS$" \
-      "the window lies before the step"
+      "the window lies before the step" "$HOLD_RULE" "$H3_WOULD_MEET"
   done
   tool_status pd_phases elbow_a_step_refused 0
   if grep -q "^  step  " "$OUT/pd_phases_elbow_a_step_refused.txt"; then
@@ -2663,12 +2670,14 @@ else
     "$OUT/pd_step_elbow_a_step_off.txt"
   cat "$OUT/pd_step_elbow_a_step_off.txt"
   tool_status pd_hold elbow_a_step_off 1 "^verdict: MISS (H1 encoder 57 counts" \
-    "$NOT_TAKEN"
-  tool_status pd_hold elbow_a_step_moving 0 "^verdict: PASS$" "$NOT_TAKEN"
+    "$NOT_TAKEN" "$HOLD_RULE"
+  tool_status pd_hold elbow_a_step_moving 0 "^verdict: PASS$" "$NOT_TAKEN" \
+    "$HOLD_RULE" "$H3_WOULD_MEET"
   tool_status pd_step elbow_a_step_back 0 "^verdict: PASS$" \
     "on the step row 0 counts (the starting condition: at most 1 count)"
   tool_status pd_phases elbow_a_step_back 0 "^  step  "
-  tool_status pd_hold elbow_a_step_back 1 "^verdict: MISS (H1 encoder 5 counts"
+  tool_status pd_hold elbow_a_step_back 1 "^verdict: MISS (H1 encoder 5 counts" \
+    "$HOLD_RULE"
   # The elbow that stays: a miss on "started" when the run lasted 4 s after
   # the step, otherwise not scored: the run too short, or (this host) rows
   # more than 2 ms apart.

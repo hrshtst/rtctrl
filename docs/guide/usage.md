@@ -1268,18 +1268,28 @@ validate only with `check_float_log.py --pd`. The design, the gain levels
 and the simulation results are on the
 [near-1 kHz page](../hardware/near-1khz.md).
 
-`tools/pd_hold.py LOG.csv` scores a hold log (either joint, any level)
-against the owner's criteria for a hands-off hold, over the 6 s that start
-0.5 s after the gain ramp has completed: every encoder reading within one
-count of the reference's (H1), the PD's feedback torque within 0.12 Nm
-(H2), and its RMS over the last 2 s at most 1.5 times that over the first
-2 s (H3). It prints `PASS`, `MISS` (naming each criterion missed) or
+`tools/pd_hold.py LOG.csv [--rule 2026-12-03|2026-12-04]` scores a hold
+log (either joint, any level) against the owner's criteria for a
+hands-off hold, over the 6 s that start 0.5 s after the gain ramp has
+completed: every encoder reading within one count of the reference's
+(H1), the PD's feedback torque within 0.12 Nm (H2), and its RMS over the
+last 2 s against that over the first 2 s (H3). Two rules say which of
+them decide. Under the default, `2026-12-04` (the owner's decision of
+that day), H1 and H2 decide and H3 is recorded with no figure: its two
+RMS values and their ratio are printed, with what the original figure
+(last at most 1.5 times first) would have said, and it never makes a
+`MISS`. `--rule 2026-12-03` applies the original rule, under which H3
+decides too, so that a log scored before the change replays to its
+recorded verdict. The output names the rule it applied. It prints
+`PASS`, `MISS` (naming each deciding criterion missed) or
 `INDETERMINATE` (no release marker, the run or the motion stop ending
 before the window's end, or more than 2 ms between rows in the window,
 measured on the log's `feedback_time` stamps where it has them, since the
 `t` column is rounded to 0.1 ms),
-with the measured torque and the velocity estimate beside, and exits 0,
-1 or 2 accordingly (3 for a log it refuses: a move or a breakaway probe).
+with the share of readings off the reference's count over the first and
+last 2 s, the measured torque and the velocity estimate beside, and
+exits 0, 1 or 2 accordingly (3 for a log it refuses, a move or a
+breakaway probe, and for an unknown rule).
 A step run is scored too: its window ends before the step.
 It scores the rows only: whether the hands were off is not recorded.
 

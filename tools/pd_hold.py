@@ -23,10 +23,28 @@ columns (the "# pd:" line's joint: q3 on the elbow, q6 on the wrist):
               cap);
   H3 ripple   RMS(pd_tau over the window's last 2 s) <= 1.5 x RMS(pd_tau
               over its first 2 s), applied as written: 0 and 0 meet it,
-              0 followed by anything above 0 does not (a note says so).
+              0 followed by anything above 0 does not (a note says so
+              where H3 decides).
 
-Verdict: PASS when all three are met; MISS when one or more is not (each
-named with its value and figure); INDETERMINATE, which earns nothing, when
+Two rules say which criteria decide (--rule; the output names the rule
+used, the JSON under "rule"):
+
+  2026-12-04  the default: H1 and H2 decide; H3 is recorded, with no
+              figure. Its two RMS values and their ratio are printed,
+              with what the 2026-12-03 rule's figure would have said
+              (JSON: "decides" false, "met" null,
+              "would_meet_2026_12_03"); it never makes a MISS. This is
+              the owner's decision of 2026-12-04: under the first rule
+              H3's figure missed a quiet hold on 2026-12-04 (ratio
+              1.5042) by one-count flicker, the share of readings off
+              the reference's count growing from 0.35 % to 0.80 %;
+  2026-12-03  the original rule: H1, H2 and H3 decide. Kept so that a
+              log scored under it replays to its recorded verdict (that
+              hold's MISS among them).
+
+Verdict: PASS when the criteria that decide are all met; MISS when one
+or more is not (each named with its value and figure); INDETERMINATE,
+which earns nothing, when
 the release marker is missing, the last row is before the window's end
 (how much of the window there is is reported), the motion stop ended the
 run before the window's end, or more than 2 ms separate two consecutive
@@ -51,7 +69,10 @@ which column the intervals came from.
 Printed beside, with no criterion on them: the encoder readings visited
 (counts from the reference's count, samples on each; past 7 counts, a run
 that moved, the text gives their range and the five most visited, the
-JSON every one), the number of
+JSON every one), the readings off the reference's count over the
+window's first and last 2 s (rows, and the number and share off: each
+row's reading against its own pd_q_ref's count, rounded as for H1), the
+number of
 reading changes and of changes by two counts or more (one two-count step
 can exceed 0.12 Nm without visible movement), when the largest |pd_tau|
 came; the measured torque tau_meas<j> (mean, RMS about each 2 s span's own
@@ -74,11 +95,12 @@ dropped the step) leave pd_q_ref at the anchor: the run is scored as a
 hold, and the output says which. In a step run the reference is checked
 to be constant from the engaging row to the step and from the step on.
 
-Refused (nothing scored, exit status 3): wrong arguments, a log without
-rows, not an x7_pd log, a log whose motion is neither hold nor step (a
-move log), and a breakaway probe log (level=0).
+Refused (nothing scored, exit status 3): wrong arguments (among them a
+--rule without a value, with another value or given twice), a log
+without rows, not an x7_pd log, a log whose motion is neither hold nor
+step (a move log), and a breakaway probe log (level=0).
 
-usage: pd_hold.py LOG.csv [--json]
+usage: pd_hold.py LOG.csv [--rule 2026-12-03|2026-12-04] [--json]
 exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused
 """
 
@@ -88,10 +110,17 @@ import math
 import sys
 from decimal import Decimal, InvalidOperation
 
-USAGE = ("usage: pd_hold.py LOG.csv [--json]\n"
+USAGE = ("usage: pd_hold.py LOG.csv [--rule 2026-12-03|2026-12-04] [--json]\n"
+         "rules: 2026-12-04 (the default): H1 and H2 decide, H3 recorded; "
+         "2026-12-03: H1, H2 and H3 decide\n"
          "exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused (nothing "
          "scored: wrong arguments, not an x7_pd hold or step log, a "
          "breakaway probe log)")
+# the rules: which criteria decide (see the docstring)
+RULES = {"2026-12-03": "H1, H2 and H3 decide",
+         "2026-12-04": "H1 and H2 decide; H3 is recorded, with no figure"}
+DEFAULT_RULE = "2026-12-04"
+RULE_NAMES = "the rules are 2026-12-03 and 2026-12-04 (the default)"
 LSB = 2.0 * math.pi / 4096.0  # one encoder count [rad]
 H1_ENCODER_COUNTS = 1     # H1: readings within this many counts of the ref.
 H2_ANSWER_NM = 0.12       # H2: the largest |pd_tau| [Nm]
@@ -232,7 +261,7 @@ def columns_of(path, header, rows, joint):
         raise Refused(f"{path}: a row that does not parse") from None
 
 
-def analyse(path):
+def analyse(path, rule=DEFAULT_RULE):
     header, rows, pd, summary, stop = read_log(path)
     step_run = pd.get("motion") == "step"
     try:
@@ -253,7 +282,7 @@ def analyse(path):
               "anchor": "release" if pd.get("anchor") == "release"
               else "start",
               "t_engage": None, "reference": None, "window": None,
-              "verdict": "INDETERMINATE", "scored": False,
+              "rule": rule, "verdict": "INDETERMINATE", "scored": False,
               "indeterminate": [], "criteria": None, "notes": [],
               "encoder": None, "beside": None, "contact": CLOSING}
     if result["anchor"] == "start":
@@ -354,14 +383,17 @@ def analyse(path):
              for k in range(1, len(idx)) if readings[k] != readings[k - 1]]
     big = [i for s, i in steps if s >= 2]
     peak = max(idx, key=lambda i: abs(tau[i]))
-    first = [tau[i] for i in idx if tn[i] < w0 + ns(RMS_SPAN_S)]
-    last = [tau[i] for i in idx if tn[i] >= w1 - ns(RMS_SPAN_S)]
+    first_rows = [i for i in idx if tn[i] < w0 + ns(RMS_SPAN_S)]
+    last_rows = [i for i in idx if tn[i] >= w1 - ns(RMS_SPAN_S)]
+    first = [tau[i] for i in first_rows]
+    last = [tau[i] for i in last_rows]
     rms_first, rms_last = rms(first), rms(last)
     h1 = max(abs(o) for o in offsets)
     h2 = abs(tau[peak])
     h3 = (None if rms_first is None or rms_last is None
           else rms_last <= H3_RIPPLE_GROWTH * rms_first)
     scored = not why
+    h3_decides = rule == "2026-12-03"
     result["scored"] = scored
     result["criteria"] = {
         "H1": {"value": h1, "figure": H1_ENCODER_COUNTS,
@@ -369,20 +401,31 @@ def analyse(path):
         "H2": {"value": h2, "figure": H2_ANSWER_NM,
                "met": h2 <= H2_ANSWER_NM if scored else None},
         "H3": {"rms_last": rms_last, "rms_first": rms_first,
-               "ratio": (rms_last / rms_first if rms_first else None),
+               "ratio": (rms_last / rms_first
+                         if rms_first and rms_last is not None else None),
                "figure": H3_RIPPLE_GROWTH,
-               "met": h3 if scored else None}}
+               "met": h3 if scored and h3_decides else None,
+               "decides": h3_decides,
+               "would_meet_2026_12_03": h3 if scored else None}}
     if scored:
-        met = [x["met"] for x in result["criteria"].values()]
+        met = [x["met"] for h, x in result["criteria"].items()
+               if h != "H3" or h3_decides]
         result["verdict"] = "PASS" if all(met) else "MISS"
-        if h3 is False and rms_first == 0:
+        if h3_decides and h3 is False and rms_first == 0:
             result["notes"].append(
                 f"H3's miss comes from a quiet first window: RMS 0 over the "
                 f"first {RMS_SPAN_S:g} s, {rms_last:.5f} Nm over the last "
                 f"{RMS_SPAN_S:g} s")
+
+    def off_reference(span):
+        return {"rows": len(span),
+                "off": sum(1 for i in span if count(q[i]) != count(q_ref[i]))}
+
     result["encoder"] = {
         "readings": [{"offset": o, "samples": offsets.count(o)}
                      for o in sorted(set(offsets))],
+        "off_reference": {"first": off_reference(first_rows),
+                          "last": off_reference(last_rows)},
         "changes": len(steps), "steps_two_or_more": len(big),
         "first_two_count_step_t": t[big[0]] if big else None,
         "max_abs_pd_tau_t": t[peak], "pd_tau_at_max": tau[peak]}
@@ -483,6 +526,7 @@ def render(r):
         st = r.get("step")
         if st is not None:
             lines.append(f"  {step_text(st)}")
+    lines.append(f"  rule {r['rule']}: {RULES[r['rule']]}")
     if r["verdict"] == "INDETERMINATE":
         lines.append("verdict: INDETERMINATE (earns nothing)")
         lines += [f"  why: {x}" for x in r["indeterminate"]]
@@ -505,11 +549,20 @@ def render(r):
         ratio = ("n/a" if h3["ratio"] is None else f"{h3['ratio']:.4f}")
         bound = (None if h3["rms_first"] is None
                  else h3["figure"] * h3["rms_first"])
+        figure = (f"last at most {h3['figure']:g} x first = "
+                  f"{number(bound, 5, 'Nm')}")
+        if h3["decides"]:
+            judged = f"(figure: {figure}): {state(h3['met'])}"
+        else:
+            old = h3["would_meet_2026_12_03"]
+            outcome = ("not scored" if old is None else "would be met" if old
+                       else "would be NOT MET")
+            judged = (f"(recorded, no figure; the 2026-12-03 rule's figure, "
+                      f"{figure}, {outcome})")
         lines.append(f"  H3 ripple:  RMS of pd_tau, last 2 s "
                      f"{number(h3['rms_last'], 5, 'Nm')}, first 2 s "
                      f"{number(h3['rms_first'], 5, 'Nm')}, ratio {ratio} "
-                     f"(figure: last at most {h3['figure']:g} x first = "
-                     f"{number(bound, 5, 'Nm')}): {state(h3['met'])}")
+                     f"{judged}")
     lines += [f"  note: {x}" for x in r["notes"]]
     e = r["encoder"]
     if e is not None:
@@ -526,6 +579,14 @@ def render(r):
                             for x in most)
         lines.append(f"  encoder readings, counts from the reference's "
                      f"count (samples): {seen_text}{visited}")
+
+        def off(span):
+            share = ("n/a" if not span["rows"] else
+                     f"{100.0 * span['off'] / span['rows']:.2f} %")
+            return f"{span['off']} of {span['rows']} ({share})"
+        o = e["off_reference"]
+        lines.append(f"  readings off the reference's count: first 2 s "
+                     f"{off(o['first'])}, last 2 s {off(o['last'])}")
         big = ("" if e["first_two_count_step_t"] is None else
                f", the first at t={e['first_two_count_step_t']:.4f} s")
         lines.append(f"  {e['changes']} reading changes, "
@@ -547,13 +608,37 @@ def render(r):
     return "\n".join(lines)
 
 
+def arguments(argv):
+    """(the log, the rule) from the command line, --json left to main();
+    Refused, saying what is wrong, for anything else."""
+    args, rules, logs = iter(argv[1:]), [], []
+    for a in args:
+        if a == "--rule":
+            value = next(args, None)
+            if value is None or value.startswith("--"):
+                raise Refused(f"--rule without a value: {RULE_NAMES}")
+            if value not in RULES:
+                raise Refused(f"--rule {value}: no such rule; {RULE_NAMES}")
+            rules.append(value)
+        elif a != "--json":
+            logs.append(a)
+    if len(rules) > 1:
+        raise Refused(f"--rule given {len(rules)} times: once at most")
+    if len(logs) != 1 or logs[0].startswith("--"):
+        raise Refused(None)
+    return logs[0], rules[0] if rules else DEFAULT_RULE
+
+
 def main(argv):
-    args = [a for a in argv[1:] if a != "--json"]
-    if len(args) != 1 or args[0].startswith("--"):
+    try:
+        path, rule = arguments(argv)
+    except Refused as e:
+        if e.args[0] is not None:
+            print(f"pd_hold.py: {e}", file=sys.stderr)
         print(USAGE, file=sys.stderr)
         return EXIT_REFUSED
     try:
-        result = analyse(args[0])
+        result = analyse(path, rule)
     except Refused as e:
         print(e, file=sys.stderr)
         return EXIT_REFUSED
