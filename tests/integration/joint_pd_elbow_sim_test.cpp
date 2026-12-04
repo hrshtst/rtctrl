@@ -648,6 +648,84 @@ TEST_CASE("elbow PD explore flex", "[.][elbow_pd_explore]") {
   }
 }
 
+// The same screen for candidate A on every arm joint (arm_pd::kJoints), a
+// table for the review note; not part of the suite and nothing asserted
+// about the outcome. Run with integration_tests "[arm_pd_flex]".
+//
+// The plant has no dry friction at all (a joint with next to none), no
+// gravity, the encoder in whole counts, and one or three cycles of dead
+// time. Per joint: the link inertia at the two ends of its range over the
+// taught motion (one value where the rotor dominates), the three rotor
+// inertias, and three transmissions: the 13 Hz gear mode and the 4.5 Hz
+// structural mode of the elbow's screen, both PLANTED at this joint's
+// inertia whatever stiffness that takes, and the mode that the stiffness of
+// the elbow's 13 Hz case (0.031 and 0.02 kg m^2: 81 Nm/rad) gives on this
+// joint. The gear starts deflected by 0.05 rad. The app's motion stop is
+// an observer only, as in the elbow's screen.
+TEST_CASE("arm PD explore flex: candidate A on every arm joint",
+          "[.][arm_pd_flex]") {
+  struct Inertias {
+    double lo, hi;  // [kg m^2] the link's, over the taught motion
+  };
+  // model/crane_x7.ztk's joint-space inertia along the taught motion
+  // (2026-12-04 survey); under 0.001 on the last three.
+  const Inertias links[tuning::arm_pd::kJointCount] = {
+      {0.038, 0.059}, {0.059, 0.126}, {0.018, 0.031}, {0.031, 0.031},
+      {0.0003, 0.0003}, {0.0005, 0.0005}, {0.0002, 0.0002}};
+  const double w_elbow = 2.0 * M_PI * 13.0;
+  const double k_elbow =
+      w_elbow * w_elbow * (0.02 * kElbowLinkInertia) /
+      (0.02 + kElbowLinkInertia);
+  for (const auto& figures : tuning::arm_pd::kJoints) {
+    const Inertias& link = links[figures.joint];
+    for (int end = 0; end < (link.hi > link.lo ? 2 : 1); ++end) {
+      const double j_l = end == 0 ? link.lo : link.hi;
+      for (double j_m : kRotors) {
+        const double j_eff = j_m * j_l / (j_m + j_l);
+        struct Mode {
+          const char* what;
+          double f_hz, zeta;
+        };
+        const Mode modes[] = {
+            {"13 Hz", 13.0, 0.05},
+            {"4.5 Hz", 4.5, 0.03},
+            {"81 Nm/rad", std::sqrt(k_elbow / j_eff) / (2.0 * M_PI), 0.05}};
+        for (const Mode& mode : modes) {
+          for (int delay : {1, 3}) {
+            FlexCase c;
+            c.joint = figures.joint;
+            c.kp = figures.candidate_a.kp;
+            c.kd = figures.candidate_a.kd;
+            c.cap = figures.candidate_a_cap_nm;
+            c.j_l = j_l;
+            c.j_m = j_m;
+            c.f_hz = mode.f_hz;
+            c.zeta = mode.zeta;
+            c.delay_cycles = delay;
+            const FlexResult r = runFlex(c);
+            std::printf(
+                "arm PD flex j%d kp %.1f kd %.2f cap %.1f | J_l %.4f J_m "
+                "%.3f | %-9s %6.1f Hz zeta %.2f (kd bound %.3f) delay %d | "
+                "rate %+7.2f 1/s at %6.2f Hz; last second: link %7.2f mrad "
+                "p2p, %6.3f rad/s, |tau_pd| %6.1f mNm, clamped %llu",
+                c.joint, c.kp, c.kd, c.cap, c.j_l, c.j_m, mode.what, c.f_hz,
+                c.zeta, flexKdBound(c), c.delay_cycles, r.rate, r.freq_hz,
+                1e3 * r.late_link_pp, r.late_link_speed, 1e3 * r.late_torque,
+                static_cast<unsigned long long>(r.clamped));
+            if (r.stop.kind != MotionEnvelope::Kind::kNone) {
+              std::printf("; motion stop (%s) at %.2f s, link within %.1f "
+                          "mrad",
+                          x7::gravity::motionStopKindName(r.stop.kind),
+                          r.stop.t, 1e3 * r.stop_excursion);
+            }
+            std::printf("\n");
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST_CASE("SimArm's per-joint inertia and damping overrides: equal entries "
           "are the uniform setting, a wrong size is refused",
           "[sim_arm][elbow]") {

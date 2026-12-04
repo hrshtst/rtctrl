@@ -3672,3 +3672,138 @@ at 0.2 Nm. The two runs' estimates (0.19 and 0.31 Nm) lie on either side
 of it, a higher level brings back the swing at the near-pause, and the
 error that remains is in the motion's fastest part, which did not change
 with the level.
+
+### x7_pd on every arm joint: first figures and their screens (2026-12-04)
+
+The owner's direction after sitting 12: run the hold, the step and the
+tracking run on every arm joint, settle rough figures for each from its
+own runs, then go on to all joints following the taught motion together.
+
+**What the taught motion asks of each joint** (model
+`models/crane_x7/crane_x7.ztk`; inertia and gravity along the motion with
+the other joints on their own columns):
+
+| Joint | `--joint` | Servo | Range [deg] | First frame [deg] | Speed [rad/s] | Acceleration [rad/s^2] | Gravity [Nm] | Link inertia [kg m^2] |
+|---|---|---|---|---|---|---|---|---|
+| Shoulder pan | `pan` | ID 2 | -17.6 to +102.1 | +96.0 | 0.64 | 3.7 | 0 | 0.038 to 0.059 |
+| Shoulder tilt | `tilt` | ID 3 | -26.5 to -7.2 | -16.0 | 0.23 | 2.0 | +1.51 to +2.08 | 0.059 to 0.126 |
+| Upper-arm twist | `twist` | ID 4 | -28.8 to +9.7 | -13.9 | 0.47 | 2.7 | within 0.1 | 0.018 to 0.031 |
+| Elbow | `elbow` | ID 5 | -115.4 to -48.5 | -70.8 | 0.50 | 5.3 | 0.88 to 1.33 | 0.031 |
+| Forearm twist | `forearm` | ID 6 | -10.5 to +13.5 | +3.8 | 0.48 | 5.1 | about 0 | 0.0003 |
+| Wrist flex | `flex` | ID 7 | -24.7 to +29.2 | -23.7 | 0.86 | 10.7 | 0.06 | 0.0005 |
+| Wrist rotation | `wrist` | ID 8 | 3 degrees in all | -17.8 | 0.10 | | about 0 | under 0.001 |
+
+Every column stays 45 degrees or more inside the model's limits. The
+gripper does not move in the recording and is left out.
+
+**The first figures** (`arm_pd::kJoints` in `crane_x7_tuning.hpp`, one
+row per joint; `e737a09`):
+
+| Joint | Kp [Nm/rad] | Kd [Nm s/rad] | Feedback cap [Nm] | Friction level [Nm] | Rotor [kg m^2] | Feedforward bound [Nm] | Effort limit [Nm] |
+|---|---|---|---|---|---|---|---|
+| Shoulder pan | 8 | 0.25 | 1.0 | 0.1 | 0.02 | 1.0 | 1.5 |
+| Shoulder tilt | 8 | 0.25 | 1.0 | 0.2 | 0.02 | 1.0 | 1.5 |
+| Upper-arm twist | 8 | 0.25 | 1.0 | 0.1 | 0.02 | 1.0 | 1.5 |
+| Elbow | 8 | 0.25 | 1.0 | 0.2 | 0.02 | 1.0 | 1.5 |
+| Forearm twist | 5 | 0.25 | 0.5 | 0.05 | 0.01 | 0.5 | 1.0 |
+| Wrist flex | 5 | 0.25 | 0.5 | 0.05 | 0.01 | 0.5 | 1.0 |
+| Wrist rotation | 5 | 0.25 | 0.5 | 0.05 | 0.01 | 0.5 | 1.0 |
+
+- **Where they come from:** the three large joints borrow the elbow's
+  candidate A, the three small ones the wrist rotation's top level, which
+  ran on the arm on 2026-11-30. They are starting values, not results:
+  each joint's own runs replace them.
+- **The friction levels are guesses on the low side.** The September
+  position-mode log read 0.01 Nm on the pan, 0.75 on the tilt, 0.03 on
+  the twist and 0.07 on the wrist flex as directional half-differences;
+  the elbow read 0.48 there and 0.19 to 0.31 Nm in its tracking runs.
+  The tilt's first value was 0.4 Nm; with little friction in the plant
+  it pushed the tilt 7.6 degrees off and reached the cap, so it is 0.2.
+- **The step and the tracking procedure are shared:** the 10 degree
+  step, the home move, the arrival check, the loss watch and the speed
+  stop are the elbow's on every joint.
+
+**The app, the checker and the tools.** `x7_pd --joint` takes the seven
+names above. Each joint has candidate A (`--level A`) as a hold, with
+`--step` or with `--track`; the five new joints have nothing else (no
+ladder, no `--move`, no probe), and candidate A runs on the reply-paced
+loop only. The elbow's and the wrist rotation's existing runs are
+unchanged. `check_float_log.py --pd` reads any joint's log against the
+same table and refuses a log that carries another joint's figures
+(`947d0d7`); all 86 logs of the earlier sittings keep their verdicts and
+messages. `pd_track.py` and `pd_phases.py` name the joint. `pd_hold.py`
+and `pd_step.py` keep scoring the elbow and the wrist rotation; on the
+other five joints they print the measures and say that no pass figures
+are set. A new emulator test (`x7_pd_joints_smoke`) runs a hold, a step
+and a small recorded motion on each of the six joints.
+
+**Rigid simulation: each joint alone on its taught column.** 72 runs per
+joint: breakaway friction 0.02, 0.2, 0.5 and 1.0 Nm, sliding at half or
+all of it, three rotor inertias, released 5 degrees ahead and 20 degrees
+to either side of the first frame. Largest figures over the completed
+runs:
+
+| Joint | Completed up to 0.5 Nm | Tracking error [deg] | RMS [deg] | Fastest 50 ms mean [rad/s] | Feedback [Nm] | At 1.0 Nm |
+|---|---|---|---|---|---|---|
+| Shoulder pan | 54 of 54 | 4.5 | 2.5 | 0.69 | 0.69 | 6 of 18 |
+| Shoulder tilt | 54 of 54 | 3.7 | 2.0 | 0.42 | 0.59 | 6 of 18 |
+| Upper-arm twist | 54 of 54 | 3.8 | 2.5 | 0.60 | 0.57 | 6 of 18 |
+| Forearm twist | 42 of 54 | 5.1 | 2.7 | 0.81 | 0.50 (cap) | 0 of 18 |
+| Wrist flex | 42 of 54 | 5.7 | 2.7 | 1.35 | 0.50 (cap) | 0 of 18 |
+| Wrist rotation | 42 of 54 | 5.1 | 2.6 | 0.72 | 0.50 (cap) | 0 of 18 |
+
+- A run that does not complete ends `NOT ARRIVED`: the home move stops
+  short and the joint holds there, powered. On the small joints that
+  starts at 0.5 Nm of breakaway friction, where the cap and the level
+  together (0.55 Nm) barely exceed it.
+- **The wrist flex is the fast one:** its column asks 0.86 rad/s and
+  10.7 rad/s^2, and with next to no friction the joint reaches a 50 ms
+  mean of 1.35 rad/s with the feedback at its cap. The speed stop for
+  these runs is 2 rad/s.
+- With next to no friction (0.02 Nm) every joint completes all its runs.
+- **What this simulation does not show:** the floating joints never move
+  in it, because their assumed friction holds them. On the arm the
+  shoulder tilt sank 2.8 degrees while the elbow moved (sitting 12).
+- **The shoulder tilt is lightly damped at these gains** if its friction
+  is small: a damping ratio of about 0.1 on its inertia without
+  friction. Its step on the arm is the first look at that.
+
+**Flexible joint, no friction at all: the hold.** The elbow's screen
+repeated on every joint (hidden case `[arm_pd_flex]`): a two-mass joint
+without dry friction or gravity, the encoder in whole counts, one or three
+cycles of dead time, the gear deflected by 0.05 rad at the start. Three
+transmissions: a 13 Hz and a 4.5 Hz mode planted at the joint's own
+inertia whatever stiffness that takes, and the stiffness that the elbow's
+13 Hz case implies (81 Nm/rad) carried to the joint. Rotor 0.005, 0.02
+and 0.05 kg m^2. "Decays" means the joint comes to rest within two counts.
+
+| Joint | 13 Hz planted | 4.5 Hz planted | 81 Nm/rad (mode on this joint) |
+|---|---|---|---|
+| Shoulder pan | decays | grows; the motion stop ends it | decays (9 to 22 Hz) |
+| Shoulder tilt | decays | grows at the low inertia and the motion stop ends it; at the high one a swing of 1 to 3 degrees stays, below the stop | decays (8 to 21 Hz) |
+| Upper-arm twist | decays, except the lightest corner (0.018 and 0.005 kg m^2): sustained at the cap until the motion stop | grows; the motion stop ends it | decays (10 to 23 Hz) |
+| Elbow | decays | grows; the motion stop ends it | decays (10 to 22 Hz) |
+| Forearm twist | sustained at the cap with rotor 0.005 and 0.02 until the motion stop; decays with 0.05 | grows; the motion stop ends it | decays, or one count at about 0.1 Nm with rotor 0.005 (83 to 85 Hz) |
+| Wrist flex | the same | the same | the same (64 to 67 Hz) |
+| Wrist rotation | the same | the same | the same (102 to 103 Hz) |
+
+- **The pattern is the elbow's:** the damping gain is safe below
+  2 zeta omega (J_m + J_l). At 0.25 Nm s/rad the 13 Hz mode clears that
+  on the large joints and not on a small joint with a light rotor; the
+  4.5 Hz mode clears it nowhere except on the tilt at its largest
+  inertia. Where it grows, the speed stop ends the run with the link
+  within 3 to 7 degrees of where it started.
+- **A 13 Hz mode on a small joint needs a very soft transmission**
+  (about 2 Nm/rad on 0.0003 kg m^2). With the elbow's stiffness the mode
+  sits at 64 to 103 Hz and decays. The wrist rotation held on the arm at
+  these very gains (2026-11-30: no oscillation, returns in 0.3 to 0.4 s
+  without overshoot). The forearm twist and the wrist flex have not run.
+- This screen has no dry friction, so it is the case of a joint with next
+  to none. It says nothing about a step or a motion.
+
+**The plan on the arm.** One joint per sitting or several, as the owner
+decides, in this order: wrist rotation, wrist flex, forearm twist,
+upper-arm twist, shoulder pan, shoulder tilt. Per joint: a plain hold, a
+step in each direction, then the joint alone on its taught column with
+the others floating. Its friction level is then read from its own
+tracking run, as on the elbow. All seven together come after that.
