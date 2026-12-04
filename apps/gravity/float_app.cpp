@@ -4754,13 +4754,25 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       return 1;
     }
     x7::ShutdownGuard shutdown{*session.arm};
+    // A refusal between the activation and the switch to current mode: the
+    // arm is torqued in position mode by then, so the exit gives the
+    // operator the same confirmation every other end gives (review
+    // finding: this path returned without one, and a run sheet that says
+    // "powered until RUN OVER" had nothing to wait for). On an unclean
+    // shutdown the guard's SHUTDOWN FAULT is all that is printed.
+    const auto refusedAfterActivation = [&shutdown]() {
+      if (shutdown.run()) {
+        std::printf("RUN OVER: the verified shutdown completed; torque is "
+                    "off and the arm is limp\n");
+      }
+      return 1;
+    };
 
     // Held posture — the preload's evaluation point.
     const auto fb = session.arm->lastFeedback();
     if (static_cast<int>(fb.size()) != model::kCanonicalDof) {
       std::fprintf(stderr, "held-posture read failed — aborting\n");
-      shutdown.run();
-      return 1;
+      return refusedAfterActivation();
     }
     // Refuse a float from inside the soft-limit margin band, as
     // x7_track does: the current gate would cut the gravity support in
@@ -4773,8 +4785,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                    "and rerun\n",
                    violation->joint, violation->position, violation->lower,
                    violation->upper);
-      shutdown.run();
-      return 1;
+      return refusedAfterActivation();
     }
     // x7_pd --track: the motion's clearance once more, against the servo's
     // own soft limits (its position limit registers, read at the
@@ -4788,8 +4799,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       if (!clearance.empty()) {
         std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
                      clearance.c_str());
-        shutdown.run();
-        return 1;
+        return refusedAfterActivation();
       }
     }
     // x7_pd --move: no direction is chosen here. The joint may be moved

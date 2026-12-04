@@ -2868,7 +2868,55 @@ EOF
       exit 1;
     }
   done
-  echo "a track whose column keeps less than 10 degrees from the servo's limit is refused after the activation, exit 1, never in current mode"
+  # ... and the refusal ends with the verified shutdown's confirmation, as
+  # every other end does (review finding: this exit printed none, so an
+  # operator told that the arm is powered until RUN OVER had nothing to
+  # wait for). Once, after the refusal, and no SHUTDOWN FAULT.
+  [ "$(echo "$RUN" | grep -c "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$")" -eq 1 ] || {
+    echo "T5c: the refusal did not end with one RUN OVER line"; exit 1;
+  }
+  [ "$(echo "$RUN" | tail -n 1)" = "RUN OVER: the verified shutdown completed; torque is off and the arm is limp" ] || {
+    echo "T5c: RUN OVER is not the refused run's last line"; exit 1;
+  }
+  if echo "$RUN" | grep -q "SHUTDOWN FAULT"; then
+    echo "T5c: a SHUTDOWN FAULT on a clean refusal"; exit 1
+  fi
+  echo "a track whose column keeps less than 10 degrees from the servo's limit is refused after the activation, exit 1, never in current mode, RUN OVER printed"
+
+  # T5d: the other refusal between the activation and the switch, on the
+  # same emulator: the elbow placed on that limit register's value (1195;
+  # the emulator does not place a servo past its limit) and the register
+  # then lowered to 1150, so the posture itself is refused (the soft-limit
+  # margin band). The same confirmation ends it.
+  place_servo "$LINK24" 5 1195
+  "$INSPECT" --port "$LINK24" write 5 max_position_limit 1150 >/dev/null
+  set +e
+  RUN=$("$PD" --config "$CONFIG" --port "$LINK24" "${LOOP[@]}" \
+    --joint elbow --level A --track "$OUT/track_small.zvs" \
+    --log "$OUT/elbow_track_band.csv" --evaluation-time 12 25 \
+    </dev/null 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  [ "$RC" -eq 1 ] || { echo "T5d: expected exit 1, got $RC"; exit 1; }
+  echo "$RUN" | grep -q "^joint 3 is at .* rad, within its soft-limit margin band " || {
+    echo "T5d: missing the margin-band refusal"; exit 1;
+  }
+  if echo "$RUN" | grep -q "switching to current mode\|elbow PD DEMONSTRATION\|release marker\|READY\|SHUTDOWN FAULT"; then
+    echo "T5d: the run went on past the refusal, or faulted"; exit 1
+  fi
+  [ "$(echo "$RUN" | tail -n 1)" = "RUN OVER: the verified shutdown completed; torque is off and the arm is limp" ] || {
+    echo "T5d: RUN OVER is not the refused run's last line"; exit 1;
+  }
+  for id in 2 3 4 5 6 7 8 9; do
+    MODE_NOW=$("$INSPECT" --port "$LINK24" read "$id" operating_mode)
+    TORQUE_NOW=$("$INSPECT" --port "$LINK24" read "$id" torque_enable)
+    [ "$MODE_NOW" = 3 ] && [ "$TORQUE_NOW" = 0 ] || {
+      echo "T5d: servo id $id in operating mode $MODE_NOW, torque_enable $TORQUE_NOW (expected 3 and 0)"
+      exit 1;
+    }
+  done
+  echo "a posture inside the soft-limit margin band is refused after the activation, exit 1, RUN OVER printed"
 
   # The track logs read by check_float_log.py --pd, each accepted with its
   # outcome in the summary line (every float mode refuses them, as any
