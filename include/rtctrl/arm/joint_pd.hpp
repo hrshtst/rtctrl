@@ -8,6 +8,7 @@
 #include "rtctrl/arm/runner.hpp"
 #include "rtctrl/model/chain_model.hpp"
 #include "rtctrl/model/joint_map.hpp"
+#include "rtctrl/model/trajectory.hpp"
 #include "rtctrl/model/zvector.hpp"
 
 namespace rtctrl::arm {
@@ -22,7 +23,12 @@ namespace rtctrl::arm {
 // alone, exactly what GravityComp emits (a controller with no joint
 // enabled is GravityComp). An enabled joint can also carry a bias torque
 // outside the cap (setBias, 0 unless a caller sets one; the breakaway
-// probe's staircase).
+// probe's staircase), and, while a motion is followed (startTrack), a
+// bounded feedforward outside the cap, scaled by the ramp
+// (setTrackFeedforward):
+//
+//   + ramp * clamp(model_i + rotor_i ddq_ref_i
+//                  + friction_i tanh(dq_ref_i / blend_i), +-ff_limit_i)
 //
 //  * v_i is estimated on the host from the encoder position: a backward
 //    difference over the MEASURED interval, then a first-order low-pass.
@@ -58,6 +64,10 @@ namespace rtctrl::arm {
 //  * One optional reference motion per joint: a minimum-jerk displacement
 //    out and back (startMove), or a step that stays (startStep), taken
 //    only from rest on the anchor. Until then the reference is the anchor.
+//  * Or one motion for every enabled joint together (startTrack): a
+//    minimum-jerk home move from the anchors to the motion's first frame,
+//    a rest there, and the motion itself once every enabled joint has
+//    arrived on its first frame.
 //
 // Nothing here stops a run: the caller's loop keeps its own stop rules,
 // and the telemetry (reference, velocity estimate, feedback torque,
@@ -74,6 +84,13 @@ class JointPd : public Controller {
     bool clamped = false; // the cap acted in this update
     double tau_g = 0.0;     // [Nm] the gravity term of this update
     double tau_bias = 0.0;  // [Nm] the bias added in this update (setBias)
+    // [rad/s^2] the reference's acceleration: a track's (startTrack); 0
+    // on every other reference
+    double ddq_ref = 0.0;
+    // [Nm] the feedforward added in this update, after its bound and the
+    // ramp (setTrackFeedforward)
+    double tau_ff = 0.0;
+    bool ff_clamped = false;  // the feedforward's bound acted in this update
   };
 
   JointPd(model::ChainModel& chain, const model::JointMap& map)
@@ -207,7 +224,8 @@ class JointPd : public Controller {
   // peaks at peak_speed [rad/s]. One motion per joint; a second call while
   // one is pending or running is refused (returns false), and so is one
   // asked for before a deferred controller has engaged (the motion is
-  // relative to the anchor, which does not exist yet).
+  // relative to the anchor, which does not exist yet), and every one after
+  // a track was started (startTrack).
   bool startMove(int i, double t_start, double amplitude,
                  double peak_speed) {
     checkJoint(i);
@@ -217,6 +235,7 @@ class JointPd : public Controller {
       return false;
     }
     if (deferred_ && !engaged()) return false;
+    if (track_state_ != TrackState::kNone) return false;
     if (j.step_state != StepState::kNone) return false;
     if (j.move_set && !moveOver(j, t_last_)) return false;
     j.move_set = true;
@@ -259,9 +278,9 @@ class JointPd : public Controller {
   // One step per joint and never together with a motion: refused (returns
   // false) when a step or a motion has been set on the joint, when the
   // joint is not enabled, on a non-finite or zero amplitude, a non-finite
-  // time, a negative or non-finite rest_band or rest_s, and before a
-  // deferred controller has engaged (the step is relative to the anchor,
-  // which does not exist yet).
+  // time, a negative or non-finite rest_band or rest_s, before a deferred
+  // controller has engaged (the step is relative to the anchor, which does
+  // not exist yet), and after a track was started (startTrack).
   bool startStep(int i, double t_start, double amplitude, double rest_band,
                  double rest_s) {
     checkJoint(i);
@@ -273,6 +292,7 @@ class JointPd : public Controller {
       return false;
     }
     if (deferred_ && !engaged()) return false;
+    if (track_state_ != TrackState::kNone) return false;
     if (j.step_state != StepState::kNone || j.move_set) return false;
     j.step_state = StepState::kPending;
     j.step_t0 = t_start;
@@ -297,6 +317,166 @@ class JointPd : public Controller {
     checkJoint(i);
     const Joint& j = joints_[i];
     return j.move_set ? j.move_t0 + 2.0 * j.move_T : -1.0;
+  }
+
+  // Feedforward of enabled joint i while a motion is followed (startTrack):
+  //
+  //   ff_i = model_i + rotor ddq_ref_i + friction tanh(dq_ref_i / blend)
+  //
+  // bounded to +-limit (an update in which the bound acts is counted,
+  // ffClampedUpdates), scaled by the gain ramp and added outside the cap,
+  // in every update from the first one after the track's t_start on (none
+  // before, and none without a track). model_i is the chain model's
+  // dynamic term when it is switched on (setTrackModelFeedforward), 0
+  // otherwise. A limit of 0 (the default) gives the joint no feedforward.
+  struct TrackFeedforward {
+    double rotor = 0.0;     // [kg m^2] times the reference's acceleration
+    double friction = 0.0;  // [Nm] times tanh(reference rate / blend)
+    double blend = 0.02;    // [rad/s]
+    double limit = 0.0;     // [Nm] bound on |ff_i|; 0 = no feedforward
+  };
+  // Before the first update() only. Throws (as setJoint) on a bad joint,
+  // a joint that is not enabled, a negative or non-finite rotor, friction
+  // or limit, and a blend that is not positive and finite.
+  void setTrackFeedforward(int i, const TrackFeedforward& ff) {
+    if (started()) {
+      throw std::logic_error("JointPd: setTrackFeedforward after start");
+    }
+    checkJoint(i);
+    if (!joints_[i].enabled || !(ff.rotor >= 0.0) ||
+        !std::isfinite(ff.rotor) || !(ff.friction >= 0.0) ||
+        !std::isfinite(ff.friction) || !(ff.limit >= 0.0) ||
+        !std::isfinite(ff.limit) || !(ff.blend > 0.0) ||
+        !std::isfinite(ff.blend)) {
+      throw std::invalid_argument("JointPd: invalid track feedforward");
+    }
+    joints_[i].ff = ff;
+  }
+  // Adds the chain model's dynamic term to every enabled joint's
+  // feedforward: model_i = ID(q_p, dq_p, ddq_p)_i - g(q_p)_i, where the
+  // posture q_p has every enabled joint at its reference and every other
+  // joint at its reading of the update, and dq_p, ddq_p are the enabled
+  // joints' reference rate and acceleration (zero elsewhere). Two model
+  // evaluations per update from the first one after the track's t_start
+  // on; none before, and none without a track. Before the first update()
+  // only.
+  void setTrackModelFeedforward(bool on) {
+    if (started()) {
+      throw std::logic_error("JointPd: setTrackModelFeedforward after start");
+    }
+    trk_model_ff_ = on;
+  }
+
+  // What startTrack's caller asks of the home move and the arrival.
+  struct TrackOptions {
+    double home_peak_speed = 0.0;  // [rad/s] > 0
+    double home_rest_s = 0.0;      // [s] >= 0, at rest on the first frame
+    double arrival_tol = 0.0;      // [rad] > 0
+  };
+  // The state of the track (startTrack).
+  enum class TrackState {
+    kNone,        // no track started
+    kPending,     // started; its time has not come: the anchors, at rest
+    kHome,        // the home move from the anchors to the first frame
+    kHomeRest,    // on the first frame, at rest, until the deciding update
+    kTracking,    // following the motion
+    kDone,        // the motion is over: its last frame, at rest, for good
+    kNotArrived,  // a joint was off its first frame at the deciding update:
+                  // the first frame, at rest, for good
+  };
+
+  // Starts following `motion` on every enabled joint (its own component,
+  // canonical index) at run time t_start; the joints that are not enabled
+  // keep gravity alone. The controller keeps a pointer to `motion` (the
+  // caller keeps it alive) and takes its first frame, motion.sample(0),
+  // here. Each enabled joint i's reference, with first_i its first frame:
+  //  * kPending, up to and including t_start: the anchor, at rest.
+  //  * kHome, then: a minimum-jerk move from the anchor to first_i, over
+  //    one common duration T = max(0.2 s, 15/8 max_i |first_i - anchor_i|
+  //    / home_peak_speed) fixed here, so the farthest joint's reference
+  //    rate peaks at home_peak_speed (trackHomeDuration).
+  //  * kHomeRest, from t_start + T: first_i, at rest.
+  //  * The first update at or after t_start + T + home_rest_s decides:
+  //    when every enabled joint's reading in it lies within arrival_tol of
+  //    its first frame, that update's time is the motion's time 0
+  //    (trackMotionStart) and from it on the reference is the motion's
+  //    sample at the time since, with its rate and acceleration
+  //    (kTracking), and from the first update at or past the motion's
+  //    duration its last frame, at rest, for good (kDone). Otherwise the
+  //    reference stays on the first frame, at rest, for good (kNotArrived):
+  //    the arm keeps holding, and nothing here stops a run.
+  // One track per controller and never together with a motion or a step:
+  // refused (returns false, nothing changes) on a motion of another size
+  // or with a duration that is not positive and finite, a non-finite
+  // t_start, a home_peak_speed or arrival_tol that is not positive and
+  // finite, a home_rest_s that is negative or not finite, with no joint
+  // enabled, before the controller has engaged (there are no anchors yet:
+  // a deferred controller before its engaging update, any controller
+  // before its first), when an enabled joint has a step or a motion set,
+  // on a t_start before the last update's time (the home move would begin
+  // part-way through its profile), on a first frame that is not finite
+  // for an enabled joint, and when a track was already started. After it,
+  // startMove and startStep are refused on every joint.
+  // A value that is not finite from the motion later on, for an enabled
+  // joint, ends the track (kDone, trackBadSample) on the references of
+  // the update before, at rest: it never reaches the torque.
+  bool startTrack(const model::Trajectory& motion, double t_start,
+                  const TrackOptions& options) {
+    if (track_state_ != TrackState::kNone) return false;
+    if (motion.size() != model::kCanonicalDof) return false;
+    const double duration = motion.duration();
+    if (!std::isfinite(duration) || !(duration > 0.0)) return false;
+    if (!std::isfinite(t_start)) return false;
+    if (!(options.home_peak_speed > 0.0) ||
+        !std::isfinite(options.home_peak_speed) ||
+        !(options.home_rest_s >= 0.0) || !std::isfinite(options.home_rest_s) ||
+        !(options.arrival_tol > 0.0) || !std::isfinite(options.arrival_tol)) {
+      return false;
+    }
+    if (!engaged()) return false;
+    bool any = false;
+    for (const Joint& j : joints_) {
+      if (!j.enabled) continue;
+      if (j.step_state != StepState::kNone || j.move_set) return false;
+      any = true;
+    }
+    if (!any) return false;
+    // a home move cannot begin in the past: the reference would jump into
+    // its profile
+    if (t_start < t_last_) return false;
+    motion.sample(0.0, trk_first_.get());
+    double T = kMinMoveLegS;
+    for (int i = 0; i < model::kCanonicalDof; ++i) {
+      const Joint& j = joints_[i];
+      if (!j.enabled) continue;
+      if (!std::isfinite(trk_first_[i])) return false;
+      T = std::max(T, (15.0 / 8.0) * std::fabs(trk_first_[i] - j.anchor) /
+                          options.home_peak_speed);
+    }
+    trk_motion_ = &motion;
+    trk_duration_ = duration;
+    trk_t_start_ = t_start;
+    trk_home_T_ = T;
+    trk_home_end_ = t_start + T;
+    trk_decide_ = trk_home_end_ + options.home_rest_s;
+    trk_tol_ = options.arrival_tol;
+    track_state_ = TrackState::kPending;
+    return true;
+  }
+  TrackState trackState() const { return track_state_; }
+  // The home move's duration T [s]; negative when no track was started.
+  double trackHomeDuration() const { return trk_home_T_; }
+  // Run time of the update that started the motion (its time 0); negative
+  // until kTracking.
+  double trackMotionStart() const { return trk_t0_; }
+  // The motion gave a value that is not finite for an enabled joint while
+  // it was followed (or as its last frame): the track ended there (kDone)
+  // with every reference held where it was in the update before, at rest.
+  bool trackBadSample() const { return trk_bad_sample_; }
+  // Updates in which the feedforward's bound acted on joint i.
+  std::uint64_t ffClampedUpdates(int i) const {
+    checkJoint(i);
+    return joints_[i].ff_clamped_updates;
   }
 
   const Telemetry& telemetry(int i) const {
@@ -359,6 +539,12 @@ class JointPd : public Controller {
       const double ramp =
           !engaged() ? 0.0
                      : ramp_s_ <= 0.0 ? 1.0 : std::min(1.0, since / ramp_s_);
+      // A track (only an engaged controller has one): its state and every
+      // enabled joint's reference for this update, and the model's term
+      // when there is a feedforward (from the first update after t_start).
+      const bool track = track_state_ != TrackState::kNone;
+      if (track) trackUpdate(state, t);
+      const bool track_ff = track && track_state_ != TrackState::kPending;
       for (int i = 0; i < model::kCanonicalDof; ++i) {
         Joint& j = joints_[i];
         if (!j.enabled) continue;
@@ -405,15 +591,34 @@ class JointPd : public Controller {
         }
         double q_ref = j.anchor;
         double dq_ref = 0.0;
-        reference(j, t, &q_ref, &dq_ref);
+        double ddq_ref = 0.0;
+        if (track) {
+          q_ref = trk_q_[i];
+          dq_ref = trk_dq_[i];
+          ddq_ref = trk_ddq_[i];
+        } else {
+          reference(j, t, &q_ref, &dq_ref);
+        }
         const double pd =
             ramp * (j.kp * (q_ref - q) + j.kd * (dq_ref - j.v));
         const double capped = std::clamp(pd, -j.cap, j.cap);
         const bool clamped = capped != pd;
         if (clamped) ++j.clamped_updates;
         zVecElemNC(cmd.tau.get(), i) += capped + j.bias;
-        telemetry_[i] = {true,   q_ref,   dq_ref, j.v,
-                         capped, clamped, tau_g,  j.bias};
+        // the track's feedforward: bounded, ramped, outside the cap
+        double tau_ff = 0.0;
+        bool ff_clamped = false;
+        if (track_ff && j.ff.limit > 0.0) {
+          const double ff = trk_model_[i] + j.ff.rotor * ddq_ref +
+                            j.ff.friction * std::tanh(dq_ref / j.ff.blend);
+          const double bounded = std::clamp(ff, -j.ff.limit, j.ff.limit);
+          ff_clamped = bounded != ff;
+          if (ff_clamped) ++j.ff_clamped_updates;
+          tau_ff = ramp * bounded;
+          zVecElemNC(cmd.tau.get(), i) += tau_ff;
+        }
+        telemetry_[i] = {true,  q_ref,  dq_ref,  j.v,    capped,    clamped,
+                         tau_g, j.bias, ddq_ref, tau_ff, ff_clamped};
       }
     }
     t_last_ = t;
@@ -454,6 +659,8 @@ class JointPd : public Controller {
     bool step_out_seen = false;    // a watched reading left the band ...
     double step_out_t = 0.0;       // ... last at this time
     std::uint64_t clamped_updates = 0;
+    TrackFeedforward ff;  // while a track is followed (setTrackFeedforward)
+    std::uint64_t ff_clamped_updates = 0;
   };
 
   static void checkJoint(int i) {
@@ -464,13 +671,125 @@ class JointPd : public Controller {
   static bool moveOver(const Joint& j, double t) {
     return t >= j.move_t0 + 2.0 * j.move_T;
   }
-  // Minimum-jerk blend s(u) = 10u^3 - 15u^4 + 6u^5 on [0, 1] and its
-  // derivative with respect to u.
+  // Minimum-jerk blend s(u) = 10u^3 - 15u^4 + 6u^5 on [0, 1] and its first
+  // and second derivatives with respect to u.
   static double blend(double u) {
     return u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
   }
   static double blendRate(double u) {
     return 30.0 * u * u * (1.0 - u) * (1.0 - u);
+  }
+  static double blendAcc(double u) {
+    return 60.0 * u * (1.0 - u) * (1.0 - 2.0 * u);
+  }
+  // The track's update (startTrack): advances its state at run time t on
+  // the readings of `state`, fills every enabled joint's reference into
+  // trk_q_, trk_dq_ and trk_ddq_, and, with the model's feedforward
+  // switched on and from the first update after t_start, the model's term
+  // into trk_model_. Allocates nothing.
+  void trackUpdate(const JointState& state, double t) {
+    if (track_state_ == TrackState::kPending && t > trk_t_start_) {
+      track_state_ = TrackState::kHome;
+    }
+    if (track_state_ == TrackState::kHome && t >= trk_home_end_) {
+      track_state_ = TrackState::kHomeRest;
+    }
+    if (track_state_ == TrackState::kHomeRest && t >= trk_decide_) {
+      // the deciding update: every enabled joint on its first frame, or
+      // the motion never starts
+      bool arrived = true;
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        if (!joints_[i].enabled) continue;
+        const double q = zVecElemNC(state.q.get(), i);
+        if (!(std::fabs(q - trk_first_[i]) <= trk_tol_)) arrived = false;
+      }
+      if (arrived) {
+        track_state_ = TrackState::kTracking;
+        trk_t0_ = t;
+      } else {
+        track_state_ = TrackState::kNotArrived;
+      }
+    }
+    // A value that is not finite must never reach the torque: the track
+    // ends on the references of the update before (trk_q_ still holds
+    // them here), at rest.
+    bool bad = false;
+    if (track_state_ == TrackState::kTracking &&
+        !(t - trk_t0_ < trk_duration_)) {
+      track_state_ = TrackState::kDone;
+      trk_motion_->sample(trk_duration_, trk_mq_.get());
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        if (joints_[i].enabled && !std::isfinite(trk_mq_[i])) bad = true;
+        trk_last_[i] = trk_mq_[i];
+      }
+    } else if (track_state_ == TrackState::kTracking) {
+      trk_motion_->sample(t - trk_t0_, trk_mq_.get(), trk_mdq_.get(),
+                          trk_mddq_.get());
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        if (joints_[i].enabled &&
+            !(std::isfinite(trk_mq_[i]) && std::isfinite(trk_mdq_[i]) &&
+              std::isfinite(trk_mddq_[i]))) {
+          bad = true;
+        }
+      }
+    }
+    if (bad) {
+      track_state_ = TrackState::kDone;
+      trk_bad_sample_ = true;
+      for (int i = 0; i < model::kCanonicalDof; ++i) trk_last_[i] = trk_q_[i];
+    }
+    const double u = (t - trk_t_start_) / trk_home_T_;
+    const double T = trk_home_T_;
+    for (int i = 0; i < model::kCanonicalDof; ++i) {
+      const Joint& j = joints_[i];
+      if (!j.enabled) continue;
+      double q_ref = j.anchor;
+      double dq_ref = 0.0;
+      double ddq_ref = 0.0;
+      switch (track_state_) {
+        case TrackState::kNone:
+        case TrackState::kPending:
+          break;
+        case TrackState::kHome: {
+          const double d = trk_first_[i] - j.anchor;
+          q_ref = j.anchor + d * blend(u);
+          dq_ref = d * blendRate(u) / T;
+          ddq_ref = d * blendAcc(u) / (T * T);
+          break;
+        }
+        case TrackState::kHomeRest:
+        case TrackState::kNotArrived:
+          q_ref = trk_first_[i];
+          break;
+        case TrackState::kTracking:
+          q_ref = trk_mq_[i];
+          dq_ref = trk_mdq_[i];
+          ddq_ref = trk_mddq_[i];
+          break;
+        case TrackState::kDone:
+          q_ref = trk_last_[i];
+          break;
+      }
+      trk_q_[i] = q_ref;
+      trk_dq_[i] = dq_ref;
+      trk_ddq_[i] = ddq_ref;
+    }
+    if (trk_model_ff_ && track_state_ != TrackState::kPending) {
+      // the posture: the enabled joints at their reference, every other
+      // joint where it reads, at rest
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        const bool on = joints_[i].enabled;
+        trk_qp_[i] = on ? trk_q_[i] : zVecElemNC(state.q.get(), i);
+        trk_dqp_[i] = on ? trk_dq_[i] : 0.0;
+        trk_ddqp_[i] = on ? trk_ddq_[i] : 0.0;
+      }
+      chain_.inverseDynamics(map_, trk_qp_.get(), trk_dqp_.get(),
+                             trk_ddqp_.get(), trk_id_.get());
+      chain_.gravityTorque(map_, trk_qp_.get(), trk_gp_.get());
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        trk_model_[i] = trk_id_[i] - trk_gp_[i];
+      }
+    }
   }
   static void reference(const Joint& j, double t, double* q_ref,
                         double* dq_ref) {
@@ -505,6 +824,34 @@ class JointPd : public Controller {
   Joint joints_[model::kCanonicalDof];
   Telemetry telemetry_[model::kCanonicalDof];
   double tau_cmd_[model::kCanonicalDof] = {};
+  // The track (startTrack). Its vectors are allocated here, with the
+  // controller: update() allocates nothing.
+  TrackState track_state_ = TrackState::kNone;
+  const model::Trajectory* trk_motion_ = nullptr;
+  bool trk_model_ff_ = false;
+  double trk_duration_ = 0.0;   // [s] the motion's
+  double trk_t_start_ = 0.0;    // [s] run time the home move starts after
+  double trk_home_T_ = -1.0;    // [s] the home move's duration; < 0: none
+  double trk_home_end_ = 0.0;   // [s] t_start + T
+  double trk_decide_ = 0.0;     // [s] t_start + T + home_rest_s
+  double trk_tol_ = 0.0;        // [rad] the arrival tolerance
+  double trk_t0_ = -1.0;        // [s] the motion's time 0; < 0 until then
+  bool trk_bad_sample_ = false;  // the motion gave a non-finite value
+  model::ZVector trk_first_{model::kCanonicalDof};  // motion.sample(0)
+  model::ZVector trk_last_{model::kCanonicalDof};   // its last frame
+  model::ZVector trk_mq_{model::kCanonicalDof};     // the motion's sample
+  model::ZVector trk_mdq_{model::kCanonicalDof};
+  model::ZVector trk_mddq_{model::kCanonicalDof};
+  model::ZVector trk_qp_{model::kCanonicalDof};  // the model's posture ...
+  model::ZVector trk_dqp_{model::kCanonicalDof};
+  model::ZVector trk_ddqp_{model::kCanonicalDof};
+  model::ZVector trk_id_{model::kCanonicalDof};  // ... ID(q_p, dq_p, ddq_p)
+  model::ZVector trk_gp_{model::kCanonicalDof};  // ... g(q_p)
+  // this update's reference and model term per joint
+  double trk_q_[model::kCanonicalDof] = {};
+  double trk_dq_[model::kCanonicalDof] = {};
+  double trk_ddq_[model::kCanonicalDof] = {};
+  double trk_model_[model::kCanonicalDof] = {};
 };
 
 }  // namespace rtctrl::arm

@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "rtctrl/arm/crane_x7_tuning.hpp"
 #include "rtctrl/arm/gravity_comp.hpp"
@@ -17,6 +19,8 @@
 #include "rtctrl/dxl/conversions.hpp"
 #include "rtctrl/model/chain_model.hpp"
 #include "rtctrl/model/joint_map.hpp"
+#include "rtctrl/model/trajectory.hpp"
+#include "rtctrl/model/zvector.hpp"
 
 using Catch::Matchers::WithinAbs;
 using rtctrl::arm::ControlMode;
@@ -1271,4 +1275,1147 @@ TEST_CASE("JointPd's bias adds to the capped feedback and has no limit "
   CHECK_THROWS_AS(g.pd.setBiasLimit(kWrist, -0.1), std::invalid_argument);
   CHECK_THROWS_AS(g.pd.setBiasLimit(kWrist, std::nan("")),
                   std::invalid_argument);
+}
+
+// JointPd::startTrack: the elbow and the wrist follow one motion of the
+// whole arm (a minimum-jerk motion of all 8 joints) after a home move from
+// their anchors to its first frame. The cases run on the binary grid
+// (kBinDt = 1/1024 s) with the anchors and the first frame on binary
+// values, so every time of the track is exact: the home move lasts 15/8 x
+// 0.375 rad / 0.5 rad/s = 1440/1024 s from t_start = 1.0 s (update 1024)
+// to update 2464, its middle is update 1744, and with a rest of 0.25 s the
+// deciding update is 2720.
+namespace {
+using TrackState = JointPd::TrackState;
+using TrackOptions = JointPd::TrackOptions;
+using TrackFeedforward = JointPd::TrackFeedforward;
+using rtctrl::model::MinJerkTrajectory;
+using rtctrl::model::Trajectory;
+using rtctrl::model::ZVector;
+
+constexpr double kElbowAnchor = -1.0;
+constexpr double kWristAnchor = 0.5;
+// The motion's first frame: the elbow 0.375 rad on from its anchor, the
+// wrist 0.125 rad back (a third of the elbow's distance).
+constexpr double kElbowFirst = -0.625;
+constexpr double kWristFirst = 0.375;
+constexpr double kTrkPeak = 0.5;       // [rad/s] home_peak_speed
+constexpr double kTrkRest = 0.25;      // [s] home_rest_s
+constexpr double kTrkTol = 0.03125;    // [rad] arrival_tol
+constexpr double kTrkStart = 1.0;      // [s] t_start
+constexpr double kTrkHomeT = 1.40625;  // [s] 15/8 x 0.375 / 0.5
+constexpr double kMotionS = 2.0;       // [s] the motion's duration
+constexpr int kTrkStartK = 1024;
+constexpr int kTrkMidK = 1744;
+constexpr int kTrkHomeEndK = 2464;
+constexpr int kTrkDecideK = 2720;
+constexpr int kTrkJoints[] = {kElbowJoint, kWrist};
+
+TrackOptions trackOptions(double rest_s = kTrkRest) {
+  TrackOptions o;
+  o.home_peak_speed = kTrkPeak;
+  o.home_rest_s = rest_s;
+  o.arrival_tol = kTrkTol;
+  return o;
+}
+
+// The motion: all 8 joints over kMotionS from the first frame (the elbow
+// and the wrist at kElbowFirst and kWristFirst, every other joint at the
+// fixture's pose) to a last frame 0.5 rad on for the elbow, 0.25 rad back
+// for the wrist, and a little on for every other joint.
+MinJerkTrajectory trackMotion() {
+  JointState pose;
+  setPose(pose);
+  ZVector q0(kCanonicalDof);
+  ZVector qf(kCanonicalDof);
+  for (int i = 0; i < kCanonicalDof; ++i) {
+    q0[i] = pose.q[i];
+    qf[i] = pose.q[i] + 0.05 * (i + 1);
+  }
+  q0[kElbowJoint] = kElbowFirst;
+  qf[kElbowJoint] = kElbowFirst + 0.5;
+  q0[kWrist] = kWristFirst;
+  qf[kWrist] = kWristFirst - 0.25;
+  return MinJerkTrajectory(q0.get(), qf.get(), kMotionS);
+}
+
+// A motion of any size and duration that stays at zero; counts its
+// samples.
+class StubMotion : public Trajectory {
+ public:
+  StubMotion(int size, double duration) : size_(size), duration_(duration) {}
+  int size() const override { return size_; }
+  double duration() const override { return duration_; }
+  void sample(double, zVec q, zVec dq, zVec ddq) const override {
+    ++samples;
+    for (int i = 0; i < zVecSizeNC(q); ++i) {
+      zVecElemNC(q, i) = 0.0;
+      if (dq != nullptr) zVecElemNC(dq, i) = 0.0;
+      if (ddq != nullptr) zVecElemNC(ddq, i) = 0.0;
+    }
+  }
+  mutable int samples = 0;
+
+ private:
+  int size_;
+  double duration_;
+};
+
+// trackMotion() with one joint's values replaced by NaN from motion time
+// `from` on (position, rate and acceleration alike).
+class PoisonedMotion : public Trajectory {
+ public:
+  PoisonedMotion(int joint, double from)
+      : inner_(trackMotion()), joint_(joint), from_(from) {}
+  int size() const override { return inner_.size(); }
+  double duration() const override { return inner_.duration(); }
+  void sample(double s, zVec q, zVec dq, zVec ddq) const override {
+    inner_.sample(s, q, dq, ddq);
+    if (s < from_) return;
+    const double nan = std::nan("");
+    zVecElemNC(q, joint_) = nan;
+    if (dq != nullptr) zVecElemNC(dq, joint_) = nan;
+    if (ddq != nullptr) zVecElemNC(ddq, joint_) = nan;
+  }
+
+ private:
+  MinJerkTrajectory inner_;
+  int joint_;
+  double from_;
+};
+
+// The elbow and the wrist under PD with the case's gains, applied at once
+// (no ramp), reading their anchors. The caller sets anything else it needs
+// and runs the first update.
+void trackJoints(Fixture& f, double kp = 2.0, double kd = 0.1,
+                 double cap = 0.5) {
+  for (int i : kTrkJoints) f.pd.setJoint(i, kp, kd, cap);
+  f.pd.setRampTime(0.0);
+  f.state.q[kElbowJoint] = kElbowAnchor;
+  f.state.q[kWrist] = kWristAnchor;
+}
+
+// The elbow and the wrist read the last update's reference: joints that
+// follow it one update late (on their first frames at the deciding
+// update, which comes after a rest).
+void followReference(Fixture& f) {
+  for (int i : kTrkJoints) f.state.q[i] = f.pd.telemetry(i).q_ref;
+}
+
+// The minimum-jerk blend and its derivatives with respect to u, expanded
+// (the header nests them).
+double mjPos(double u) {
+  return 10.0 * u * u * u - 15.0 * u * u * u * u + 6.0 * u * u * u * u * u;
+}
+double mjRate(double u) {
+  return 30.0 * u * u - 60.0 * u * u * u + 30.0 * u * u * u * u;
+}
+double mjAcc(double u) { return 60.0 * u - 180.0 * u * u + 120.0 * u * u * u; }
+
+// The feedforward the law asks for on a joint in the last update, from its
+// telemetry's reference and the model's term `model`, before the bound and
+// the ramp. The header's expression, term by term, so a comparison of the
+// result is exact.
+double rawFf(const TrackFeedforward& ff, const JointPd::Telemetry& tm,
+             double model) {
+  return model + ff.rotor * tm.ddq_ref +
+         ff.friction * std::tanh(tm.dq_ref / ff.blend);
+}
+
+// Runs the track from the anchors on the binary grid to the deciding
+// update: the joints read their anchors (0.375 and 0.125 rad off their
+// first frames) until then, and elbow_at and wrist_at in it. Returns the
+// state after the deciding update.
+TrackState decideAt(Fixture& f, const Trajectory& motion, double elbow_at,
+                    double wrist_at) {
+  trackJoints(f);
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+  for (int k = 1; k < kTrkDecideK; ++k) f.step(k * kBinDt);
+  REQUIRE(f.pd.trackState() == TrackState::kHomeRest);
+  f.state.q[kElbowJoint] = elbow_at;
+  f.state.q[kWrist] = wrist_at;
+  f.step(kTrkDecideK * kBinDt);
+  return f.pd.trackState();
+}
+}  // namespace
+
+namespace Catch {
+template <>
+struct StringMaker<TrackState> {
+  static std::string convert(TrackState s) {
+    switch (s) {
+      case TrackState::kNone: return "kNone";
+      case TrackState::kPending: return "kPending";
+      case TrackState::kHome: return "kHome";
+      case TrackState::kHomeRest: return "kHomeRest";
+      case TrackState::kTracking: return "kTracking";
+      case TrackState::kDone: return "kDone";
+      case TrackState::kNotArrived: return "kNotArrived";
+    }
+    return "?";
+  }
+};
+}  // namespace Catch
+
+TEST_CASE("JointPd refuses a track that cannot be followed, and any move or "
+          "step after one",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  const TrackOptions opt = trackOptions();
+  const double nan = std::nan("");
+  const double inf = std::numeric_limits<double>::infinity();
+  // before the first update of a controller that is not deferred: no
+  // anchors yet
+  {
+    Fixture f;
+    trackJoints(f);
+    CHECK_FALSE(f.pd.startTrack(motion, kTrkStart, opt));
+    f.step(0.0);
+    CHECK(f.pd.startTrack(motion, kTrkStart, opt));
+  }
+  // a deferred controller before its engaging update, also once engage()
+  // was asked for
+  {
+    Fixture f;
+    trackJoints(f);
+    f.pd.setDeferredEngage(true);
+    f.step(0.0);
+    CHECK_FALSE(f.pd.startTrack(motion, kTrkStart, opt));
+    REQUIRE(f.pd.engage());
+    CHECK_FALSE(f.pd.startTrack(motion, kTrkStart, opt));
+    f.step(kBinDt);  // the engaging update
+    REQUIRE(f.pd.engaged());
+    CHECK(f.pd.startTrack(motion, kTrkStart, opt));
+  }
+  // no joint enabled
+  {
+    Fixture f;
+    f.step(0.0);
+    CHECK_FALSE(f.pd.startTrack(motion, kTrkStart, opt));
+    CHECK(f.pd.trackState() == TrackState::kNone);
+  }
+  // an enabled joint with a step set, or a motion (one that is over, too)
+  {
+    Fixture f;
+    trackJoints(f);
+    f.step(0.0);
+    REQUIRE(f.pd.startStep(kWrist, 0.5, 0.1, kRestBand, 0.0));
+    CHECK_FALSE(f.pd.startTrack(motion, kTrkStart, opt));
+    CHECK(f.pd.trackState() == TrackState::kNone);
+  }
+  {
+    Fixture f;
+    trackJoints(f);
+    f.step(0.0);
+    REQUIRE(f.pd.startMove(kElbowJoint, 0.5, 0.1, 0.5));
+    CHECK_FALSE(f.pd.startTrack(motion, kTrkStart, opt));
+    f.step(f.pd.moveEnd(kElbowJoint) + 0.1);
+    CHECK_FALSE(f.pd.startTrack(motion, 10.0, opt));
+    CHECK(f.pd.trackState() == TrackState::kNone);
+  }
+  // the motion, the time and the options; none of the refused calls starts
+  // a track or samples the motion
+  Fixture f;
+  trackJoints(f);
+  f.step(0.0);
+  const StubMotion good(kCanonicalDof, 1.0);
+  const StubMotion seven(kCanonicalDof - 1, 1.0);
+  const StubMotion nine(kCanonicalDof + 1, 1.0);
+  CHECK_FALSE(f.pd.startTrack(seven, kTrkStart, opt));
+  CHECK_FALSE(f.pd.startTrack(nine, kTrkStart, opt));
+  CHECK(seven.samples == 0);
+  CHECK(nine.samples == 0);
+  for (const double bad : {0.0, -0.0, -1.0, nan, inf, -inf}) {
+    INFO("duration " << bad);
+    const StubMotion m(kCanonicalDof, bad);
+    CHECK_FALSE(f.pd.startTrack(m, kTrkStart, opt));
+    CHECK(m.samples == 0);
+  }
+  for (const double bad : {nan, inf, -inf}) {
+    INFO("t_start " << bad);
+    CHECK_FALSE(f.pd.startTrack(good, bad, opt));
+  }
+  for (const double bad : {0.0, -0.5, nan, inf, -inf}) {
+    INFO("home_peak_speed " << bad);
+    TrackOptions o = opt;
+    o.home_peak_speed = bad;
+    CHECK_FALSE(f.pd.startTrack(good, kTrkStart, o));
+  }
+  for (const double bad : {-1e-12, -0.25, nan, inf, -inf}) {
+    INFO("home_rest_s " << bad);
+    TrackOptions o = opt;
+    o.home_rest_s = bad;
+    CHECK_FALSE(f.pd.startTrack(good, kTrkStart, o));
+  }
+  for (const double bad : {0.0, -0.01, nan, inf, -inf}) {
+    INFO("arrival_tol " << bad);
+    TrackOptions o = opt;
+    o.arrival_tol = bad;
+    CHECK_FALSE(f.pd.startTrack(good, kTrkStart, o));
+  }
+  CHECK(good.samples == 0);
+  CHECK(f.pd.trackState() == TrackState::kNone);
+  CHECK(f.pd.trackHomeDuration() < 0.0);
+  CHECK(f.pd.trackMotionStart() < 0.0);
+  // the refused calls left the hold on the anchors
+  f.step(2.0);
+  CHECK(f.pd.telemetry(kElbowJoint).q_ref == kElbowAnchor);
+  CHECK(f.pd.telemetry(kWrist).q_ref == kWristAnchor);
+  // a zero rest time is valid; the first frame is sampled here, once
+  CHECK(f.pd.startTrack(good, 3.0, trackOptions(0.0)));
+  CHECK(good.samples == 1);
+  CHECK(f.pd.trackState() == TrackState::kPending);
+  CHECK(f.pd.trackHomeDuration() > 0.0);
+  // a second track is refused, with the same motion or another
+  CHECK_FALSE(f.pd.startTrack(good, 3.0, opt));
+  CHECK_FALSE(f.pd.startTrack(motion, 3.0, opt));
+  CHECK(good.samples == 1);
+  // and so is a move or a step on any joint (arguments they would take
+  // without a track)
+  for (int i : kTrkJoints) {
+    INFO("joint " << i);
+    CHECK_FALSE(f.pd.startMove(i, 5.0, 0.1, 0.5));
+    CHECK_FALSE(f.pd.startStep(i, 5.0, 0.1, kRestBand, 0.0));
+    CHECK(f.pd.moveEnd(i) < 0.0);
+    CHECK(f.pd.stepState(i) == StepState::kNone);
+  }
+}
+
+TEST_CASE("JointPd's track feedforward is set before the start only, on an "
+          "enabled joint, with valid values",
+          "[joint_pd]") {
+  const double nan = std::nan("");
+  const double inf = std::numeric_limits<double>::infinity();
+  TrackFeedforward ok;
+  ok.rotor = 0.02;
+  ok.friction = 0.3;
+  ok.limit = 0.5;
+  Fixture f;
+  // a joint that is not enabled
+  CHECK_THROWS_AS(f.pd.setTrackFeedforward(kWrist, ok), std::invalid_argument);
+  f.pd.setJoint(kWrist, 2.0, 0.1, 0.5);
+  CHECK_THROWS_AS(f.pd.setTrackFeedforward(-1, ok), std::out_of_range);
+  CHECK_THROWS_AS(f.pd.setTrackFeedforward(kCanonicalDof, ok),
+                  std::out_of_range);
+  // a negative or non-finite rotor, friction or limit
+  for (const double bad : {-1e-12, -1.0, nan, inf, -inf}) {
+    INFO("bad " << bad);
+    TrackFeedforward ff = ok;
+    ff.rotor = bad;
+    CHECK_THROWS_AS(f.pd.setTrackFeedforward(kWrist, ff),
+                    std::invalid_argument);
+    ff = ok;
+    ff.friction = bad;
+    CHECK_THROWS_AS(f.pd.setTrackFeedforward(kWrist, ff),
+                    std::invalid_argument);
+    ff = ok;
+    ff.limit = bad;
+    CHECK_THROWS_AS(f.pd.setTrackFeedforward(kWrist, ff),
+                    std::invalid_argument);
+  }
+  // a blend that is not positive and finite
+  for (const double bad : {0.0, -0.02, nan, inf}) {
+    INFO("blend " << bad);
+    TrackFeedforward ff = ok;
+    ff.blend = bad;
+    CHECK_THROWS_AS(f.pd.setTrackFeedforward(kWrist, ff),
+                    std::invalid_argument);
+  }
+  // valid: these values, and the defaults (no feedforward)
+  CHECK_NOTHROW(f.pd.setTrackFeedforward(kWrist, ok));
+  CHECK_NOTHROW(f.pd.setTrackFeedforward(kWrist, TrackFeedforward{}));
+  CHECK_NOTHROW(f.pd.setTrackModelFeedforward(true));
+  CHECK(f.pd.ffClampedUpdates(kWrist) == 0);
+  CHECK_THROWS_AS(f.pd.ffClampedUpdates(-1), std::out_of_range);
+  CHECK_THROWS_AS(f.pd.ffClampedUpdates(kCanonicalDof), std::out_of_range);
+  // not after the start
+  f.step(0.0);
+  CHECK_THROWS_AS(f.pd.setTrackFeedforward(kWrist, ok), std::logic_error);
+  CHECK_THROWS_AS(f.pd.setTrackModelFeedforward(false), std::logic_error);
+}
+
+TEST_CASE("JointPd's track: the home move takes the enabled joints from "
+          "their anchors to the first frame in one duration, the farthest "
+          "at the peak speed",
+          "[joint_pd]") {
+  Fixture f;
+  trackJoints(f);
+  f.step(0.0);
+  const MinJerkTrajectory motion = trackMotion();
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+  CHECK(f.pd.trackState() == TrackState::kPending);
+  // one duration for both, the elbow's (the farther joint)
+  CHECK_THAT(f.pd.trackHomeDuration(), WithinAbs(kTrkHomeT, 1e-12));
+  CHECK(f.pd.trackMotionStart() < 0.0);
+  struct Leg {
+    int i;
+    double anchor;
+    double first;
+  };
+  const Leg legs[] = {{kElbowJoint, kElbowAnchor, kElbowFirst},
+                      {kWrist, kWristAnchor, kWristFirst}};
+  double fastest[2] = {0.0, 0.0};
+  double prev_ref[2] = {kElbowAnchor, kWristAnchor};
+  // The joints stay on their anchors (nothing moves them here); before the
+  // deciding update the reference does not depend on the readings.
+  for (int k = 1; k < kTrkDecideK; ++k) {
+    const double t = k * kBinDt;
+    f.step(t);
+    INFO("k " << k);
+    const TrackState want = k <= kTrkStartK   ? TrackState::kPending
+                            : k < kTrkHomeEndK ? TrackState::kHome
+                                               : TrackState::kHomeRest;
+    REQUIRE(f.pd.trackState() == want);
+    for (int n = 0; n < 2; ++n) {
+      const Leg& leg = legs[n];
+      const auto& tm = f.pd.telemetry(leg.i);
+      INFO("joint " << leg.i);
+      if (want == TrackState::kPending) {
+        REQUIRE(tm.q_ref == leg.anchor);
+        REQUIRE(tm.dq_ref == 0.0);
+        REQUIRE(tm.ddq_ref == 0.0);
+      } else if (want == TrackState::kHome) {
+        const double d = leg.first - leg.anchor;
+        const double u = (t - kTrkStart) / kTrkHomeT;
+        REQUIRE_THAT(tm.q_ref, WithinAbs(leg.anchor + d * mjPos(u), 1e-12));
+        REQUIRE_THAT(tm.dq_ref, WithinAbs(d * mjRate(u) / kTrkHomeT, 1e-12));
+        REQUIRE_THAT(tm.ddq_ref,
+                     WithinAbs(d * mjAcc(u) / (kTrkHomeT * kTrkHomeT), 1e-12));
+        if (k == kTrkStartK + 1) {
+          // the first update after t_start: no jump off the anchor
+          CHECK(std::fabs(tm.q_ref - leg.anchor) <=
+                std::fabs(d) * mjPos(u) + 1e-15);
+          CHECK(std::fabs(tm.q_ref - leg.anchor) < 1e-8);
+        }
+        if (k == kTrkMidK) {
+          // mid-move: the rate peaks at 15/8 d / T, the acceleration is 0
+          REQUIRE(u == 0.5);
+          CHECK_THAT(tm.dq_ref, WithinAbs((15.0 / 8.0) * d / kTrkHomeT, 1e-12));
+          CHECK_THAT(tm.ddq_ref, WithinAbs(0.0, 1e-12));
+        }
+        fastest[n] = std::max(fastest[n], std::fabs(tm.dq_ref));
+      } else {
+        // from t_start + T: the first frame, at rest
+        REQUIRE(tm.q_ref == leg.first);
+        REQUIRE(tm.dq_ref == 0.0);
+        REQUIRE(tm.ddq_ref == 0.0);
+      }
+      // continuous throughout, within the peak speed between updates
+      REQUIRE(std::fabs(tm.q_ref - prev_ref[n]) <= kTrkPeak * kBinDt + 1e-12);
+      prev_ref[n] = tm.q_ref;
+    }
+  }
+  // the elbow peaks at exactly the peak speed; the wrist, a third as far
+  // in the same time, at a third of it
+  CHECK_THAT(fastest[0], WithinAbs(kTrkPeak, 1e-12));
+  CHECK_THAT(fastest[1], WithinAbs(kTrkPeak / 3.0, 1e-12));
+}
+
+TEST_CASE("JointPd's track: joints on or near the first frame take the "
+          "shortest home move, 0.2 s",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  // on the first frame: the reference stays put through the home move
+  {
+    Fixture f;
+    trackJoints(f);
+    f.state.q[kElbowJoint] = kElbowFirst;
+    f.state.q[kWrist] = kWristFirst;
+    f.step(0.0);
+    REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+    CHECK(f.pd.trackHomeDuration() == 0.2);
+    // t_start + 0.2 lies between updates 1228 and 1229
+    for (int k = 1; k <= 1300; ++k) {
+      f.step(k * kBinDt);
+      INFO("k " << k);
+      REQUIRE(f.pd.trackState() == (k <= kTrkStartK ? TrackState::kPending
+                                    : k <= 1228      ? TrackState::kHome
+                                                     : TrackState::kHomeRest));
+      for (int i : kTrkJoints) {
+        const auto& tm = f.pd.telemetry(i);
+        REQUIRE(tm.q_ref == f.state.q[i]);
+        REQUIRE(tm.dq_ref == 0.0);
+        REQUIRE(tm.ddq_ref == 0.0);
+        REQUIRE(tm.tau_pd == 0.0);
+      }
+    }
+  }
+  // 1/64 rad off (0.06 s at the peak speed): the floor as well
+  {
+    Fixture f;
+    trackJoints(f);
+    f.state.q[kElbowJoint] = kElbowFirst - 0.015625;
+    f.state.q[kWrist] = kWristFirst;
+    f.step(0.0);
+    REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+    CHECK(f.pd.trackHomeDuration() == 0.2);
+  }
+}
+
+TEST_CASE("JointPd's track: the motion starts at the deciding update when "
+          "every enabled joint reads within the tolerance of its first "
+          "frame, edges included",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  ZVector q(kCanonicalDof);
+  ZVector dq(kCanonicalDof);
+  ZVector ddq(kCanonicalDof);
+  motion.sample(0.0, q.get(), dq.get(), ddq.get());
+  REQUIRE(q[kElbowJoint] == kElbowFirst);
+  REQUIRE(q[kWrist] == kWristFirst);
+  // the edges are exact on these values
+  REQUIRE(std::fabs((kElbowFirst + kTrkTol) - kElbowFirst) == kTrkTol);
+  REQUIRE(std::fabs((kElbowFirst - kTrkTol) - kElbowFirst) == kTrkTol);
+  REQUIRE(std::fabs((kWristFirst - kTrkTol) - kWristFirst) == kTrkTol);
+  REQUIRE(std::fabs((kWristFirst + kTrkTol) - kWristFirst) == kTrkTol);
+  struct Case {
+    const char* what;
+    double elbow_at;
+    double wrist_at;
+    TrackState want;
+  };
+  const Case cases[] = {
+      {"both on their first frames", kElbowFirst, kWristFirst,
+       TrackState::kTracking},
+      {"both at the tolerance", kElbowFirst + kTrkTol, kWristFirst - kTrkTol,
+       TrackState::kTracking},
+      {"both at the tolerance, the other side", kElbowFirst - kTrkTol,
+       kWristFirst + kTrkTol, TrackState::kTracking},
+      {"the elbow just beyond", std::nextafter(kElbowFirst + kTrkTol, 1.0),
+       kWristFirst, TrackState::kNotArrived},
+      {"the elbow just beyond, the other side",
+       std::nextafter(kElbowFirst - kTrkTol, -2.0), kWristFirst,
+       TrackState::kNotArrived},
+      {"the wrist just beyond", kElbowFirst,
+       std::nextafter(kWristFirst - kTrkTol, -1.0), TrackState::kNotArrived},
+      {"the wrist well off", kElbowFirst, kWristFirst + 0.1,
+       TrackState::kNotArrived},
+  };
+  for (const Case& c : cases) {
+    INFO(c.what);
+    Fixture f;
+    CHECK(decideAt(f, motion, c.elbow_at, c.wrist_at) == c.want);
+    for (int i : kTrkJoints) {
+      INFO("joint " << i);
+      const auto& tm = f.pd.telemetry(i);
+      // the first frame either way: the motion's time 0, with its own rate
+      // and acceleration there, or the hold on it
+      CHECK(tm.q_ref == q[i]);
+      CHECK(tm.dq_ref == dq[i]);
+      CHECK(tm.ddq_ref == ddq[i]);
+    }
+    if (c.want == TrackState::kTracking) {
+      CHECK(f.pd.trackMotionStart() == kTrkDecideK * kBinDt);
+    } else {
+      CHECK(f.pd.trackMotionStart() < 0.0);
+    }
+  }
+  // updates far apart: the first one after t_start is already past the
+  // deciding time, and decides
+  Fixture f;
+  trackJoints(f);
+  f.state.q[kElbowJoint] = kElbowFirst;
+  f.state.q[kWrist] = kWristFirst;
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+  f.step(kTrkStart);
+  CHECK(f.pd.trackState() == TrackState::kPending);
+  f.step(5.0);  // past 1.0 + 0.2 + 0.25
+  CHECK(f.pd.trackState() == TrackState::kTracking);
+  CHECK(f.pd.trackMotionStart() == 5.0);
+  CHECK(f.pd.telemetry(kElbowJoint).q_ref == kElbowFirst);
+}
+
+TEST_CASE("JointPd's track: a joint off its first frame at the deciding "
+          "update keeps the arm on the first frame for good",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  Fixture f;
+  REQUIRE(decideAt(f, motion, kElbowFirst, kWristFirst + 0.1) ==
+          TrackState::kNotArrived);
+  // both joints on their first frames from the next update on: the motion
+  // still never starts (the decision is made once)
+  f.state.q[kElbowJoint] = kElbowFirst;
+  f.state.q[kWrist] = kWristFirst;
+  for (int k = kTrkDecideK + 1; k <= kTrkDecideK + 4 * 1024; ++k) {
+    f.step(k * kBinDt);
+    INFO("k " << k);
+    REQUIRE(f.pd.trackState() == TrackState::kNotArrived);
+    REQUIRE(f.pd.trackMotionStart() < 0.0);
+    for (int i : kTrkJoints) {
+      const auto& tm = f.pd.telemetry(i);
+      REQUIRE(tm.q_ref == (i == kElbowJoint ? kElbowFirst : kWristFirst));
+      REQUIRE(tm.dq_ref == 0.0);
+      REQUIRE(tm.ddq_ref == 0.0);
+    }
+  }
+  // the hold on the first frame: no feedback once there and still
+  CHECK_THAT(f.pd.telemetry(kWrist).tau_pd, WithinAbs(0.0, 1e-12));
+}
+
+TEST_CASE("JointPd's track: the reference is the motion's sample at the "
+          "time since its start, then its last frame at rest",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  Fixture f;
+  REQUIRE(decideAt(f, motion, kElbowFirst, kWristFirst) ==
+          TrackState::kTracking);
+  const double t0 = f.pd.trackMotionStart();
+  REQUIRE(t0 == kTrkDecideK * kBinDt);
+  // uneven intervals (0.4 to 2.4 ms), with an update just before the
+  // motion's end and one exactly at it
+  const double gaps[] = {0.0007, 0.0013, 0.001, 0.0024, 0.0004};
+  std::vector<double> times;
+  double t = t0;
+  for (int n = 0;; ++n) {
+    t += gaps[n % 5];
+    if (t >= t0 + kMotionS - 0.003) break;
+    times.push_back(t);
+  }
+  times.push_back(t0 + kMotionS - 1.0 / 4096.0);
+  times.push_back(t0 + kMotionS);
+  t = t0 + kMotionS;
+  for (int n = 0; n < 500; ++n) {
+    t += gaps[n % 5];
+    times.push_back(t);
+  }
+  ZVector q(kCanonicalDof);
+  ZVector dq(kCanonicalDof);
+  ZVector ddq(kCanonicalDof);
+  ZVector q_end(kCanonicalDof);
+  motion.sample(kMotionS, q_end.get());
+  bool done_seen = false;
+  int tracked = 0;
+  for (const double tk : times) {
+    followReference(f);
+    f.step(tk);
+    const double s = tk - t0;
+    INFO("s " << s);
+    if (s < kMotionS) {
+      REQUIRE(f.pd.trackState() == TrackState::kTracking);
+      motion.sample(s, q.get(), dq.get(), ddq.get());
+      for (int i : kTrkJoints) {
+        const auto& tm = f.pd.telemetry(i);
+        REQUIRE(tm.q_ref == q[i]);
+        REQUIRE(tm.dq_ref == dq[i]);
+        REQUIRE(tm.ddq_ref == ddq[i]);
+      }
+      ++tracked;
+    } else {
+      REQUIRE(f.pd.trackState() == TrackState::kDone);
+      if (!done_seen) {
+        // the first update at or past the motion's duration
+        CHECK(tk == t0 + kMotionS);
+        done_seen = true;
+      }
+      for (int i : kTrkJoints) {
+        const auto& tm = f.pd.telemetry(i);
+        REQUIRE(tm.q_ref == q_end[i]);
+        REQUIRE(tm.dq_ref == 0.0);
+        REQUIRE(tm.ddq_ref == 0.0);
+      }
+    }
+    // every other joint: gravity alone
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      if (i == kElbowJoint || i == kWrist) continue;
+      REQUIRE(f.cmd.tau[i] == f.ref.tau[i]);
+    }
+  }
+  CHECK(done_seen);
+  CHECK(tracked > 1000);
+  CHECK(f.pd.trackMotionStart() == t0);
+  // the last frame is the motion's end: the elbow 0.5 rad on
+  CHECK_THAT(q_end[kElbowJoint], WithinAbs(kElbowFirst + 0.5, 1e-12));
+}
+
+TEST_CASE("JointPd's track feedforward: rotor and friction terms, bounded "
+          "and counted, from the first update after t_start",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  // the elbow's friction term (0.3 Nm) beyond its bound once the reference
+  // moves; the wrist's never bounded
+  TrackFeedforward elbow_ff;
+  elbow_ff.rotor = 0.02;
+  elbow_ff.friction = 0.3;
+  elbow_ff.blend = 0.02;
+  elbow_ff.limit = 0.25;
+  TrackFeedforward wrist_ff;
+  wrist_ff.rotor = 0.01;
+  wrist_ff.friction = 0.05;
+  wrist_ff.blend = 0.05;
+  wrist_ff.limit = 1.0;
+  const TrackFeedforward* ffs[] = {&elbow_ff, &wrist_ff};
+  Fixture f;
+  trackJoints(f);
+  f.pd.setTrackFeedforward(kElbowJoint, elbow_ff);
+  f.pd.setTrackFeedforward(kWrist, wrist_ff);
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+  std::uint64_t bounded_count[2] = {0, 0};
+  bool elbow_ff_home = false;
+  bool elbow_ff_tracking = false;
+  for (int k = 1; k <= kTrkDecideK + 2048 + 300; ++k) {
+    followReference(f);
+    f.step(k * kBinDt);
+    INFO("k " << k);
+    const TrackState s = f.pd.trackState();
+    for (int n = 0; n < 2; ++n) {
+      const int i = kTrkJoints[n];
+      const auto& tm = f.pd.telemetry(i);
+      INFO("joint " << i);
+      if (s == TrackState::kPending) {
+        REQUIRE(tm.tau_ff == 0.0);
+        REQUIRE_FALSE(tm.ff_clamped);
+      } else {
+        // no ramp here: the bounded law itself
+        const double raw = rawFf(*ffs[n], tm, 0.0);
+        const double bounded =
+            std::clamp(raw, -ffs[n]->limit, ffs[n]->limit);
+        REQUIRE(tm.tau_ff == bounded);
+        REQUIRE(tm.ff_clamped == (bounded != raw));
+        if (bounded != raw) ++bounded_count[n];
+        if (n == 0 && tm.tau_ff != 0.0) {
+          if (s == TrackState::kHome) elbow_ff_home = true;
+          if (s == TrackState::kTracking) elbow_ff_tracking = true;
+        }
+      }
+      REQUIRE(f.pd.ffClampedUpdates(i) == bounded_count[n]);
+      // gravity, the capped feedback with the bias, then the feedforward
+      REQUIRE(f.cmd.tau[i] ==
+              (f.ref.tau[i] + (tm.tau_pd + tm.tau_bias)) + tm.tau_ff);
+    }
+  }
+  REQUIRE(f.pd.trackState() == TrackState::kDone);
+  CHECK(elbow_ff_home);
+  CHECK(elbow_ff_tracking);
+  CHECK(bounded_count[0] > 100);
+  CHECK(bounded_count[1] == 0);
+  // at rest on the last frame the reference asks for none
+  CHECK(f.pd.telemetry(kElbowJoint).tau_ff == 0.0);
+}
+
+TEST_CASE("JointPd's track feedforward is added outside the cap",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  const double cap = 0.1;
+  Fixture f;
+  trackJoints(f, 20.0, 0.0, cap);
+  TrackFeedforward ff;
+  ff.friction = 0.3;
+  ff.limit = 0.5;
+  f.pd.setTrackFeedforward(kElbowJoint, ff);
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+  // The elbow held on its anchor: at mid-move its reference is 0.1875 rad
+  // ahead, 3.75 Nm of feedback asked for, and its rate is at the peak.
+  for (int k = 1; k <= kTrkMidK; ++k) f.step(k * kBinDt);
+  REQUIRE(f.pd.trackState() == TrackState::kHome);
+  const auto& tm = f.pd.telemetry(kElbowJoint);
+  CHECK(tm.clamped);
+  CHECK(tm.tau_pd == cap);
+  CHECK_FALSE(tm.ff_clamped);
+  CHECK(tm.tau_ff == rawFf(ff, tm, 0.0));
+  CHECK(tm.tau_ff > 0.29);  // 0.3 tanh(0.5 / 0.02)
+  // gravity, the cap, and the whole feedforward on top
+  CHECK(f.cmd.tau[kElbowJoint] ==
+        (f.ref.tau[kElbowJoint] + (cap + 0.0)) + tm.tau_ff);
+  CHECK(f.cmd.tau[kElbowJoint] - f.ref.tau[kElbowJoint] > cap + 0.29);
+}
+
+TEST_CASE("JointPd's track feedforward with a zero limit is none: the "
+          "command of the same track without any feedforward",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  Fixture a;  // rotor, friction and the model's term, all with a zero limit
+  Fixture b;  // no feedforward set
+  TrackFeedforward ff;
+  ff.rotor = 0.02;
+  ff.friction = 0.3;
+  ff.limit = 0.0;
+  for (Fixture* f : {&a, &b}) trackJoints(*f);
+  for (int i : kTrkJoints) a.pd.setTrackFeedforward(i, ff);
+  a.pd.setTrackModelFeedforward(true);
+  for (Fixture* f : {&a, &b}) {
+    f->step(0.0);
+    REQUIRE(f->pd.startTrack(motion, kTrkStart, trackOptions()));
+  }
+  for (int k = 1; k <= kTrkDecideK + 2048 + 100; ++k) {
+    for (Fixture* f : {&a, &b}) {
+      followReference(*f);
+      f->step(k * kBinDt);
+    }
+    INFO("k " << k);
+    REQUIRE(a.pd.trackState() == b.pd.trackState());
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      REQUIRE(a.cmd.tau[i] == b.cmd.tau[i]);
+    }
+    for (int i : kTrkJoints) {
+      REQUIRE(a.pd.telemetry(i).tau_ff == 0.0);
+      REQUIRE_FALSE(a.pd.telemetry(i).ff_clamped);
+    }
+  }
+  CHECK(a.pd.trackState() == TrackState::kDone);
+  for (int i : kTrkJoints) CHECK(a.pd.ffClampedUpdates(i) == 0);
+}
+
+TEST_CASE("JointPd's track feedforward: none before t_start, none without a "
+          "track, and no model evaluation there",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  TrackFeedforward ff;
+  ff.rotor = 0.02;
+  ff.friction = 0.3;
+  ff.limit = 0.5;
+  Fixture a;  // feedforward with the model's term, and a track
+  Fixture b;  // the same settings, no track
+  Fixture c;  // no feedforward at all, no track
+  for (Fixture* f : {&a, &b, &c}) trackJoints(*f);
+  for (Fixture* f : {&a, &b}) {
+    for (int i : kTrkJoints) f->pd.setTrackFeedforward(i, ff);
+    f->pd.setTrackModelFeedforward(true);
+  }
+  for (Fixture* f : {&a, &b, &c}) f->step(0.0);
+  REQUIRE(a.pd.startTrack(motion, kTrkStart, trackOptions()));
+  ZVector dis9(rtctrl::model::kModelDof);
+  ZVector dis8(kCanonicalDof);
+  bool a_differs = false;
+  for (int k = 1; k <= 2 * 1024; ++k) {
+    const double t = k * kBinDt;
+    INFO("k " << k);
+    for (Fixture* f : {&a, &b, &c}) {
+      // the joints wander about their anchors, so the feedback acts
+      f->state.q[kElbowJoint] = kElbowAnchor + 0.02 * std::sin(0.01 * k);
+      f->state.q[kWrist] = kWristAnchor - 0.01 * std::sin(0.013 * k);
+      f->state.q[1] = 0.6 + 1e-4 * k;
+      f->pd.update(f->state, f->cmd, t);
+      if (f == &b || (f == &a && a.pd.trackState() == TrackState::kPending)) {
+        // the model each one shares with its GravityComp was last evaluated
+        // at this update's readings (its gravity term): nothing else. (The
+        // chain keeps a displacement within an ulp of what it was given;
+        // a posture with the enabled joints at the anchors or a reference
+        // lies more than 1e-5 rad away here.)
+        f->model.jointDisplacement(dis9.get());
+        f->map.reduce(dis9.get(), dis8.get());
+        for (int i = 0; i < kCanonicalDof; ++i) {
+          REQUIRE_THAT(dis8[i], WithinAbs(f->state.q[i], 1e-12));
+        }
+      }
+      f->gravity.update(f->state, f->ref, t);
+    }
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      REQUIRE(b.cmd.tau[i] == c.cmd.tau[i]);
+      if (t <= kTrkStart) {
+        REQUIRE(a.cmd.tau[i] == c.cmd.tau[i]);
+      } else if (a.cmd.tau[i] != c.cmd.tau[i]) {
+        a_differs = true;
+      }
+    }
+    for (int i : kTrkJoints) {
+      REQUIRE(b.pd.telemetry(i).tau_ff == 0.0);
+      if (t <= kTrkStart) REQUIRE(a.pd.telemetry(i).tau_ff == 0.0);
+    }
+  }
+  // after t_start the track's own reference and feedforward (its home move
+  // runs to 2.40625 s)
+  CHECK(a.pd.trackState() == TrackState::kHome);
+  CHECK(a_differs);
+}
+
+TEST_CASE("JointPd's track feedforward rises with the gain ramp, after its "
+          "bound",
+          "[joint_pd]") {
+  // Not deferred: the ramp counts from the first update (t = 0); 4 s long,
+  // it is still rising through the home move.
+  const MinJerkTrajectory motion = trackMotion();
+  Fixture f;
+  trackJoints(f);
+  f.pd.setRampTime(4.0);
+  TrackFeedforward ff;
+  ff.rotor = 0.02;
+  ff.friction = 0.3;
+  ff.limit = 0.25;
+  f.pd.setTrackFeedforward(kElbowJoint, ff);
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+  int ramped = 0;
+  int bounded_and_ramped = 0;
+  for (int k = 1; k < kTrkHomeEndK; ++k) {
+    const double t = k * kBinDt;
+    f.step(t);
+    const auto& tm = f.pd.telemetry(kElbowJoint);
+    INFO("k " << k);
+    if (k <= kTrkStartK) {
+      REQUIRE(tm.tau_ff == 0.0);
+      continue;
+    }
+    const double ramp = std::min(1.0, (t - f.pd.engageTime()) / 4.0);
+    REQUIRE(ramp < 1.0);
+    const double raw = rawFf(ff, tm, 0.0);
+    const double bounded = std::clamp(raw, -ff.limit, ff.limit);
+    REQUIRE(tm.tau_ff == ramp * bounded);
+    if (bounded != 0.0) {
+      REQUIRE(std::fabs(tm.tau_ff) < std::fabs(bounded));
+      ++ramped;
+    }
+    if (bounded != raw) ++bounded_and_ramped;
+  }
+  CHECK(ramped > 1000);
+  CHECK(bounded_and_ramped > 100);
+}
+
+TEST_CASE("JointPd's track model feedforward is ID - g at the reference "
+          "posture, every other joint where it reads",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  // a second model, for an independent evaluation
+  ChainModel model{kModelPath};
+  JointMap map{model};
+  ZVector qp(kCanonicalDof);
+  ZVector dqp(kCanonicalDof);
+  ZVector ddqp(kCanonicalDof);
+  ZVector id(kCanonicalDof);
+  ZVector g(kCanonicalDof);
+  ZVector dis9(rtctrl::model::kModelDof);
+  ZVector dis8(kCanonicalDof);
+  TrackFeedforward elbow_ff;  // the model's term with rotor and friction
+  elbow_ff.rotor = 0.02;
+  elbow_ff.friction = 0.1;
+  elbow_ff.limit = 100.0;
+  TrackFeedforward wrist_ff;  // the model's term alone
+  wrist_ff.limit = 100.0;
+  const TrackFeedforward* ffs[] = {&elbow_ff, &wrist_ff};
+  Fixture f;
+  trackJoints(f);
+  f.pd.setTrackFeedforward(kElbowJoint, elbow_ff);
+  f.pd.setTrackFeedforward(kWrist, wrist_ff);
+  f.pd.setTrackModelFeedforward(true);
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+  double largest = 0.0;  // |ID - g| on the elbow
+  for (int k = 1; k <= kTrkDecideK + 2048 + 100; ++k) {
+    const double t = k * kBinDt;
+    INFO("k " << k);
+    // The elbow and the wrist one update behind their reference (their
+    // readings are not the posture), three other joints drifting (a stale
+    // reading would show).
+    followReference(f);
+    f.state.q[0] = 0.2 + 1e-4 * k;
+    f.state.q[1] = 0.6 - 5e-5 * k;
+    f.state.q[7] = 0.3 + 2e-5 * k;
+    f.pd.update(f.state, f.cmd, t);
+    const TrackState s = f.pd.trackState();
+    // the posture: the enabled joints at their reference, every other joint
+    // at this update's reading, at rest
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      const bool on = i == kElbowJoint || i == kWrist;
+      qp[i] = on ? f.pd.telemetry(i).q_ref : f.state.q[i];
+      dqp[i] = on ? f.pd.telemetry(i).dq_ref : 0.0;
+      ddqp[i] = on ? f.pd.telemetry(i).ddq_ref : 0.0;
+    }
+    if (s != TrackState::kPending) {
+      // the controller's model was last evaluated at that posture (within
+      // the ulp the chain's stored displacement may differ by)
+      f.model.jointDisplacement(dis9.get());
+      f.map.reduce(dis9.get(), dis8.get());
+      for (int i = 0; i < kCanonicalDof; ++i) {
+        REQUIRE_THAT(dis8[i], WithinAbs(qp[i], 1e-12));
+      }
+    }
+    f.gravity.update(f.state, f.ref, t);
+    model.inverseDynamics(map, qp.get(), dqp.get(), ddqp.get(), id.get());
+    model.gravityTorque(map, qp.get(), g.get());
+    for (int n = 0; n < 2; ++n) {
+      const int i = kTrkJoints[n];
+      const auto& tm = f.pd.telemetry(i);
+      INFO("joint " << i);
+      if (s == TrackState::kPending) {
+        REQUIRE(tm.tau_ff == 0.0);
+        continue;
+      }
+      const double dyn = id[i] - g[i];
+      REQUIRE_THAT(tm.tau_ff, WithinAbs(rawFf(*ffs[n], tm, dyn), 1e-12));
+      REQUIRE_FALSE(tm.ff_clamped);
+      if (n == 0) largest = std::max(largest, std::fabs(dyn));
+    }
+    // every other joint: gravity alone
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      if (i == kElbowJoint || i == kWrist) continue;
+      REQUIRE(f.cmd.tau[i] == f.ref.tau[i]);
+    }
+  }
+  REQUIRE(f.pd.trackState() == TrackState::kDone);
+  // the term is not negligible on this motion
+  CHECK(largest > 1e-3);
+}
+
+TEST_CASE("JointPd's track holds its state on a duplicate sample",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  Fixture f;
+  trackJoints(f);
+  TrackFeedforward ff;
+  ff.rotor = 0.02;
+  ff.friction = 0.3;
+  ff.limit = 0.25;
+  f.pd.setTrackFeedforward(kElbowJoint, ff);
+  f.pd.setTrackModelFeedforward(true);
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+  const int last = kTrkDecideK + 500;
+  for (int k = 1; k <= last; ++k) {
+    followReference(f);
+    f.step(k * kBinDt);
+  }
+  REQUIRE(f.pd.trackState() == TrackState::kTracking);
+  const double t0 = f.pd.trackMotionStart();
+  const double t = last * kBinDt;
+  double tau[kCanonicalDof];
+  for (int i = 0; i < kCanonicalDof; ++i) tau[i] = f.cmd.tau[i];
+  const JointPd::Telemetry before[2] = {f.pd.telemetry(kElbowJoint),
+                                        f.pd.telemetry(kWrist)};
+  REQUIRE(before[0].tau_ff != 0.0);
+  const std::uint64_t ff_count = f.pd.ffClampedUpdates(kElbowJoint);
+  const std::uint64_t cap_count = f.pd.clampedUpdates(kElbowJoint);
+  // the same time again, with another posture: nothing may change
+  f.state.q[kElbowJoint] += 0.05;
+  f.state.q[kWrist] -= 0.05;
+  f.state.q[1] += 0.05;
+  f.step(t);
+  for (int i = 0; i < kCanonicalDof; ++i) CHECK(f.cmd.tau[i] == tau[i]);
+  CHECK(f.pd.trackState() == TrackState::kTracking);
+  CHECK(f.pd.trackMotionStart() == t0);
+  for (int n = 0; n < 2; ++n) {
+    const auto& tm = f.pd.telemetry(kTrkJoints[n]);
+    INFO("joint " << kTrkJoints[n]);
+    CHECK(tm.q_ref == before[n].q_ref);
+    CHECK(tm.dq_ref == before[n].dq_ref);
+    CHECK(tm.ddq_ref == before[n].ddq_ref);
+    CHECK(tm.v == before[n].v);
+    CHECK(tm.tau_pd == before[n].tau_pd);
+    CHECK(tm.tau_ff == before[n].tau_ff);
+    CHECK(tm.ff_clamped == before[n].ff_clamped);
+  }
+  CHECK(f.pd.ffClampedUpdates(kElbowJoint) == ff_count);
+  CHECK(f.pd.clampedUpdates(kElbowJoint) == cap_count);
+  // the next fresh sample: the motion at its own time
+  const double t_next = t + 0.0007;
+  f.step(t_next);
+  ZVector q(kCanonicalDof);
+  ZVector dq(kCanonicalDof);
+  ZVector ddq(kCanonicalDof);
+  motion.sample(t_next - t0, q.get(), dq.get(), ddq.get());
+  for (int i : kTrkJoints) {
+    INFO("joint " << i);
+    CHECK(f.pd.telemetry(i).q_ref == q[i]);
+    CHECK(f.pd.telemetry(i).dq_ref == dq[i]);
+    CHECK(f.pd.telemetry(i).ddq_ref == ddq[i]);
+  }
+}
+
+TEST_CASE("JointPd refuses a track whose home move would begin in the past, "
+          "and one whose first frame is not finite on an enabled joint",
+          "[joint_pd]") {
+  const MinJerkTrajectory motion = trackMotion();
+  const TrackOptions opt = trackOptions();
+  {
+    Fixture f;
+    trackJoints(f);
+    f.step(0.0);
+    f.step(0.5);
+    // before the last update's time: refused; at it: taken, and the
+    // reference is still the anchor's in the next update's first instant
+    CHECK_FALSE(f.pd.startTrack(motion, 0.5 - 1e-9, opt));
+    CHECK(f.pd.trackState() == TrackState::kNone);
+    CHECK(f.pd.startTrack(motion, 0.5, opt));
+    f.step(0.5 + 1e-6);
+    CHECK(f.pd.trackState() == TrackState::kHome);
+    CHECK(std::fabs(f.pd.telemetry(kElbowJoint).q_ref - kElbowAnchor) <
+          1e-12);
+  }
+  {
+    // NaN on an enabled joint's first frame: refused, nothing started
+    Fixture f;
+    trackJoints(f);
+    f.step(0.0);
+    const PoisonedMotion bad(kWrist, 0.0);
+    CHECK_FALSE(f.pd.startTrack(bad, kTrkStart, opt));
+    CHECK(f.pd.trackState() == TrackState::kNone);
+    // the same on a joint that is not enabled is no obstacle: its
+    // component is never used
+    const PoisonedMotion unused(0, 0.0);
+    CHECK(f.pd.startTrack(unused, kTrkStart, opt));
+  }
+}
+
+TEST_CASE("JointPd's track ends on the last good reference, at rest, when "
+          "the motion gives a value that is not finite",
+          "[joint_pd]") {
+  const double bad_from = 0.75;  // [s] of motion time
+  Fixture f;
+  trackJoints(f);
+  TrackFeedforward ff;
+  ff.rotor = 0.02;
+  ff.friction = 0.3;
+  ff.limit = 1.0;
+  for (int i : kTrkJoints) f.pd.setTrackFeedforward(i, ff);
+  const PoisonedMotion motion(kElbowJoint, bad_from);
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+  double t = 0.0;
+  double last_good_elbow = 0.0, last_good_wrist = 0.0;
+  bool seen_tracking = false, seen_bad = false;
+  int after = 0;
+  for (int k = 1; k <= 6000; ++k) {
+    t = k * kBinDt;
+    followReference(f);
+    f.step(t);
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      REQUIRE(std::isfinite(f.cmd.tau[i]));
+    }
+    for (int i : kTrkJoints) {
+      REQUIRE(std::isfinite(f.pd.telemetry(i).q_ref));
+      REQUIRE(std::isfinite(f.pd.telemetry(i).tau_ff));
+    }
+    if (f.pd.trackState() == TrackState::kTracking) {
+      seen_tracking = true;
+      REQUIRE_FALSE(f.pd.trackBadSample());
+      last_good_elbow = f.pd.telemetry(kElbowJoint).q_ref;
+      last_good_wrist = f.pd.telemetry(kWrist).q_ref;
+    } else if (seen_tracking) {
+      // the first update at or past the poisoned time, and every one after
+      seen_bad = true;
+      ++after;
+      REQUIRE(f.pd.trackState() == TrackState::kDone);
+      REQUIRE(f.pd.trackBadSample());
+      REQUIRE(t - f.pd.trackMotionStart() >= bad_from);
+      REQUIRE(f.pd.telemetry(kElbowJoint).q_ref == last_good_elbow);
+      REQUIRE(f.pd.telemetry(kWrist).q_ref == last_good_wrist);
+      REQUIRE(f.pd.telemetry(kElbowJoint).dq_ref == 0.0);
+      REQUIRE(f.pd.telemetry(kWrist).dq_ref == 0.0);
+      REQUIRE(f.pd.telemetry(kElbowJoint).ddq_ref == 0.0);
+    }
+  }
+  CHECK(seen_tracking);
+  CHECK(seen_bad);
+  CHECK(after > 1000);
+  // it ended before the motion's own end: the wrist is short of its last
+  // frame
+  CHECK(std::fabs(last_good_wrist - (kWristFirst - 0.25)) > 0.01);
+}
+
+TEST_CASE("JointPd's track without a bad sample never reports one",
+          "[joint_pd]") {
+  Fixture f;
+  trackJoints(f);
+  const MinJerkTrajectory motion = trackMotion();
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+  for (int k = 1; k <= 6000; ++k) {
+    followReference(f);
+    f.step(k * kBinDt);
+  }
+  CHECK(f.pd.trackState() == TrackState::kDone);
+  CHECK_FALSE(f.pd.trackBadSample());
+  CHECK(f.pd.telemetry(kWrist).q_ref == kWristFirst - 0.25);
 }
