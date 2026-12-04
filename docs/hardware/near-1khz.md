@@ -3328,3 +3328,53 @@ stores no such error in these runs (the largest is 5.7 degrees).
 **Not shown:** the model's shape wrong, friction that differs by
 direction, the gripper, any joint but the elbow under a PD, and
 everything on the arm.
+
+### The run mode for the elbow's first tracking run (2026-12-04)
+
+`x7_pd --joint elbow --level A --track FILE.zvs [--speed-stop X]
+--evaluation-time W` runs candidate A with the track above, on the
+reply-paced loop only. Nothing ran on the arm.
+
+**Refused before the log exists and before any bus contact:** a file
+that does not load or is not evenly spaced; a motion within 10 degrees
+of the model's joint limits; a reference faster than half the speed
+stop; a window too short for the wait, the shortest home move, the
+rest, the motion and 1 s after it. The same clearance is checked against
+the servo's own limits right after the activation (they are known only
+then): the program runs its verified shutdown and exits 1, with the arm
+held in position mode for that moment, as at every start. At the release
+marker the track is refused, and the run stays a hold, when the release
+posture is outside the limits or the home move from it does not fit the
+window.
+
+**The stop** is on speed alone (any arm joint, 50 ms mean), at 4 rad/s or
+the `--speed-stop` value (0.5 to 4). There is no stop on displacement.
+
+**The log** gains a `# track:` line (the file's SHA-256, never its name,
+and every setting), nine columns (the reference's acceleration, the
+feedforward's three terms, their bounded sum, the torque applied, the two
+bounds' flags, the track's state) and a `# track_summary:` line.
+`check_float_log.py --pd` recomputes the state machine with its times,
+the reference per state, the law, both bounds, the elbow's request as
+gravity plus the applied torque, the arrival and loss watches, and the
+summary. It cannot check the feedforward's model term or the reference
+against the recorded file. `tools/pd_track.py` prints a plain report of
+one log, with no verdict: no criteria are set for a tracking run yet.
+
+**For the taught motion** (1405 frames, 14.44 s with its rests; the elbow
+between -115.4 and -48.5 degrees, first -70.8, last -113.2; peak
+reference speed 0.50 rad/s) the window must be at least 19.44 s plus the
+home move; 35 s leaves room for a home move of up to 119 degrees.
+
+**One more figure from the simulation:** in the 54 runs none of the six
+floating joints moves by one encoder count, with the friction assumed
+for them (1.5 Nm at the two shoulder joints, more than the 0.75 Nm seen
+on the arm's shoulder lift). The fastest 50 ms mean in the table above
+is the elbow's.
+
+**State:** the operator's build at `1bc26cf`, full suite 841 of 842; the
+one failure was the emulator test's new speed-stop case, whose emulated
+ramp put the stop within about 30 ms of the arrival watch's first update
+(the checker accepted the log; the expected text covered one side). The
+ramp was moved 0.25 s earlier (`01bcdf5`, no check changed) and the
+emulator test passed in both builds.
