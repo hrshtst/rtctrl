@@ -713,3 +713,21 @@ sections; checksums taken 2026-12-03.
 | `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: 60,003 cycles, mean 1000.04 Hz, largest period 1.256 ms, no failures | `73482aee5bdc1e13378d2a9d9fdab1b6817467abe46f526a15e58fa5b60d8864` |
 | `p1-probe.summary.toml` | Probe summary of the above | `1553e46bb9908bae32ebb790cb780b78c07f8dfb563ace134b4cbfed592d058e` |
 | `h1-hold-a.csv` | Hold at candidate A, hands off for 21.07 s, ended by the operator: the scored window passes (1 count, 0.108 Nm, RMS ratio 1.00); the cap, the limiter and the motion stop never acted | `d41e201fcbf517eabeeee3eb8615580012229a3192df230e6b44e0262e920661` |
+
+## `near1k-s10-20261203/` (near-1 kHz sitting 10, elbow PD candidate A, 10 degree reference step, 2026-12-04)
+
+The first commanded motion at candidate A on the arm: two launches of
+`x7_pd --joint elbow --loop reply --level A --step`, one in each
+direction, on the program built at `4f116bd`. Reply-paced loop,
+SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration. The directory
+carries the date of its shell setup and of the torque-off probe
+(2026-12-03); the two step runs are of 2026-12-04. Kept on the same
+volume as the control-rate sections; checksums taken 2026-12-04.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 4 files (34 MiB); taken from the originals and verified on the copies | `5a1a34a94cc97d4aad17b72094b56b8db92c82dde4bba95da6a7024822e7c03a` |
+| `p1-probe.csv` | Torque-off probe of 2026-12-03, reply-paced, 60 s: 60,002 cycles, mean 1000.03 Hz, largest period 1.528 ms, no read or write failures | `1d30bca54e2e05f5827abce242632562b99dfc09545af3d58dc40c8a920d433b` |
+| `p1-probe.summary.toml` | Probe summary of the above | `2e6f0f3a239cfcc0cfed0930fb66bf713177df960cd862c09c637ace2cef4e45` |
+| `s1-step-pos.csv` | Positive step (the elbow straightens), ended by the operator 8.70 s after it: the step passes (peak 10 ms encoder speed 1.53 rad/s, at rest after 0.23 s, overshoot 1.43 deg, 1.34 deg past); the hold before it misses the ripple figure (ratio 1.504); no motion stop | `867babd1f9fe4e57534e4c22a298b9575d2b9d6a84d933b4f07362508be3e6cf` |
+| `s2-step-neg.csv` | Negative step (the elbow bends further), ended by the operator 12.65 s after it: the hold passes (1 count, 0.109 Nm, RMS ratio 0.93) and the step passes (1.53 rad/s, at rest after 0.17 s, no overshoot, 0.16 deg short); no motion stop | `de19cf7f74311c7389c63dd984f8c9f2a5fb1f1037fa856688b9f2c736acef5f` |
