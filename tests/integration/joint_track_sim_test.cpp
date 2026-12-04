@@ -1,0 +1,614 @@
+// Any one arm joint (canonical 0..6) follows its own column of the
+// operator's taught motion on JointPd's track (startTrack) at 1 kHz in the
+// simulator, the other arm joints floating on gravity compensation and
+// their own friction: elbow_track_sim_test's exploration for every joint.
+// The joint, its controller figures and its simulated plants come from the
+// environment, one setting per process; the rest of the track (start delay,
+// home move, rest, arrival, loss, velocity filter, gain ramp) is the
+// elbow's (elbow_pd::kTrack*). The motion goes through SplineTrajectory,
+// the reference interface the app uses.
+//
+// The simulated arm, as in elbow_track_sim_test: dry friction with
+// sticking, one cycle of dead time, encoder quantization and feedback gaps.
+//
+// Every case is hidden ("[.]"): the motion is private data, taken from
+// RTCTRL_TRACK_REFERENCE (a .zvs), and the case skips without it.
+//
+//   RTCTRL_TRACK_JOINT=j      the tracked joint, 0..6 (required)
+//   RTCTRL_TRACK_SET="kp,kd,cap,ff_friction,ff_rotor,ff_limit,effort_limit"
+//                             its gains [Nm/rad, Nm s/rad], feedback cap
+//                             [Nm], feedforward friction level [Nm], rotor
+//                             inertia [kg m^2] and bound [Nm], and the
+//                             limit on feedback plus feedforward [Nm]
+//                             (required)
+//   RTCTRL_TRACK_PLANTS="fs:ratio:rotor;..."  the simulated joint's
+//                             breakaway friction [Nm], sliding friction as
+//                             a share of it and rotor inertia [kg m^2]
+//                             (default: a grid of 24)
+//   RTCTRL_TRACK_RELEASES="a,b,..."  release postures [deg] from the first
+//                             frame (default 5,-20,20)
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "common/gap_arm.hpp"
+#include "common/lagged_arm.hpp"
+#include "gravity/motion_envelope.hpp"
+#include "rtctrl/arm/crane_x7_tuning.hpp"
+#include "rtctrl/arm/gravity_comp.hpp"
+#include "rtctrl/arm/joint_pd.hpp"
+#include "rtctrl/arm/runner.hpp"
+#include "rtctrl/arm/sim_arm.hpp"
+#include "rtctrl/model/chain_model.hpp"
+#include "rtctrl/model/joint_map.hpp"
+#include "rtctrl/model/spline_trajectory.hpp"
+#include "rtctrl/model/zvs_trajectory.hpp"
+
+using rtctrl::arm::CommandReceipt;
+using rtctrl::arm::CommandSnapshot;
+using rtctrl::arm::ControlMode;
+using rtctrl::arm::CycleObserver;
+using rtctrl::arm::GravityComp;
+using rtctrl::arm::JointCommand;
+using rtctrl::arm::JointPd;
+using rtctrl::arm::JointState;
+using rtctrl::arm::RunReport;
+using rtctrl::arm::SimArm;
+using rtctrl::model::ChainModel;
+using rtctrl::model::JointMap;
+using rtctrl::model::kCanonicalDof;
+using rtctrl::model::SplineTrajectory;
+using rtctrl::model::ZVector;
+using x7::gravity::MotionEnvelope;
+namespace elbow = rtctrl::arm::tuning::elbow_pd;
+using State = JointPd::TrackState;
+
+namespace {
+
+constexpr double kRadToDeg = 180.0 / M_PI;
+constexpr const char* kModelPath = "models/crane_x7/crane_x7.ztk";
+constexpr int kArmJoints = 7;     // canonical 0..6; 7 is the gripper
+constexpr double kVelTau = 0.12;  // LaggedArm's servo-style dq lag [s]
+constexpr double kEngageS = 0.5;  // the "release marker"
+// Friction on the joints that float [Nm]: joint_pd_elbow_sim_test's, and on
+// the elbow (0 in elbow_track_sim_test, where it is tracked) a breakaway
+// of 0.48 Nm with 0.19 Nm sliding. The tracked joint's come from its plant.
+const std::vector<double> kOtherStatic{1.5, 1.5, 0.6, 0.48,
+                                       0.05, 0.2, 0.2, 0.0};
+const std::vector<double> kOtherKinetic{1.2, 1.2, 0.5, 0.19,
+                                        0.04, 0.15, 0.15, 0.0};
+constexpr double kOtherRotor = 0.05;  // [kg m^2]
+
+MotionEnvelope::Limits unlimited() {
+  MotionEnvelope::Limits l;
+  l.displacement_rad = 1e9;
+  l.speed_rad_s = 1e9;
+  return l;
+}
+
+// The tracked joint's controller figures (RTCTRL_TRACK_SET).
+struct Setting {
+  double kp = 0.0, kd = 0.0, cap = 0.0;  // [Nm/rad, Nm s/rad, Nm]
+  double ff_friction = 0.0;              // [Nm]
+  double ff_rotor = 0.0;                 // [kg m^2]
+  double ff_limit = 0.0;                 // [Nm]
+  double effort_limit = 0.0;             // [Nm]
+};
+
+// The simulated tracked joint: breakaway friction [Nm], sliding friction as
+// a share of it, rotor inertia [kg m^2].
+struct Plant {
+  double fs = 0.0, ratio = 0.0, rotor = 0.0;
+};
+
+struct Scenario {
+  const SplineTrajectory* motion = nullptr;
+  int joint = -1;
+  Setting set;
+  Plant plant;
+  double release_deg = 0.0;  // the joint's release posture from the first
+                             // frame
+  double tail_s = 2.0;       // watched after the track's last change of state
+};
+
+struct Result {
+  bool done = false;
+  State state = State::kNone;
+  double home_T = 0.0;
+  JointPd::TrackArrival arrival;
+  JointPd::TrackLoss loss;
+  double arrive_true_deg = 0.0;   // at the deciding update, from the first
+                                  // frame
+  double home_err_deg = 0.0;      // largest, true position against the
+                                  // reference
+  double track_err_deg = 0.0, track_rms_deg = 0.0;
+  // in the motion, where the reference moves faster than 0.1 rad/s: the
+  // mean error along the direction of travel [deg], positive ahead of it
+  double lead_deg = 0.0;
+  double speed = 0.0;             // largest 50 ms mean, whole run [rad/s]
+  double peak_applied = 0.0, peak_pd = 0.0, peak_ff = 0.0;  // [Nm]
+  int over_limit = 0;             // updates with |tau_applied| > the limit
+  std::uint64_t pd_clamped = 0, ff_clamped = 0, effort_clamped = 0;
+  double step_handoff = 0.0;      // |change of tau_applied| into the
+                                  // motion's first update [Nm]
+  double step_track = 0.0;        // largest between two updates of the
+                                  // motion
+  double step_home = 0.0;         // ... of the home move and the rest
+  // the floating joints after the track is set: the largest travel from
+  // where they were [deg] and the fastest 50 ms mean speed [rad/s], with
+  // the joint each belongs to
+  double others_travel_deg = 0.0, others_speed = 0.0;
+  int others_travel_joint = -1, others_speed_joint = -1;
+  int others_off_gravity = 0;     // updates in which another joint's
+                                  // command was not gravity alone
+  bool others_disabled = true;    // the telemetry says so too
+  // after a hold (kHeld or kNotArrived): the joint's travel from where it
+  // was [deg], its largest 50 ms mean speed [rad/s] and the largest
+  // feedback [Nm]
+  double held_travel_deg = 0.0, held_speed = 0.0, held_pd = 0.0;
+};
+
+struct Probe : CycleObserver {
+  Probe(SimArm& sim, JointPd& pd, const SplineTrajectory& motion,
+        double first, const Scenario& c, Result& r)
+      : sim_(sim), pd_(pd), motion_(motion), first_(first), c_(c), r_(r),
+        j_(c.joint) {}
+
+  bool observe(double t, const JointState& state, const CommandSnapshot&,
+               const JointCommand& cmd, const CommandReceipt&) override {
+    JointState truth;
+    if (!sim_.readState(truth)) return false;
+    const double q = truth.q[j_];
+
+    // every other joint: gravity compensation alone, to the bit
+    gravity_.update(state, gravity_cmd_, t);
+    bool off = false;
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      if (i == j_) continue;
+      if (cmd.tau[i] != gravity_cmd_.tau[i]) off = true;
+      if (pd_.telemetry(i).enabled) r_.others_disabled = false;
+    }
+    if (off) ++r_.others_off_gravity;
+
+    if (!engage_asked_ && t >= kEngageS) engage_asked_ = pd_.engage();
+    if (!pd_.engaged()) return true;
+    if (!track_asked_) {
+      JointPd::TrackOptions o;
+      o.home_peak_speed = elbow::kTrackHomePeakSpeed;
+      o.home_peak_accel = elbow::kTrackHomePeakAccel;
+      o.home_rest_s = elbow::kTrackHomeRestS;
+      o.arrival_tol = elbow::kTrackArrivalTolRad;
+      o.arrival_dwell_s = elbow::kTrackArrivalDwellS;
+      o.arrival_speed = elbow::kTrackArrivalSpeed;
+      o.loss_error = elbow::kTrackLossErrorRad;
+      o.loss_time_s = elbow::kTrackLossTimeS;
+      const double t_home = pd_.engageTime() + elbow::kTrackStartDelayS;
+      track_asked_ = pd_.startTrack(motion_, t_home, o);
+      REQUIRE(track_asked_);
+      r_.home_T = pd_.trackHomeDuration();
+    }
+    double measured[kCanonicalDof];
+    for (int i = 0; i < kCanonicalDof; ++i) measured[i] = state.q[i];
+    if (!wide_.armed()) {
+      wide_.arm(t, measured);
+    } else {
+      (void)wide_.update(t, measured);
+    }
+
+    const JointPd::Telemetry& tel = pd_.telemetry(j_);
+    const State st = pd_.trackState();
+    if (st != last_state_) {
+      t_state_ = t;
+      if (st == State::kTracking) {
+        r_.step_handoff = std::fabs(tel.tau_applied - applied_prev_);
+      }
+      if (st == State::kTracking || st == State::kNotArrived) {
+        r_.arrive_true_deg = kRadToDeg * (q - first_);
+      }
+      if (st == State::kHeld || st == State::kNotArrived) {
+        q_held_ = q;
+        held_.arm(t, measured);
+      }
+    } else if (st == State::kTracking) {
+      r_.step_track =
+          std::max(r_.step_track, std::fabs(tel.tau_applied - applied_prev_));
+    } else if (st == State::kHome || st == State::kHomeRest) {
+      r_.step_home =
+          std::max(r_.step_home, std::fabs(tel.tau_applied - applied_prev_));
+    }
+    last_state_ = st;
+    applied_prev_ = tel.tau_applied;
+
+    const double err = q - tel.q_ref;
+    r_.peak_applied = std::max(r_.peak_applied, std::fabs(tel.tau_applied));
+    r_.peak_pd = std::max(r_.peak_pd, std::fabs(tel.tau_pd));
+    r_.peak_ff = std::max(r_.peak_ff, std::fabs(tel.tau_ff));
+    if (c_.set.effort_limit > 0.0 &&
+        std::fabs(tel.tau_applied) > c_.set.effort_limit) {
+      ++r_.over_limit;
+    }
+    if (st == State::kHome || st == State::kHomeRest) {
+      r_.home_err_deg = std::max(r_.home_err_deg, kRadToDeg * std::fabs(err));
+    }
+    if (st == State::kTracking) {
+      ++n_;
+      r_.track_err_deg =
+          std::max(r_.track_err_deg, kRadToDeg * std::fabs(err));
+      sum_sq_ += err * err;
+      if (std::fabs(tel.dq_ref) > 0.1) {
+        ++n_lead_;
+        sum_lead_ += tel.dq_ref > 0.0 ? err : -err;
+      }
+    }
+    if ((st == State::kHeld || st == State::kNotArrived) && t > t_state_) {
+      (void)held_.update(t, measured);
+      r_.held_travel_deg =
+          std::max(r_.held_travel_deg, kRadToDeg * std::fabs(q - q_held_));
+      r_.held_speed = held_.maxSpeed(j_);
+      r_.held_pd = std::max(r_.held_pd, std::fabs(tel.tau_pd));
+    }
+
+    const bool settled = st == State::kDone || st == State::kNotArrived ||
+                         st == State::kHeld;
+    if (!settled || t < t_state_ + c_.tail_s) return true;
+    r_.state = st;
+    r_.arrival = pd_.trackArrival();
+    r_.loss = pd_.trackLoss();
+    r_.track_rms_deg =
+        kRadToDeg * std::sqrt(sum_sq_ / static_cast<double>(
+                                            std::max<std::uint64_t>(1, n_)));
+    if (n_lead_ > 0) {
+      r_.lead_deg = kRadToDeg * sum_lead_ / static_cast<double>(n_lead_);
+    }
+    r_.speed = wide_.maxSpeed(j_);
+    for (int i = 0; i < kArmJoints; ++i) {
+      if (i == j_) continue;
+      const double d = kRadToDeg * wide_.maxDisplacement(i);
+      if (d > r_.others_travel_deg) {
+        r_.others_travel_deg = d;
+        r_.others_travel_joint = i;
+      }
+      if (wide_.maxSpeed(i) > r_.others_speed) {
+        r_.others_speed = wide_.maxSpeed(i);
+        r_.others_speed_joint = i;
+      }
+    }
+    r_.pd_clamped = pd_.clampedUpdates(j_);
+    r_.ff_clamped = pd_.ffClampedUpdates(j_);
+    r_.effort_clamped = pd_.effortClampedUpdates(j_);
+    r_.done = true;
+    return false;
+  }
+
+  SimArm& sim_;
+  JointPd& pd_;
+  const SplineTrajectory& motion_;
+  const double first_;
+  const Scenario& c_;
+  Result& r_;
+  const int j_;
+  ChainModel gravity_model_{kModelPath};
+  JointMap gravity_map_{gravity_model_};
+  GravityComp gravity_{gravity_model_, gravity_map_};
+  JointCommand gravity_cmd_;
+  MotionEnvelope wide_{unlimited()}, held_{unlimited()};
+  bool engage_asked_ = false, track_asked_ = false;
+  State last_state_ = State::kNone;
+  double applied_prev_ = 0.0;
+  double t_state_ = 0.0;
+  double q_held_ = 0.0;
+  double sum_sq_ = 0.0;
+  double sum_lead_ = 0.0;
+  long n_lead_ = 0;
+  std::uint64_t n_ = 0;
+};
+
+Result runTrack(const Scenario& c) {
+  const int jt = c.joint;
+  const SplineTrajectory& motion = *c.motion;
+  ZVector first(kCanonicalDof);
+  motion.sample(0.0, first.get());
+  SimArm::Options opt;
+  opt.model_path = kModelPath;
+  opt.initial_q8.assign(kCanonicalDof, 0.0);
+  for (int i = 0; i < kCanonicalDof; ++i) {
+    opt.initial_q8[static_cast<std::size_t>(i)] = first[i];
+  }
+  opt.initial_q8[jt] += c.release_deg / kRadToDeg;
+  opt.control_dt = 0.001;
+  opt.reflected_inertia8.assign(kCanonicalDof, kOtherRotor);
+  opt.reflected_inertia8[jt] = c.plant.rotor;
+  opt.numeric_damping_ratio8.assign(kCanonicalDof,
+                                    opt.numeric_damping_ratio);
+  opt.numeric_damping_ratio8[jt] = 0.0;
+  opt.static_friction8 = kOtherStatic;
+  opt.kinetic_friction8 = kOtherKinetic;
+  opt.static_friction8[jt] = c.plant.fs;
+  opt.kinetic_friction8[jt] = c.plant.ratio * c.plant.fs;
+  SimArm sim{opt};
+  x7::LaggedArmOptions lag;
+  lag.delay_cycles = 1;
+  lag.first_passthrough = false;
+  x7::LaggedArm lagged{sim, kVelTau, lag};
+  ChainModel model{opt.model_path};
+  JointMap map{model};
+  JointPd pd{model, map};
+  pd.setJoint(jt, c.set.kp, c.set.kd, c.set.cap);
+  pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  pd.setRampTime(elbow::kRampS);
+  pd.setDeferredEngage(true);
+  JointPd::TrackFeedforward ff;  // the blend speed stays the default
+  ff.rotor = c.set.ff_rotor;
+  ff.friction = c.set.ff_friction;
+  ff.limit = c.set.ff_limit;
+  pd.setTrackFeedforward(jt, ff);
+  pd.setTrackModelFeedforward(true);
+  pd.setTrackEffortLimit(jt, c.set.effort_limit);
+
+  Result r;
+  REQUIRE(sim.setMode(ControlMode::Current));
+  REQUIRE(sim.activate());
+  Probe probe{sim, pd, motion, first[jt], c, r};
+  RunReport report;
+  const x7::RandomGaps frequent{20261130, 100.0, 1, 3};
+  x7::GapArm robot(lagged, frequent);
+  (void)rtctrl::arm::run(robot, pd, motion.duration() + 90.0, &probe,
+                         &report, rtctrl::arm::replyPaced1kHzPolicy());
+  return r;
+}
+
+const char* stateName(State s) {
+  switch (s) {
+    case State::kDone: return "done";
+    case State::kNotArrived: return "NOT ARRIVED";
+    case State::kHeld: return "HELD";
+    case State::kTracking: return "tracking";
+    default: return "?";
+  }
+}
+
+// One line per run.
+void print(const Scenario& c, const Result& r) {
+  std::printf(
+      "  joint %d rel %+5.1f Fs %.2f r %.2f J %.3f | home %.1f s err %4.2f "
+      "arrives %+5.2f | %-11s err %5.2f rms %5.2f lead %+5.2f | speed %.2f "
+      "| applied %.2f pd %.2f ff %.2f, capped %llu/%llu/%llu | steps home "
+      "%.3f handoff %.3f motion %.3f | others travel %.2f deg (joint %d) "
+      "speed %.2f rad/s (joint %d)",
+      c.joint, c.release_deg, c.plant.fs, c.plant.ratio, c.plant.rotor,
+      r.home_T, r.home_err_deg, r.arrive_true_deg, stateName(r.state),
+      r.track_err_deg, r.track_rms_deg, r.lead_deg, r.speed, r.peak_applied,
+      r.peak_pd, r.peak_ff, static_cast<unsigned long long>(r.pd_clamped),
+      static_cast<unsigned long long>(r.ff_clamped),
+      static_cast<unsigned long long>(r.effort_clamped), r.step_home,
+      r.step_handoff, r.step_track, r.others_travel_deg,
+      r.others_travel_joint, r.others_speed, r.others_speed_joint);
+  if (r.arrival.joint >= 0) {
+    std::printf(" | arrival broken by joint %d (%s) %+.3f at t=%.2f",
+                r.arrival.joint, r.arrival.by_speed ? "speed" : "position",
+                r.arrival.value, r.arrival.t);
+  }
+  if (r.loss.joint >= 0) {
+    std::printf(" | lost: joint %d %+.1f deg off since t=%.2f, held at "
+                "t=%.2f",
+                r.loss.joint, kRadToDeg * r.loss.error, r.loss.since,
+                r.loss.t);
+  }
+  if (r.state == State::kHeld || r.state == State::kNotArrived) {
+    std::printf(" | in the hold: travel %.2f deg, speed %.2f rad/s, "
+                "feedback up to %.2f Nm",
+                r.held_travel_deg, r.held_speed, r.held_pd);
+  }
+  std::printf("%s\n", r.done ? "" : "  NOT DONE");
+}
+
+// What holds in every run, whatever its end.
+void checkAlways(const Scenario& c, const Result& r) {
+  CHECK(r.done);
+  CHECK(r.over_limit == 0);
+  if (c.set.effort_limit > 0.0) CHECK(r.peak_applied <= c.set.effort_limit);
+  CHECK(r.others_off_gravity == 0);
+  CHECK(r.others_disabled);
+}
+
+std::unique_ptr<SplineTrajectory> taught() {
+  const char* path = std::getenv("RTCTRL_TRACK_REFERENCE");
+  if (path == nullptr || *path == '\0') {
+    std::printf("RTCTRL_TRACK_REFERENCE is not set: skipped\n");
+    return nullptr;
+  }
+  ChainModel model{kModelPath};
+  JointMap map{model};
+  const rtctrl::model::ZvsTrajectory zvs(path, map);
+  return std::make_unique<SplineTrajectory>(
+      SplineTrajectory::fromZvs(zvs, SplineTrajectory::Options{}));
+}
+
+// The numbers in `text` separated by `sep`: false when a field is empty,
+// not a finite number, or has anything after its number.
+bool parseNumbers(const std::string& text, char sep,
+                  std::vector<double>& out) {
+  out.clear();
+  std::size_t from = 0;
+  while (true) {
+    const std::size_t to = text.find(sep, from);
+    const std::string field = text.substr(
+        from, to == std::string::npos ? std::string::npos : to - from);
+    char* end = nullptr;
+    const double v = std::strtod(field.c_str(), &end);
+    if (end == field.c_str() || *end != '\0' || !std::isfinite(v)) {
+      return false;
+    }
+    out.push_back(v);
+    if (to == std::string::npos) return true;
+    from = to + 1;
+  }
+}
+
+}  // namespace
+
+TEST_CASE("joint track explore: one arm joint follows its column of the "
+          "taught motion",
+          "[.][joint_track]") {
+  const std::unique_ptr<SplineTrajectory> motion = taught();
+  if (!motion) return;
+
+  const char* joint_text = std::getenv("RTCTRL_TRACK_JOINT");
+  if (joint_text == nullptr || *joint_text == '\0') {
+    std::printf("RTCTRL_TRACK_JOINT is not set: skipped\n");
+    return;
+  }
+  char* joint_end = nullptr;
+  const long joint_number = std::strtol(joint_text, &joint_end, 10);
+  REQUIRE(*joint_end == '\0');
+  REQUIRE(joint_number >= 0);
+  REQUIRE(joint_number < kArmJoints);
+  const int joint = static_cast<int>(joint_number);
+
+  std::vector<double> numbers;
+
+  const char* set_text = std::getenv("RTCTRL_TRACK_SET");
+  if (set_text == nullptr || *set_text == '\0') {
+    std::printf("RTCTRL_TRACK_SET is not set: skipped\n");
+    return;
+  }
+  REQUIRE(parseNumbers(set_text, ',', numbers));
+  REQUIRE(numbers.size() == 7);
+  Setting set;
+  set.kp = numbers[0];
+  set.kd = numbers[1];
+  set.cap = numbers[2];
+  set.ff_friction = numbers[3];
+  set.ff_rotor = numbers[4];
+  set.ff_limit = numbers[5];
+  set.effort_limit = numbers[6];
+
+  std::vector<Plant> plants;
+  const char* plants_text = std::getenv("RTCTRL_TRACK_PLANTS");
+  if (plants_text == nullptr || *plants_text == '\0') {
+    for (double fs : {0.02, 0.2, 0.5, 1.0}) {
+      for (double ratio : {0.5, 1.0}) {
+        for (double rotor : {0.005, 0.02, 0.05}) {
+          plants.push_back(Plant{fs, ratio, rotor});
+        }
+      }
+    }
+  } else {
+    const std::string all = plants_text;
+    std::size_t from = 0;
+    while (true) {
+      const std::size_t to = all.find(';', from);
+      const std::string one = all.substr(
+          from, to == std::string::npos ? std::string::npos : to - from);
+      REQUIRE(parseNumbers(one, ':', numbers));
+      REQUIRE(numbers.size() == 3);
+      plants.push_back(Plant{numbers[0], numbers[1], numbers[2]});
+      if (to == std::string::npos) break;
+      from = to + 1;
+    }
+  }
+
+  std::vector<double> releases{5.0, -20.0, 20.0};
+  const char* releases_text = std::getenv("RTCTRL_TRACK_RELEASES");
+  if (releases_text != nullptr && *releases_text != '\0') {
+    REQUIRE(parseNumbers(releases_text, ',', releases));
+  }
+
+  // the joint's column and its model limits
+  ChainModel model{kModelPath};
+  JointMap map{model};
+  const double lo = model.jointMin(map.linkId(joint));
+  const double hi = model.jointMax(map.linkId(joint));
+  ZVector q(kCanonicalDof), dq(kCanonicalDof), ddq(kCanonicalDof);
+  motion->sample(0.0, q.get());
+  const double first = q[joint];
+  double col_min = first, col_max = first, peak_dq = 0.0, peak_ddq = 0.0;
+  for (double t = 0.0; t <= motion->duration(); t += 0.001) {
+    motion->sample(t, q.get(), dq.get(), ddq.get());
+    col_min = std::min(col_min, q[joint]);
+    col_max = std::max(col_max, q[joint]);
+    peak_dq = std::max(peak_dq, std::fabs(dq[joint]));
+    peak_ddq = std::max(peak_ddq, std::fabs(ddq[joint]));
+  }
+  std::printf("the taught motion: %zu frames, %.2f s; joint %d's column "
+              "%+.1f to %+.1f deg (first frame %+.1f), up to %.2f rad/s and "
+              "%.1f rad/s^2; model limits %+.1f to %+.1f deg\n",
+              motion->frames(), motion->duration(), joint,
+              kRadToDeg * col_min, kRadToDeg * col_max, kRadToDeg * first,
+              peak_dq, peak_ddq, kRadToDeg * lo, kRadToDeg * hi);
+  std::printf("joint %d: kp %g Nm/rad, kd %g Nm s/rad, cap %g Nm, ff "
+              "friction %g Nm, rotor %g kg m^2, limit %g Nm, effort limit "
+              "%g Nm; %zu plants x %zu releases\n",
+              joint, set.kp, set.kd, set.cap, set.ff_friction, set.ff_rotor,
+              set.ff_limit, set.effort_limit, plants.size(), releases.size());
+
+  int runs = 0, skipped = 0, n_done = 0, n_not_arrived = 0, n_held = 0;
+  int n_other = 0, n_unfinished = 0;
+  Result worst;  // the largest of each figure over the finished runs
+  for (const Plant& plant : plants) {
+    for (double release : releases) {
+      const double at = first + release / kRadToDeg;
+      if (!(at >= lo && at <= hi)) {
+        std::printf("  joint %d rel %+5.1f: %+.1f deg is outside the model's "
+                    "limits: skipped\n",
+                    joint, release, kRadToDeg * at);
+        ++skipped;
+        continue;
+      }
+      Scenario c;
+      c.motion = motion.get();
+      c.joint = joint;
+      c.set = set;
+      c.plant = plant;
+      c.release_deg = release;
+      const Result r = runTrack(c);
+      print(c, r);
+      checkAlways(c, r);
+      ++runs;
+      if (!r.done) {
+        ++n_unfinished;
+        continue;
+      }
+      switch (r.state) {
+        case State::kDone: ++n_done; break;
+        case State::kNotArrived: ++n_not_arrived; break;
+        case State::kHeld: ++n_held; break;
+        default: ++n_other; break;
+      }
+      worst.arrive_true_deg =
+          std::max(worst.arrive_true_deg, std::fabs(r.arrive_true_deg));
+      worst.track_err_deg = std::max(worst.track_err_deg, r.track_err_deg);
+      worst.track_rms_deg = std::max(worst.track_rms_deg, r.track_rms_deg);
+      worst.speed = std::max(worst.speed, r.speed);
+      worst.peak_pd = std::max(worst.peak_pd, r.peak_pd);
+      worst.peak_applied = std::max(worst.peak_applied, r.peak_applied);
+      worst.step_home = std::max(worst.step_home, r.step_home);
+      worst.step_handoff = std::max(worst.step_handoff, r.step_handoff);
+      worst.step_track = std::max(worst.step_track, r.step_track);
+      if (r.others_travel_deg > worst.others_travel_deg) {
+        worst.others_travel_deg = r.others_travel_deg;
+        worst.others_travel_joint = r.others_travel_joint;
+      }
+    }
+  }
+  std::printf(
+      "SUMMARY joint %d set %g,%g,%g,%g,%g,%g,%g: runs %d (done %d, not "
+      "arrived %d, held %d, other %d, unfinished %d; skipped %d); worst of "
+      "the finished: arrival %.2f deg, error %.2f deg, rms %.2f deg, speed "
+      "%.2f rad/s, pd %.2f Nm, applied %.2f Nm, steps home %.3f handoff "
+      "%.3f motion %.3f Nm, others travel %.2f deg (joint %d)\n",
+      joint, set.kp, set.kd, set.cap, set.ff_friction, set.ff_rotor,
+      set.ff_limit, set.effort_limit, runs, n_done, n_not_arrived, n_held,
+      n_other, n_unfinished, skipped, worst.arrive_true_deg,
+      worst.track_err_deg, worst.track_rms_deg, worst.speed, worst.peak_pd,
+      worst.peak_applied, worst.step_home, worst.step_handoff,
+      worst.step_track, worst.others_travel_deg, worst.others_travel_joint);
+}

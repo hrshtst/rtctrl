@@ -261,6 +261,7 @@ add_executable(integration_tests
   integration/joint_pd_elbow_sim_test.cpp
   integration/elbow_track_explore_sim_test.cpp
   integration/elbow_track_sim_test.cpp
+  integration/joint_track_sim_test.cpp
   integration/arm_track_explore_sim_test.cpp
   integration/breakaway_probe_sim_test.cpp
   integration/breakaway_sequence_sim_test.cpp
