@@ -2811,3 +2811,86 @@ the law itself (candidate A: 8 Nm/rad, 0.25 Nm s/rad, velocity filter
 - **Scope.** The figures are for candidate A at 1 kHz. The largest-answer
   figure is tied to these gains too: one count of flicker already
   answers 0.108 Nm.
+
+### Following a taught trajectory: a first look in simulation (2026-12-04)
+
+The owner's target for this study: to reproduce, in current mode on the
+1 kHz loop, a motion recorded by `x7_teach`. His reference for now is the
+hand-taught motion of 2026-09-01 (14.0 s at 100 Hz, all seven arm
+joints); he may record a quicker one.
+
+**The reference is slow.** Smoothed over 50 ms, its fastest joint moves
+at 0.87 rad/s (joint 5) and the elbow at 0.52 rad/s, with accelerations
+up to 11 rad/s^2 (joint 5) and 5.8 rad/s^2 (elbow). The ranges are
+large: 120 degrees on joint 0, 67 on the elbow, 54 on joint 5. So the
+1.0 Nm cap and the 2 rad/s limits are not what stands in the way. What
+does: a PD on all seven joints (one is held today), a reference that
+moves (candidate A holds or steps), a motion stop measured from the
+reference (it fires 30 degrees from the release posture), and the
+friction.
+
+**The exploration** (`elbow_track_explore_sim_test.cpp`, hidden cases,
+no controller change): the elbow alone follows its own column of that
+motion under candidate A's law, the other joints floating on their
+friction, in the friction harness of the earlier screens (two-level dry
+friction, one cycle of dead time, encoder quantization, a feedback gap
+of 1 to 3 periods once in 100 cycles on average). The law is copied into the test with a reference that is a
+function of time, and the copy gives JointPd's command exactly over
+4,000 updates of a hold (difference 0 Nm, the cap acting in 2,293). The
+column is smoothed (three five-frame moving averages) and interpolated
+by cubic Hermite pieces. The reference's path comes from the
+environment; the cases skip without it.
+
+Tracking error of the true position, largest and RMS over the motion
+[deg], breakaway 0.65 Nm, rotor 0.02 kg m^2:
+
+| Playback | Sliding / breakaway | A alone | + friction feedforward | + inertia feedforward |
+|---|---|---|---|---|
+| x1 | 1.0 | 6.1 / 3.7 | 1.9 / 0.42 | 0.45 / 0.13 |
+| x1 | 0.5 | 4.7 / 2.1 | 2.5 / 1.10 | 2.2 / 0.95 |
+| x2 | 1.0 | 7.4 / 3.8 | 3.5 / 1.09 | 0.27 / 0.09 |
+| x2 | 0.5 | 5.9 / 2.6 | 4.6 / 1.55 | 1.4 / 0.34 |
+| x3 | 1.0 | 9.6 / 4.1 | 4.9 / 1.60 | 0.24 / 0.09 |
+| x3 | 0.5 | 7.3 / 2.9 | 5.9 / 2.08 | 0.34 / 0.11 |
+
+The friction feedforward is the sliding level times the sign of the
+reference's rate (blended over 0.02 rad/s), the inertia feedforward the
+elbow's inertia (0.031 kg m^2 of link plus the rotor) times the
+reference's acceleration; both are added outside the cap and both use
+the simulator's own values here.
+
+- **Candidate A alone follows in jerks.** The elbow is held by its
+  friction for 29 to 59 % of the time the reference moves, and lags by
+  3.3 to 8.3 degrees at the recorded speed over breakaway levels of 0.4
+  to 0.9 Nm (13 degrees at twice the speed with 0.9 Nm, the cap acting
+  in 1,909 updates). For comparison, the servo's own position mode
+  followed this motion on the arm within 6 degrees (2026-09-01).
+- **A friction feedforward removes most of it** when the level is right
+  and sliding costs what breakaway does: 1.9 degrees at every breakaway
+  level. With the level 30 % low or high the largest error is 2.3 to
+  4.4 degrees at the recorded speed; too high makes more slips and
+  higher speeds than too low.
+- **What is left grows with speed and is the inertia's.** With both
+  feedforwards the error stays under one degree up to three times the
+  recorded speed for rotors of 0.005 to 0.05 kg m^2, when sliding costs
+  what breakaway does. The feedback then needs 0.10 to 0.21 Nm of its
+  1.0 Nm.
+- **A breakaway level above the sliding level stays visible at low
+  speed** (2.2 degrees at x1): the feedforward carries the sliding
+  level only, and the elbow sticks at each reversal and at the end.
+- **At the end the elbow rests where its friction holds it,** up to 4.4
+  degrees from the reference in these runs (the breakaway level over
+  the stiffness is 4.7 degrees at 0.65 Nm): the law has no integral
+  term, as decided.
+- **The motion stop as built ends every run,** on the elbow's
+  displacement, when the reference passes 30 degrees from the release
+  posture. On speed, the elbow's 50 ms mean reaches 1.0 rad/s at the
+  recorded speed and 1.7 at twice; at three times the jerks reach a
+  true 1.98 rad/s without the inertia feedforward.
+
+Not covered: the other joints do not move, so no coupling between
+joints acts; the friction is two-level and the same in both directions
+(the breakaway probe found the lifting direction harder); the gravity
+term is the simulator's own; the feedforwards know the simulator's
+values except in the 30 % cases; the flexible joint is not in these
+runs. Nothing here has run on the arm.
