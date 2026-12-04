@@ -15,6 +15,7 @@ add_executable(unit_tests
   unit/link_force_bundle_test.cpp
   unit/posture_test.cpp
   unit/trajectory_test.cpp
+  unit/spline_trajectory_test.cpp
   unit/zvs_trajectory_test.cpp
   unit/ptp_planner_test.cpp
   unit/ptp_config_test.cpp
