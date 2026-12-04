@@ -1313,8 +1313,8 @@ and the simulation results are on the
 [near-1 kHz page](../hardware/near-1khz.md).
 
 `tools/pd_hold.py LOG.csv [--rule 2026-12-03|2026-12-04]` scores a hold
-log (either joint, any level) against the owner's criteria for a
-hands-off hold, over the 6 s that start 0.5 s after the gain ramp has
+log of the wrist or the elbow (any level) against the owner's criteria
+for a hands-off hold, over the 6 s that start 0.5 s after the gain ramp has
 completed: every encoder reading within one count of the reference's
 (H1), the PD's feedback torque within 0.12 Nm (H2), and its RMS over the
 last 2 s against that over the first 2 s (H3). Two rules say which of
@@ -1334,11 +1334,16 @@ with the share of readings off the reference's count over the first and
 last 2 s, the measured torque and the velocity estimate beside, and
 exits 0, 1 or 2 accordingly (3 for a log it refuses, a move or a
 breakaway probe, and for an unknown rule).
+The criteria's figures were chosen for the elbow's candidate A, and no
+pass figures are set for the other five joints: on their logs it prints
+the same measures with no verdict, says that no pass figures are set for
+the joint (`NONE`, naming it by its `--joint` name), and exits 4.
 A step run is scored too: its window ends before the step.
 It scores the rows only: whether the hands were off is not recorded.
 
 `tools/pd_step.py LOG.csv` scores candidate A's reference-step response
-against the owner's criteria, over the 4 s after the step: started (more
+on the elbow and the wrist against the owner's criteria (chosen for the
+elbow's candidate A), over the 4 s after the step: started (more
 than 2 counts toward the new reference within 0.5 s), at rest within 2 s,
 peak 10 ms encoder speed at most 2.0 rad/s with the motion stop not
 firing, overshoot at most 5 degrees, and the residual recorded. The peak
@@ -1353,7 +1358,8 @@ was refused or not taken, when rows are missing from 0.5 s before the
 step on, or when a reading of the 0.5 s before the step lies more than
 1 count from the anchor's. It scores the response to a step of the
 reference; recovery from an external push is a separate capability. Exit
-statuses as `pd_hold.py`.
+statuses as `pd_hold.py`: on the other five joints, where no pass figures
+are set, it prints the measures with no verdict (`NONE`, exit 4).
 
 `--breakaway positive|negative` (with `--joint elbow --loop reply` only)
 probes the elbow's response to a growing bias torque instead of running a

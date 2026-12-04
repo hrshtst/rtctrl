@@ -73,6 +73,17 @@ a log with readings off on both sides of each 2 s span's edges (one
 +1, one -1, one +2; a row left out of the first span), on one whose
 reference moves with the reading (none off: each row against its own
 pd_q_ref), and on the readings above pd_q_ref's count (all off).
+
+A joint without pass figures (x7_pd --joint pan, tilt, twist, forearm or
+flex; the fixtures' run_mode and joint): exit 4, the verdict NONE naming
+the joint, H1 to H3 measured with no figure (JSON: figures, met and H3's
+would_meet_2026_12_03 null, "decides" false), never PASS, MISS or
+INDETERMINATE in the text: the pan's quiet hold read from q0 and tau_meas0
+(first line, rule line, verdict and criteria lines pinned; under
+--rule 2026-12-03 the same text but for the rule), the forearm's reading
+two counts off with a 0.2 Nm answer (the elbow's MISS), and the flex's
+5 ms gap in the window (the elbow's INDETERMINATE: listed as what the
+measures lack).
 """
 
 import json
@@ -108,7 +119,7 @@ def write_log(d, name, *, joint=3, setting="level=A kp=8 kd=0.25 cap_nm=1",
               meas=lambda k: 0.5, pd_v=zero, clamped=zero, drop=(),
               stop=None, probe=False, anchor=True, rows=True, step=None,
               refused=False, not_taken=False, ref_extra=None, stamps=None,
-              t_cell=None):
+              t_cell=None, run_mode=None):
     """Rows 0..end (t = k / 1000 s). offset(k): the PD joint's reading in
     counts from REF; tau(k): pd_tau from the engaging row on (0 before);
     meas(k): its tau_meas; drop: the rows left out; stop (kind, value,
@@ -118,11 +129,12 @@ def write_log(d, name, *, joint=3, setting="level=A kp=8 kd=0.25 cap_nm=1",
     ref_extra(k): added to the engaged rows' pd_q_ref. stamps(k): the
     feedback_time cell (the column, right after t as in x7_pd's logs, is
     there only when stamps is given); t_cell(k): the t cell's text instead
-    of k / 1000 when it returns one."""
+    of k / 1000 when it returns one. run_mode: the "# run_mode:" line's
+    value (by default the elbow's or the wrist's, by the joint)."""
     refused_code = 2 if not_taken else int(refused)
     refused = refused or not_taken
-    mode = "elbow-breakaway" if probe else (
-        "elbow-pd" if joint == 3 else "wrist-pd")
+    mode = run_mode or ("elbow-breakaway" if probe else (
+        "elbow-pd" if joint == 3 else "wrist-pd"))
     lines = [f"# run_mode: {mode}", "# loop: reply"]
     stepping = motion == "step"
     if setting is not None:
@@ -1003,5 +1015,91 @@ with tempfile.TemporaryDirectory() as d:
     r = run()
     assert r.returncode == 3 and "usage" in r.stderr, r
     assert "3 refused" in r.stderr, r.stderr
+
+    # A joint without pass figures (x7_pd --joint pan, tilt, twist, forearm
+    # or flex): measured as the elbow's log is, never scored. Exit 4, the
+    # verdict NONE naming the joint by its --joint name, H1 to H3 with
+    # their values and no figure, in text and JSON, under either rule.
+    def no_figures(path, *args):
+        r = run(path, "--json", *args)
+        assert r.returncode == 4, (r.returncode, r.stderr)
+        res = json.loads(r.stdout)
+        assert res["verdict"] == "NONE" and res["scored"] is False, res
+        for h in ("H1", "H2"):
+            assert res["criteria"][h]["figure"] is None, res["criteria"]
+            assert res["criteria"][h]["met"] is None, res["criteria"]
+        h3 = res["criteria"]["H3"]
+        assert h3["figure"] is None and h3["met"] is None \
+            and h3["decides"] is False \
+            and h3["would_meet_2026_12_03"] is None, h3
+        text = run(path, *args)
+        assert text.returncode == 4 and text.stderr == "", text
+        for word in ("PASS", "MISS", "INDETERMINATE", "figure:", ": met",
+                     "NOT MET", "would be"):
+            assert word not in text.stdout, (word, text.stdout)
+        return res, text.stdout
+
+    # the pan (joint 0), a quiet hold (the elbow's PASS): read from q0 and
+    # tau_meas0 (every other joint 3 counts off, tau_meas 0.9 Nm)
+    path = write_log(d, "pan_quiet.csv", joint=0, run_mode="pan-pd")
+    res, text = no_figures(path)
+    assert res["joint"] == 0 and res["indeterminate"] == [], res
+    assert res["no_figures"] == (
+        "no pass figures are set for the pan (joint 0): H1 to H3's figures "
+        "were chosen for the elbow's candidate A and score the elbow's and "
+        "the wrist's logs only; the measures are printed, not scored")
+    assert res["criteria"]["H1"]["value"] == 0
+    assert res["criteria"]["H2"]["value"] == 0.0
+    assert res["criteria"]["H3"]["rms_first"] == 0.0
+    assert res["beside"]["tau_meas"]["column"] == "tau_meas0"
+    near(res["beside"]["tau_meas"]["mean"], 0.5)
+    assert res["window"]["rows"] == 6000
+    lines = text.splitlines()
+    assert lines[0] == (f"{path}: PD hold on joint 0 (pan), level=A kp=8 "
+                        "kd=0.25 cap_nm=1 ramp_s=0.5"), lines[0]
+    for line in (
+            "  rule 2026-12-04: decides nothing here (no pass figures on the "
+            "pan)",
+            f"verdict: NONE ({res['no_figures']})",
+            "  H1 encoder: largest |reading - reference's count| 0 counts "
+            "(no figure on the pan)",
+            "  H2 answer:  largest |pd_tau| 0.0000 Nm (no figure on the pan)",
+            "  H3 ripple:  RMS of pd_tau, last 2 s 0.00000 Nm, first 2 s "
+            "0.00000 Nm, ratio n/a (no figure on the pan)"):
+        assert line in lines, (line, text)
+    # ... under --rule 2026-12-03 the same but for the rule line
+    res03, text03 = no_figures(path, "--rule", "2026-12-03")
+    assert res03["rule"] == "2026-12-03", res03
+    assert replaced(text03, [("rule 2026-12-03: decides", "rule 2026-12-04: "
+                              "decides")]) == text, text03
+
+    # the forearm (joint 4, its candidate A kp=5 cap 0.5): a reading two
+    # counts off and one pd_tau of 0.2 Nm (the elbow's MISS on H1 and H2):
+    # measured, no verdict
+    path = write_log(d, "forearm_two.csv", joint=4, run_mode="forearm-pd",
+                     setting="level=A kp=5 kd=0.25 cap_nm=0.5",
+                     offset=lambda k: 2 if k == 6000 else 0,
+                     tau=lambda k: 0.2 if k == 6000 else 0.0)
+    res, text = no_figures(path)
+    assert res["criteria"]["H1"]["value"] == 2, res["criteria"]
+    near(res["criteria"]["H2"]["value"], 0.2)
+    assert res["encoder"]["steps_two_or_more"] == 2, res["encoder"]
+    assert "PD hold on joint 4 (forearm), level=A kp=5 kd=0.25 cap_nm=0.5 " \
+        in text, text
+    assert "  H1 encoder: largest |reading - reference's count| 2 counts " \
+        "(no figure on the forearm)" in text, text
+
+    # the flex (joint 5): a 5 ms gap in the window (the elbow's
+    # INDETERMINATE): measured, the gap listed as what the measures lack
+    path = write_log(d, "flex_gap5.csv", joint=5, run_mode="flex-pd",
+                     setting="level=A kp=5 kd=0.25 cap_nm=0.5",
+                     drop=range(6001, 6005))
+    res, text = no_figures(path)
+    assert res["indeterminate"] == [
+        "rows missing in the window: 5.0 ms between the rows at t=6.0000 "
+        "and 6.0050 s (more than 2 ms)"], res
+    assert ("  the measures lack: rows missing in the window: 5.0 ms "
+            "between the rows at t=6.0000 and 6.0050 s (more than 2 ms)") \
+        in text.splitlines(), text
 
 print("pd hold regressions OK")

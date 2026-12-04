@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""A plain report of an x7_pd --track log: what the elbow and the arm did,
-with no verdict.
+"""A plain report of an x7_pd --track log: what the PD joint and the arm
+did, with no verdict.
 
-x7_pd --joint elbow --level A --track FILE.zvs holds the elbow hands-off
-after the release marker, moves its reference home to the recorded
-motion's first frame (from 3 s after the marker: a minimum-jerk home move
-over home_T), rests there 1 s, and follows the motion only when the elbow
-arrived (JointPd's arrival watch over the rest's last 0.5 s: within 5
-degrees of the first frame and slower than 0.5 rad/s); then it holds the
-last frame. The track ends early as NOT ARRIVED (the watch broke: the
-elbow held at the deciding reading) or TRACK LOST (the elbow more than 20
-degrees off its reference for 0.5 s in the home move or the motion: held
-at that reading). The rows carry the track's state (pd_track_state, 0..7:
+x7_pd --joint NAME --level A --track FILE.zvs holds the joint hands-off
+after the release marker, moves its reference home to the first frame of
+the recorded motion's column for that joint (from 3 s after the marker: a
+minimum-jerk home move over home_T), rests there 1 s, and follows the
+motion only when the joint arrived (JointPd's arrival watch over the
+rest's last 0.5 s: within 5 degrees of the first frame and slower than
+0.5 rad/s); then it holds the last frame. The track ends early as NOT
+ARRIVED (the watch broke: the joint held at the deciding reading) or TRACK
+LOST (the joint more than 20 degrees off its reference for 0.5 s in the
+home move or the motion: held at that reading). The joint is the "# pd:"
+line's (any arm joint, 0 to 6), named in the texts by its --joint name
+(pan, tilt, twist, elbow, forearm, flex or wrist: "the elbow", q3, on the
+elbow's logs); every figure below reads its columns (q<j>, written q3
+below). The rows carry the track's state (pd_track_state, 0..7:
 none, pending, home, rest, tracking, done, not arrived, held), and the
 "# track:" and "# track_summary:" lines its settings and its account.
 
@@ -28,7 +32,7 @@ title is "outcome: " and one of
                             (state 5 with bad_sample=1): not a completed
                             motion
   NOT ARRIVED               the arrival watch broke (state 6)
-  TRACK LOST                the loss watch held the elbow (state 7)
+  TRACK LOST                the loss watch held the joint (state 7)
   REFUSED                   the track was never set (track_summary set=0)
                             although the PD engaged: refused=1 (the anchor
                             outside the soft limits), refused=2 (the track
@@ -46,9 +50,9 @@ precedence after the marker. The figures, each printed whenever the run
 reached it (otherwise "not reached"):
 
   home move     its distance (first_rad less the anchor, the engaging
-                row's elbow reading), home_T, and the largest
+                row's reading of the joint), home_T, and the largest
                 |q3 - pd_q_ref| on its rows (state 2);
-  arrival       the elbow's reading less first_rad on the deciding row (the
+  arrival       the joint's reading less first_rad on the deciding row (the
                 first row after the rest: state 4 or 6), in degrees and in
                 encoder counts (2 pi / 4096 rad, not rounded: first_rad is
                 no whole count), and the arrival reading the summary
@@ -63,9 +67,11 @@ reached it (otherwise "not reached"):
                 posture; each row against the newest earlier row at least
                 50 ms older, by the feedback_time stamps), against the
                 run's stop limit (the "# track:" line's speed_stop_rad_s);
-                and the elbow's peak 10 ms encoder speed after the marker,
+                and the joint's peak 10 ms encoder speed after the marker,
                 computed as pd_step.py computes it (its own function, over
-                the rows from the engaging row on, by the t column);
+                the rows from the engaging row on, by the t column; the
+                JSON's key is elbow_10ms on every joint, as it was when the
+                elbow was the only one);
   torques       the largest |x| (signed, with its t) of pd_tau, pd_tau_ff,
                 its three terms (pd_ff_model, pd_ff_rotor, pd_ff_friction)
                 and pd_tau_applied;
@@ -77,7 +83,7 @@ reached it (otherwise "not reached"):
                 rest and rest -> motion hand-overs (the first row of the
                 later state against the last of the earlier);
   other joints  the largest displacement of each other arm joint (0 to 6
-                but the elbow) from its reading on the marker's row, signed,
+                but the PD joint) from its reading on the marker's row, signed,
                 in degrees;
   residual      the mean of q3 - pd_q_ref over the rows of the log's last
                 second (t within 1 s of the last row's), in degrees and
@@ -149,6 +155,9 @@ BOUNDS = (("pd_clamped", "the PD's cap"),
           ("pd_effort_clamped", "the effort limit"))
 CLOSING = ("contact is not recorded: this reports the rows, not whether the "
            "hands were off")
+# x7_pd --joint's names, canonical arm joints 0..6 (a log of any other
+# joint is refused).
+JOINT_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
 
 
 class Refused(Exception):
@@ -286,8 +295,8 @@ def first_change(states, a, b, start):
                  if states[k] == b and states[k - 1] == a), None)
 
 
-def outcome_of(n, marker, fields, stop, states):
-    """(outcome, its detail phrase)."""
+def outcome_of(n, marker, fields, stop, states, name="elbow"):
+    """(outcome, its detail phrase); name: the joint's (JOINT_NAMES)."""
     if marker is None:
         return "NO RELEASE MARKER", "released never goes from 0 to 1"
     stopped = stop.get("stopped") == "1"
@@ -296,7 +305,7 @@ def outcome_of(n, marker, fields, stop, states):
         # The stop is the headline whatever the track had reached: the run
         # ended on it, arm limp. Where the track stood is the detail.
         if not fields["set"]:
-            where = ("with the track never set (the elbow held at the "
+            where = (f"with the track never set (the {name} held at the "
                      "anchor)")
         elif state == T_DONE:
             where = (f"after the motion (followed from "
@@ -319,12 +328,13 @@ def outcome_of(n, marker, fields, stop, states):
             return ("ENDED BEFORE THE MOTION", "the run ended on the release "
                     "marker's row, before the PD engaged (track_summary "
                     "set=0)")
-        why = {1: "the anchor outside the elbow's soft limits",
+        why = {1: f"the anchor outside the {name}'s soft limits",
                2: "the track does not fit the evaluation window from the "
                   "anchor"}.get(fields["refused"], "the controller did not "
                                 "set it")
         return ("REFUSED", f"{why} (track_summary set=0 "
-                f"refused={fields['refused']}); the elbow held at the anchor")
+                f"refused={fields['refused']}); the {name} held at the "
+                "anchor")
     if state == T_DONE and fields["bad_sample"]:
         return ("BAD SAMPLE", f"the motion gave a value that is not a "
                 f"number: followed from t={fields['motion_t0']:.3f} s until "
@@ -341,14 +351,14 @@ def outcome_of(n, marker, fields, stop, states):
                 f"({math.degrees(fields['arrival_value']):+.2f} deg) off the "
                 "first frame")
         return ("NOT ARRIVED", f"the arrival watch broke at "
-                f"t={fields['arrival_t']:.3f} s: {what}; the elbow held at the "
-                "deciding reading")
+                f"t={fields['arrival_t']:.3f} s: {what}; the {name} held at "
+                "the deciding reading")
     if state == T_HELD:
         k = next((k for k in range(1, n) if states[k] == T_HELD
                   and states[k - 1] != T_HELD), None)
         during = PHASES[states[k - 1]] if k is not None else (
             PHASES[states[-1]] + " (no held row)")
-        return ("TRACK LOST", f"the elbow {fields['loss_error']:+.4f} rad "
+        return ("TRACK LOST", f"the {name} {fields['loss_error']:+.4f} rad "
                 f"({math.degrees(fields['loss_error']):+.2f} deg) off its "
                 f"reference since t={fields['loss_since']:.3f} s, held at "
                 f"t={fields['loss_t']:.3f} s during the {during}")
@@ -372,7 +382,8 @@ def analyse(path):
     first = track["first_rad"]
     marker = next((i for i, r in enumerate(c["released"]) if r == 1), None)
     engage = marker + 1 if marker is not None and marker + 1 < n else None
-    outcome, detail = outcome_of(n, marker, fields, stop, states)
+    outcome, detail = outcome_of(n, marker, fields, stop, states,
+                                 JOINT_NAMES[joint])
     result = {"log": path, "joint": joint, "outcome": outcome,
               "detail": detail, "t_marker": None if marker is None
               else t[marker], "t_engage": None if engage is None
@@ -425,15 +436,15 @@ def analyse(path):
     fastest = max(speeds, key=lambda x: abs(x[2]), default=None)
     per_joint = {j: max((abs(v) for _, jj, v in speeds if jj == j),
                         default=None) for j in ARM_JOINTS}
-    elbow = pd_step.peak_speed(tn, qj, list(range(engage, n)),
-                               SPEED_WINDOW_NS)
+    peak10 = pd_step.peak_speed(tn, qj, list(range(engage, n)),
+                                SPEED_WINDOW_NS)
     result["speed"] = {
         "fastest_50ms": None if fastest is None else {
             "joint": fastest[1], "value": fastest[2], "t": t[fastest[0]]},
         "per_joint_50ms": per_joint,
         "stop_limit": track["speed_stop_rad_s"],
-        "elbow_10ms": None if elbow is None else {
-            "value": elbow[0], "t": t[elbow[1]]}}
+        "elbow_10ms": None if peak10 is None else {
+            "value": peak10[0], "t": t[peak10[1]]}}
     # pd_tau_applied's steps, from the engaging row on
     applied = c["pd_tau_applied"]
     big = max(range(engage + 1, n),
@@ -497,7 +508,7 @@ def at(p, unit, fmt=".4f"):
 def render(r):
     tr, s = r["track"], r["summary"]
     joint = r["joint"]
-    name = "elbow" if joint == 3 else f"joint {joint}"
+    name = JOINT_NAMES[joint]
     lines = [f"{r['log']}: x7_pd --track on the {name} (q{joint}); a plain "
              "report, no verdict",
              f"outcome: {r['outcome']}",

@@ -25,6 +25,10 @@ after NOT ARRIVED or TRACK LOST), each its states' rows only, the elbow's
 error and the bounds counted per phase, a joint's swing during the motion
 as a peak; a refused track (set=0) the phases of a hold; a track log
 without its pd_track_state column or its track_summary line refused.
+Another joint's track log (the twist, joint 2, with the elbow's motion on
+q2): the same phases, errors and limits, its columns read, the first line
+naming it by number and --joint name ("joint 2 (twist)"; the elbow's by
+number only); a refused track of the pan and of the flex named alike.
 """
 
 import json
@@ -154,16 +158,23 @@ def write_log(d, name, *, marker: float | None = 3.0,
     return str(path)
 
 
+JOINT_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
+
+
 def write_track_log(d, name, *, states, t_end=12.0, set_=1,
-                    state_column=True, track_summary=True):
+                    state_column=True, track_summary=True, joint=3):
     """An x7_pd --track log (elbow, level=A, motion=track): the marker at
     3 s, the engaging row 3.01 s; states: [(from t, pd_track_state)], the
     state of every row from that t on (0 before the first). The elbow (q3)
     trails its reference by 0.01 rad in states 2 and 4 and rests on it
     elsewhere; joint 4 swings 2 degrees out and back between 8 and 9 s;
-    pd_clamped on 4 rows from 6.2 s, pd_effort_clamped on 3 from 8.5 s."""
-    lines = ["# run_mode: elbow-pd",
-             "# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 vel_tau_s=0.003 "
+    pd_clamped on 4 rows from 6.2 s, pd_effort_clamped on 3 from 8.5 s.
+    joint: the PD joint instead of the elbow (its run mode and "# pd:"
+    line, the elbow's motion on its column, q3 then 0; not joint 4)."""
+    assert joint != 4, joint
+    lines = [f"# run_mode: {JOINT_NAMES[joint]}-pd",
+             f"# pd: joint={joint} level=A kp=8 kd=0.25 cap_nm=1 "
+             "vel_tau_s=0.003 "
              "vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=track "
              "amplitude_rad=0.1 peak_speed_rad_s=0.2 move_delay_s=3 "
              "anchor=release",
@@ -180,7 +191,7 @@ def write_track_log(d, name, *, states, t_end=12.0, set_=1,
                 state = s
         q = [0.0] * 8
         q_ref = -1.5
-        q[3] = q_ref - (0.01 if state in (2, 4) else 0.0)
+        q[joint] = q_ref - (0.01 if state in (2, 4) else 0.0)
         if 8.0 <= t <= 9.0:
             q[4] = math.radians(2.0) * math.sin(math.pi * (t - 8.0))
         cells = [f"{t:.4f}", str(int(t >= 3.0 - 1e-9))]
@@ -408,6 +419,43 @@ with tempfile.TemporaryDirectory() as d:
         r = run(write_track_log(d, "track_bad.csv", states=full, **kwargs))
         assert r.returncode != 0 and "a track log (motion=track) without" \
             in r.stderr, (kwargs, r.stderr)
+
+    # another joint's track (the twist, joint 2, with the elbow's motion on
+    # q2 and q3 still): the same phases and errors, read from q2; the
+    # first line names the joint by number and --joint name (the elbow's
+    # by number only)
+    path = write_track_log(d, "track_twist.csv", states=full, joint=2)
+    r = run(path, "--json")
+    assert r.returncode == 0, r.stderr
+    result = json.loads(r.stdout)
+    assert result["pd_joint"] == 2, result["pd_joint"]
+    tw = {p["phase"]: p for p in result["phases"]}
+    elbow_ph = phases(write_track_log(d, "track_elbow.csv", states=full))
+    assert list(tw) == list(elbow_ph), list(tw)
+    for name, p in tw.items():
+        e = elbow_ph[name]
+        for key in ("t_start", "t_end", "pd_max_error_deg", "pd_cap_rows"):
+            assert p[key] == e[key], (name, key, p[key], e[key])
+        figures = [{k: v for k, v in x.items() if k != "joint"}
+                   for x in p["joints"]]
+        e_figures = [{k: v for k, v in x.items() if k != "joint"}
+                     for x in e["joints"]]
+        e_figures[2], e_figures[3] = e_figures[3], e_figures[2]
+        assert figures == e_figures, (name, p["joints"], e["joints"])
+    first = run(path).stdout.splitlines()[0]
+    assert first == (f"{path}: PD on joint 2 (twist); peak / final "
+                     "displacement per phase [deg]"), first
+    first = run(str(pathlib.Path(d) / "track_elbow.csv")).stdout \
+        .splitlines()[0]
+    assert first.endswith(": PD on joint 3; peak / final displacement per "
+                          "phase [deg]"), first
+    # ... and a hold of the pan (joint 0) and of the flex (joint 5) alike
+    for j in (0, 5):
+        path = write_track_log(d, f"hold_{j}.csv", states=[(0.0, 0)],
+                               set_=0, t_end=6.0, joint=j)
+        first = run(path).stdout.splitlines()[0]
+        assert first == (f"{path}: PD on joint {j} ({JOINT_NAMES[j]}); peak "
+                         "/ final displacement per phase [deg]"), first
 
     # refusals
     r = run(write_log(d, "empty.csv", rows=False))

@@ -840,6 +840,26 @@ set_tests_properties(x7_pd_reply_smoke PROPERTIES
   PASS_REGULAR_EXPRESSION "pd smoke OK \\(reply\\)"
   RUN_SERIAL TRUE
   LABELS integration)
+# The joints mode: candidate A on every arm joint but the elbow (x7_pd
+# --joint pan, tilt, twist, forearm, flex or wrist --level A), on the reply
+# loop, each run on a fresh emulator: per joint a hold, a positive step
+# and a track of a small motion of its own column (COMPLETED), the
+# console naming the joint and the log carrying its table's figures; one
+# track NOT ARRIVED (the tilt); every log accepted by check_float_log.py
+# --pd and read by pd_phases.py and pd_hold.py, pd_step.py or pd_track.py
+# (through uv), and tampered copies of the forearm's refused, each for its
+# own reason. RUN_SERIAL as the reply smoke.
+add_test(NAME x7_pd_joints_smoke
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh joints
+      $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
+      $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/pd_joints_smoke)
+set_tests_properties(x7_pd_joints_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "pd smoke OK \\(joints\\)"
+  RUN_SERIAL TRUE
+  LABELS integration)
 # x7_pd --joint elbow --breakaway (the breakaway probe) over the pty
 # emulator, reply loop only: the run's ceiling (the 0.6 Nm default, 0.1,
 # the 2.0 Nm maximum, a request above it capped), onset both ways, reverse,

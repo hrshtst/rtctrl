@@ -6,13 +6,25 @@ criteria of 2026-12-03 for candidate A's first hands-off hold; the same
 three measures as the simulation's hold cases in
 tests/integration/joint_pd_elbow_sim_test.cpp, Part 5. They score any hold
 log of either joint (the ladder's levels as well as candidate A), so that
-earlier logs can be checked against them.
+earlier logs can be checked against them: the elbow's (joint 3) and the
+wrist's (joint 6).
+
+Every other joint (x7_pd --joint pan, tilt, twist, forearm or flex: joints
+0, 1, 2, 4 and 5) has no pass figures: its log is measured as below and
+nothing is scored. The verdict is NONE (exit status 4), which says that no
+pass figures are set for the joint, named by its --joint name; H1 to H3
+are printed with their values and "no figure" (JSON: their figures, met
+and H3's would_meet_2026_12_03 null, "decides" false; "no_figures" says
+why), and what would make a scored run INDETERMINATE is listed as what
+the measures lack ("indeterminate" in the JSON). The rule (--rule) is
+still named, and decides nothing there.
 
 The window is [t_engage + ramp_s + 0.5, t_engage + ramp_s + 6.5) s, where
 t_engage is the time of the engaging row (the first row after the first
 row with released = 1: the PD anchors its reference pd_q_ref there and
 ramps its gains in over ramp_s from the "# pd:" line). On the PD joint's
-columns (the "# pd:" line's joint: q3 on the elbow, q6 on the wrist):
+columns (the "# pd:" line's joint: q3 on the elbow, q6 on the wrist, q0 on
+the pan):
 
   H1 encoder  every reading within one count either side of the
               reference's count, max |round(q/LSB) - round(pd_q_ref/LSB)|
@@ -100,8 +112,13 @@ Refused (nothing scored, exit status 3): wrong arguments (among them a
 without rows, not an x7_pd log, a log whose motion is neither hold nor
 step (a move log), and a breakaway probe log (level=0).
 
+The first line names the PD joint by its number, and a joint without pass
+figures by its --joint name too ("joint 0 (pan)"); the elbow's and the
+wrist's logs keep their words.
+
 usage: pd_hold.py LOG.csv [--rule 2026-12-03|2026-12-04] [--json]
-exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused
+exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused, 4 no pass figures
+(a joint other than the elbow and the wrist: measured, not scored)
 """
 
 import csv
@@ -115,7 +132,8 @@ USAGE = ("usage: pd_hold.py LOG.csv [--rule 2026-12-03|2026-12-04] [--json]\n"
          "2026-12-03: H1, H2 and H3 decide\n"
          "exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused (nothing "
          "scored: wrong arguments, not an x7_pd hold or step log, a "
-         "breakaway probe log)")
+         "breakaway probe log), 4 no pass figures (a joint other than the "
+         "elbow and the wrist: measured, not scored)")
 # the rules: which criteria decide (see the docstring)
 RULES = {"2026-12-03": "H1, H2 and H3 decide",
          "2026-12-04": "H1 and H2 decide; H3 is recorded, with no figure"}
@@ -131,8 +149,27 @@ RMS_SPAN_S = 2.0          # H3's first and last spans of the window
 MAX_ROW_GAP_S = 0.002     # more between rows in the window: INDETERMINATE
 LISTED_COUNTS = 7         # the text lists every count visited up to this
 EXIT_PASS, EXIT_MISS, EXIT_INDETERMINATE, EXIT_REFUSED = 0, 1, 2, 3
+EXIT_NO_FIGURES = 4
 CLOSING = ("contact is not recorded: this scores the rows, not whether the "
            "hands were off")
+# x7_pd --joint's names, canonical arm joints 0..6.
+JOINT_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
+# The joints H1 to H3 score (the docstring): the elbow and the wrist. Every
+# other joint has no pass figures.
+FIGURE_JOINTS = (3, 6)
+
+
+def joint_name(joint):
+    """x7_pd --joint's name for the joint, or "joint N" off the arm's."""
+    return (JOINT_NAMES[joint] if 0 <= joint < len(JOINT_NAMES)
+            else f"joint {joint}")
+
+
+def no_figures_text(joint):
+    return (f"no pass figures are set for the {joint_name(joint)} (joint "
+            f"{joint}): H1 to H3's figures were chosen for the elbow's "
+            "candidate A and score the elbow's and the wrist's logs only; "
+            "the measures are printed, not scored")
 
 
 class Refused(Exception):
@@ -262,6 +299,26 @@ def columns_of(path, header, rows, joint):
 
 
 def analyse(path, rule=DEFAULT_RULE):
+    """The log measured, and scored on the elbow and the wrist only
+    (FIGURE_JOINTS); on any other joint every figure, outcome and verdict
+    is left out (the verdict NONE, the docstring)."""
+    result = measure(path, rule)
+    joint = result["joint"]
+    if joint in FIGURE_JOINTS:
+        return result
+    result["verdict"] = "NONE"
+    result["no_figures"] = no_figures_text(joint)
+    cr = result["criteria"]
+    if cr is not None:
+        for h in ("H1", "H2"):
+            cr[h]["figure"] = cr[h]["met"] = None
+        cr["H3"].update(figure=None, met=None, decides=False,
+                        would_meet_2026_12_03=None)
+    return result
+
+
+def measure(path, rule):
+    """The log measured and, on a joint in FIGURE_JOINTS, scored."""
     header, rows, pd, summary, stop = read_log(path)
     step_run = pd.get("motion") == "step"
     try:
@@ -392,8 +449,9 @@ def analyse(path, rule=DEFAULT_RULE):
     h2 = abs(tau[peak])
     h3 = (None if rms_first is None or rms_last is None
           else rms_last <= H3_RIPPLE_GROWTH * rms_first)
-    scored = not why
-    h3_decides = rule == "2026-12-03"
+    figures = joint in FIGURE_JOINTS
+    scored = not why and figures
+    h3_decides = figures and rule == "2026-12-03"
     result["scored"] = scored
     result["criteria"] = {
         "H1": {"value": h1, "figure": H1_ENCODER_COUNTS,
@@ -502,7 +560,10 @@ def step_text(st):
 
 def render(r):
     s = r["setting"]
-    lines = [f"{r['log']}: PD hold on joint {r['joint']}, level={s['level']} "
+    figures = r["verdict"] != "NONE"
+    joint = (f"joint {r['joint']}" if figures
+             else f"joint {r['joint']} ({joint_name(r['joint'])})")
+    lines = [f"{r['log']}: PD hold on {joint}, level={s['level']} "
              f"kp={s['kp']:g} kd={s['kd']:g} cap_nm={s['cap_nm']:g} "
              f"ramp_s={s['ramp_s']:g}"]
     ref, w = r["reference"], r["window"]
@@ -526,8 +587,15 @@ def render(r):
         st = r.get("step")
         if st is not None:
             lines.append(f"  {step_text(st)}")
-    lines.append(f"  rule {r['rule']}: {RULES[r['rule']]}")
-    if r["verdict"] == "INDETERMINATE":
+    if not figures:
+        lines.append(f"  rule {r['rule']}: decides nothing here (no pass "
+                     f"figures on the {joint_name(r['joint'])})")
+    else:
+        lines.append(f"  rule {r['rule']}: {RULES[r['rule']]}")
+    if not figures:
+        lines.append(f"verdict: NONE ({r['no_figures']})")
+        lines += [f"  the measures lack: {x}" for x in r["indeterminate"]]
+    elif r["verdict"] == "INDETERMINATE":
         lines.append("verdict: INDETERMINATE (earns nothing)")
         lines += [f"  why: {x}" for x in r["indeterminate"]]
     elif r["verdict"] == "MISS":
@@ -540,18 +608,23 @@ def render(r):
             return "not scored" if met is None else "met" if met else \
                 "NOT MET"
         h1, h2, h3 = cr["H1"], cr["H2"], cr["H3"]
+        none = f"(no figure on the {joint_name(r['joint'])})"
         lines.append(f"  H1 encoder: largest |reading - reference's count| "
-                     f"{counts(h1['value'])} (figure: at most "
-                     f"{counts(h1['figure'])}): {state(h1['met'])}")
+                     f"{counts(h1['value'])} " + (
+                         f"(figure: at most {counts(h1['figure'])}): "
+                         f"{state(h1['met'])}" if figures else none))
         lines.append(f"  H2 answer:  largest |pd_tau| {h2['value']:.4f} Nm "
-                     f"(figure: at most {h2['figure']:g} Nm): "
-                     f"{state(h2['met'])}")
+                     + (f"(figure: at most {h2['figure']:g} Nm): "
+                        f"{state(h2['met'])}" if figures else none))
         ratio = ("n/a" if h3["ratio"] is None else f"{h3['ratio']:.4f}")
-        bound = (None if h3["rms_first"] is None
-                 else h3["figure"] * h3["rms_first"])
-        figure = (f"last at most {h3['figure']:g} x first = "
-                  f"{number(bound, 5, 'Nm')}")
-        if h3["decides"]:
+        if figures:
+            bound = (None if h3["rms_first"] is None
+                     else h3["figure"] * h3["rms_first"])
+            figure = (f"last at most {h3['figure']:g} x first = "
+                      f"{number(bound, 5, 'Nm')}")
+        if not figures:
+            judged = none
+        elif h3["decides"]:
             judged = f"(figure: {figure}): {state(h3['met'])}"
         else:
             old = h3["would_meet_2026_12_03"]
@@ -643,8 +716,9 @@ def main(argv):
         print(e, file=sys.stderr)
         return EXIT_REFUSED
     print(json.dumps(result, indent=1) if "--json" in argv else render(result))
-    return {"PASS": EXIT_PASS, "MISS": EXIT_MISS}.get(result["verdict"],
-                                                      EXIT_INDETERMINATE)
+    return {"PASS": EXIT_PASS, "MISS": EXIT_MISS,
+            "NONE": EXIT_NO_FIGURES}.get(result["verdict"],
+                                         EXIT_INDETERMINATE)
 
 
 if __name__ == "__main__":

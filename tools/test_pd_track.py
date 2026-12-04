@@ -35,7 +35,11 @@ pd_tau_applied; the rows each bound acted in; the largest change of
 pd_tau_applied and its changes at the two hand-overs; the other arm
 joints' largest displacements from the marker's row; the residual over
 the last second (its first row included); the row intervals (the largest,
-how many over 2 ms); the JSON output; and the refusals (exit 1: a hold
+how many over 2 ms); the JSON output; another joint (the flex, joint 5,
+carrying the elbow's motion on q5 with q3 still: every figure the
+elbow's, read from q5, the texts naming "the flex", its NOT ARRIVED,
+TRACK LOST and REFUSED details too; the pan and the wrist named alike);
+and the refusals (exit 1: a hold
 log, not an x7_pd log, no "# track:" line, no pd_track_state column, a
 summary value that is not a number, no rows, a missing file; exit 2:
 wrong arguments).
@@ -134,12 +138,21 @@ def torques(k, state):
     return tau, model, rotor, friction, ff, applied, flags
 
 
+JOINT_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
+
+
 def write_log(d, name, *, end=10000, state=default_state, summary=None,
               marker=True, motion="track", track_line=True, pd_line=True,
-              columns=COLUMNS, stop=STOP_NONE, rows=True, j4_step=7000):
-    lines = ["# run_mode: elbow-pd", "# loop: reply"]
+              columns=COLUMNS, stop=STOP_NONE, rows=True, j4_step=7000,
+              joint=3):
+    """joint: the PD joint (the elbow's motion on its column, the
+    "# pd:" line's joint and the run mode its own; the elbow's column then
+    reads 0); joints 1, 4 and 7 keep their motions, so it is 0, 2, 3, 5 or
+    6."""
+    assert joint in (0, 2, 3, 5, 6), joint
+    lines = [f"# run_mode: {JOINT_NAMES[joint]}-pd", "# loop: reply"]
     if pd_line:
-        lines.append("# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 "
+        lines.append(f"# pd: joint={joint} level=A kp=8 kd=0.25 cap_nm=1 "
                      "vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 "
                      f"ramp_s=0.5 motion={motion} amplitude_rad=0.1 "
                      "peak_speed_rad_s=0.08 move_delay_s=3 anchor=release")
@@ -160,7 +173,7 @@ def write_log(d, name, *, end=10000, state=default_state, summary=None,
         ref = reference(k, s)
         q = [0.0] * 8
         q[1] = -0.02 if k == 3000 else 0.0
-        q[3] = elbow(k, s, ref)
+        q[joint] = elbow(k, s, ref)
         q[4] = 0.1 if k < j4_step else (
             0.15 if k <= j4_step + 100
             else max(0.1, 0.15 - 0.0005 * (k - j4_step - 100)))
@@ -522,6 +535,69 @@ with tempfile.TemporaryDirectory() as d:
     out = text(path)
     has(out, "outcome: ENDED DURING THE MOTION")
     has(out, "  the run ended in the motion (from t=6.501 s)")
+
+    # Another joint: the flex (joint 5) with the elbow's motion on q5 and
+    # q3 still. Every figure as the elbow's (the same rows), read from q5
+    # and named "the flex"; the other joints now list joint 3 and not 5.
+    path = write_log(d, "flex.csv", joint=5)
+    r, out = report(path), text(path)
+    elbow_r = report(str(pathlib.Path(d) / "completed.csv"))
+    assert r["joint"] == 5 and r["outcome"] == "COMPLETED", r["outcome"]
+    for key in ("home", "arrival", "motion", "peaks", "bound_rows",
+                "applied_steps", "residual", "intervals", "motion_stop"):
+        assert r[key] == elbow_r[key], (key, r[key], elbow_r[key])
+    swapped = dict(elbow_r["speed"]["per_joint_50ms"])
+    swapped["3"], swapped["5"] = swapped["5"], swapped["3"]
+    assert r["speed"] == dict(elbow_r["speed"], per_joint_50ms=swapped), \
+        (r["speed"], elbow_r["speed"])
+    oj = {int(j): x for j, x in r["other_joints"].items()}
+    assert sorted(oj) == [0, 1, 2, 3, 4, 6], sorted(oj)
+    near(oj[3]["deg"], 0.0)
+    lines = out.splitlines()
+    assert lines[0].startswith(f"{path}: x7_pd --track on the flex (q5); "), \
+        lines[0]
+    assert "elbow" not in out and "q3 -" not in out, out
+    has(out, "home move: from the anchor -1.400000 rad, -0.100000 rad "
+             "(-5.73 deg) over home_T 0.500000 s (rows t=5.0010..5.5000 s); "
+             "largest q5 - pd_q_ref +0.286 deg at t=5.2500 s")
+    has(out, "speed: fastest 50 ms mean speed after the marker +1.0000 "
+             "rad/s on joint 4 at t=7.0000 s, the stop limit 4 rad/s; the "
+             "flex's peak 10 ms encoder speed 4.0800 rad/s at t=7.9900 s")
+    has(out, "other joints from the marker (largest): j0 +0.00 deg, j1 -1.15 "
+             "deg, j2 +0.00 deg, j3 +0.00 deg, j4 +2.86 deg, j6 +0.00 deg")
+    # ... its outcomes name it: NOT ARRIVED, TRACK LOST, REFUSED
+    path = write_log(d, "flex_not_arrived.csv", joint=5,
+                     state=states_until(REST[1], 6),
+                     summary={"state": "6", "motion_t0": "-1",
+                              "arrival_joint": "5", "arrival_value":
+                              "0.100000", "arrival_t": "6.000000"})
+    r, out = report(path), text(path)
+    assert r["outcome"] == "NOT ARRIVED"
+    has(out, "  the arrival watch broke at t=6.000 s: position +0.100000 rad "
+             "(+5.73 deg) off the first frame; the flex held at the deciding "
+             "reading")
+    assert "arrival: on the deciding row (t=6.5010 s, not arrived) q5 - " \
+        "first_rad +0.264 deg (+3.00 counts)" in out, out
+    path = write_log(d, "flex_lost.csv", joint=5,
+                     state=states_until(8000, 7),
+                     summary=dict(lost, loss_joint="5"))
+    has(text(path), "  the flex -0.4000 rad (-22.92 deg) off its reference "
+                    "since t=7.500 s, held at t=8.001 s during the motion")
+    path = write_log(d, "flex_refused.csv", joint=5, end=6000,
+                     state=lambda k: 0,
+                     summary={"set": "0", "refused": "1", "state": "0",
+                              "t_start": "-1", "home_T": "-1",
+                              "motion_t0": "-1"})
+    has(text(path), "  the anchor outside the flex's soft limits "
+                    "(track_summary set=0 refused=1); the flex held at the "
+                    "anchor")
+    # the pan (joint 0) and the wrist (joint 6) are named alike
+    for j, word in ((0, "pan"), (6, "wrist")):
+        out = text(write_log(d, f"joint{j}.csv", joint=j))
+        assert out.splitlines()[0].endswith(
+            f"x7_pd --track on the {word} (q{j}); a plain report, no "
+            "verdict"), out.splitlines()[0]
+        assert f"the {word}'s peak 10 ms encoder speed 4.0800 rad/s" in out
 
     # NO RELEASE MARKER: released never 1.
     path = write_log(d, "no_marker.csv", end=4000, marker=False,

@@ -42,17 +42,21 @@ phases from the rows' pd_track_state:
 
 each the rows of its states only (the phases a run did not reach are
 absent). A track that was never set (track_summary set=0: refused, or the
-run ended before the engaging row) leaves the elbow at its anchor and gives
-the phases of a hold: supported and released.
+run ended before the engaging row) leaves the PD joint at its anchor and
+gives the phases of a hold: supported and released.
 
 The log does not record contact: the operator takes hold of the arm again
 before ending a run, and may touch it in any phase. This tool says when a
 joint moved, never why.
 
-The PD joint is the header's (the wrist's or the elbow's log alike). When
-the log's "# motion_stop_summary:" line says the motion stop ended the run
-(stopped=1), one more line says so (JSON key motion_stop: its kind, joint,
-value, limit and time); otherwise there is no such line or key.
+The PD joint is the header's (any arm joint's log alike: x7_pd --joint
+pan, tilt, twist, elbow, forearm, flex or wrist). The first line names it
+by its number, and a joint other than the elbow and the wrist by its
+--joint name too ("joint 0 (pan)"; the elbow's and the wrist's logs keep
+their words). When the log's "# motion_stop_summary:" line says the motion
+stop ended the run (stopped=1), one more line says so (JSON key
+motion_stop: its kind, joint, value, limit and time); otherwise there is no
+such line or key.
 
 usage: pd_phases.py LOG.csv [--json]
 """
@@ -65,6 +69,10 @@ import sys
 USAGE = "usage: pd_phases.py LOG.csv [--json]"
 DOF = 8
 MIN_LEG_S = 0.2  # JointPd::kMinMoveLegS
+# x7_pd --joint's names, canonical arm joints 0..6; the elbow's and the
+# wrist's are not printed (their logs keep their words).
+JOINT_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
+NAMED_BY_NUMBER_ONLY = (3, 6)
 # A track's phase per pd_track_state (JointPd::TrackState 0..7).
 TRACK_PHASES = ("waiting", "waiting", "home", "rest", "motion", "after",
                 "held", "held")
@@ -213,9 +221,17 @@ def analyse(path):
     return result
 
 
+def joint_label(joint):
+    """"joint N", with the --joint name after it on a joint other than the
+    elbow and the wrist."""
+    if joint in NAMED_BY_NUMBER_ONLY or not 0 <= joint < len(JOINT_NAMES):
+        return f"joint {joint}"
+    return f"joint {joint} ({JOINT_NAMES[joint]})"
+
+
 def render(result):
-    lines = [f"{result['log']}: PD on joint {result['pd_joint']}; peak / "
-             "final displacement per phase [deg]"]
+    lines = [f"{result['log']}: PD on {joint_label(result['pd_joint'])}; "
+             "peak / final displacement per phase [deg]"]
     lines.append("  phase      t [s]            " + "  ".join(
         f"      j{j}      " for j in range(DOF)))
     for ph in result["phases"]:

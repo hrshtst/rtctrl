@@ -131,17 +131,27 @@ its own ladder, amplitude and peak speed, no velocity hysteresis); it
 exists only on the reply-paced loop and in the newest generation, and every
 mode but --pd refuses it as the wrist's is refused. Every PD check above
 reads the selected joint's columns (q3, clamped3 and gated3 on the elbow).
-An elbow-PD log may also say level=A (x7_pd --joint elbow --level A:
-candidate A, elbow_pd::kCandidateA, one setting outside the ladder with its
-own cap): accepted on joint 3 only, with exactly kp=8 kd=0.25 cap_nm=1 and
-motion=hold (refused on the wrist, with other gains or another cap, or with
-motion=move), and checked as a ladder log with A's gains and with A's cap
-wherever the ladder's applies (the law recomputed, pd_tau never above it,
-pd_clamped when it acted). The summary line names the setting: "elbow PD
-candidate A verified" where a ladder log says "elbow PD level N verified".
+x7_pd runs on every arm joint (--joint pan, tilt, twist, elbow, forearm,
+flex or wrist: joints 0 to 6, "# run_mode: <name>-pd"). The five joints
+other than the wrist and the elbow have no gain ladder, no --move, no
+velocity hysteresis and no probe: their logs say level=A only, exist only
+on the reply-paced loop and in the newest generation, and every mode but
+--pd refuses them as the wrist's is refused. Every log is read against its
+run mode's joint (the "# pd:" line's joint must be that joint) and that
+joint's columns (q0 on the pan, q3, clamped3 and gated3 on the elbow).
+A PD log may say level=A (x7_pd --level A: candidate A, the joint's row of
+arm_pd::kJoints, ARM_PD_JOINTS here: one setting outside any ladder with its
+own cap): accepted on every joint, with exactly that row's kp, kd and cap
+(kp=8 kd=0.25 cap_nm=1 on the elbow) and motion=hold, step or track (refused
+with other gains or another cap, with motion=move, or on the grid loop), and
+checked as a ladder log with A's gains and with A's cap wherever the
+ladder's applies (the law recomputed, pd_tau never above it, pd_clamped
+when it acted). A log of a joint without a ladder at any other level is
+refused. The summary line names the setting: "elbow PD candidate A
+verified" where a ladder log says "elbow PD level N verified".
 A candidate-A log may also say motion=step (x7_pd --level A --step: one
-reference step, elbow_pd::kCandidateAStepRad, kCandidateAStepDelayS):
-accepted at level=A only (refused at a ladder level, and on the wrist), with
+reference step, elbow_pd::kCandidateAStepRad, kCandidateAStepDelayS, shared
+by every joint): accepted at level=A only (refused at a ladder level), with
 exactly amplitude_rad=0.174532925 (10 degrees, unsigned) and move_delay_s=8.
 The summary records it in the move's keys. Refused at the engagement:
 move_refused=1 (no room on the step's side at the anchor, or the anchor
@@ -176,8 +186,9 @@ throughout; and the law with A's cap on every row. The summary line says
 at rest: N counts away)" with N the deciding row's distance from the
 anchor in counts, "step never started") where a move says "move of ...".
 A candidate-A log may also say motion=track (x7_pd --level A --track: the
-elbow follows a recorded motion after a home move, JointPd::startTrack, on
-the reply-paced loop only; refused at a ladder level and on the wrist). Its
+joint follows its column of a recorded motion after a home move,
+JointPd::startTrack, on the reply-paced loop only; refused at a ladder
+level). Its
 rows carry nine more columns after the PD's (pd_ddq_ref, pd_ff_model,
 pd_ff_rotor, pd_ff_friction, pd_tau_ff, pd_ff_clamped, pd_tau_applied,
 pd_effort_clamped, pd_track_state), a "# track:" line comes right after the
@@ -193,8 +204,11 @@ law on every row):
     lowercase hex digits, frames a whole number of at least 2, every other
     figure finite; duration_s the spline's, (frames - 1 + 2 rest_frames) x
     frame_dt_s / speed; min_rad <= first_rad, last_rad <= max_rad; the
-    settings those of elbow_pd's kTrack* constants, SplineTrajectory's
-    option defaults and TrackFeedforward's blend; speed_stop_rad_s (the
+    settings those of elbow_pd's kTrack* constants (shared by every joint),
+    SplineTrajectory's option defaults and TrackFeedforward's blend, and
+    the feedforward's rotor inertia, friction level and bound and the
+    effort limit the joint's own (ARM_PD_JOINTS; the elbow's earlier
+    friction level, 0.5 Nm, still accepted on the elbow); speed_stop_rad_s (the
     run's) within [0.5, 4] with peak_speed_rad_s at most half of it; and
     the window at least the CLI's shortest (3 + 0.2 + 1 + duration_s + 1 s).
     On the "# pd:" line amplitude_rad is max_rad - min_rad, peak_speed_rad_s
@@ -226,9 +240,10 @@ law on every row):
     pd_tau_ff the three terms' sum bounded at ff_limit_nm, times the gain
     ramp, with pd_ff_clamped when the bound acted; pd_tau_applied = pd_tau +
     pd_tau_ff bounded at effort_limit_nm while a track exists, with
-    pd_effort_clamped when it acted; and the elbow's request = gravity +
+    pd_effort_clamped when it acted; and the joint's request = gravity +
     pd_tau_applied as far as the log allows: the gravity term is not
-    logged, so tau_request3 - pd_tau_applied must be one value (within two
+    logged, so tau_request3 (on the elbow) - pd_tau_applied must be one
+    value (within two
     %.4f and two %.9f roundings) on every row of the same printed posture
     q0..q7 (whole encoder counts: the same reading), the held row 1 left
     out. pd_ff_model itself is not recomputed (no model here);
@@ -236,7 +251,7 @@ law on every row):
     deciding row goes to 4 only when no watched reading (state 3 rows from
     t_start + home_T + 0.5 s, and the deciding row) lay more than 5 degrees
     from first_rad or read a velocity estimate above 0.5 rad/s, and to 6
-    otherwise; a row stays in 2 or 4 only while the elbow has not been more
+    otherwise; a row stays in 2 or 4 only while the joint has not been more
     than 20 degrees off its reference on every update for 0.5 s (the run of
     such errors survives the rest between the two), and a row enters 7
     only at the end of such a run;
@@ -526,7 +541,11 @@ reply_loop = "# loop: reply" in comments
 # in every other mode.
 declared_modes = [c.split(":", 1)[1].strip() for c in comments
                   if c.startswith("# run_mode:")]
-PD_RUN_MODES = ("wrist-pd", "elbow-pd", "elbow-breakaway")
+# x7_pd --joint's values, canonical arm joints 0..6 (apps/gravity/
+# float_app.cpp's kPdJointSpecs): each run mode is "<name>-pd".
+PD_JOINT_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
+PD_RUN_MODES = tuple(f"{name}-pd" for name in PD_JOINT_NAMES) + (
+    "elbow-breakaway",)
 # The newest PD header generation (the motion stop) carries this line.
 pd_motion_stop_gen = any(c.startswith("# motion_stop:") for c in comments)
 pd_probe = False  # x7_pd --breakaway: the breakaway probe's log
@@ -638,6 +657,14 @@ else:
         "an elbow breakaway-probe log (x7_pd --breakaway, run_mode: "
         "elbow-breakaway) is never float evidence (acceptance, "
         "demonstration, feel-check or reply-paced): validate it with --pd")
+    # ... nor the log of any other joint's PD (x7_pd --joint pan, tilt,
+    # twist, forearm or flex).
+    for name in PD_JOINT_NAMES:
+        assert name in ("wrist", "elbow") \
+            or f"{name}-pd" not in declared_modes, (
+            f"a {name}-PD log (x7_pd --joint {name}, run_mode: {name}-pd) "
+            "is never float evidence (acceptance, demonstration, feel-check "
+            "or reply-paced): validate it with --pd")
 if reply:
     assert reply_loop, "--reply: not a reply-paced log (no '# loop: reply')"
 else:
@@ -923,9 +950,43 @@ ELBOW_PD_CANDIDATE_A_STEP_REST_S = 0.5
 # A summary's move_refused=2: the step dropped when its time came, the
 # joint not at rest on its anchor (1: refused at the engagement).
 PD_STEP_NOT_AT_REST = 2
-# Each run mode's table (candidate_a: (kp, kd) and its cap, or None;
-# candidate_a_step: the step's size, delay, rest counts and rest time, or
-# None).
+# x7_pd --level A on every arm joint: candidate A and the track's per-joint
+# figures, mirroring rtctrl::arm::tuning::arm_pd::kJoints
+# (crane_x7_tuning.hpp) field by field and row by row: the joint, candidate
+# A's (kp, kd) and its cap [Nm], and the track's friction level [Nm], rotor
+# inertia [kg m^2], feedforward bound [Nm] and effort limit [Nm]. The
+# elbow's row is elbow_pd's, as there.
+ARM_PD_JOINTS = (
+    (0, (8.0, 0.25), 1.0, 0.1, 0.02, 1.0, 1.5),    # shoulder pan (id 2)
+    (1, (8.0, 0.25), 1.0, 0.2, 0.02, 1.0, 1.5),    # shoulder tilt (id 3)
+    (2, (8.0, 0.25), 1.0, 0.1, 0.02, 1.0, 1.5),    # upper-arm twist (id 4)
+    (ELBOW_PD_JOINT, ELBOW_PD_CANDIDATE_A, ELBOW_PD_CANDIDATE_A_CAP_NM,
+     0.2, 0.02, 1.0, 1.5),                         # the elbow (id 5)
+    (4, (5.0, 0.25), 0.5, 0.05, 0.01, 0.5, 1.0),   # forearm twist (id 6)
+    (5, (5.0, 0.25), 0.5, 0.05, 0.01, 0.5, 1.0),   # wrist flex (id 7)
+    (6, (5.0, 0.25), 0.5, 0.05, 0.01, 0.5, 1.0),   # wrist rotation (id 8)
+)
+assert all(row[0] == j for j, row in enumerate(ARM_PD_JOINTS))
+# The "# track:" line's keys that carry a joint's own figure (the rest of
+# the track's settings are shared, TRACK_SETTINGS below), in ARM_PD_JOINTS'
+# columns 3 to 6.
+TRACK_JOINT_KEYS = ("ff_friction_nm", "ff_rotor_kgm2", "ff_limit_nm",
+                    "effort_limit_nm")
+
+
+def arm_pd_track_figures(joint):
+    """The joint's track figures (ARM_PD_JOINTS) by their "# track:" keys."""
+    return dict(zip(TRACK_JOINT_KEYS, ARM_PD_JOINTS[joint][3:7]))
+
+
+# Candidate A's step: shared by every joint (elbow_pd::kCandidateAStep*).
+CANDIDATE_A_STEP = (ELBOW_PD_CANDIDATE_A_STEP_RAD,
+                    ELBOW_PD_CANDIDATE_A_STEP_DELAY_S,
+                    ELBOW_PD_CANDIDATE_A_STEP_REST_COUNTS,
+                    ELBOW_PD_CANDIDATE_A_STEP_REST_S)
+# Each run mode's table (levels: the ladder's (kp, kd) per level, None on a
+# joint without one, where cap is None too; candidate_a: (kp, kd) and its
+# cap; candidate_a_step: the step's size, delay, rest counts and rest time).
 PD_TABLES = {
     "wrist-pd": {
         "name": "wrist", "title": "the wrist rotation joint",
@@ -934,8 +995,9 @@ PD_TABLES = {
         "hysteresis": True, "ramp": WRIST_PD_RAMP_S,
         "amplitude": WRIST_PD_AMPLITUDE_RAD,
         "peak_speed": WRIST_PD_PEAK_SPEED,
-        "candidate_a": None, "candidate_a_cap": None,
-        "candidate_a_step": None},
+        "candidate_a": ARM_PD_JOINTS[WRIST_PD_JOINT][1],
+        "candidate_a_cap": ARM_PD_JOINTS[WRIST_PD_JOINT][2],
+        "candidate_a_step": CANDIDATE_A_STEP},
     "elbow-pd": {
         "name": "elbow", "title": "the elbow joint",
         "joint": ELBOW_PD_JOINT, "levels": ELBOW_PD_LEVELS,
@@ -943,19 +1005,36 @@ PD_TABLES = {
         "hysteresis": False, "ramp": ELBOW_PD_RAMP_S,
         "amplitude": ELBOW_PD_AMPLITUDE_RAD,
         "peak_speed": ELBOW_PD_PEAK_SPEED,
-        "candidate_a": ELBOW_PD_CANDIDATE_A,
-        "candidate_a_cap": ELBOW_PD_CANDIDATE_A_CAP_NM,
-        "candidate_a_step": (ELBOW_PD_CANDIDATE_A_STEP_RAD,
-                             ELBOW_PD_CANDIDATE_A_STEP_DELAY_S,
-                             ELBOW_PD_CANDIDATE_A_STEP_REST_COUNTS,
-                             ELBOW_PD_CANDIDATE_A_STEP_REST_S)},
+        "candidate_a": ARM_PD_JOINTS[ELBOW_PD_JOINT][1],
+        "candidate_a_cap": ARM_PD_JOINTS[ELBOW_PD_JOINT][2],
+        "candidate_a_step": CANDIDATE_A_STEP},
 }
+# The joints without a ladder (x7_pd's candidateAOnlySpec): candidate A
+# only, the velocity filter and the gain ramp elbow_pd's, no velocity
+# hysteresis, and no --move (amplitude and peak speed 0, as the "# pd:"
+# line declares them).
+for _joint, _title in ((0, "the shoulder pan joint"),
+                       (1, "the shoulder tilt joint"),
+                       (2, "the upper-arm twist joint"),
+                       (4, "the forearm twist joint"),
+                       (5, "the wrist flex joint")):
+    PD_TABLES[f"{PD_JOINT_NAMES[_joint]}-pd"] = {
+        "name": PD_JOINT_NAMES[_joint], "title": _title, "joint": _joint,
+        "levels": None, "cap": None, "vel_tau": ELBOW_PD_VEL_TAU_S,
+        "hysteresis": False, "ramp": ELBOW_PD_RAMP_S,
+        "amplitude": 0.0, "peak_speed": 0.0,
+        "candidate_a": ARM_PD_JOINTS[_joint][1],
+        "candidate_a_cap": ARM_PD_JOINTS[_joint][2],
+        "candidate_a_step": CANDIDATE_A_STEP}
+assert sorted(t["joint"] for t in PD_TABLES.values()) == list(
+    range(len(PD_JOINT_NAMES)))
+assert all(PD_JOINT_NAMES[t["joint"]] == t["name"] for t in PD_TABLES.values())
 # x7_pd --breakaway (run_mode elbow-breakaway): the elbow's table, run with
 # zero gains (level 0) and the breakaway probe on top.
 PD_TABLES["elbow-breakaway"] = dict(PD_TABLES["elbow-pd"], probe=True)
 # The summary line's first words, per run mode.
-PD_LABELS = {"wrist-pd": "wrist-PD", "elbow-pd": "elbow-PD",
-             "elbow-breakaway": "elbow breakaway-probe"}
+PD_LABELS = {f"{name}-pd": f"{name}-PD" for name in PD_JOINT_NAMES}
+PD_LABELS["elbow-breakaway"] = "elbow breakaway-probe"
 # The breakaway probe (x7_pd --breakaway), mirroring
 # apps/gravity/breakaway_probe.hpp: its constants, the motion stop's limit
 # on the probed joint, and its states by their log code (probe_state).
@@ -1125,7 +1204,10 @@ TRACK_SUMMARY_KEYS = ("set", "refused", "state", "t_start", "home_T",
 # kTrack* constants (crane_x7_tuning.hpp), SplineTrajectory::Options'
 # defaults (model/spline_trajectory.hpp: x7_pd offers no option for them)
 # and TrackFeedforward's blend (arm/joint_pd.hpp); whole numbers are
-# compared as text, the rest within the %.9g print.
+# compared as text, the rest within the %.9g print. The four figures of
+# TRACK_JOINT_KEYS are the joint's own (ARM_PD_JOINTS: track_settings_of);
+# the values here are the elbow's, whose row elbow_pd's kTrackFf* and
+# kTrackEffortLimitNm fill.
 TRACK_INTEGER_SETTINGS = {"smooth_window": 5, "smooth_passes": 3,
                           "rest_frames": 20, "ff_model": 1}
 TRACK_SETTINGS = {
@@ -1146,11 +1228,24 @@ TRACK_SETTINGS = {
     "effort_limit_nm": 1.5,                  # kTrackEffortLimitNm
     "tail_s": 1.0,                           # kTrackTailS
 }
-# Earlier values of a setting that a log may still declare: the friction
-# level was 0.5 Nm until sitting 11's run (2026-12-04) showed the elbow's
-# sliding friction to be about 0.18 Nm. The rows are checked against the
+assert arm_pd_track_figures(ELBOW_PD_JOINT) == {
+    key: TRACK_SETTINGS[key] for key in TRACK_JOINT_KEYS}
+
+
+def track_settings_of(joint):
+    """The settings a track log of the joint must declare: TRACK_SETTINGS
+    (in its order) with the joint's own figures (ARM_PD_JOINTS) for
+    TRACK_JOINT_KEYS."""
+    own = arm_pd_track_figures(joint)
+    return {key: own.get(key, value) for key, value in TRACK_SETTINGS.items()}
+
+
+# Earlier values of a setting that a log may still declare, per joint: the
+# elbow's friction level was 0.5 Nm until sitting 11's run (2026-12-04)
+# showed its sliding friction to be about 0.18 Nm (the elbow's logs only:
+# no other joint ran a track before). The rows are checked against the
 # level the log declares.
-TRACK_EARLIER_SETTINGS = {"ff_friction_nm": (0.5,)}
+TRACK_EARLIER_SETTINGS = {ELBOW_PD_JOINT: {"ff_friction_nm": (0.5,)}}
 # The run's speed stop (x7_pd --speed-stop): kTrackSpeedStopMinRadS to
 # kTrackSpeedStopRadS, the default.
 TRACK_SPEED_STOP_MIN = 0.5
@@ -1217,9 +1312,11 @@ probe_fields2 = {}
 # comparisons made in whole encoder half-counts; radians without the key)
 probe_counts = False
 # x7_pd --track: the "# track:" line's figures (floats; the whole numbers as
-# ints), its run's speed stop, and the "# track_summary:" line's fields.
+# ints), its run's speed stop, and the "# track_summary:" line's fields;
+# and the settings the log's joint must declare (track_settings_of).
 track = {}
 track_fields = {}
+pd_track_settings = {}
 # The motion stop's speed limit: the constant, or a track's own.
 stop_speed_limit = STOP_SPEED_RAD_S
 if pd:
@@ -1257,6 +1354,16 @@ if pd:
         assert reply_loop, (
             "--pd: an elbow-PD log of the grid loop (the elbow runs on the "
             "reply-paced loop only)")
+    if pd_table["levels"] is None:
+        # A joint without a ladder came with x7_pd's --joint on every arm
+        # joint: the newest generation, on the reply-paced loop only.
+        assert pd_motion_stop_gen, (
+            f"--pd: a {PD_LABELS[pd_run_mode]} log without the "
+            f"'# motion_stop:' line ({pd_table['name']} logs exist only in "
+            "the newest header generation)")
+        assert reply_loop, (
+            f"--pd: a {PD_LABELS[pd_run_mode]} log of the grid loop (the "
+            f"{pd_table['name']} runs on the reply-paced loop only)")
     if pd_probe:
         assert pd_motion_stop_gen, (
             "--pd: a breakaway-probe log without the '# motion_stop:' line "
@@ -1278,33 +1385,43 @@ if pd:
             f"--pd: a breakaway-probe log with motion={pd_params['motion']} "
             "(the probe has no reference motion: hold)")
     elif pd_params["level"] == "A":
-        # Candidate A: the elbow's only, with its own gains and cap, and a
-        # hold (its first trial has no reference motion), or a hold with
-        # its reference step (x7_pd --step).
-        assert pd_table["candidate_a"] is not None, (
-            f"--pd: level=A (candidate A) on {pd_table['title']} "
-            f"{pd_joint}: candidate A is offered on the elbow (joint "
-            f"{ELBOW_PD_JOINT}) only")
+        # Candidate A: every joint's (ARM_PD_JOINTS), with its own gains and
+        # cap, and a hold (its first trial has no reference motion), or a
+        # hold with its reference step (x7_pd --step), or a track (x7_pd
+        # --track); on the reply-paced loop only (x7_pd refuses --level A
+        # on the grid loop), hence in the newest generation.
         assert pd_params["motion"] in ("hold", "step", "track"), (
             f"--pd: a candidate-A log with motion={pd_params['motion']} "
             "(candidate A runs as a hold, or a hold with its reference "
             "step: never a move); or it follows a recorded motion "
             "(motion=track)")
+        assert reply_loop and pd_motion_stop_gen, (
+            f"--pd: a candidate-A log of {pd_table['title']} {pd_joint} "
+            "on the grid loop or without the '# motion_stop:' line "
+            "(candidate A runs on the reply-paced loop only, in the newest "
+            "header generation)")
         pd_level = "A"
         level_kp, level_kd = pd_table["candidate_a"]
         pd_cap = pd_table["candidate_a_cap"]
     else:
+        # A ladder level: the wrist's and the elbow's only.
+        assert pd_table["levels"] is not None, (
+            f"--pd: level={pd_params['level']} on {pd_table['title']} "
+            f"{pd_joint}: the {pd_table['name']} PD has no gain levels "
+            "(candidate A only: level=A)")
         assert pd_params["level"] in ("1", "2", "3"), (
             f"--pd: unknown gain level {pd_params['level']}")
         pd_level = int(pd_params["level"])
         level_kp, level_kd = pd_table["levels"][pd_level - 1]
         # The reference step is candidate A's (x7_pd --step requires
-        # --level A, on the elbow).
+        # --level A). The two messages keep their words from when only the
+        # elbow offered candidate A ("on the elbow"): only the wrist's and
+        # the elbow's logs reach them, and their texts stay as they were.
         assert pd_params["motion"] != "step", (
             f"--pd: motion=step at level {pd_level} on "
             f"{pd_table['title']} {pd_joint}: the reference step is "
             "candidate A's only (level=A, on the elbow)")
-        # So is the track (x7_pd --track requires --level A, on the elbow).
+        # So is the track (x7_pd --track requires --level A).
         assert pd_params["motion"] != "track", (
             f"--pd: motion=track at level {pd_level} on "
             f"{pd_table['title']} {pd_joint}: the track is candidate A's "
@@ -1349,8 +1466,9 @@ if pd:
                      else WRIST_PD_MOVE_DELAY_S)
     if pd_track:
         # x7_pd --track: the "# track:" line, right after the "# pd:" line
-        # (the motion stop's follows it): the motion as loaded, the elbow's
-        # column on the app's 1 ms grid, and the track's settings.
+        # (the motion stop's follows it): the motion as loaded, the joint's
+        # column on the app's 1 ms grid, and the track's settings (the
+        # shared ones and the joint's own figures).
         assert pd_anchor_release and reply_loop, (
             "--pd: a track log (motion=track) without anchor=release or on "
             "the grid loop (the track runs on the reply-paced loop only)")
@@ -1380,8 +1498,10 @@ if pd:
         for key, value in TRACK_INTEGER_SETTINGS.items():
             assert track[key] == value, (
                 f"--pd: track {key}={raw_track[key]}, the setting is {value}")
-        for key, value in TRACK_SETTINGS.items():
-            allowed = (value,) + TRACK_EARLIER_SETTINGS.get(key, ())
+        pd_track_settings = track_settings_of(pd_joint)
+        earlier = TRACK_EARLIER_SETTINGS.get(pd_joint, {})
+        for key, value in pd_track_settings.items():
+            allowed = (value,) + earlier.get(key, ())
             assert any(abs(track[key] - v)
                        <= TRACK_G9_REL * abs(v) + TRACK_EPS
                        for v in allowed), (
@@ -3243,10 +3363,14 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
                 window):
     """x7_pd --track: the rows' track columns and the "# track_summary:"
     line recomputed as JointPd and the app make them (module docstring);
-    a phrase for the summary line. j is the elbow's index, gains (kp, kd,
-    cap, ramp_s) candidate A's, rowless whether the run's last update has
-    no row (a refused command), window the evaluation window."""
+    a phrase for the summary line. j is the PD joint's index (its figures
+    are pd_track_settings, its name pd_table's), gains (kp, kd, cap, ramp_s)
+    candidate A's, rowless whether the run's last update has no row (a
+    refused command), window the evaluation window."""
     n = len(rows)
+    name = pd_table["name"]  # "the elbow" in the texts, as the app says
+    ff_limit = pd_track_settings["ff_limit_nm"]
+    effort = pd_track_settings["effort_limit_nm"]
     f = track_fields
     kp, kd, cap, ramp_s = gains
     q_col = f"q{j}"
@@ -3269,14 +3393,13 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
 
     # Every row's own bounds.
     for k in range(n):
-        assert abs(tau_ff[k]) <= TRACK_SETTINGS["ff_limit_nm"] + TRACK_F9_TOL, (
+        assert abs(tau_ff[k]) <= ff_limit + TRACK_F9_TOL, (
             f"{where(k)}: pd_tau_ff {rows[k]['pd_tau_ff']} above the "
-            f"feedforward's {TRACK_SETTINGS['ff_limit_nm']:g} Nm bound")
-        assert abs(applied[k]) \
-                <= TRACK_SETTINGS["effort_limit_nm"] + TRACK_F9_TOL, (
+            f"feedforward's {ff_limit:g} Nm bound")
+        assert abs(applied[k]) <= effort + TRACK_F9_TOL, (
             f"{where(k)}: pd_tau_applied {rows[k]['pd_tau_applied']} above "
-            f"the {TRACK_SETTINGS['effort_limit_nm']:g} Nm effort limit")
-    # The elbow's request is the gravity term at the row's posture plus
+            f"the {effort:g} Nm effort limit")
+    # The joint's request is the gravity term at the row's posture plus
     # pd_tau_applied (JointPd adds it to chain_.gravityTorque of the
     # readings). The gravity term is not logged: on rows with the same
     # posture it must be one value. The repeated initial row (row 1, held:
@@ -3301,7 +3424,7 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
         assert g_hi - g_lo <= TRACK_GRAVITY_SPREAD_TOL, (
             f"tau_request{j} - pd_tau_applied (the gravity term) is "
             f"{g_lo:.6f} on {where(k_lo)} and {g_hi:.6f} on {where(k_hi)}, "
-            f"at the same posture q0..q7 = {','.join(key)}: the elbow's "
+            f"at the same posture q0..q7 = {','.join(key)}: the {name}'s "
             "request is not the gravity term + pd_tau_applied")
     # Through the engaging row (every row without one): no track, and every
     # column of the track's 0 (startTrack runs after the engaging update).
@@ -3373,9 +3496,7 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
     # The feedforward, the effort limit and the law on every row after the
     # engaging one (nine decimals: the law within the positions' and the
     # speeds' %.6f times the gains).
-    ff_limit = TRACK_SETTINGS["ff_limit_nm"]
-    effort = TRACK_SETTINGS["effort_limit_nm"]
-    rotor = TRACK_SETTINGS["ff_rotor_kgm2"]
+    rotor = pd_track_settings["ff_rotor_kgm2"]
     friction = track["ff_friction_nm"]  # as declared (TRACK_EARLIER_SETTINGS)
     blend = TRACK_SETTINGS["ff_blend_rad_s"]
     law_tol = 2 * TRACK_F6_TOL * (kp + kd)
@@ -3499,14 +3620,14 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
         if refused == 1:
             return ("track refused at the engaging row (the anchor outside "
                     "the soft limits: not recomputed, the limits are not "
-                    "logged), the elbow held at the anchor")
+                    f"logged), the {name} held at the anchor")
         if refused == 2:
             return (f"track refused at the engaging row (from the anchor "
                     f"the track needs {need_lo:.3f}..{need_hi:.3f} s, more "
-                    f"than the {window:g} s window), the elbow held at the "
-                    "anchor")
-        return ("track NOT set (the controller refused it), the elbow held "
-                "at the anchor")
+                    f"than the {window:g} s window), the {name} held at "
+                    "the anchor")
+        return (f"track NOT set (the controller refused it), the {name} "
+                "held at the anchor")
 
     # The track is set: pending from the row after the engaging one.
     assert k_engage is not None
@@ -3672,7 +3793,7 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
             losses = {h for h in after if h is None
                       or fb[k] - fb[h] - loss_time < TRACK_RUN_T_TOL}
             assert losses, (
-                f"{where(k)}: the elbow has been more than "
+                f"{where(k)}: the {name} has been more than "
                 f"{loss_limit:.6f} rad off its reference since "
                 f"{where(min(h for h in after if h is not None))}, for "
                 f"{loss_time:g} s: JointPd's loss watch holds it here (7)")
@@ -3680,7 +3801,7 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
             loss_rows = [h for h in losses if h is not None
                          and fb[k] - fb[h] - loss_time > -TRACK_RUN_T_TOL]
             assert loss_rows, (
-                f"{where(k)}: the track lost, but the elbow had not been "
+                f"{where(k)}: the track lost, but the {name} had not been "
                 f"more than {loss_limit:.6f} rad off its reference for "
                 f"{loss_time:g} s")
         # The reference each state gives.
@@ -3748,7 +3869,7 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
             "time")
         bad = next((e for e in watched if not clean(e)), None)
         assert bad is None, (
-            f"{where(bad[0])}: the elbow read {rows[bad[0]][q_col]} "
+            f"{where(bad[0])}: the {name} read {rows[bad[0]][q_col]} "
             f"({q[bad[0]] - first:+.6f} rad off the first frame), velocity "
             f"estimate {rows[bad[0]]['pd_v']}, in the arrival watch, but "
             "track_summary records no arrival reading")
@@ -4590,8 +4711,11 @@ if pd:
                     "taken nor dropped (move_started=0, move_refused=0), "
                     f"but {where(k_after)} is after its time (the update "
                     "that decides it)")
-    leg = max(WRIST_PD_MIN_LEG_S,
-              (15.0 / 8.0) * abs(amplitude) / pd_table["peak_speed"])
+    # (a joint without --move declares no peak speed: its leg is never used,
+    # a move being refused on it above)
+    leg = (max(WRIST_PD_MIN_LEG_S,
+               (15.0 / 8.0) * abs(amplitude) / pd_table["peak_speed"])
+           if pd_table["peak_speed"] > 0.0 else WRIST_PD_MIN_LEG_S)
     move_end = move_t0 + 2.0 * leg
 
     def reference(t):

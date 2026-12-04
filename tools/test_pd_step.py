@@ -29,7 +29,17 @@ C4); the residual short and past; the run ending before t_step + 4 s, a
 release marker (each INDETERMINATE, exit 2); a 2 ms gap (fine); irregular
 rows (0.9 to 1.2 ms) scored by time, not by row count; the wrist (joint 6)
 scored from q6; a step row that is not the first after the summary's
-move_t0, noted; and the refusals (exit 3): the step disagreeing with the
+move_t0, noted; a joint without pass figures (x7_pd --joint pan, tilt,
+twist, forearm or flex; the fixture's run_mode and joint): exit 4, the
+verdict NONE naming the joint, C1 to C4 measured with no figure (JSON:
+figures and met null, state "no figure"), never PASS, MISS or
+INDETERMINATE in the text: the twist's clean swing read from q2 and
+dqservo2 (the elbow's PASS; first line, verdict and criteria lines
+checked), the tilt's joint that stays (the elbow's MISS on C1, no "did not
+start"), the pan's step not taken (the elbow's INDETERMINATE: listed as
+what the measures lack, naming the pan) and the forearm's motion stop in
+the window (the elbow's MISS on C3: the stop in C3's line); and the
+refusals (exit 3): the step disagreeing with the
 summary's signed amplitude or the header's amplitude, a summary saying the
 step did not start or was refused or not taken, two changes of the
 reference, a hold log, a move log, a breakaway probe log, not an x7_pd
@@ -208,7 +218,7 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
               summary_started=None, summary_refused=None, move_t0=None,
               motion="step", setting="level=A kp=8 kd=0.25 cap_nm=1",
               pd_line=True, probe=False, rows=True, drop=(), stop=None,
-              override=None, stamps=None):
+              override=None, stamps=None, run_mode=None):
     """path: (pos, vel) of the PD joint as functions of su, the time after
     the step row in 0.1 ms units (negative before it; pos returns rad or
     the cell's text; at rest on the anchor when not given); ref(su):
@@ -220,7 +230,9 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
     (kind, value, limit, su): the motion stop ended the run on that row;
     override(su): {column: cell text} replacing that row's cells, or
     None; stamps(su): the feedback_time cell (the column, right after t as
-    in x7_pd's logs, is there only when stamps is given)."""
+    in x7_pd's logs, is there only when stamps is given); run_mode: the
+    "# run_mode:" line's value (by default the elbow's or the wrist's, by
+    the joint)."""
     pos, vel = path if path is not None else (
         lambda su: float(anchor), lambda su: 0.0)
     times = list(range(0, end_u + 1, 10)) if times is None else times
@@ -231,8 +243,8 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
         times = [u for u in times if u - u_step <= stop[3]]
     stepped = marker and not refused and not not_taken
     target = float(f"{float(anchor) + sign * STEP:.6f}")
-    mode = "elbow-breakaway" if probe else (
-        "elbow-pd" if joint == 3 else "wrist-pd")
+    mode = run_mode or ("elbow-breakaway" if probe else (
+        "elbow-pd" if joint == 3 else "wrist-pd"))
     lines = [f"# run_mode: {mode}", "# loop: reply"]
     if pd_line:
         amplitude = {"step": header_amplitude, "move": "0.3"}.get(motion, "0")
@@ -1362,5 +1374,104 @@ with tempfile.TemporaryDirectory() as d:
     assert "3 refused" in r.stderr, r.stderr
     r = run("--json")
     assert r.returncode == 3 and "usage" in r.stderr, r
+
+    # A joint without pass figures (x7_pd --joint pan, tilt, twist, forearm
+    # or flex): measured as the elbow's step run is, never scored. Exit 4,
+    # the verdict NONE naming the joint by its --joint name, C1 to C4 with
+    # their values and no figure, C5 as ever, in text and JSON.
+    def no_figures(path):
+        r = run(path, "--json")
+        assert r.returncode == 4, (r.returncode, r.stderr)
+        res = json.loads(r.stdout)
+        assert res["verdict"] == "NONE" and res["scored"] is False, res
+        assert res["did_not_start"] is None, res
+        assert res["lacking_evidence"] == [], res
+        cr = res["criteria"]
+        if cr is not None:
+            assert states(res) == ["no figure"] * 4, states(res)
+            for k, key in (("C1", "figure"), ("C2", "figure_s"),
+                           ("C2", "tail_figure"), ("C3", "figure"),
+                           ("C4", "figure_deg")):
+                assert cr[k][key] is None and cr[k]["met"] is None, cr[k]
+        text = run(path)
+        assert text.returncode == 4 and text.stderr == "", text
+        for word in ("PASS", "MISS", "INDETERMINATE", "figure:", ": met",
+                     "NOT MET", "not applicable", "did not start"):
+            assert word not in text.stdout, (word, text.stdout)
+        return res, text.stdout
+
+    # the twist (joint 2), the clean swing (the elbow's PASS): read from q2
+    # and dqservo2 (the other joints 3 counts off, the gripper swinging)
+    path = write_log(d, "twist_swing.csv", joint=2, run_mode="twist-pd",
+                     path=on_grid(swing()))
+    res, text = no_figures(path)
+    assert res["joint"] == 2 and res["indeterminate"] == [], res
+    assert res["no_figures"] == (
+        "no pass figures are set for the twist (joint 2): C1 to C4's figures "
+        "were chosen for the elbow's candidate A and score the elbow's and "
+        "the wrist's step runs only; the measures are printed, not scored")
+    assert res["criteria"]["C1"]["value"] > 2, res["criteria"]["C1"]
+    assert res["beside"]["max_abs_dqservo"]["column"] == "dqservo2"
+    assert 3 in [x["joint"] for x in res["beside"]["other_joints"]]
+    lines = text.splitlines()
+    assert lines[0].startswith(f"{path}: reference-step response of a PD "
+                               "step run on joint 2 (twist), level=A kp=8 "), \
+        lines[0]
+    assert f"verdict: NONE ({res['no_figures']})" in lines, text
+    c1 = res["criteria"]["C1"]["value"]
+    assert ("  C1 started:   largest move toward the reference within 0.5 s "
+            f"of the step {c1} counts (no figure on the twist)") in lines, \
+        text
+    assert any(x.startswith("  C2 at rest:   settling time ")
+               and x.endswith(" (no figure on the twist)") for x in lines), \
+        text
+    assert any(x.startswith("  C3 speed:     peak 10 ms encoder speed ")
+               and x.endswith("; the motion stop did not fire by the "
+                              "window's end (no figure on the twist)")
+               for x in lines), text
+    assert any(x.startswith("  C5 residual:  ")
+               and x.endswith("(recorded, no figure)") for x in lines), text
+
+    # the tilt (joint 1), a joint that stays (the elbow's MISS on C1): the
+    # measures, no "did not start"
+    res, text = no_figures(write_log(
+        d, "tilt_stuck.csv", joint=1, run_mode="tilt-pd",
+        path=on_grid(lambda su: 0.0, 1,
+                     lambda su: toggle(su, 0, 1000, 1))))
+    assert res["criteria"]["C1"]["value"] <= 1, res["criteria"]["C1"]
+    assert res["indeterminate"] == [], res
+
+    # the pan (joint 0), a step that was not taken (the elbow's
+    # INDETERMINATE): the reason listed as what the measures lack, naming
+    # the pan
+    res, text = no_figures(write_log(
+        d, "pan_not_taken.csv", joint=0, run_mode="pan-pd", not_taken=True,
+        path=on_grid(lambda su: 0.0, 1, lambda su: 2 if su == -3000 else 0)))
+    assert res["criteria"] is None and res["step"] is None, res
+    reason = ("the step was not taken: the pan was not at rest on its "
+              "anchor when its time came (move_refused=2); the run is a "
+              "plain hold (pd_hold.py scores it)")
+    assert res["indeterminate"] == [reason], res
+    assert f"  the measures lack: {reason}" in text.splitlines(), text
+    assert res["not_taken"]["rest"]["largest_counts"] == 2, res
+
+    # the forearm (joint 4, kp=5 cap 0.5), the motion stop inside the window
+    # (the elbow's MISS on C3): the stop in C3's line, the run's end listed
+    # as what the measures lack
+    path = write_log(d, "forearm_stop.csv", joint=4, run_mode="forearm-pd",
+                     setting="level=A kp=5 kd=0.25 cap_nm=0.5",
+                     path=urad([(0, 0), (20, 0), (220, 300000)]),
+                     stop=("speed", 2.083185, 2.0, 600))
+    res, text = no_figures(path)
+    assert res["criteria"]["C3"]["motion_stop"] == {
+        "kind": "speed", "joint": 4, "value": 2.083185, "limit": 2.0,
+        "t": 10.061, "after_step_s": 0.06}, res["criteria"]["C3"]
+    assert res["indeterminate"] == [
+        "the window is not fully inside the run: its last row is at "
+        "t=10.0610 s, 0.0600 s of the window's 4 s after the step"], res
+    assert any(x.startswith("  C3 speed:     ") and x.endswith(
+        "; the motion stop fired at t=10.0610 s, 0.0600 s after the step "
+        "(speed, joint 4, value 2.0832 rad/s, limit 2 rad/s) (no figure on "
+        "the forearm)") for x in text.splitlines()), text
 
 print("pd step regressions OK")

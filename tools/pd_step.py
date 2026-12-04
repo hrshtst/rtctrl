@@ -130,6 +130,20 @@ move_delay_s) is noted.
 Contact is not recorded: this scores the rows, not whether the hands were
 off.
 
+The joints scored: the elbow (joint 3), whose candidate A the figures were
+chosen for, and the wrist (joint 6), scored by them from the start. Every
+other joint (x7_pd --joint pan, tilt, twist, forearm or flex: joints 0, 1,
+2, 4 and 5) has no pass figures: its step run is measured as above and
+nothing is scored. The verdict is NONE (exit status 4), which says that no
+pass figures are set for the joint, named by its --joint name; C1 to C4
+are printed with their values and "no figure" (JSON: their figures and met
+null, their state "no figure"; "no_figures" says why), C5 as ever, and
+what would leave a scored run INDETERMINATE or its figures without
+evidence (the motion stop's end inside the window included) is listed as
+what the measures lack ("indeterminate" in the JSON). The first line names
+such a joint by its --joint name too ("joint 0 (pan)"); the elbow's and
+the wrist's logs keep their words.
+
 Refused (nothing scored, exit status 3): wrong arguments, a log without
 rows, not an x7_pd log, a log whose motion is not step (a hold or a move
 log), a breakaway probe log (level=0), a step in pd_q_ref that disagrees
@@ -139,7 +153,8 @@ move_started other than 1 or move_refused other than 0), and a pd_q_ref
 that changes more than once from the engaging row on.
 
 usage: pd_step.py LOG.csv [--json]
-exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused
+exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused, 4 no pass figures
+(a joint other than the elbow and the wrist: measured, not scored)
 """
 
 import csv
@@ -152,7 +167,8 @@ USAGE = ("usage: pd_step.py LOG.csv [--json]\n"
          "exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused (nothing "
          "scored: wrong arguments, not an x7_pd step log, a breakaway probe "
          "log, a step in pd_q_ref that disagrees with the header or the "
-         "summary)")
+         "summary), 4 no pass figures (a joint other than the elbow and the "
+         "wrist: measured, not scored)")
 LSB = 2.0 * math.pi / 4096.0  # one encoder count [rad]
 STARTED_COUNTS = 2        # C1: more than this many counts toward the ref.
 START_WINDOW_S = 0.5      # C1: within this long after the step
@@ -176,9 +192,27 @@ OTHER_JOINTS = range(7)   # the arm's joints; the PD joint is left out
 LISTED_OTHERS = 3
 CRITERIA = ("C1", "C2", "C3", "C4")
 EXIT_PASS, EXIT_MISS, EXIT_INDETERMINATE, EXIT_REFUSED = 0, 1, 2, 3
+EXIT_NO_FIGURES = 4
 CLOSING = ("contact is not recorded: this scores the rows, not whether the "
            "hands were off")
-JOINT_NAMES = {3: "elbow", 6: "wrist"}
+# x7_pd --joint's names, canonical arm joints 0..6.
+JOINT_NAMES = dict(enumerate(("pan", "tilt", "twist", "elbow", "forearm",
+                              "flex", "wrist")))
+# The joints C1 to C4 score (the docstring): the elbow and the wrist. Every
+# other joint has no pass figures.
+FIGURE_JOINTS = (3, 6)
+
+
+def joint_name(joint):
+    """x7_pd --joint's name for the joint, or "joint N" off the arm's."""
+    return JOINT_NAMES.get(joint, f"joint {joint}")
+
+
+def no_figures_text(joint):
+    return (f"no pass figures are set for the {joint_name(joint)} (joint "
+            f"{joint}): C1 to C4's figures were chosen for the elbow's "
+            "candidate A and score the elbow's and the wrist's step runs "
+            "only; the measures are printed, not scored")
 
 
 class Refused(Exception):
@@ -345,6 +379,28 @@ def rest_of(t, tn, q, c_anchor, hi):
 
 
 def analyse(path):
+    """The step run measured, and scored on the elbow and the wrist only
+    (FIGURE_JOINTS); on any other joint every figure, outcome and verdict
+    is left out (the verdict NONE, the docstring)."""
+    result = measure(path)
+    joint = result["joint"]
+    if joint in FIGURE_JOINTS:
+        return result
+    result["verdict"] = "NONE"
+    result["no_figures"] = no_figures_text(joint)
+    cr = result["criteria"]
+    if cr is not None:
+        for k, keys in (("C1", ("figure",)), ("C2", ("figure_s",
+                                                     "tail_figure")),
+                        ("C3", ("figure",)), ("C4", ("figure_deg",))):
+            for key in keys:
+                cr[k][key] = None
+            cr[k].update(met=None, state="no figure", not_scored_because=[])
+    return result
+
+
+def measure(path):
+    """The step run measured and, on a joint in FIGURE_JOINTS, scored."""
     header, rows, pd, summary, stop = read_log(path)
     try:
         joint = int(pd["joint"])
@@ -364,7 +420,8 @@ def analyse(path):
     fn = None if texts is None else [stamp_ns(x) for x in texts]
     q, q_ref, tau = c[f"q{joint}"], c["pd_q_ref"], c["pd_tau"]
     n = len(rows)
-    name = JOINT_NAMES.get(joint, f"joint {joint}")
+    name = joint_name(joint)
+    figures = joint in FIGURE_JOINTS
     result = {"log": path, "joint": joint, "setting": setting,
               "t_marker": None, "t_engage": None, "anchor": None,
               "step": None, "not_taken": None, "window": None,
@@ -541,7 +598,7 @@ def analyse(path):
     fired = stop_t is not None and ns(stop_t) <= we
     if stop_t is not None and not fired:
         result["notes"].append(f"{stop_what}, after the window")
-    if not fired:
+    if not fired or not figures:
         why.extend(reason for reason, _ in lacking)
 
     # The measures, over the window's rows (all of them scored or not).
@@ -574,7 +631,7 @@ def analyse(path):
                      "limit": float(stop["limit"]), "t": stop_t,
                      "after_step_s": (ns(stop_t) - s0) / 1e9}
 
-    scored = not why
+    scored = not why and figures
     result["scored"] = scored
     tags = [tag for _, tag in lacking]
     if not scored:
@@ -725,8 +782,11 @@ def stop_text(s):
 
 def render(r):
     s = r["setting"]
+    figures = r["verdict"] != "NONE"
+    joint = (f"joint {r['joint']}" if figures
+             else f"joint {r['joint']} ({joint_name(r['joint'])})")
     lines = [f"{r['log']}: reference-step response of a PD step run on "
-             f"joint {r['joint']}, level={s['level']} kp={s['kp']:g} "
+             f"{joint}, level={s['level']} kp={s['kp']:g} "
              f"kd={s['kd']:g} cap_nm={s['cap_nm']:g} ramp_s={s['ramp_s']:g} "
              f"amplitude_rad={s['amplitude_rad']:g} "
              f"move_delay_s={s['move_delay_s']:g}"]
@@ -770,7 +830,10 @@ def render(r):
         lines.append(f"  window [{w['start']:.4f}, {w['end']:.4f}] s: "
                      f"{w['rows']} rows{gap}")
     cr = r["criteria"]
-    if r["verdict"] == "INDETERMINATE":
+    if not figures:
+        lines.append(f"verdict: NONE ({r['no_figures']})")
+        lines += [f"  the measures lack: {x}" for x in r["indeterminate"]]
+    elif r["verdict"] == "INDETERMINATE":
         lines.append("verdict: INDETERMINATE (earns nothing)")
         lines += [f"  why: {x}" for x in r["indeterminate"]]
     elif r["verdict"] == "MISS":
@@ -794,29 +857,40 @@ def render(r):
                     "not applicable": "not applicable (did not start)",
                     "not scored": "not scored"}[x["state"]]
         c1, c2, c3, c4, c5 = (cr[k] for k in ("C1", "C2", "C3", "C4", "C5"))
+        none = f"(no figure on the {joint_name(r['joint'])})"
         lines.append(f"  C1 started:   largest move toward the reference "
                      f"within {c1['window_s']:g} s of the step "
-                     f"{counts(c1['value'])} (figure: more than "
-                     f"{counts(c1['figure'])}): {state(c1)}")
+                     f"{counts(c1['value'])} " + (
+                         f"(figure: more than {counts(c1['figure'])}): "
+                         f"{state(c1)}" if figures else none))
         tail = ("n/a (the run ends first)" if c2["tail_max_counts"] is None
                 else counts(c2["tail_max_counts"]))
-        lines.append(f"  C2 at rest:   settling time {c2['settling_s']:.4f} s "
-                     f"(figure: at most {c2['figure_s']:g} s); last "
-                     f"{c2['tail_s']:g} s within {tail} of the final reading "
-                     f"count {c2['final_count']:+d} (figure: at most "
-                     f"{counts(c2['tail_figure'])}): {state(c2)}")
+        if figures:
+            lines.append(f"  C2 at rest:   settling time "
+                         f"{c2['settling_s']:.4f} s (figure: at most "
+                         f"{c2['figure_s']:g} s); last {c2['tail_s']:g} s "
+                         f"within {tail} of the final reading count "
+                         f"{c2['final_count']:+d} (figure: at most "
+                         f"{counts(c2['tail_figure'])}): {state(c2)}")
+        else:
+            lines.append(f"  C2 at rest:   settling time "
+                         f"{c2['settling_s']:.4f} s; last {c2['tail_s']:g} s "
+                         f"within {tail} of the final reading count "
+                         f"{c2['final_count']:+d} {none}")
         peak = ("n/a" if c3["value"] is None else
                 f"{c3['value']:.4f} rad/s, {c3['after_s']:.4f} s after the "
                 "step")
         stopped = ("the motion stop did not fire by the window's end"
                    if c3["motion_stop"] is None
                    else stop_text(c3["motion_stop"]))
-        lines.append(f"  C3 speed:     {speed_name(c3['window_s'])} {peak} "
-                     f"(figure: at most {c3['figure']:g} rad/s); {stopped}: "
-                     f"{state(c3)}")
+        lines.append(f"  C3 speed:     {speed_name(c3['window_s'])} {peak}"
+                     + (f" (figure: at most {c3['figure']:g} rad/s); "
+                        f"{stopped}: {state(c3)}" if figures
+                        else f"; {stopped} {none}"))
         lines.append(f"  C4 overshoot: largest excursion past the reference "
-                     f"{c4['value_deg']:.4f} deg (figure: at most "
-                     f"{c4['figure_deg']:g} deg): {state(c4)}")
+                     f"{c4['value_deg']:.4f} deg " + (
+                         f"(figure: at most {c4['figure_deg']:g} deg): "
+                         f"{state(c4)}" if figures else none))
         lines.append(f"  C5 residual:  {c5['value_deg']:+.4f} deg = "
                      f"{c5['value_counts']:+.1f} counts, {c5['side']} "
                      "(recorded, no figure)")
@@ -869,8 +943,9 @@ def main(argv):
         print(e, file=sys.stderr)
         return EXIT_REFUSED
     print(json.dumps(result, indent=1) if "--json" in argv else render(result))
-    return {"PASS": EXIT_PASS, "MISS": EXIT_MISS}.get(result["verdict"],
-                                                      EXIT_INDETERMINATE)
+    return {"PASS": EXIT_PASS, "MISS": EXIT_MISS,
+            "NONE": EXIT_NO_FIGURES}.get(result["verdict"],
+                                         EXIT_INDETERMINATE)
 
 
 if __name__ == "__main__":

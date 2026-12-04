@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # x7_pd (a joint PD on x7_float's skeleton: the wrist, or with --joint elbow
-# the elbow) end to end over the dxl_emu pty, on one loop per invocation:
-# grid (the 100 Hz loop) or reply (the near-1 kHz reply-paced loop), with
-# the vendor-scale config the app requires. As in x7_float, no output ever
+# the elbow; phase J, the joints mode, the other joints) end to end over the
+# dxl_emu pty, on one loop per invocation: grid (the 100 Hz loop) or reply
+# (the near-1 kHz reply-paced loop), with the vendor-scale config the app
+# requires; joints runs phase J alone, on the reply-paced loop. As in x7_float, no output ever
 # tells the operator to let go. The PD engages at the release marker (the
 # sample after it anchors the reference); the logs say anchor=release, and
 # carry the motion stop's lines (a "# motion_stop:" header line, a
@@ -229,8 +230,9 @@
 #  4. tampered copies of the valid logs, each refused by --pd (including
 #     copies breaking the anchor=release rules, the motion stop's lines and
 #     its recomputation from the rows, the elbow's table, candidate A's
-#     header (cap_nm=0.5, kp=1.5, joint 6 as the elbow's and as the wrist's
-#     log, motion=move, level=4, and a ladder log relabelled level=A),
+#     header (cap_nm=0.5, kp=1.5, joint 6 as the elbow's log, the elbow's
+#     gains and cap as the wrist's candidate A, motion=move, level=4, and a
+#     ladder log relabelled level=A),
 #     candidate A's step log (relabelled level 3 or the wrist's level 1,
 #     amplitude_rad=0.2, move_delay_s=2, the stepped rows one row early or
 #     late, a row put back at the anchor, a drift, the summary's sign
@@ -270,6 +272,35 @@
 #     tools/pd_phases.py reads candidate A's C1 and C2 logs (the stopped
 #     one's MOTION STOP line); tools/pd_phases.py, pd_hold.py and
 #     pd_step.py read D1 to D7's step logs.
+#  J. (joints only: nothing above runs in this mode) candidate A on every
+#     arm joint but the elbow (x7_pd --joint pan, tilt, twist, forearm,
+#     flex or wrist --level A: the joint's row of arm_pd::kJoints), on the
+#     reply-paced loop, each run on a fresh emulator whose servos do not
+#     move under current. Per joint:
+#     J1. a hold ended by the operator 8 s after the first ENTER;
+#     J2. a positive --step, the joint never moved: the cap from the step
+#         to the operator's end 13 s after the first ENTER;
+#     J3. a --track of a small recorded motion of the joint's own column
+#         (joint_track_fixture: from -22.5 degrees, 8 degrees up and back,
+#         at least 67 degrees from every joint's limits), the servo placed
+#         on its first frame: followed to its end (COMPLETED).
+#     Each run's console names the joint (its part, and its servo ID but
+#     on the wrist, whose texts never named it), its candidate A's gains
+#     and cap, and what a step does; "# run_mode:" is <name>-pd, "# pd:"
+#     carries the joint and its table's gains and cap, "# track:" its four
+#     feedforward figures; each log is accepted by check_float_log.py --pd
+#     with the outcome in its verdict, refused as float evidence by every
+#     float mode, and read by pd_phases.py (the joint named) and the
+#     fitting tool: pd_hold.py and pd_step.py score the wrist and give a
+#     joint without pass figures no verdict (exit 4, NONE), pd_track.py
+#     reports the outcome naming the joint;
+#     J4. the tilt placed 8 degrees off its first frame: NOT ARRIVED, the
+#         tilt held, through the checker, pd_phases.py and pd_track.py;
+#     J5. tampered copies of the forearm's logs, each refused by --pd with
+#         its own whole message: kp=6, ff_friction_nm=0.06, the elbow's
+#         earlier ff_friction_nm=0.5 (accepted on the elbow only), the pan's
+#         gains and cap, the pan's four feedforward figures, run_mode
+#         flex-pd, and level=1 (the forearm has no ladder).
 # The reply-paced phases run alone (RUN_SERIAL in ctest), as the float's do.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
@@ -310,7 +341,12 @@ case "$MODE" in
     STOP_SPEED_PD=(--level 3)
     STOP_LINES=1
     ;;
-  *) echo "usage: pd_smoke.sh grid|reply EMU X7_PD X7_FLOAT DXL_INSPECT OUT"
+  joints)
+    # Every arm joint but the elbow, candidate A on the reply-paced loop
+    # (phase J, below; nothing else runs in this mode).
+    LOOP=(--loop reply)
+    ;;
+  *) echo "usage: pd_smoke.sh grid|reply|joints EMU X7_PD X7_FLOAT DXL_INSPECT OUT"
      exit 2 ;;
 esac
 mkdir -p "$OUT"
@@ -343,7 +379,7 @@ STALLED="$(dirname "$0")/stalled_reader.py"
 rm -f "$LINK" "$LINK2" "$LINK3" "$LINK4" "$LINK5" "$LINK6" "$LINK7" \
   "$LINK8" "$LINK9" "$LINK10" "$LINK11" "$LINK12" "$LINK13" "$LINK14" \
   "$LINK15" "$LINK16" "$LINK17" "$LINK18" "$LINK19" "$LINK20" "$LINK21" \
-  "$LINK22" "$LINK23" "$LINK24" "$OUT"/*.csv "$OUT"/*.txt
+  "$LINK22" "$LINK23" "$LINK24" "$OUT"/tty_* "$OUT"/*.csv "$OUT"/*.txt
 EMU_PIDS=""
 trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
 
@@ -351,7 +387,7 @@ trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
 start_emu() {
   local link="$1" log="$2"
   shift 2
-  if [ "$MODE" = reply ]; then
+  if [ "$MODE" != grid ]; then
     # Fast Sync Read needs firmware v45 or later.
     "$EMU" --link "$link" --firmware 45 "$@" >"$log" 2>&1 &
   else
@@ -363,7 +399,7 @@ start_emu() {
     sleep 0.1
   done
   [ -e "$link" ] || { echo "emulator link $link never appeared"; exit 1; }
-  if [ "$MODE" = reply ]; then
+  if [ "$MODE" != grid ]; then
     # The bounded read assumes Return Delay Time 0, as on the arm.
     for id in 2 3 4 5 6 7 8 9; do
       "$INSPECT" --port "$link" write "$id" return_delay_time 0 >/dev/null
@@ -377,12 +413,15 @@ after_switch() {
 }
 
 # Every float mode refuses a PD log (the wrist's, or with a second argument
-# naming it the elbow's), and says to use --pd.
+# naming its joint another joint's: x7_pd --joint's name), and says to use
+# --pd.
 refused_by_float_modes() {
   local log="$1" mode why
   local expect="a wrist-PD log (x7_pd, run_mode: wrist-pd) is never float evidence"
   if [ "${2:-}" = elbow ]; then
     expect="an elbow-PD log (x7_pd --joint elbow, run_mode: elbow-pd) is never float evidence"
+  elif [ -n "${2:-}" ] && [ "$2" != wrist ]; then
+    expect="a $2-PD log (x7_pd --joint $2, run_mode: $2-pd) is never float evidence"
   fi
   for mode in "" --demo --vendor --feel --reply "--demo --operator-end" \
       "--vendor --operator-end" "--legacy --vendor"; do
@@ -456,6 +495,415 @@ with open(path, "w") as out:
         out.write(f"{dt} 8 ( " + " ".join(repr(v) for v in q) + " )\n")
 EOF
 }
+
+# place_servo LINK ID PULSES: before a run, servo ID driven in position
+# mode to PULSES (dxl_inspect), then torque off; the emulator keeps a
+# position with torque off, so the run starts from it.
+place_servo() {
+  local link="$1" id="$2" goal="$3" now=""
+  "$INSPECT" --port "$link" write "$id" torque_enable 1 >/dev/null
+  "$INSPECT" --port "$link" write "$id" goal_position "$goal" >/dev/null
+  for _ in $(seq 1 30); do
+    now=$("$INSPECT" --port "$link" read "$id" present_position)
+    [ "$now" = "$goal" ] && break
+    sleep 0.1
+  done
+  "$INSPECT" --port "$link" write "$id" torque_enable 0 >/dev/null
+  [ "$now" = "$goal" ] || {
+    echo "servo id $id did not reach $goal before the run (at $now)"
+    exit 1;
+  }
+}
+# tool_status TOOL LOG STATUS [PATTERN...]: the tool's exit status on the
+# log and, with it, each PATTERN (grep) in its output.
+#
+# One exception, said aloud when it applies: the tools call a log with
+# more than 2 ms between two rows of their window INDETERMINATE (exit
+# status 2), and this host, not a real-time one, now and then holds the
+# emulated loop that long (5.2 ms once in a hold's window, 2026-12-03).
+# Where a verdict was expected (status 0 or 1) and the tool answers
+# INDETERMINATE with missing rows as its ONLY reason, the verdict and
+# the patterns are not asserted for that log: the tool said the right
+# thing about a log this test cannot make gap-free. Any other reason
+# fails as before.
+#
+# The exception is never made where the verdict itself is the regression
+# under test (reviewer, 2026-12-03): TOOL_STRICT=1 asserts the status and
+# the patterns whatever the host did. pd_step.py on the step ended by
+# the motion stop is such a case: a recorded stop is a miss on C3 with
+# or without missing rows, and a host stall must not waive that.
+tool_status() {
+  local tool="$1" log="$2" want="$3" got=0 out pat
+  shift 3
+  out="$OUT/${tool}_$log.txt"
+  uv run --project tools python "tools/$tool.py" "$OUT/$log.csv" \
+    >"$out" 2>&1 || got=$?
+  if [ "${TOOL_STRICT:-0}" -eq 0 ] &&
+     [ "$got" -eq 2 ] && [ "$want" -ne 2 ] &&
+     grep -q "^verdict: INDETERMINATE" "$out" &&
+     grep -q "^  why: rows missing " "$out" &&
+     ! grep "^  why: " "$out" | grep -qv "^  why: rows missing "; then
+    grep "^  why: " "$out"
+    echo "NOTE: $tool.py on $log.csv: rows more than 2 ms apart on this host; its verdict is not asserted in this run"
+    return 0
+  fi
+  [ "$got" -eq "$want" ] || {
+    cat "$out"
+    echo "$tool.py on $log.csv: exit status $got, expected $want"; exit 1
+  }
+  for pat in "$@"; do
+    grep -q -- "$pat" "$out" || {
+      cat "$out"
+      echo "$tool.py on $log.csv: no line matching: $pat"; exit 1
+    }
+  done
+}
+
+# Phase J (joints mode only, phase J in the header): candidate A on every
+# arm joint but the elbow, on the reply-paced loop; the run is over after
+# it (nothing else runs in this mode).
+if [ "$MODE" = joints ]; then
+  JOINTS_T0=$(date +%s)
+  # joint_spec NAME: x7_pd --joint NAME's joint as the log prints its
+  # figures (arm_pd::kJoints with %g: kp, cap and the track's four
+  # feedforward figures) and as the console names it (float_app.cpp's
+  # PdJointSpec: its part and servo ID, what moves, what a positive step
+  # does, the step's line); the console's %.2f figures with a 2 suffix.
+  joint_spec() {
+    J_NAME="$1"
+    J_PEAK=0
+    case "$1" in
+      pan) J=0; J_ID=2; J_PART="shoulder pan joint"; J_MOVING="whole arm"
+           J_STEP_LINE="the whole arm swings about the base"
+           J_STEP_DOES="the whole arm swings counterclockwise seen from above" ;;
+      tilt) J=1; J_ID=3; J_PART="shoulder tilt joint"; J_MOVING="upper arm"
+            J_STEP_LINE="the upper arm tilts and the whole arm with it"
+            J_STEP_DOES="the upper arm tilts in the joint's positive direction" ;;
+      twist) J=2; J_ID=4; J_PART="upper-arm twist joint"; J_MOVING="forearm"
+             J_STEP_LINE="the forearm swings about the upper arm"
+             J_STEP_DOES="the forearm swings about the upper arm in the joint's positive direction" ;;
+      forearm) J=4; J_ID=6; J_PART="forearm twist joint"; J_MOVING="hand"
+               J_STEP_LINE="the hand rolls about the forearm"
+               J_STEP_DOES="the hand rolls about the forearm in the joint's positive direction" ;;
+      flex) J=5; J_ID=7; J_PART="wrist flex joint"; J_MOVING="hand"
+            J_STEP_LINE="the hand bends at the wrist"
+            J_STEP_DOES="the hand bends at the wrist in the joint's positive direction" ;;
+      wrist) J=6; J_ID=8; J_PART="wrist rotation joint"; J_MOVING="hand"
+             J_STEP_LINE="the hand turns"; J_PEAK=0.5
+             J_STEP_DOES="the hand rotates in the joint's positive direction" ;;
+      *) echo "joint_spec: no joint $1"; exit 1 ;;
+    esac
+    case "$J" in
+      0|1|2) J_KP=8; J_CAP=1; J_ROTOR=0.02; J_FFL=1; J_EFF=1.5 ;;
+      *) J_KP=5; J_CAP=0.5; J_ROTOR=0.01; J_FFL=0.5; J_EFF=1 ;;
+    esac
+    case "$J" in
+      0|2) J_FRICTION=0.1 ;;
+      1) J_FRICTION=0.2 ;;
+      *) J_FRICTION=0.05 ;;
+    esac
+    J_KP2=$(printf '%.2f' "$J_KP")
+    J_CAP2=$(printf '%.2f' "$J_CAP")
+    J_CAP4=$(printf '%.4f' "$J_CAP")
+    J_FFL2=$(printf '%.2f' "$J_FFL")
+    J_EFF2=$(printf '%.2f' "$J_EFF")
+    # The console's title for the joint (the wrist's never names its
+    # servo), and pd_phases.py's (the wrist by number only).
+    if [ "$J" -eq 6 ]; then
+      J_TITLE="the $J_PART (joint $J)"
+      J_PHASES="joint $J"
+    else
+      J_TITLE="the $J_PART (joint $J, servo ID $J_ID)"
+      J_PHASES="joint $J ($J_NAME)"
+    fi
+  }
+  # joint_track_fixture FILE JOINT: the small motion of track_fixture on
+  # another joint's column: every joint at the emulator's default (0 rad)
+  # but JOINT, whose first frame is -pi/8 (-22.5 degrees, 1792 pulses)
+  # and which goes 8 degrees up and back over 3 s (1 - cos), 301 frames
+  # 0.01 s apart: at least 67 degrees from every joint's limits (the
+  # flex's +-90 degrees the nearest).
+  joint_track_fixture() {
+    python3 - "$1" "$2" <<'EOF'
+import math
+import sys
+
+path, joint = sys.argv[1], int(sys.argv[2])
+DT, FRAMES, Q0 = 0.01, 301, -math.pi / 8
+with open(path, "w") as out:
+    for k in range(FRAMES):
+        q = [0.0] * 8
+        q[joint] = Q0 + math.radians(8.0) * (
+            1.0 - math.cos(2.0 * math.pi * k * DT / 3.0)) / 2.0
+        out.write(f"{DT} 8 ( " + " ".join(repr(v) for v in q) + " )\n")
+EOF
+  }
+  J_FIRST_PULSES=1792
+  # joint_run LOG LINK FEED [x7_pd options]: one run of the joint's
+  # candidate A, the operator's ENTERs fed by FEED (bash); RUN and RC are
+  # its result, its console also in LOG.txt.
+  joint_run() {
+    local log="$1" link="$2" feed="$3"
+    shift 3
+    set +e
+    RUN=$(bash -c "$feed" | "$PD" --config "$CONFIG" --port "$link" \
+      "${LOOP[@]}" --joint "$J_NAME" --level A "$@" \
+      --log "$OUT/$log.csv" 2>&1)
+    RC=$?
+    set -e
+    echo "$RUN"
+    echo "$RUN" >"$OUT/$log.txt"
+    no_let_go "$RUN"
+  }
+  # joint_said PATTERN...: each a line of the run's console.
+  joint_said() {
+    local line
+    for line in "$@"; do
+      echo "$RUN" | grep -q -- "$line" || {
+        echo "$J_NAME: missing the console line $line"; exit 1;
+      }
+    done
+  }
+  # joint_clean LOG: exit 0, the operator's end and the verified shutdown,
+  # nothing else ending the run, no ladder level named, the limiter never
+  # on the joint; the log's run mode, end and motion stop summary.
+  joint_clean() {
+    local log="$1"
+    [ "$RC" -eq 0 ] || { echo "$log: the run failed (exit $RC)"; exit 1; }
+    joint_said "^run ended by the operator at t=.*NOT acceptance evidence" \
+      "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" \
+      "^  limiter on joint $J (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$"
+    if echo "$RUN" | grep -q "MOTION STOP\|DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE\|PD level\|, level [0-9]\|(level [0-9]"; then
+      echo "$log: the run did not end cleanly, or named a gain level"; exit 1
+    fi
+    grep -q "^# run_mode: $J_NAME-pd$" "$OUT/$log.csv" || {
+      echo "$log: not run_mode $J_NAME-pd"; exit 1;
+    }
+    grep -q '^# reply_paced: .* operator_end=1 ' "$OUT/$log.csv"
+    stop_summary_of "$OUT/$log.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
+  }
+  # joint_checked LOG PATTERN: check_float_log.py --pd accepts the log
+  # (exit 0) with PATTERN in its verdict, and every float mode refuses it
+  # as this joint's PD log.
+  joint_checked() {
+    local log="$1" said="$2"
+    python3 "$CHECK" --pd "$OUT/$log.csv" >"$OUT/$log.check" 2>&1 || {
+      cat "$OUT/$log.check"
+      echo "check_float_log.py --pd refused $log.csv"; exit 1;
+    }
+    cat "$OUT/$log.check"
+    grep -q -- "$said" "$OUT/$log.check" || {
+      echo "check_float_log.py --pd on $log.csv: no \"$said\""; exit 1;
+    }
+    refused_by_float_modes "$OUT/$log.csv" "$J_NAME"
+  }
+  # The instructions' sentences every candidate A run of the joint has.
+  joint_named() {
+    joint_said "^From your first ENTER on, $J_TITLE is held where it is at that moment by a PD controller (candidate A: Kp $J_KP2 Nm/rad, Kd 0.25 Nm s/rad, its torque capped at $J_CAP2 Nm); until then, and on every other joint throughout, the arm floats.$" \
+      "^Candidate A's feedback can reach $J_CAP2 Nm and returns the $J_MOVING quickly once it moves (how fast is not yet known on this joint).$"
+  }
+  J_HOLD_RULE="^  rule 2026-12-04: H1 and H2 decide; H3 is recorded, with no figure$"
+  for name in pan tilt twist forearm flex wrist; do
+    joint_spec "$name"
+    joint_track_fixture "$OUT/track_$name.zvs" "$J"
+    # J1: a hold, ended by the operator 8 s after the first ENTER (past
+    # pd_hold.py's window, 1 to 7 s after the engagement).
+    start_emu "$OUT/tty_${name}_hold" "$OUT/emu_${name}_hold.log"
+    joint_run "${name}_hold" "$OUT/tty_${name}_hold" \
+      "sleep 4; echo; sleep 8; echo" --evaluation-time 25 35
+    joint_clean "${name}_hold"
+    joint_named
+    joint_said "^$name PD DEMONSTRATION on the reply-paced loop, candidate A (outer deadline 35 s).$" \
+      "^A return that fast can trip the motion stop (2 rad/s averaged over 50 ms, 30 degrees), which ends the run with the whole arm limp.$" \
+      "$STOP_SENTENCE" \
+      "^$name PD candidate A: the $J_CAP2 Nm cap acted in [0-9]* updates; hold (no reference motion)$"
+    grep -q "^# pd: joint=$J level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=$J_PEAK move_delay_s=2 anchor=release$" \
+      "$OUT/${name}_hold.csv" || {
+      echo "${name}_hold: not the joint's \"# pd:\" line"; exit 1;
+    }
+    pd_summary_of "$OUT/${name}_hold.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=0 limiter_clamped_rows=0 limiter_gated_rows=0$"
+    joint_checked "${name}_hold" \
+      "^$name-PD log ok: .*, ended by the operator [0-9.]* s later, .*, $name PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; hold; velocity estimate default; max |pd_tau| [0-9.]* Nm, cap $J_CAP Nm acted on [0-9]* rows; limiter on joint $J: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
+    tool_status pd_phases "${name}_hold" 0 \
+      ": PD on $J_PHASES; peak / final displacement per phase \[deg\]$" \
+      "^  supported " "^  released "
+    if [ "$J" -eq 6 ]; then
+      tool_status pd_hold "${name}_hold" 0 "^verdict: PASS$" "$J_HOLD_RULE"
+    else
+      tool_status pd_hold "${name}_hold" 4 \
+        ": PD hold on joint $J ($name), level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP " \
+        "^verdict: NONE (no pass figures are set for the $name (joint $J): H1 to H3's figures were chosen for the elbow's candidate A" \
+        "^  H1 encoder: .* (no figure on the $name)$" \
+        "^  H2 answer: .* (no figure on the $name)$"
+    fi
+    echo "$name: candidate A's hold names $J_TITLE, its log validates as the $name's"
+
+    # J2: a positive step, the joint never moved (the emulated servo holds
+    # its position in current mode): the cap from the step to the
+    # operator's end 13 s after the first ENTER (past pd_step.py's window,
+    # 4 s from the step).
+    start_emu "$OUT/tty_${name}_step" "$OUT/emu_${name}_step.log"
+    joint_run "${name}_step" "$OUT/tty_${name}_step" \
+      "sleep 4; echo; sleep 13; echo" --step positive --evaluation-time 25 35
+    joint_clean "${name}_step"
+    joint_named
+    joint_said "^$name PD DEMONSTRATION on the reply-paced loop, candidate A (outer deadline 35 s).$" \
+      "^8 s after your first ENTER the program moves the $name's reference by 10 degrees in the positive direction of joint $J ($J_STEP_DOES), all at once.$" \
+      "^The step is taken only if the $name has stayed within 1 count of where it was at your first ENTER for the last 0.5 s before it; otherwise there is no step and the $name just holds.$" \
+      "^$name PD candidate A: the $J_CAP2 Nm cap acted in [0-9]* updates; reference step of 10 degrees in the positive direction, in effect from t=[0-9.]* s$"
+    [ "$(echo "$RUN" | grep -c "^$name reference step at t=[0-9.]* s: 10 degrees in the positive direction of joint $J, all at once; $J_STEP_LINE$")" -eq 1 ] || {
+      echo "${name}_step: not one step line"; exit 1;
+    }
+    grep -q "^# pd: joint=$J level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=step amplitude_rad=0.174532925 peak_speed_rad_s=$J_PEAK move_delay_s=8 anchor=release$" \
+      "$OUT/${name}_step.csv" || {
+      echo "${name}_step: not the joint's \"# pd:\" line"; exit 1;
+    }
+    pd_summary_of "$OUT/${name}_step.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=1 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=0.174532925 move_refused=0 limiter_clamped_rows=0 limiter_gated_rows=0$"
+    joint_checked "${name}_step" \
+      "^$name-PD log ok: .*, ended by the operator [0-9.]* s later, .*, $name PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step of +0.174533 rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate default; max |pd_tau| $J_CAP4 Nm, cap $J_CAP Nm acted on [0-9]* rows; limiter on joint $J: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
+    tool_status pd_phases "${name}_step" 0 \
+      ": PD on $J_PHASES; peak / final displacement per phase \[deg\]$" \
+      "^  step  "
+    if [ "$J" -eq 6 ]; then
+      tool_status pd_step "${name}_step" 1 "^verdict: MISS (C1 started: " \
+        "^  did not start: the wrist stayed where it was; the PD's answer at the end of the window is +0.5000 Nm (cap 0.5 Nm)$"
+    else
+      tool_status pd_step "${name}_step" 4 \
+        ": reference-step response of a PD step run on joint $J ($name), level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP " \
+        "^verdict: NONE (no pass figures are set for the $name (joint $J): C1 to C4's figures were chosen for the elbow's candidate A" \
+        "^  C1 started: .* (no figure on the $name)$" \
+        "^  C4 overshoot: .* (no figure on the $name)$"
+      if grep -q "did not start\|PASS\|MISS\|INDETERMINATE" "$OUT/pd_step_${name}_step.txt"; then
+        cat "$OUT/pd_step_${name}_step.txt"
+        echo "pd_step.py scored the $name's step"; exit 1
+      fi
+    fi
+    echo "$name: candidate A's step moves the $name's reference, its log validates as the $name's"
+
+    # J3: the small motion on the joint's own column, the servo placed on
+    # its first frame (1792 pulses): followed to its end, the operator's
+    # end 10 s after the first ENTER.
+    start_emu "$OUT/tty_${name}_track" "$OUT/emu_${name}_track.log"
+    place_servo "$OUT/tty_${name}_track" "$J_ID" "$J_FIRST_PULSES"
+    joint_run "${name}_track" "$OUT/tty_${name}_track" \
+      "sleep 4; echo; sleep 10; echo" --track "$OUT/track_$name.zvs" \
+      --evaluation-time 12 25
+    joint_clean "${name}_track"
+    joint_named
+    joint_said "^$name PD DEMONSTRATION on the reply-paced loop, candidate A, following a recorded motion (outer deadline 25 s).$" \
+      "^track: 301 frames 0.01 s apart (3.400 s with its rests), the $name from -22.50 to -14.5[0-9] degrees (first -22.50, last -22.50), peak speed 0.1[0-9]* rad/s, peak acceleration 0.[0-9]* rad/s^2; sha256 [0-9a-f]\{64\}$" \
+      "^3 s after your first ENTER the $name moves by itself, slowly (at most 0.25 rad/s), from where it is to the first posture of the recorded motion (joint $J at -22.5 degrees), and rests there for 1 s.$" \
+      "^Then it follows the recorded motion for 3.4 s (joint $J between -22.5 and -14.5 degrees, at up to 0.15 rad/s) and holds the motion's last posture until the run ends.$" \
+      "^The other six joints only float.$" \
+      "^NOT ARRIVED: if in the last 0.5 s of that rest the $name is more than 5 degrees from the first posture, or moves faster than 0.5 rad/s, the motion does not start; the $name stays powered and holds where it is.$" \
+      "^TRACK LOST: if on the way to the first posture or during the motion the $name stays more than 20 degrees off its moving reference for 0.5 s, the track ends there; the $name stays powered and holds where it is.$" \
+      "^The motion's feedforward adds up to $J_FFL2 Nm outside the feedback's cap, and the two together are bounded at $J_EFF2 Nm.$" \
+      "^With the $name outside its limits at your first ENTER, or a move to the first posture too long for the window, the track is refused and the $name just holds.$" \
+      "^The run ends by itself, arm limp, if any arm joint moves faster than 4.0 rad/s averaged over 50 ms; nothing in this run stops it on how far a joint moves from where it is at your first ENTER.$" \
+      "^$name track set (t=[0-9.]* s): a home move of 0.0 degrees to the motion's first posture, over [0-9.]* s from t=[0-9.]* s; the motion would start at t=[0-9.]* s$" \
+      "^$name motion started at t=[0-9.]* s (the $name read [-+]0.00 degrees from its first posture): it follows the recorded motion for 3.40 s$" \
+      "^$name motion over at t=[0-9.]* s: the $name holds the motion's last posture$" \
+      "^$name PD candidate A: the $J_CAP2 Nm cap acted in [0-9]* updates; recorded motion followed from t=[0-9.]* s to its end, then its last posture held$" \
+      "^  track: home move of [0-9.]* s from t=[0-9.]* s; the feedforward's $J_FFL2 Nm bound acted in [0-9]* updates, the $J_EFF2 Nm effort limit in [0-9]*$"
+    grep -q "^# pd: joint=$J level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=track amplitude_rad=[0-9.e-]* peak_speed_rad_s=[0-9.e-]* move_delay_s=3 anchor=release$" \
+      "$OUT/${name}_track.csv" || {
+      echo "${name}_track: not the joint's \"# pd:\" line"; exit 1;
+    }
+    grep -q "^# track: .* first_rad=-0.392699082 last_rad=-0.392699082 .* ff_model=1 ff_rotor_kgm2=$J_ROTOR ff_friction_nm=$J_FRICTION ff_blend_rad_s=0.02 ff_limit_nm=$J_FFL effort_limit_nm=$J_EFF speed_stop_rad_s=4 tail_s=1$" \
+      "$OUT/${name}_track.csv" || {
+      echo "${name}_track: not the joint's \"# track:\" line"; exit 1;
+    }
+    joint_checked "${name}_track" \
+      "^$name-PD log ok: .*, ended by the operator [0-9.]* s later, .*, $name PD candidate A verified (anchor at release, .*; motion followed from t=[0-9.]* s to its end, its last posture held;"
+    tool_status pd_phases "${name}_track" 0 \
+      ": PD on $J_PHASES; peak / final displacement per phase \[deg\]$" \
+      "^  waiting  " "^  home  " "^  rest  " "^  motion  " "^  after  "
+    tool_status pd_track "${name}_track" 0 "^outcome: COMPLETED$" \
+      ": x7_pd --track on the $name (q$J); " \
+      "the $name's peak 10 ms encoder speed "
+    echo "$name: candidate A follows a recorded motion of the $name's column to its end"
+  done
+
+  # J4: a track not completed on a new joint: the tilt placed 8 degrees
+  # off its first frame (1883 pulses, the positive side): the home move
+  # takes the reference there, the tilt stays: NOT ARRIVED (by position)
+  # at the end of the rest, held at the deciding reading.
+  joint_spec tilt
+  start_emu "$OUT/tty_tilt_track_far" "$OUT/emu_tilt_track_far.log"
+  place_servo "$OUT/tty_tilt_track_far" 3 1883
+  joint_run tilt_track_far "$OUT/tty_tilt_track_far" \
+    "sleep 4; echo; sleep 7; echo" --track "$OUT/track_tilt.zvs" \
+    --evaluation-time 12 25
+  joint_clean tilt_track_far
+  joint_said "^tilt track set (t=[0-9.]* s): a home move of 8.0 degrees in the negative direction of joint 1 (the upper arm tilts in the joint's negative direction) to the motion's first posture, over [0-9.]* s from t=[0-9.]* s; the motion would start at t=[0-9.]* s$" \
+    "^tilt NOT ARRIVED at t=[0-9.]* s: the tilt read +[0-9.]* degrees from the motion's first posture at t=[0-9.]* s (more than the 5 degrees allowed); there is no motion, and the tilt keeps holding where it is, powered$" \
+    "^tilt PD candidate A: the 1.00 Nm cap acted in [0-9]* updates; NOT ARRIVED (too far from the first posture at t=[0-9.]* s), no motion; the tilt was held where it was$"
+  if echo "$RUN" | grep -q "^tilt motion started"; then
+    echo "tilt_track_far: the motion started"; exit 1
+  fi
+  joint_checked tilt_track_far \
+    "^tilt-PD log ok: .*, tilt PD candidate A verified (anchor at release, .*; NOT ARRIVED (position +0\.[0-9]* at t=[0-9.]* s), held at the deciding reading;"
+  tool_status pd_phases tilt_track_far 0 "^  home  " "^  rest  " "^  held  "
+  if grep -q "^  motion  " "$OUT/pd_phases_tilt_track_far.txt"; then
+    echo "pd_phases.py found a motion phase in the tilt's NOT ARRIVED log"
+    exit 1
+  fi
+  tool_status pd_track tilt_track_far 0 "^outcome: NOT ARRIVED$" \
+    "^  the arrival watch broke at t=[0-9.]* s: position +0\.[0-9]* rad (+[0-9.]* deg) off the first frame; the tilt held at the deciding reading$"
+  cat "$OUT/pd_track_tilt_track_far.txt"
+  echo "a track whose first posture the tilt never reaches: NOT ARRIVED, the tilt held, powered"
+
+  # J5: tampered copies of the forearm's logs, each refused by --pd with
+  # its own message (the whole last line): a wrong gain, a wrong friction,
+  # the elbow's earlier friction (accepted on the elbow only), the pan's
+  # gains and cap, the pan's four feedforward figures, a run mode of
+  # another joint, and a gain level on a joint without a ladder.
+  # joint_refused NAME SOURCE REASON SED-EXPRESSION...: SOURCE.csv edited
+  # by sed into NAME.csv, which must differ and be refused with REASON.
+  joint_refused() {
+    local name="$1" src="$2" reason="$3" why
+    shift 3
+    sed "$@" "$OUT/$src.csv" >"$OUT/$name.csv"
+    if cmp -s "$OUT/$src.csv" "$OUT/$name.csv"; then
+      echo "$name.csv: the tampering changed nothing"; exit 1
+    fi
+    if why=$(python3 "$CHECK" --pd "$OUT/$name.csv" 2>&1); then
+      echo "$name.csv validated with --pd"; exit 1
+    fi
+    echo "$name.csv refused: $(echo "$why" | tail -n 1)"
+    [ "$(echo "$why" | tail -n 1)" = "AssertionError: $reason" ] || {
+      echo "$name.csv refused for another reason than: $reason"; exit 1;
+    }
+  }
+  joint_refused joints_bad_kp forearm_hold \
+    "--pd: candidate A declares kp=6, the tuning table says 5" \
+    's/^\(# pd: .*\) kp=5 /\1 kp=6 /'
+  joint_refused joints_bad_friction forearm_track \
+    "--pd: track ff_friction_nm=0.06, the setting is 0.05" \
+    's/^\(# track: .*\) ff_friction_nm=0\.05 /\1 ff_friction_nm=0.06 /'
+  joint_refused joints_bad_elbow_friction forearm_track \
+    "--pd: track ff_friction_nm=0.5, the setting is 0.05" \
+    's/^\(# track: .*\) ff_friction_nm=0\.05 /\1 ff_friction_nm=0.5 /'
+  joint_refused joints_bad_pan_gains forearm_hold \
+    "--pd: candidate A declares kp=8, the tuning table says 5" \
+    's/^\(# pd: .*\) kp=5 kd=0\.25 cap_nm=0\.5 /\1 kp=8 kd=0.25 cap_nm=1 /'
+  joint_refused joints_bad_pan_track forearm_track \
+    "--pd: track ff_rotor_kgm2=0.02, the setting is 0.01" \
+    -e 's/^\(# track: .*\) ff_rotor_kgm2=0\.01 ff_friction_nm=0\.05 /\1 ff_rotor_kgm2=0.02 ff_friction_nm=0.1 /' \
+    -e 's/^\(# track: .*\) ff_limit_nm=0\.5 effort_limit_nm=1 /\1 ff_limit_nm=1 effort_limit_nm=1.5 /'
+  grep -q "^# track: .* ff_rotor_kgm2=0.02 ff_friction_nm=0.1 ff_blend_rad_s=0.02 ff_limit_nm=1 effort_limit_nm=1.5 " \
+    "$OUT/joints_bad_pan_track.csv"
+  joint_refused joints_bad_mode forearm_hold \
+    "--pd: the PD is on joint 4, not the wrist flex joint 5 (run_mode flex-pd)" \
+    's/^# run_mode: forearm-pd$/# run_mode: flex-pd/'
+  joint_refused joints_bad_level forearm_hold \
+    "--pd: level=1 on the forearm twist joint 4: the forearm PD has no gain levels (candidate A only: level=A)" \
+    's/^# pd: joint=4 level=A /# pd: joint=4 level=1 /'
+  echo "tampered logs of the forearm correctly refused, each for its own reason"
+  echo "phase J took $(( $(date +%s) - JOINTS_T0 )) s"
+  echo "pd smoke OK ($MODE)"
+  exit 0
+fi
 
 # Phase 1: hold, level 1, ended by the operator.
 set +e
@@ -976,24 +1424,8 @@ if [ "$MODE" = reply ]; then
   # only loop), each run on a fresh emulator.
   A_HEADER='^# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.3 move_delay_s=2 anchor=release$'
   A_SUMMARY='^elbow PD candidate A: the 1.00 Nm cap acted in [0-9]* updates; hold (no reference motion)$'
-  # place_servo LINK ID PULSES: before a run, servo ID driven in position
-  # mode to PULSES (dxl_inspect), then torque off; the emulator keeps a
-  # position with torque off, so the run starts from it.
-  place_servo() {
-    local link="$1" id="$2" goal="$3" now=""
-    "$INSPECT" --port "$link" write "$id" torque_enable 1 >/dev/null
-    "$INSPECT" --port "$link" write "$id" goal_position "$goal" >/dev/null
-    for _ in $(seq 1 30); do
-      now=$("$INSPECT" --port "$link" read "$id" present_position)
-      [ "$now" = "$goal" ] && break
-      sleep 0.1
-    done
-    "$INSPECT" --port "$link" write "$id" torque_enable 0 >/dev/null
-    [ "$now" = "$goal" ] || {
-      echo "servo id $id did not reach $goal before the run (at $now)"
-      exit 1;
-    }
-  }
+  # (place_servo, which places a servo before a run, is with the helpers
+  # at the top: phase J uses it too.)
   # a_rows LOG REGISTER P3 P5 GSIGN: (b), (c) and (d) from the rows of a
   # candidate A hold whose shoulder tilt (id 3) was placed at P3 pulses and
   # elbow (id 5) at P5, every other joint at 0, so that the elbow's gravity
@@ -3357,10 +3789,13 @@ if [ "$MODE" = reply ]; then
     's/^\(# pd: .*\) vel_hyst_rad=0 vel_res_tau_s=0 /\1 vel_hyst_rad=0.00154932064 vel_res_tau_s=0.03 /'
   bad_sed bad_elbow_old_generation elbow_hold \
     -e '/^# motion_stop: /d' -e '/^# motion_stop_summary: /d'
-  # candidate A's header (level=A: kp=8 kd=0.25 cap_nm=1 and a hold, on the
-  # elbow only): the ladder's cap, the ladder's top kp, joint 6 (in the
-  # elbow's log, and read as the wrist's), a move, a level of no ladder, and
-  # the ladder's elbow hold relabelled level=A. Each is refused for its own
+  # the elbow's candidate A header (level=A: kp=8 kd=0.25 cap_nm=1 and a
+  # hold): the ladder's cap, the ladder's top kp, joint 6 (in the elbow's
+  # log), the elbow's log read as the wrist's (run_mode wrist-pd, joint 6:
+  # the wrist's candidate A with the elbow's gains and cap; until x7_pd
+  # offered candidate A on every joint this copy was refused for level=A
+  # on the wrist, now for the gains), a move, a level of no ladder, and the
+  # ladder's elbow hold relabelled level=A. Each is refused for its own
   # reason (expected_reason, below).
   bad_sed bad_a_cap elbow_a 's/^\(# pd: .*\) cap_nm=1 /\1 cap_nm=0.5 /'
   bad_sed bad_a_kp elbow_a 's/^\(# pd: .*\) kp=8 /\1 kp=1.5 /'
@@ -3413,7 +3848,7 @@ expected_reason() {
     bad_a_cap) echo "--pd: candidate A declares cap_nm=0.5, the tuning table says 1" ;;
     bad_a_kp) echo "--pd: candidate A declares kp=1.5, the tuning table says 8" ;;
     bad_a_joint6) echo "--pd: the PD is on joint 6, not the elbow joint 3" ;;
-    bad_a_wrist) echo "--pd: level=A (candidate A) on the wrist rotation joint 6: candidate A is offered on the elbow (joint 3) only" ;;
+    bad_a_wrist) echo "--pd: candidate A declares kp=8, the tuning table says 5" ;;
     bad_a_move) echo "--pd: a candidate-A log with motion=move (candidate A runs as a hold, or a hold with its reference step: never a move)" ;;
     bad_a_level4) echo "--pd: unknown gain level 4" ;;
     bad_ladder_as_a) echo "--pd: candidate A declares kp=0.6, the tuning table says 8" ;;
@@ -3735,51 +4170,8 @@ else
   # misses "started"), the refused step earns nothing, and the motion stop
   # is a miss on the speed criterion. A tool's own rules are in its
   # regressions (tools/test_pd_*.py); this is the app's output through
-  # them.
-  # tool_status TOOL LOG STATUS [PATTERN...]: the tool's exit status on the
-  # log and, with it, each PATTERN (grep) in its output.
-  #
-  # One exception, said aloud when it applies: the tools call a log with
-  # more than 2 ms between two rows of their window INDETERMINATE (exit
-  # status 2), and this host, not a real-time one, now and then holds the
-  # emulated loop that long (5.2 ms once in a hold's window, 2026-12-03).
-  # Where a verdict was expected (status 0 or 1) and the tool answers
-  # INDETERMINATE with missing rows as its ONLY reason, the verdict and
-  # the patterns are not asserted for that log: the tool said the right
-  # thing about a log this test cannot make gap-free. Any other reason
-  # fails as before.
-  #
-  # The exception is never made where the verdict itself is the regression
-  # under test (reviewer, 2026-12-03): TOOL_STRICT=1 asserts the status and
-  # the patterns whatever the host did. pd_step.py on the step ended by
-  # the motion stop is such a case: a recorded stop is a miss on C3 with
-  # or without missing rows, and a host stall must not waive that.
-  tool_status() {
-    local tool="$1" log="$2" want="$3" got=0 out pat
-    shift 3
-    out="$OUT/${tool}_$log.txt"
-    uv run --project tools python "tools/$tool.py" "$OUT/$log.csv" \
-      >"$out" 2>&1 || got=$?
-    if [ "${TOOL_STRICT:-0}" -eq 0 ] &&
-       [ "$got" -eq 2 ] && [ "$want" -ne 2 ] &&
-       grep -q "^verdict: INDETERMINATE" "$out" &&
-       grep -q "^  why: rows missing " "$out" &&
-       ! grep "^  why: " "$out" | grep -qv "^  why: rows missing "; then
-      grep "^  why: " "$out"
-      echo "NOTE: $tool.py on $log.csv: rows more than 2 ms apart on this host; its verdict is not asserted in this run"
-      return 0
-    fi
-    [ "$got" -eq "$want" ] || {
-      cat "$out"
-      echo "$tool.py on $log.csv: exit status $got, expected $want"; exit 1
-    }
-    for pat in "$@"; do
-      grep -q -- "$pat" "$out" || {
-        cat "$out"
-        echo "$tool.py on $log.csv: no line matching: $pat"; exit 1
-      }
-    done
-  }
+  # them, each run by tool_status (with the helpers at the top: phase J
+  # uses it too).
   HOLD_RULE="^  rule 2026-12-04: H1 and H2 decide; H3 is recorded, with no figure$"
   H3_WOULD_MEET="^  H3 ripple:  .* (recorded, no figure; the 2026-12-03 rule's figure, last at most 1.5 x first = .*, would be met)$"
   for log in elbow_a_step elbow_a_step_neg elbow_a_step_stop; do
