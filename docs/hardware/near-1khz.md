@@ -2752,3 +2752,62 @@ and matched the four files against the archive manifest. His reading:
   procedure, by his decision of 2026-12-03. The program's behaviour is
   unchanged, and the emulator test asserts the new lines and refuses
   the old ones.
+
+### The ripple figure becomes a recorded value (2026-12-04)
+
+The owner's decision after the reviewer's reading: for future holds the
+ripple figure (RMS of the PD's answer, last 2 s against first 2 s) is
+recorded with no pass or fail. A hold passes on the encoder figure (one
+count either side) and the largest-answer figure (0.12 Nm), both
+unchanged. Sitting 10's recorded miss stays a miss. The reviewer had
+outlined a smaller change, an absolute allowance with the ratio kept;
+the decision goes beyond it and is put to him before `tools/pd_hold.py`
+is changed.
+
+What it rests on is the ripple that an encoder flicker produces under
+the law itself (candidate A: 8 Nm/rad, 0.25 Nm s/rad, velocity filter
+3 ms, 1 ms updates):
+
+| Readings | RMS of the answer |
+|---|---|
+| One isolated one-sample excursion to the next count | peak 0.108 Nm, energy 0.01301 Nm^2 per excursion |
+| Two adjacent counts, each reading independent, half on each | 0.0574 Nm |
+| Two adjacent counts, alternating every sample (the worst of every periodic pattern up to period 20) | 0.0612 Nm |
+| Three counts, one-count steps, largest answer within 0.12 Nm | up to 0.085 Nm |
+| A 13 Hz cycle between two counts; of one count either side | 0.027 Nm; 0.038 Nm |
+
+- **The law reproduces the logs.** Replaying the logged readings and
+  stamps through it gives the logged answer within 0.0001 Nm on every
+  row of the three scored hold windows at candidate A.
+- **Independent readings explain every window.** With p the share of
+  readings on the neighbouring count, the predicted RMS is the encoder
+  step times the square root of p(1 - p) G^2 + (Kp p)^2, G^2 being the
+  excursion's energy over the squared step. Predicted against logged,
+  first and last 2 s: 0.00674 and 0.01016 against 0.00675 and
+  0.01015 Nm (sitting 10 positive, p 0.35 % and 0.80 %); 0.0408 and
+  0.0378 against 0.0409 and 0.0380 Nm (negative, 15.0 % and 12.6 %);
+  0.0564 and 0.0562 against 0.0566 and 0.0564 Nm (sitting 9, 41.4 % and
+  40.3 %).
+- **The flicker is white.** The correlation between successive readings
+  being off the reference's count is -0.005, -0.012 and +0.006 in the
+  three holds: as noise at a count transition would be, and unlike a
+  cycle. Where within a count the elbow sat is still not shown.
+- **Why the ratio misleads.** The ripple goes as the square root of
+  p(1 - p). A drift of p by a factor of 2.25 moves the ratio past 1.5
+  whenever the first 2 s read under 0.038 Nm (0.057 / 1.5). In the
+  positive run p went from 0.35 % to 0.80 %.
+- **What is given up.** No hold is failed for a ripple that grows inside
+  the window. While the readings stay on two adjacent counts the RMS
+  cannot tell that growth from a drifting flicker (a 13 Hz cycle of one
+  count either side reads 0.038 Nm, the negative run's white flicker
+  0.038 to 0.041 Nm). An allowance of 0.062 Nm with the ratio kept, the
+  version inside the reviewer's outline, would still have failed a
+  ripple above it that grew by more than 1.5 times: a hold on three
+  counts.
+- **Recorded beside the two figures,** once the tool is changed: the two
+  spans' RMS and their ratio, the share of readings on the neighbouring
+  count with the ripple predicted for it, and the correlation between
+  successive readings.
+- **Scope.** The figures are for candidate A at 1 kHz. The largest-answer
+  figure is tied to these gains too: one count of flicker already
+  answers 0.108 Nm.
