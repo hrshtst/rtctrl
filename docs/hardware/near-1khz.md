@@ -3463,3 +3463,62 @@ release at 2.015 rad/s, the elbow 10.2 degrees on by then. The 2.9 rad/s
 recorded above is the peak when the simulation goes on past that trip.
 A watch of 12 degrees for 0.3 s would need its own replay before a
 catch-up bound is named for it.
+
+### The friction feedforward lowered to the sliding friction (2026-12-04)
+
+After sitting 11 the owner decided to lower the feedforward's friction
+level. `kTrackFfFrictionNm` goes from 0.5 to 0.2 Nm (`da464d3`); the
+blend speed stays 0.02 rad/s. Nothing ran on the arm at the new level.
+
+**The simulation reproduces sitting 11 at the old level.** A plant with
+a 0.48 Nm breakaway and 0.19 Nm of sliding friction, released as in T1:
+
+| Figure | T1 on the arm | Simulated, level 0.5 | Simulated, level 0.2 |
+|---|---|---|---|
+| Home move: largest error [deg] | 3.6 | 3.4 | 1.8 |
+| Arrival error [deg] | +1.05 | +1.89 | -0.16 |
+| Tracking error, largest [deg] | 4.86 | 4.83 | 1.97 |
+| Tracking error, RMS [deg] | 2.02 | 2.36 | 0.69 |
+| Fastest 50 ms mean [rad/s] | 0.83 | 1.08 | 0.63 |
+| Feedback, largest [Nm] | 0.80 | 0.78 | 0.32 |
+| Mean error along the travel [deg] | +1.9 | +2.25 | -0.04 |
+
+**The blend speed:** on the same plant at 0.2 Nm, blends of 0.02, 0.05,
+0.1 and 0.2 rad/s give a largest error of 2.0, 2.2, 2.0 and 2.4 degrees
+and an arrival error of 0.2, 0.6, 1.0 and 1.3 degrees. A wider blend
+gains nothing and costs arrival accuracy, so it is left as it was. In
+simulation the to-and-fro at the near-pause is gone at 0.2 Nm: the
+term's whole swing (0.4 Nm) is under the breakaway.
+
+**What the lower level costs:** the 54 runs of the taught motion again.
+
+| Breakaway [Nm], sliding ratio | Completed | Arrival error [deg] | Tracking error, largest [deg] | RMS [deg] | Fastest 50 ms mean [rad/s] |
+|---|---|---|---|---|---|
+| 0.40, 0.5 | 9 of 9 | 1.0 | 1.6 | 0.5 | 0.63 |
+| 0.40, 1.0 | 9 of 9 | 2.0 | 3.1 | 1.4 | 0.60 |
+| 0.65, 0.5 | 9 of 9 | 1.4 | 3.4 | 1.4 | 0.78 |
+| 0.65, 1.0 | 9 of 9 | 3.7 | 4.9 | 2.9 | 0.63 |
+| 0.90, 0.5 | 6 of 9 | 5.0 | 6.0 | 2.4 | 0.96 |
+| 0.90, 1.0 | 0 of 9 | 5.5 | | | |
+
+The 12 runs that do not complete end `NOT ARRIVED`: the home move stops
+more than 5 degrees short and the elbow holds there, powered. At 0.5 Nm
+all 54 completed. The level is now the friction sitting 11 measured; an
+elbow with 0.9 Nm of sliding friction would be refused at the arrival.
+
+**The effort limit no longer acts in a stalled case.** A stalled elbow
+is pushed with the feedback's cap plus the feedforward, 1.24 Nm in the
+simulated and emulated cases, inside the 1.5 Nm limit (at 0.5 Nm those
+cases reached it). Their tests now assert the cap, a sum above it and
+the limit not acting; the limit's clamp stays shown by the unit tests on
+the law. Whether the limit should follow the level is put to the
+reviewer and the owner; it is unchanged.
+
+**The checker** accepts 0.5 as an earlier declared level (sitting 11's
+log still passes) and checks the rows against the level the log
+declares. **The simulated acceptance cases** take the elbow as sitting
+11 reads it, with one case for a stickier plant (0.65 Nm sliding:
+completed, 5.2 degrees, the feedback inside its cap).
+
+**State:** the operator's build rebuilt at `da464d3`, no errors or
+warnings; full suite there 843 of 843.
