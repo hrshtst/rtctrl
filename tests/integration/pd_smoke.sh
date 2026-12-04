@@ -2778,11 +2778,15 @@ EOF
   echo "a track whose home move does not fit the window ($MIN_WINDOW s, the smallest accepted) is refused; the elbow holds"
 
   # T6a: --speed-stop 2, the elbow on the first frame and moved 0.4 rad in
-  # 0.1 s (4 rad/s) from 6.6 s of emulator time: during the rest on the
-  # first frame (from about 3.2 to 4.2 s after the marker). The speed stop
+  # 0.1 s (4 rad/s) from 6.35 s of emulator time: during the rest on the
+  # first frame (from about 3.2 to 4.2 s after the marker), and in its
+  # first half second, before the arrival watch's dwell begins. (From
+  # 6.6 s the stop fell within some 30 ms of the dwell's first update, on
+  # either side of it from run to run, and the checker's text for the log
+  # differs by whether the watch recorded a reading first.) The speed stop
   # ends the run (exit 1), with the track's limits in every text.
-  start_emu "$LINK23" "$OUT/emu23.log" --ramp 5:6.6:0.4:0.1
-  grep -q "^ramp on id 5: +0.4000 rad over 0.100 s, 6.600 s after torque-on in current mode" \
+  start_emu "$LINK23" "$OUT/emu23.log" --ramp 5:6.35:0.4:0.1
+  grep -q "^ramp on id 5: +0.4000 rad over 0.100 s, 6.350 s after torque-on in current mode" \
     "$OUT/emu23.log"
   place_servo "$LINK23" 5 1024
   track_run elbow_track_stop "$LINK23" - track_small 12 --speed-stop 2
