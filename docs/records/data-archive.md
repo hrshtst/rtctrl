@@ -731,3 +731,21 @@ volume as the control-rate sections; checksums taken 2026-12-04.
 | `p1-probe.summary.toml` | Probe summary of the above | `2e6f0f3a239cfcc0cfed0930fb66bf713177df960cd862c09c637ace2cef4e45` |
 | `s1-step-pos.csv` | Positive step (the elbow straightens), ended by the operator 8.70 s after it: the step passes (peak 10 ms encoder speed 1.53 rad/s, at rest after 0.23 s, overshoot 1.43 deg, 1.34 deg past); the hold before it misses the ripple figure (ratio 1.504); no motion stop | `867babd1f9fe4e57534e4c22a298b9575d2b9d6a84d933b4f07362508be3e6cf` |
 | `s2-step-neg.csv` | Negative step (the elbow bends further), ended by the operator 12.65 s after it: the hold passes (1 count, 0.109 Nm, RMS ratio 0.93) and the step passes (1.53 rad/s, at rest after 0.17 s, no overshoot, 0.16 deg short); no motion stop | `de19cf7f74311c7389c63dd984f8c9f2a5fb1f1037fa856688b9f2c736acef5f` |
+
+## `near1k-s11-20261204/` (near-1 kHz sitting 11, the elbow alone follows the taught motion, 2026-12-04)
+
+The first moving reference on the arm in current mode: one launch of
+`x7_pd --joint elbow --loop reply --level A --track` with
+`--speed-stop 2`, on the program built at `1bc26cf`. The elbow follows
+its own column of the motion taught on 2026-09-01, at the recorded
+speed; the other six joints float. Reply-paced loop, SCHED_FIFO 80 on
+CPU 3, 4 Mbps, vendor calibration. Kept on the same volume as the
+control-rate sections; checksums taken 2026-12-04.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 4 files (29 MiB); taken from the originals and verified on the copies | `c172cd239425156503ac4ec507af505b638139c35cbc47301524e47fc7782c83` |
+| `motion.zvs` | The recorded motion the run followed (1405 frames, 0.01 s apart): a copy of the `teaching/trajectory.zvs` of the 2026-09-01 tracking session; the log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: 59,994 cycles, mean 999.90 Hz, one read timeout (recovered; largest period 5.025 ms) while the host was doing other work | `8d5f46060371cdd8d4fd1f2a59ab31a3c1172ae3c6803a79ab5427f67213353c` |
+| `p1-probe.summary.toml` | Probe summary of the above | `846f0893606aee7d521fa3cada45a5bf7ce5108d2bf263ab1aab1346b4d5d790` |
+| `t1-track.csv` | The elbow follows the taught motion after a home move of 26.3 deg, ended by the operator 5.9 s after the motion's end: completed (arrival +1.05 deg, tracking error at most 4.86 deg, RMS 2.02 deg, fastest 50 ms mean 0.83 rad/s against the 2 rad/s stop, no bound acting, 1000.04 Hz with no read or write failure); no motion stop | `fc0c6336c3beb6a6940a82ba1a9416a3a83f183e4e53bce719b85925c5ef4b15` |

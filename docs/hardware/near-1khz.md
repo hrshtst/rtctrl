@@ -3378,3 +3378,88 @@ ramp put the stop within about 30 ms of the arrival watch's first update
 (the checker accepted the log; the expected text covered one side). The
 ramp was moved 0.25 s earlier (`01bcdf5`, no check changed) and the
 emulator test passed in both builds.
+
+### Sitting 11: the elbow alone follows the taught motion on the arm (2026-12-04)
+
+One powered run, `t1-track.csv`: `x7_pd --joint elbow --level A --track`
+on the taught motion at its recorded speed, `--speed-stop 2`, a 35 s
+window, on the operator's build at `1bc26cf`. The owner saw and heard
+nothing unusual. The run was made before the reviewer's reply to the
+controller and run-mode notes had arrived (an oversight); his reading is
+in the next section.
+
+**Outcome:** completed. `check_float_log.py --pd` accepts the log. The
+release was 26.3 degrees from the motion's first posture; the home move
+took 3.44 s.
+
+| Figure | T1 | Simulation, 54 runs |
+|---|---|---|
+| Home move: largest error | 3.6 deg | |
+| Arrival error | +1.05 deg (12 counts) | up to 3.6 deg |
+| Tracking error, largest | 4.86 deg | up to 5.7 deg |
+| Tracking error, RMS | 2.02 deg | 0.9 to 2.6 deg |
+| Fastest 50 ms mean, any arm joint | 0.83 rad/s (stop at 2) | up to 1.2 rad/s |
+| Elbow, peak 10 ms encoder speed | 1.23 rad/s | |
+| Feedback, largest | 0.80 Nm (cap 1.0) | up to 0.88 Nm |
+| Feedforward, largest | 0.77 Nm (bound 1.0) | up to 0.77 Nm |
+| Applied beyond gravity, largest | 0.83 Nm (limit 1.5) | up to 1.25 Nm |
+| Largest change of the command in one update | 0.21 Nm (two counts) | up to 0.18 Nm |
+| Rows with a bound acting | 0 | 0 |
+| Hand-over into the motion | 0.000 Nm | 0.000 Nm |
+| Residual after the motion | 0.07 deg | |
+
+- Loop: 1000.04 Hz, no read or write failure, largest interval 1.19 ms.
+- The elbow read between 45.6 and 115.1 degrees of bend, against a
+  commanded 48.5 to 115.4.
+- The other joints: the shoulder lift moved 0.8 degrees during the
+  motion, the rest 0.3 degrees or less.
+- The torque-off probe before the run had one read timeout, recovered
+  (one 5 ms period), while the host was doing other work.
+
+**What the log says about the friction feedforward** (0.5 Nm, blended
+over 0.02 rad/s):
+
+- The elbow leads its reference while it moves: 3.0 degrees on average
+  moving positive, 1.5 moving negative. The feedback spends 0.3 to
+  0.4 Nm holding it back.
+- From the torque applied while moving in each direction, with the model
+  and rotor terms taken off, sliding friction reads as about 0.18 Nm and
+  the gravity model is off by about -0.12 Nm. The 0.5 Nm was chosen from
+  breakaway figures, which sliding friction is below.
+- The largest error is where the reference nearly pauses (18.7 to
+  19.7 s): its speed wobbles around zero within 0.1 rad/s, the friction
+  term goes from -0.5 to +0.5 Nm and back with it (ten such reversals in
+  the motion), and the elbow goes 4.7 degrees ahead and then 3.4 behind,
+  at up to 1.2 rad/s over 10 ms. The owner saw it and did not find it a
+  problem.
+
+### The reviewer's reading of the tracking controller, run mode and run sheet (2026-12-04)
+
+He accepts the controller as answering his four items, and candidate A,
+the 20 degree / 0.5 s loss hold and the 2 rad/s speed stop as candidates
+for one elbow run at the recorded speed. He would have held the sitting
+for three corrections; all are made, after the run:
+
+1. **The run sheet called the arm limp before the shutdown is
+   verified.** ENTER, the timeout and a motion stop only start the
+   shutdown, and the refusal before `READY` exits 1 after a clean or a
+   failed one. The sheet now says powered until `RUN OVER` everywhere,
+   with one rule for `SHUTDOWN FAULT`, and lists a refused track as a
+   powered hold.
+2. **48 to 115 degrees is the commanded sweep, not where the forearm
+   stays.** His replay of an ordinary run reached 46.4 to 117.4 degrees
+   (T1: 45.6 at the open end). The sheet now asks for space beyond the
+   commanded sweep and describes the visual reason to cut the power
+   separately.
+3. **`pd_track.py` printed `COMPLETED` for a run that ended on a motion
+   stop in the final hold, and for a motion that ended on a bad
+   sample.** Fixed in `b77696d`: a fired stop is the outcome in every
+   case, and a bad sample is its own outcome.
+
+**On the loss watch:** in the simulated block that passed the watch, the
+elbow was let go 21.6 degrees behind (over 20 degrees for less than
+0.5 s). With the run's speed stop watching, it tripped 147 ms after the
+release at 2.015 rad/s, the elbow 10.2 degrees on by then. The 2.9 rad/s
+recorded above is the peak when the simulation goes on past that trip.
+A watch of 12 degrees for 0.3 s would need its own replay before a
+catch-up bound is named for it.
