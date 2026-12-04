@@ -3114,3 +3114,52 @@ The seven-joint cases again with friction on the two loaded joints only
   30 % error in it costs 2 to 3 cm, and the rotor's value decides joint
   5 at speed (15 degrees and 5.5 rad/s at x3 with the light
   rotor).
+
+### The owner's decisions for tracking runs (2026-12-04)
+
+Taken before anything is built; the design goes to the reviewer before
+the arm.
+
+- **No positional stop in a tracking run:** neither an error from the
+  reference nor the 30 degrees from the release posture. His reasons:
+  how large the error will be cannot be known before a run, and a motion
+  that goes on with an error is safer than one that ends suddenly (a
+  stop switches the torque off and the arm goes limp).
+- **A speed stop only:** the 50 ms mean speed of any arm joint above
+  4 rad/s ends the run as today. The value is a setting, to be revisited
+  after the first runs on the arm. In the seven-joint simulation the
+  fastest 50 ms mean is 1.29 rad/s at the recorded speed and 2.59 at
+  twice, over every case; at three times a faithful run reaches 2.50
+  and the cases with a rotor four times lighter than assumed 4.6 and
+  5.5 (joint 5, overshooting by 11 to 15 degrees). The configuration's
+  velocity limit is 4.82 rad/s on every joint; nothing enforces it in
+  current mode. Hold and step runs keep their rule (30 degrees,
+  2 rad/s).
+- **The release posture must not ask for a large acceleration.** His
+  concern: released far from the motion's first frame, a controller
+  that takes the first frame as its reference asks for a violent move.
+  So a home move comes before the taught motion.
+- **Current mode for all of it,** not a home move in position mode
+  followed by a switch (what `x7_track` does). The reasons: a servo
+  changes its operating mode with the torque off only, and after a home
+  move nobody supports the arm during that switch; position mode pushes
+  up to its current limit against an obstacle where the capped feedback
+  stalls; and a home move is the same moving reference the tracking
+  needs. What is given up: position mode arrives within a fraction of a
+  degree whatever the friction, and current mode with no integral term
+  can rest short of the first frame.
+- **The procedure:**
+    1. A minimum-jerk home move from the measured release posture, at
+       rest, to the motion's first frame, its duration set by the
+       distance so that the peak speed stays at 0.25 rad/s (the value
+       `x7_follow` homes with), then about one second at rest.
+    2. An arrival check: the taught motion starts only if every
+       controlled joint is within a tolerance of the first frame;
+       otherwise the arm keeps holding where it is and the console says
+       so. It does not go limp. The tolerance is proposed after the
+       home move has been simulated.
+    3. The taught motion, the speed stop being the only motion stop,
+       active during the home move as well.
+- **The first run on the arm** is the elbow alone on its own column of
+  the taught motion, the other six joints floating as in the sittings
+  so far.
