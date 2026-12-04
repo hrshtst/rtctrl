@@ -2621,3 +2621,77 @@ sitting 9's figures. His reading, and what followed from it:
   asked: on the step ended by the motion stop, `pd_step.py`'s miss on
   the speed criterion is asserted whatever the host did, since that
   verdict is the regression the third correction is about.
+
+### On the arm (2026-12-04, sitting 10): the 10 degree reference step at candidate A
+
+Two powered runs on the program built at `4f116bd`, one step in each
+direction, the servo power left on between them. Both steps were taken
+(the rest check passed), both were answered by one swing without
+oscillation, and the motion stop never fired. The hold before the
+positive step missed the ripple figure; the hold before the negative
+step passed.
+
+| Figure | Positive (elbow straightens) | Negative (elbow bends) | Criterion |
+|---|---|---|---|
+| Hold: encoder from the reference's count | 1 count | 1 count | at most 1 count |
+| Hold: largest PD answer | 0.109 Nm | 0.109 Nm | at most 0.12 Nm |
+| Hold: RMS last 2 s against first 2 s | 0.0102 against 0.0068 Nm (ratio 1.504) | 0.0380 against 0.0409 Nm (ratio 0.93) | at most 1.5 |
+| Hold verdict | MISS | PASS | |
+| Step: started | 130 counts within 0.5 s | 113 counts within 0.5 s | more than 2 counts |
+| Step: at rest | after 0.23 s | after 0.17 s | within 2 s |
+| Step: peak 10 ms encoder speed | 1.53 rad/s | 1.53 rad/s | at most 2.0 rad/s |
+| Step: overshoot | 1.43 deg | none | at most 5 deg |
+| Step: residual | 1.34 deg past | 0.16 deg short | recorded |
+| Step verdict | PASS | PASS | |
+
+- **By the rule that a run counts only when both verdicts pass,** the
+  negative run counts and the positive run does not. No figure was
+  changed after the runs.
+- **Both logs are valid** (`check_float_log.py --pd`). The cap acted on
+  50 rows after the positive step and 40 after the negative one (the
+  last 0.050 s and 0.043 s after the step); the limiter acted on no
+  row. The motion stop's own 50 ms average peaked at
+  1.29 and 1.35 rad/s against its 2.0.
+- **The swing:** in the positive run the elbow reached 130 counts
+  (11.43 degrees) after 0.25 s and stayed on 129 to 130 counts for the
+  remaining 8.6 s, 1.34 degrees past the reference with the PD pulling
+  back at 0.19 Nm against the friction. In the negative run it reached
+  113 counts after 0.19 s and stayed on 111 to 112 counts for 12.6 s,
+  under the reference by less than two counts.
+- **Against the simulation's 16 corners:** every figure lies inside
+  their range (peak 10 ms encoder speed up to 1.69 rad/s, overshoot up
+  to 3.8 degrees, at rest within 0.60 s, residual from 2.7 degrees past
+  to 5.3 degrees short).
+- **The other joints:** the shoulder joint 1 was kicked by 1.23 degrees
+  (positive) and 0.79 degrees (negative) and ended 0.62 and 0.44 degrees
+  from where it was; joint 0 moved 0.35 and 0.18 degrees; no other joint
+  moved more than 0.26 degrees.
+- **The missed ripple figure is the case named beforehand:** a hold that
+  is nearly silent in its first 2 s. In the positive run the elbow sat on
+  the reference's count and read the next count for single samples, more
+  often as the hold went on: 2 reading changes in the first second after
+  the engagement, 22 in the last second before the step, and the RMS of
+  the answer rose with them from 0.002 to 0.012 Nm. The readings never
+  left those two counts, the single samples came at irregular gaps (3 ms
+  to 0.95 s), and after the step the rate stayed at 20 to 32 changes a
+  second with an RMS of 0.011 to 0.014 Nm for 8 s. The ripple that
+  missed is a fifth of sitting 9's, which passed.
+- **The flicker's rate depends on where the elbow sits between two
+  counts.** Three holds at the same gains: 2 to 22 reading changes a
+  second (this positive run), 205 to 288 (this negative run, RMS 0.037
+  to 0.041 Nm, steady before and after the step), about 480 (sitting 9,
+  0.056 Nm). Sitting 9 left open whether the gains or the place set the
+  rate; the place alone moves it by a factor of fifty.
+- **Loop:** 22,198 and 26,142 cycles at a mean of 1000.03 Hz, no feedback
+  interval over 1.5 ms (largest 1.180 and 1.157 ms on the
+  `feedback_time` stamps), no read or write failure.
+- **The timing probe is of the day before** (2026-12-03, in the same
+  shell: 60,002 cycles, no read or write failure, one period of
+  1.528 ms). The sitting's directory carries that date.
+- **The end of each run:** the operator's second ENTER, 8.7 and 12.7 s
+  after the step; the verified shutdown completed in both.
+
+The operator saw and heard nothing unusual in either run, and caught the
+arm safely at the end of each, as he had expected. He reads the ripple
+figure as possibly too strict for a hold this quiet. The figure stands
+as written until he decides otherwise.
