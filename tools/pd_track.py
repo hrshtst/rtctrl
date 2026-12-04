@@ -18,11 +18,17 @@ none, pending, home, rest, tracking, done, not arrived, held), and the
 The report reads those; it scores nothing. Its first line after the
 title is "outcome: " and one of
 
+  MOTION STOP               the motion stop ended the run, arm limp,
+                            whatever the track had reached by then (the
+                            detail says where it stood: before, during or
+                            after the motion, or in a hold)
   COMPLETED                 the motion followed to its end (state 5)
+  BAD SAMPLE                the motion gave a value that is not a number
+                            and ended there, on its previous reference
+                            (state 5 with bad_sample=1): not a completed
+                            motion
   NOT ARRIVED               the arrival watch broke (state 6)
   TRACK LOST                the loss watch held the elbow (state 7)
-  MOTION STOP               the motion stop ended the run before the
-                            track reached one of those three
   REFUSED                   the track was never set (track_summary set=0)
                             although the PD engaged: refused=1 (the anchor
                             outside the soft limits), refused=2 (the track
@@ -286,6 +292,28 @@ def outcome_of(n, marker, fields, stop, states):
         return "NO RELEASE MARKER", "released never goes from 0 to 1"
     stopped = stop.get("stopped") == "1"
     state = fields["state"]
+    if stopped:
+        # The stop is the headline whatever the track had reached: the run
+        # ended on it, arm limp. Where the track stood is the detail.
+        if not fields["set"]:
+            where = ("with the track never set (the elbow held at the "
+                     "anchor)")
+        elif state == T_DONE:
+            where = (f"after the motion (followed from "
+                     f"t={fields['motion_t0']:.3f} s to its end"
+                     + (" on a bad sample" if fields["bad_sample"] else "")
+                     + "), in the hold that follows it")
+        elif state == T_NOT_ARRIVED:
+            where = (f"in the hold after NOT ARRIVED (the arrival watch "
+                     f"broke at t={fields['arrival_t']:.3f} s)")
+        elif state == T_HELD:
+            where = (f"in the hold after TRACK LOST (held at "
+                     f"t={fields['loss_t']:.3f} s)")
+        else:
+            where = f"during the {PHASES[state]}"
+        return ("MOTION STOP", f"the motion stop ended the run at "
+                f"t={float(stop['t']):.3f} s {where} "
+                f"(track_summary state={state}, {STATES[state]})")
     if not fields["set"]:
         if marker + 1 >= n:
             return ("ENDED BEFORE THE MOTION", "the run ended on the release "
@@ -297,11 +325,15 @@ def outcome_of(n, marker, fields, stop, states):
                                 "set it")
         return ("REFUSED", f"{why} (track_summary set=0 "
                 f"refused={fields['refused']}); the elbow held at the anchor")
+    if state == T_DONE and fields["bad_sample"]:
+        return ("BAD SAMPLE", f"the motion gave a value that is not a "
+                f"number: followed from t={fields['motion_t0']:.3f} s until "
+                "then, the last tracking row's reference held "
+                "(track_summary bad_sample=1)")
     if state == T_DONE:
         return ("COMPLETED", f"the motion followed from "
-                f"t={fields['motion_t0']:.3f} s to its end"
-                + (" on a bad sample (the last tracking row's reference held)"
-                   if fields["bad_sample"] else ", its last frame held"))
+                f"t={fields['motion_t0']:.3f} s to its end, its last frame "
+                "held")
     if state == T_NOT_ARRIVED:
         what = (f"velocity estimate {fields['arrival_value']:+.6f} rad/s"
                 if fields["arrival_by_speed"] else
@@ -320,10 +352,6 @@ def outcome_of(n, marker, fields, stop, states):
                 f"({math.degrees(fields['loss_error']):+.2f} deg) off its "
                 f"reference since t={fields['loss_since']:.3f} s, held at "
                 f"t={fields['loss_t']:.3f} s during the {during}")
-    if stopped:
-        return ("MOTION STOP", f"the motion stop ended the run at "
-                f"t={float(stop['t']):.3f} s during the {PHASES[state]} "
-                f"(track_summary state={state}, {STATES[state]})")
     if state == T_TRACKING:
         return ("ENDED DURING THE MOTION", f"the run ended in the motion "
                 f"(from t={fields['motion_t0']:.3f} s)")

@@ -20,8 +20,8 @@ never reported). Rows 9500..9502 are missing (a 4 ms interval) and row
 Checked, each figure against its hand computation: the outcome line and
 its detail for every outcome (COMPLETED; NOT ARRIVED; TRACK LOST during
 the motion and during the home move; MOTION STOP during the rest, and a
-motion stop after a completed track, which stays COMPLETED with the stop's
-own line; REFUSED with refused=1, 2 and 0; ENDED BEFORE THE MOTION pending,
+motion stop after a completed track, which is MOTION STOP with the
+completed motion in its detail, on a bad sample too; BAD SAMPLE; REFUSED with refused=1, 2 and 0; ENDED BEFORE THE MOTION pending,
 in the home move and on the marker's row; ENDED DURING THE MOTION; NO
 RELEASE MARKER); the home move's distance, home_T and largest error; the
 arrival's deciding row in degrees and counts (and the summary's arrival
@@ -449,13 +449,37 @@ with tempfile.TemporaryDirectory() as d:
              "2")
     assert r["motion_stop"] == {"kind": "speed", "joint": 3, "value": 2.5,
                                 "limit": 2.0, "t": 6.0}, r["motion_stop"]
-    # a motion stop after the track completed: still COMPLETED, its line
-    path = write_log(d, "stop_after.csv", stop=stop.replace("t=6.0000",
-                                                            "t=10.0000"))
-    out = text(path)
-    has(out, "outcome: COMPLETED")
+    # a motion stop after the track completed (a floating joint in the
+    # final hold): the stop is the outcome, the completed motion its detail
+    late = stop.replace("t=6.0000", "t=10.0000")
+    path = write_log(d, "stop_after.csv", stop=late)
+    r, out = report(path), text(path)
+    assert r["outcome"] == "MOTION STOP", r["outcome"]
+    lines = out.splitlines()
+    assert lines[1] == "outcome: MOTION STOP", lines[:3]
+    assert "outcome: COMPLETED" not in out
+    has(out, "  the motion stop ended the run at t=10.000 s after the motion "
+             "(followed from t=6.501 s to its end), in the hold that "
+             "follows it (track_summary state=5, done)")
     has(out, "motion stop: fired at t=10.0000 s, joint 3 speed +2.5000 "
              "against 2")
+    # ... and on a bad sample as well: still the stop
+    path = write_log(d, "stop_after_bad.csv", stop=late,
+                     summary={"bad_sample": "1"})
+    out = text(path)
+    assert out.splitlines()[1] == "outcome: MOTION STOP", out.splitlines()[:3]
+    assert "to its end on a bad sample), in the hold" in out, out
+
+    # BAD SAMPLE: the motion ended on a value that is not a number; never
+    # COMPLETED.
+    path = write_log(d, "bad.csv", summary={"bad_sample": "1"})
+    r, out = report(path), text(path)
+    assert r["outcome"] == "BAD SAMPLE", r["outcome"]
+    assert out.splitlines()[1] == "outcome: BAD SAMPLE", out.splitlines()[:3]
+    assert "COMPLETED" not in out
+    has(out, "  the motion gave a value that is not a number: followed from "
+             "t=6.501 s until then, the last tracking row's reference held "
+             "(track_summary bad_sample=1)")
 
     # REFUSED: every row in state 0, the reference the anchor.
     for refused, why in (
