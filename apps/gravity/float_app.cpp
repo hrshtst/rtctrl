@@ -896,8 +896,10 @@ std::size_t formatReady(char* buf, std::size_t size, double t) {
 // to let go: the operator has already decided that. `untouched`: x7_pd
 // --step, whose run is ended with the arm untouched (the joint may still
 // be pushed by the PD at its end; see the instructions before the switch).
-// The press only asks for the shutdown: the line does not say that the arm
-// is limp, which RUN OVER alone confirms (reviewer, 2026-12-04).
+// The press only requests shutdown, as the timeout does: the line does not
+// say when the arm is limp or the torque off, which RUN OVER alone
+// confirms (reviewer, 2026-12-04, twice: the physical event is not its
+// confirmation).
 std::size_t formatMarker(char* buf, std::size_t size, bool feel, double t,
                          double outer_deadline_s, double evaluation_window_s,
                          bool untouched) {
@@ -905,9 +907,9 @@ std::size_t formatMarker(char* buf, std::size_t size, bool feel, double t,
     const int n = std::snprintf(
         buf, size,
         "release marker recorded (t=%.2f s): to end the run press ENTER "
-        "again WITHOUT touching the arm (it asks for the shutdown; the "
-        "torque is off only once RUN OVER is printed); without it the run "
-        "ends at t=%.2f s and the arm goes limp\n",
+        "again WITHOUT touching the arm (it requests shutdown; treat the "
+        "arm as powered until RUN OVER confirms torque-off); without it a "
+        "timeout requests shutdown at t=%.2f s\n",
         t, t + evaluation_window_s);
     return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
   }
@@ -2884,8 +2886,8 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 "within %.0f s of another is ignored).\n"
                 "Without a second ENTER the run ends %.1f s after the "
                 "first; without any ENTER it ends %.0f s after the start. "
-                "Either way the arm then goes limp: stay ready to catch "
-                "it.\n",
+                "A timeout also requests shutdown. Treat the arm as "
+                "powered until RUN OVER confirms torque-off.\n",
                 pd->spec->name, pd->capNm(), pd->spec->name, kEndGuardS,
                 evaluation_window_s, kMarkerDeadlineS);
   } else {

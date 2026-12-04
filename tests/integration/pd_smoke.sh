@@ -1280,7 +1280,8 @@ EOF
       "^The step is taken only if the elbow has stayed within 1 count of where it was at your first ENTER for the last 0.5 s before it; otherwise there is no step and the elbow just holds.$" \
       "^To end the run, do NOT take hold of the arm first. The elbow may still be pushing with up to 1.00 Nm (a step it could not follow, or a step not taken with the elbow off its place), and a touch can set the forearm moving.$" \
       "^Press ENTER a second time with the arm untouched: this asks the program to end the run and switch the torque off, and the whole arm goes limp when it does, normally within a moment, so stay ready for it. Only RUN OVER confirms that the torque is off: handle the arm freely only after it is printed, and treat the arm as powered if the program reports a shutdown fault instead (an ENTER within 1 s of another is ignored).$" \
-      "^release marker recorded (t=[0-9.]* s): to end the run press ENTER again WITHOUT touching the arm (it asks for the shutdown; the torque is off only once RUN OVER is printed); without it the run ends at t=[0-9.]* s and the arm goes limp$" \
+      "^Without a second ENTER the run ends [0-9.]* s after the first; without any ENTER it ends 8 s after the start. A timeout also requests shutdown. Treat the arm as powered until RUN OVER confirms torque-off.$" \
+      "^release marker recorded (t=[0-9.]* s): to end the run press ENTER again WITHOUT touching the arm (it requests shutdown; treat the arm as powered until RUN OVER confirms torque-off); without it a timeout requests shutdown at t=[0-9.]* s$" \
       "$STOP_SENTENCE"; do
       echo "$run" | grep -q -- "$line" || {
         echo "step run ($dir): missing the console line $line"; exit 1;
@@ -1295,7 +1296,7 @@ EOF
     fi
     # the second ENTER asks for the shutdown; only RUN OVER confirms that
     # the torque is off (reviewer, 2026-12-04): never "limp at once"
-    if echo "$run" | grep -q "limp at once\|[Cc]atch it then"; then
+    if echo "$run" | grep -q "limp at once\|[Cc]atch it then\|stay ready to catch\|is off only once"; then
       echo "step run ($dir): the second ENTER presented as torque-off"
       exit 1
     fi

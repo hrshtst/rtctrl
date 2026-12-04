@@ -1214,11 +1214,11 @@ except `--feel`, plus:
   with up to 1.0 Nm until the run ends, and the forearm may swing when it
   is touched. A step run is therefore ended with the arm untouched: hands
   stay off from the marker on, the second ENTER is pressed without taking
-  hold, and it only asks for the shutdown: the arm goes limp when the
-  torque is switched off, and only `RUN OVER` confirms that it is (the
-  console's instructions and the marker's line say so, in place of the
-  hold's "take hold, then ENTER"; a reported shutdown fault in its place
-  means the arm must be treated as powered). The same holds after a step that was not taken with
+  hold, and it only requests shutdown, as a timeout does: the arm is
+  treated as powered until `RUN OVER` confirms torque-off (the console's
+  instructions and the marker's line say so, in place of the hold's
+  "take hold, then ENTER"; a reported shutdown fault in its place means
+  the arm must still be treated as powered). The same holds after a step that was not taken with
   the elbow off its place: the hold still pushes it back. The direction is
   the operator's choice, never
   swapped: with less than 20 degrees (the step plus 10 degrees of
