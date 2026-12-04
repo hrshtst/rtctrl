@@ -3661,5 +3661,8 @@ his figures for T1):
   second). In T1 it moved 0.8 degrees. It only floats. The other joints
   moved 0.9 degrees or less.
 
-The owner saw and heard the run from the arm; his observations are not
-recorded here yet.
+The owner saw and heard nothing unusual. He did not notice the upper arm
+sinking, nor anything particular in the motion's fastest part.
+
+The sitting is archived as `near1k-s12-20261204/` (seven files and their
+`SHA256SUMS`; manifest in `docs/records/data-archive.md`).

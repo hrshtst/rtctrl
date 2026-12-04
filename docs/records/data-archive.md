@@ -749,3 +749,24 @@ control-rate sections; checksums taken 2026-12-04.
 | `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: 59,994 cycles, mean 999.90 Hz, one read timeout (recovered; largest period 5.025 ms) while the host was doing other work | `8d5f46060371cdd8d4fd1f2a59ab31a3c1172ae3c6803a79ab5427f67213353c` |
 | `p1-probe.summary.toml` | Probe summary of the above | `846f0893606aee7d521fa3cada45a5bf7ce5108d2bf263ab1aab1346b4d5d790` |
 | `t1-track.csv` | The elbow follows the taught motion after a home move of 26.3 deg, ended by the operator 5.9 s after the motion's end: completed (arrival +1.05 deg, tracking error at most 4.86 deg, RMS 2.02 deg, fastest 50 ms mean 0.83 rad/s against the 2 rad/s stop, no bound acting, 1000.04 Hz with no read or write failure); no motion stop | `fc0c6336c3beb6a6940a82ba1a9416a3a83f183e4e53bce719b85925c5ef4b15` |
+
+## `near1k-s12-20261204/` (near-1 kHz sitting 12, the elbow's repeat with the friction feedforward at 0.2 Nm, 2026-12-04)
+
+The repeat of sitting 11's run with one setting changed: one launch of
+`x7_pd --joint elbow --loop reply --level A --track` with
+`--speed-stop 2`, on the program built at `94a100e` (friction
+feedforward 0.2 Nm instead of 0.5 Nm). The same motion file, window and
+speed stop; the other six joints float. Reply-paced loop, SCHED_FIFO 80
+on CPU 3, 4 Mbps, vendor calibration. Kept on the same volume as the
+control-rate sections; checksums taken 2026-12-04.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 7 files (37 MiB); taken from the originals and verified on the copies | `ea5c10865bce89a57bd2210e77c3cb1f1ab1780882cf5510fdfa1bb361ab7bf8` |
+| `motion.zvs` | The recorded motion the run followed: the same file as sitting 11's, copied from that sitting's directory; the log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `p1-probe.csv` | Torque-off probe at 18:46, reply-paced, 60 s: 60,002 cycles, mean 1000.03 Hz, largest period 1.278 ms, no read or write failures | `d6afe12e07d52eb9393d57162bb6c4095f15866b4dadeda022d16a3aba325d83` |
+| `p1-probe.summary.toml` | Probe summary of the above | `f14bfaf5ee4f0d2d8628ddb383c0023d9fecad0c5ea151de45d117208ace41a0` |
+| `p1-probe-2.csv` | Empty (0 bytes): a retyped probe command whose summary name already existed; the tool created the log, then refused. No bus traffic was recorded | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `p1-probe-3.csv` | Torque-off probe at 19:22, right before the run, reply-paced, 60 s: 60,002 cycles, mean 1000.03 Hz, largest period 1.323 ms, no read or write failures | `787ca81f7e807beb323459a9e1ffa4b09176bc154e94cf0d82d686e0842df481` |
+| `p1-probe-3.summary.toml` | Probe summary of the above | `a760ef76f348fa19fcee64424243ef7d6a00ab274d84b7a96e791b943e607ee8` |
+| `t2-track.csv` | The elbow follows the taught motion after a home move of 32.8 deg, ended by the operator 4.5 s after the motion's end: completed (arrival -0.97 deg, tracking error at most 3.29 deg, RMS 1.30 deg, fastest 50 ms mean 0.77 rad/s against the 2 rad/s stop, no bound acting, 1000.03 Hz with no read or write failure); no motion stop | `ec5d227a167a96ab683feb7a88b7ae3f221b564ac63222bb901ed3aaa23fd084` |
