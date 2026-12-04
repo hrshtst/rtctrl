@@ -155,6 +155,11 @@ struct Result {
   double step_track = 0.0;        // largest between two updates of the
                                   // motion
   double step_home = 0.0;         // ... of the home move and the rest
+  // the six floating joints after the track is set: the largest travel
+  // from where they were [deg] and the fastest 50 ms mean speed [rad/s],
+  // with the joint each belongs to
+  double others_travel_deg = 0.0, others_speed = 0.0;
+  int others_travel_joint = -1, others_speed_joint = -1;
   int others_off_gravity = 0;     // updates in which another joint's
                                   // command was not gravity alone
   bool others_disabled = true;    // the telemetry says so too
@@ -305,6 +310,18 @@ struct Probe : CycleObserver {
         kRadToDeg * std::sqrt(sum_sq_ / static_cast<double>(
                                             std::max<std::uint64_t>(1, n_)));
     r_.speed = wide_.maxSpeed(kE);
+    for (int i = 0; i < 7; ++i) {
+      if (i == kE) continue;
+      const double d = kRadToDeg * wide_.maxDisplacement(i);
+      if (d > r_.others_travel_deg) {
+        r_.others_travel_deg = d;
+        r_.others_travel_joint = i;
+      }
+      if (wide_.maxSpeed(i) > r_.others_speed) {
+        r_.others_speed = wide_.maxSpeed(i);
+        r_.others_speed_joint = i;
+      }
+    }
     r_.pd_clamped = pd_.clampedUpdates(kE);
     r_.ff_clamped = pd_.ffClampedUpdates(kE);
     r_.effort_clamped = pd_.effortClampedUpdates(kE);
@@ -412,6 +429,10 @@ void print(const Scenario& c, const Result& r) {
       static_cast<unsigned long long>(r.ff_clamped),
       static_cast<unsigned long long>(r.effort_clamped), r.step_home,
       r.step_handoff, r.step_track, r.done ? "" : "  NOT DONE");
+  std::printf("      floating joints: travel %.2f deg (joint %d), speed %.2f "
+              "rad/s (joint %d)\n",
+              r.others_travel_deg, r.others_travel_joint, r.others_speed,
+              r.others_speed_joint);
   if (r.arrival.joint >= 0) {
     std::printf("      arrival broken by joint %d (%s) %+.3f at t=%.2f\n",
                 r.arrival.joint, r.arrival.by_speed ? "speed" : "position",

@@ -1198,8 +1198,9 @@ except `--feel`, plus:
 - `--level N` (required, 1 to 3): the gain level, softest first.
 - `--level A` (elbow only, the capital letter): candidate A, one stiffer
   setting outside the ladder (8 Nm/rad, 0.25 Nm s/rad) with its own cap
-  of 1.0 Nm on the feedback torque. It runs as a hold, or as a hold with
-  one reference step (`--step`, below); `--move` is refused. Once the
+  of 1.0 Nm on the feedback torque. It runs as a hold, as a hold with
+  one reference step (`--step`, below) or following a recorded motion
+  (`--track`, below); `--move` is refused. Once the
   elbow's friction lets go it returns the forearm
   fast, up to about 2 rad/s in simulation, which is where the motion
   stop acts; where friction plus an opposing load reach the cap it does
