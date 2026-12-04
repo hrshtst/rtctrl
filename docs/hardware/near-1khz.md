@@ -3666,3 +3666,9 @@ sinking, nor anything particular in the motion's fastest part.
 
 The sitting is archived as `near1k-s12-20261204/` (seven files and their
 `SHA256SUMS`; manifest in `docs/records/data-archive.md`).
+
+**The owner's decision after the run:** the elbow's friction level stays
+at 0.2 Nm. The two runs' estimates (0.19 and 0.31 Nm) lie on either side
+of it, a higher level brings back the swing at the near-pause, and the
+error that remains is in the motion's fastest part, which did not change
+with the level.
