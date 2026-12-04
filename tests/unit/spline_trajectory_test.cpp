@@ -18,6 +18,7 @@ constexpr double kDt = 0.01;
 SplineTrajectory::Options plain() {
   SplineTrajectory::Options o;
   o.smooth_passes = 0;
+  o.rest_frames = 0;
   return o;
 }
 
@@ -203,6 +204,7 @@ TEST_CASE("SplineTrajectory's smoothing: rest stays rest, a ramp stays a "
           "ramp, count noise shrinks",
           "[spline_trajectory]") {
   SplineTrajectory::Options o;  // window 5, three passes
+  o.rest_frames = 0;
   // at rest: untouched, ends included
   {
     const Frames f(40, std::vector<double>{0.7});
@@ -295,6 +297,13 @@ TEST_CASE("SplineTrajectory refuses what it cannot follow",
     b.smooth_passes = -1;
     CHECK_THROWS(SplineTrajectory(good, kDt, b));
   }
+  {
+    SplineTrajectory::Options b = o;
+    b.rest_frames = -1;
+    CHECK_THROWS(SplineTrajectory(good, kDt, b));
+    b.rest_frames = 0;
+    CHECK_NOTHROW(SplineTrajectory(good, kDt, b));
+  }
 }
 
 TEST_CASE("SplineTrajectory wants evenly spaced frames",
@@ -310,4 +319,56 @@ TEST_CASE("SplineTrajectory wants evenly spaced frames",
       SplineTrajectory::evenSpacing({0.0, 0.01, std::nan(""), 0.03}));
   // a first frame held twice as long, as ZvsTrajectory's own test writes
   CHECK_THROWS(SplineTrajectory::evenSpacing({0.0, 0.02, 0.03, 0.04, 0.05}));
+}
+
+TEST_CASE("SplineTrajectory's rests: a recording that begins and ends in "
+          "motion leaves and reaches its end postures from rest",
+          "[spline_trajectory]") {
+  // a constant-speed ramp, in whole counts, cut off in full motion at both
+  // ends: 0.3 rad/s
+  const double count = 2.0 * M_PI / 4096.0;
+  Frames f;
+  for (int k = 0; k <= 200; ++k) {
+    f.push_back({std::round(0.003 * k / count) * count, 0.25});
+  }
+  SplineTrajectory::Options o;  // the defaults: 20 rest frames
+  REQUIRE(o.rest_frames == 20);
+  const SplineTrajectory s(f, kDt, o);
+  CHECK(s.restFrames() == 20);
+  CHECK(s.frames() == 201 + 40);
+  CHECK(std::fabs(s.duration() - 2.4) < 1e-12);
+  // the end postures are the recording's own, and the motion is at rest
+  // there with next to no acceleration
+  for (const double t : {0.0, s.duration()}) {
+    const Sample v = at(s, t);
+    CHECK(v.q[0] == (t == 0.0 ? f.front()[0] : f.back()[0]));
+    CHECK(std::fabs(v.dq[0]) < 1e-9);
+    CHECK(std::fabs(v.ddq[0]) < 1e-6);
+    CHECK(v.q[1] == 0.25);
+  }
+  // nothing moves in the first 0.05 s (the smoothing reaches 6 frames
+  // ahead of the onset at 0.2 s, and the spline's ripple before that fades
+  // by 0.27 a frame); the onset is spread by the smoothing: the
+  // acceleration stays far below the 30 rad/s^2 that reaching 0.3 rad/s
+  // within one frame would take
+  double worst_acc = 0.0, worst_rate = 0.0;
+  for (int k = 0; k <= 2400; ++k) {
+    const Sample v = at(s, 0.001 * k);
+    if (k <= 50) REQUIRE(std::fabs(v.q[0] - f.front()[0]) < 1e-9);
+    worst_acc = std::max(worst_acc, std::fabs(v.ddq[0]));
+    worst_rate = std::max(worst_rate, std::fabs(v.dq[0]));
+  }
+  CHECK(worst_acc < 8.0);
+  CHECK(worst_rate < 0.35);
+  CHECK(worst_rate > 0.29);
+  // away from the ends the motion is the recording's, 0.2 s later
+  SplineTrajectory::Options none = o;
+  none.rest_frames = 0;
+  const SplineTrajectory bare(f, kDt, none);
+  for (std::size_t k = 30; k <= 170; ++k) {
+    REQUIRE(s.knot(0, k + 20) == bare.knot(0, k));
+  }
+  // without the rests the spline's end condition (zero rate) meets a
+  // recording in motion head-on: that is what the rests are for
+  CHECK(std::fabs(at(bare, 0.0).ddq[0]) > 10.0);
 }

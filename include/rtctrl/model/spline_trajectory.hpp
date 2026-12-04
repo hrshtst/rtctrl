@@ -19,6 +19,14 @@ namespace rtctrl::model {
 // with each other everywhere: the rate is continuous and so is the
 // acceleration (piecewise linear between the frames).
 //
+// A recording need not begin or end at rest (a taught motion often starts
+// while the hand is already moving the arm). Before the smoothing, each
+// end is extended by `rest_frames` copies of its own frame: the motion
+// then leaves its first posture, and reaches its last, from rest with no
+// acceleration to speak of, so a controller that holds the first frame
+// can hand over to it without a jump in rate or acceleration. The rests
+// are part of the motion: its duration and frames() include them.
+//
 // Played `speed` times faster, the position is the spline's at speed x t,
 // the rate speed times and the acceleration speed^2 times the spline's.
 // Sampling before 0 gives the first frame and after the duration the last
@@ -28,16 +36,17 @@ class SplineTrajectory : public Trajectory {
   struct Options {
     int smooth_window = 5;  // [frames] odd, >= 1
     int smooth_passes = 3;  // >= 0; 0 leaves the frames as they are
+    int rest_frames = 20;   // >= 0; added at each end before the smoothing
     double speed = 1.0;     // > 0
   };
 
   // frames[k][j]: joint j at time k x dt. Throws on fewer than two frames,
   // frames of different or zero width, a value that is not finite, a dt or
   // a speed that is not positive and finite, an even or non-positive
-  // window, and negative passes.
+  // window, and negative passes or rest frames.
   SplineTrajectory(const std::vector<std::vector<double>>& frames, double dt,
                    const Options& options)
-      : dt_(dt), speed_(options.speed) {
+      : dt_(dt), speed_(options.speed), rest_frames_(options.rest_frames) {
     if (frames.size() < 2) {
       throw std::invalid_argument("SplineTrajectory: fewer than two frames");
     }
@@ -48,15 +57,16 @@ class SplineTrajectory : public Trajectory {
       throw std::invalid_argument("SplineTrajectory: invalid speed");
     }
     if (options.smooth_window < 1 || options.smooth_window % 2 == 0 ||
-        options.smooth_passes < 0) {
+        options.smooth_passes < 0 || options.rest_frames < 0) {
       throw std::invalid_argument("SplineTrajectory: invalid smoothing");
     }
     width_ = frames.front().size();
     if (width_ == 0) {
       throw std::invalid_argument("SplineTrajectory: empty frames");
     }
+    const std::size_t rest = static_cast<std::size_t>(options.rest_frames);
     const std::size_t n = frames.size();
-    y_.assign(width_, std::vector<double>(n));
+    y_.assign(width_, std::vector<double>(n + 2 * rest));
     for (std::size_t k = 0; k < n; ++k) {
       if (frames[k].size() != width_) {
         throw std::invalid_argument("SplineTrajectory: frames differ in width");
@@ -65,7 +75,13 @@ class SplineTrajectory : public Trajectory {
         if (!std::isfinite(frames[k][j])) {
           throw std::invalid_argument("SplineTrajectory: a value is not finite");
         }
-        y_[j][k] = frames[k][j];
+        y_[j][rest + k] = frames[k][j];
+      }
+    }
+    for (std::vector<double>& column : y_) {
+      for (std::size_t k = 0; k < rest; ++k) {
+        column[k] = column[rest];
+        column[rest + n + k] = column[rest + n - 1];
       }
     }
     for (std::vector<double>& column : y_) {
@@ -111,7 +127,9 @@ class SplineTrajectory : public Trajectory {
   double duration() const override {
     return dt_ * static_cast<double>(y_.front().size() - 1) / speed_;
   }
+  // The frames the spline passes through, the rests at both ends included.
   std::size_t frames() const { return y_.front().size(); }
+  int restFrames() const { return rest_frames_; }
   // The smoothed value the spline passes through: joint j, frame k.
   double knot(std::size_t j, std::size_t k) const { return y_.at(j).at(k); }
 
@@ -204,6 +222,7 @@ class SplineTrajectory : public Trajectory {
 
   double dt_;
   double speed_;
+  int rest_frames_;
   std::size_t width_ = 0;
   std::vector<std::vector<double>> y_;  // [joint][frame] smoothed values
   std::vector<std::vector<double>> m_;  // [joint][frame] second derivatives

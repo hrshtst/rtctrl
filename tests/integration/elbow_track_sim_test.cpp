@@ -162,7 +162,9 @@ struct Result {
   // was [deg], its largest 50 ms mean speed [rad/s] and the largest
   // feedback [Nm]
   double held_travel_deg = 0.0, held_speed = 0.0, held_pd = 0.0;
-  // after the hand opens
+  // after the hand opens: the error it left [deg, reading minus
+  // reference], then the elbow's travel and largest 50 ms mean speed
+  double freed_err_deg = 0.0;
   double freed_travel_deg = 0.0, freed_speed = 0.0;
 };
 
@@ -255,6 +257,7 @@ struct Probe : CycleObserver {
       sim_.setDisturbance(kE, 0.0);
       t_freed_ = t;
       q_freed_ = q;
+      r_.freed_err_deg = kRadToDeg * (q - pd_.telemetry(kE).q_ref);
       freed_.arm(t, measured);
     }
     hand_was_on_ = hand_on;
@@ -426,9 +429,9 @@ void print(const Scenario& c, const Result& r) {
                 r.held_travel_deg, r.held_speed, r.held_pd);
   }
   if (c.hand && std::isfinite(c.hand_for_s)) {
-    std::printf("      after the hand opens: travel %.2f deg, speed %.2f "
-                "rad/s\n",
-                r.freed_travel_deg, r.freed_speed);
+    std::printf("      the hand opens with the elbow %+.1f deg off its "
+                "reference: then travel %.2f deg, speed %.2f rad/s\n",
+                r.freed_err_deg, r.freed_travel_deg, r.freed_speed);
   }
 }
 
@@ -647,6 +650,37 @@ TEST_CASE("elbow track explore: the taught motion on the elbow alone",
       hand.loss_watch = watch;
       hand.label = watch ? "hand" : "hand, open";
       print(hand, runTrack(hand));
+    }
+  }
+}
+
+TEST_CASE("elbow track explore: how fast a freed elbow catches up",
+          "[.][elbow_track_catchup]") {
+  // A hand stops the elbow in the motion for a while and opens, with the
+  // loss watch off: the speed of the catch-up against the error the hand
+  // left, over the friction range. What a loss watch at a given error
+  // would leave possible.
+  const std::unique_ptr<SplineTrajectory> motion = taught();
+  const SplineTrajectory& m = motion ? *motion : made();
+  for (double after : {1.5, 4.0}) {
+    for (double fs : {0.4, 0.65, 0.9}) {
+      for (double ratio : {1.0, 0.5}) {
+        for (double held : {0.2, 0.4, 0.6, 0.8, 1.0, 1.4, 2.0}) {
+          Scenario c;
+          c.motion = &m;
+          c.fs = fs;
+          c.ratio = ratio;
+          c.hand = true;
+          c.hand_in_motion = true;
+          c.hand_after_s = after;
+          c.hand_for_s = held;
+          c.loss_watch = false;
+          const Result r = runTrack(c);
+          std::printf("  hand at %.1f s for %.1f s, Fs %.2f ratio %.1f: "
+                      "left %+6.1f deg -> %.2f rad/s\n",
+                      after, held, fs, ratio, r.freed_err_deg, r.freed_speed);
+        }
+      }
     }
   }
 }
