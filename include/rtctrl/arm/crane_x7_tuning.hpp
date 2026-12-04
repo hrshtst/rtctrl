@@ -173,6 +173,58 @@ inline constexpr double kCandidateAStepClearanceRad = 0.174532925199432958;
 // from the anchor by whole counts.
 inline constexpr int kCandidateAStepRestCounts = 1;
 inline constexpr double kCandidateAStepRestS = 0.5;
+// Candidate A following a recorded motion (JointPd::startTrack; x7_pd
+// --level A --track): a home move in current mode from the release
+// posture to the motion's first frame, an arrival check, then the motion,
+// with a feedforward outside the feedback cap (the owner's decisions and
+// the reviewer's reading of 2026-12-04). NOT yet run on the arm.
+//  * The home move starts kTrackStartDelayS after the release marker (the
+//    gain ramp and time to take the hands off) and keeps both a peak speed
+//    (x7_follow's) and a peak acceleration; then kTrackHomeRestS at rest.
+//  * The motion starts only if, in every update of the rest's last
+//    kTrackArrivalDwellS, the elbow reads within kTrackArrivalTolRad of
+//    the first frame and its velocity estimate stays under
+//    kTrackArrivalSpeed. The estimate is a 3 ms low-pass of the encoder's
+//    differences: one count of flicker alone reads 0.38 rad/s, so this
+//    bound tells a joint in transit from one at rest and no more; the
+//    position kept over the whole dwell is what shows rest.
+//  * A joint more than kTrackLossErrorRad off its moving reference for
+//    kTrackLossTimeS ends the track in a powered hold where the arm is
+//    (the owner's choice: gross loss only).
+//  * The feedforward: the chain model's dynamic term, a rotor inertia on
+//    the reference's acceleration and a friction level on its direction
+//    (0.48 Nm in the arm's own position-mode log, 0.4 to 0.9 Nm in the
+//    breakaway probe), bounded by kTrackFfLimitNm; and feedback, bias and
+//    feedforward together by kTrackEffortLimitNm. With the largest
+//    gravity torque on this joint (1.32 Nm along the taught motion) that
+//    leaves 1.2 Nm to the 4.0 Nm effort limit.
+inline constexpr double kTrackStartDelayS = 3.0;
+inline constexpr double kTrackHomePeakSpeed = 0.25;  // [rad/s]
+inline constexpr double kTrackHomePeakAccel = 1.0;   // [rad/s^2]
+inline constexpr double kTrackHomeRestS = 1.0;
+inline constexpr double kTrackArrivalDwellS = 0.5;
+inline constexpr double kTrackArrivalTolRad = 0.0872664625997164788;  // 5 deg
+inline constexpr double kTrackArrivalSpeed = 0.5;  // [rad/s]
+inline constexpr double kTrackLossErrorRad = 0.349065850398865915;  // 20 deg
+inline constexpr double kTrackLossTimeS = 0.5;
+inline constexpr double kTrackFfFrictionNm = 0.5;
+inline constexpr double kTrackFfRotor = 0.02;  // [kg m^2]
+inline constexpr double kTrackFfLimitNm = 1.0;
+inline constexpr double kTrackEffortLimitNm = 1.5;
+// The run around the track (x7_pd --track). A track run has no stop on
+// position (the owner's decision of 2026-12-04: the error cannot be known
+// before a run, and going on with an error is safer than a sudden stop);
+// its motion stop is on speed alone, the 50 ms mean of any arm joint,
+// kTrackSpeedStopRadS unless --speed-stop sets a lower one (not under
+// kTrackSpeedStopMinRadS). The motion is refused before any bus contact
+// when the elbow's column comes within kTrackClearanceRad of a soft limit
+// or its reference speed exceeds half the speed stop, and at the release
+// marker when the home move, the rest, the motion and kTrackTailS do not
+// fit in the evaluation window.
+inline constexpr double kTrackSpeedStopRadS = 4.0;
+inline constexpr double kTrackSpeedStopMinRadS = 0.5;
+inline constexpr double kTrackClearanceRad = 0.174532925199432958;  // 10 deg
+inline constexpr double kTrackTailS = 1.0;
 // Low-pass on the host velocity estimate [s]: the default estimate, as on
 // the wrist. The velocity hysteresis is not offered on this joint.
 inline constexpr double kVelocityFilterTau = 0.003;
