@@ -27,6 +27,24 @@ refused step (move_refused=1) and a step that was not taken
 time came) leave pd_q_ref at the anchor and give the phases of a hold:
 supported and released.
 
+A track run (motion=track, x7_pd --track: a home move to the recorded
+motion's first frame, a rest, the motion, its last posture held) has its
+phases from the rows' pd_track_state:
+
+  supported  first row .. the release marker
+  waiting    the marker .. the row before the home move (states 0 and 1:
+             the PD engaged, the track pending until 3 s after the marker)
+  home       the home move (state 2)
+  rest       the rest on the first frame (state 3)
+  motion     the recorded motion (state 4)
+  after      its last posture held (state 5)
+  held       held at a reading (states 6 and 7: NOT ARRIVED or TRACK LOST)
+
+each the rows of its states only (the phases a run did not reach are
+absent). A track that was never set (track_summary set=0: refused, or the
+run ended before the engaging row) leaves the elbow at its anchor and gives
+the phases of a hold: supported and released.
+
 The log does not record contact: the operator takes hold of the arm again
 before ending a run, and may touch it in any phase. This tool says when a
 joint moved, never why.
@@ -47,6 +65,9 @@ import sys
 USAGE = "usage: pd_phases.py LOG.csv [--json]"
 DOF = 8
 MIN_LEG_S = 0.2  # JointPd::kMinMoveLegS
+# A track's phase per pd_track_state (JointPd::TrackState 0..7).
+TRACK_PHASES = ("waiting", "waiting", "home", "rest", "motion", "after",
+                "held", "held")
 
 
 def key_values(line):
@@ -75,7 +96,12 @@ def read_log(path):
     if len(pd) != 1 or len(summary) != 1:
         raise SystemExit(f"{path}: not an x7_pd log (pd/pd_summary lines)")
     stop = [c for c in comments if c.startswith("# motion_stop_summary:")]
-    return (header, rows, key_values(pd[0]), key_values(summary[0]),
+    track = [c for c in comments if c.startswith("# track_summary:")]
+    summary = key_values(summary[0])
+    if track:
+        # a track's summary (motion=track): its set key, as track_set
+        summary["track_set"] = key_values(track[0]).get("set")
+    return (header, rows, key_values(pd[0]), summary,
             key_values(stop[0]) if stop else {})
 
 
@@ -88,13 +114,35 @@ def step_row(q_ref, engage):
                  if q_ref[i] != q_ref[engage]), None)
 
 
-def phases_of(t, released, q_ref, pd, summary):
-    """[(name, first row, last row)], rows inclusive."""
+def track_phases(marker, states, set_):
+    """A track's phases after the supported one: [(name, first row, last
+    row)], from the marker on, each a run of rows whose pd_track_state
+    gives its name (TRACK_PHASES)."""
+    last = len(states) - 1
+    if not set_:
+        return [("released", marker, last)]
+    out = []
+    for i in range(marker, last + 1):
+        name = TRACK_PHASES[states[i]] if 0 <= states[i] < len(
+            TRACK_PHASES) else f"state {states[i]}"
+        if out and out[-1][0] == name and out[-1][2] == i - 1:
+            out[-1] = (name, out[-1][1], i)
+        else:
+            out.append((name, i, i))
+    return out
+
+
+def phases_of(t, released, q_ref, pd, summary, states=None):
+    """[(name, first row, last row)], rows inclusive. states: a track's
+    pd_track_state per row."""
     last = len(t) - 1
     marker = next((i for i, r in enumerate(released) if r == 1), None)
     if marker is None:
         return [("supported", 0, last)]
     out = [("supported", 0, marker)]
+    if pd.get("motion") == "track":
+        return out + track_phases(marker, states,
+                                  summary.get("track_set") == "1")
     if pd.get("motion") == "step":
         step = step_row(q_ref, marker + 1)
         if step is None:
@@ -127,8 +175,15 @@ def analyse(path):
     q = [[float(r[col[f"q{j}"]]) for r in rows] for j in range(DOF)]
     pd_joint = int(pd["joint"])
     q_ref = [float(r[col["pd_q_ref"]]) for r in rows]
+    states = None
+    if pd.get("motion") == "track":
+        if "pd_track_state" not in col or "track_set" not in summary:
+            raise SystemExit(f"{path}: a track log (motion=track) without "
+                             "its pd_track_state column or its "
+                             "track_summary line")
+        states = [int(r[col["pd_track_state"]]) for r in rows]
     result = {"log": path, "pd_joint": pd_joint, "phases": []}
-    for name, a, b in phases_of(t, released, q_ref, pd, summary):
+    for name, a, b in phases_of(t, released, q_ref, pd, summary, states):
         joints = []
         for j in range(DOF):
             seg = q[j][a:b + 1]

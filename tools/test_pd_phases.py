@@ -19,7 +19,12 @@ reference stepping 10 degrees after 11 s and staying): three phases,
 released ending on the row before the step row and step from it to the
 end, the PD joint's 10 degree error at the step row in the step phase,
 the limits counted in released; a refused step and a step that was not
-taken (move_refused=2): the phases of a hold.
+taken (move_refused=2): the phases of a hold. A track run (motion=track):
+the phases from pd_track_state (waiting, home, rest, motion, after; held
+after NOT ARRIVED or TRACK LOST), each its states' rows only, the elbow's
+error and the bounds counted per phase, a joint's swing during the motion
+as a peak; a refused track (set=0) the phases of a hold; a track log
+without its pd_track_state column or its track_summary line refused.
 """
 
 import json
@@ -144,6 +149,55 @@ def write_log(d, name, *, marker: float | None = 3.0,
         lines.append(f"# motion_stop_summary: {motion_stop} armed=1 "
                      "max_displacement_rad=0,0,0,0,0,0,0 "
                      "max_speed_rad_s=0,0,0,0,0,0,0")
+    path = pathlib.Path(d) / name
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+def write_track_log(d, name, *, states, t_end=12.0, set_=1,
+                    state_column=True, track_summary=True):
+    """An x7_pd --track log (elbow, level=A, motion=track): the marker at
+    3 s, the engaging row 3.01 s; states: [(from t, pd_track_state)], the
+    state of every row from that t on (0 before the first). The elbow (q3)
+    trails its reference by 0.01 rad in states 2 and 4 and rests on it
+    elsewhere; joint 4 swings 2 degrees out and back between 8 and 9 s;
+    pd_clamped on 4 rows from 6.2 s, pd_effort_clamped on 3 from 8.5 s."""
+    lines = ["# run_mode: elbow-pd",
+             "# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 vel_tau_s=0.003 "
+             "vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=track "
+             "amplitude_rad=0.1 peak_speed_rad_s=0.2 move_delay_s=3 "
+             "anchor=release",
+             "# track: first_rad=-1.5 last_rad=-1.5 min_rad=-1.5 "
+             "max_rad=-1.4"]
+    columns = list(COLUMNS) + ["pd_effort_clamped"] + (
+        ["pd_track_state"] if state_column else [])
+    lines.append(",".join(columns))
+    for i in range(int(round(t_end / DT)) + 1):
+        t = i * DT
+        state = 0
+        for t_from, s in states:
+            if t >= t_from - 1e-9:
+                state = s
+        q = [0.0] * 8
+        q_ref = -1.5
+        q[3] = q_ref - (0.01 if state in (2, 4) else 0.0)
+        if 8.0 <= t <= 9.0:
+            q[4] = math.radians(2.0) * math.sin(math.pi * (t - 8.0))
+        cells = [f"{t:.4f}", str(int(t >= 3.0 - 1e-9))]
+        for j in range(8):
+            cells += [f"{q[j]:.6f}", "0", "0"]
+        cells += [f"{q_ref:.6f}", "0.000000", "0.000000", "0.0000",
+                  str(int(6.2 - 1e-9 <= t < 6.24 - 1e-9)),
+                  str(int(8.5 - 1e-9 <= t < 8.53 - 1e-9))]
+        if state_column:
+            cells.append(str(state))
+        lines.append(",".join(cells))
+    lines.append("# pd_summary: clamped_updates=4 move_started=0 move_t0=-1 "
+                 "engaged=1 engage_t=3.010000 move_amplitude=0 "
+                 "move_refused=0")
+    if track_summary:
+        lines.append(f"# track_summary: set={set_} "
+                     f"refused={0 if set_ else 2} state={states[-1][1]}")
     path = pathlib.Path(d) / name
     path.write_text("\n".join(lines) + "\n")
     return str(path)
@@ -301,6 +355,59 @@ with tempfile.TemporaryDirectory() as d:
     assert r.returncode == 0, r.stderr
     assert "\n  released     3.00.. 14.00  " in r.stdout, r.stdout
     assert "\n  step " not in r.stdout, r.stdout
+
+    # a completed track: its phases from pd_track_state, each its own
+    # states' rows (waiting: the marker's row through the pending rows)
+    full = [(3.01, 1), (6.01, 2), (6.5, 3), (7.5, 4), (10.0, 5)]
+    ph = phases(write_track_log(d, "track.csv", states=full))
+    assert list(ph) == ["supported", "waiting", "home", "rest", "motion",
+                        "after"], list(ph)
+    bounds = {n: (round(p["t_start"], 2), round(p["t_end"], 2))
+              for n, p in ph.items()}
+    assert bounds == {"supported": (0.0, 3.0), "waiting": (3.0, 6.0),
+                      "home": (6.01, 6.49), "rest": (6.5, 7.49),
+                      "motion": (7.5, 9.99), "after": (10.0, 12.0)}, bounds
+    # the elbow 0.01 rad behind in the home move and the motion only
+    for name, err in (("waiting", 0.0), ("home", 0.01), ("rest", 0.0),
+                      ("motion", 0.01), ("after", 0.0)):
+        near(ph[name]["pd_max_error_deg"], math.degrees(err), 1e-6)
+    # joint 4's swing out and back during the motion: a peak, no final
+    near(ph["motion"]["joints"][4]["peak_deg"], 2.0, 1e-3)
+    near(ph["motion"]["joints"][4]["final_deg"], 0.0, 1e-6)
+    near(ph["rest"]["joints"][4]["peak_deg"], 0.0, 1e-9)
+    assert [ph[n]["pd_cap_rows"] for n in ph] == [0, 0, 4, 0, 0, 0]
+    r = run(write_track_log(d, "track_text.csv", states=full))
+    assert r.returncode == 0, r.stderr
+    assert "\n  motion       7.50..  9.99  " in r.stdout, r.stdout
+    assert "\n  after       10.00.. 12.00  " in r.stdout, r.stdout
+
+    # NOT ARRIVED (6) after the rest, and TRACK LOST (7) in the home move:
+    # the held phase to the end
+    ph = phases(write_track_log(d, "track_far.csv", states=[
+        (3.01, 1), (6.01, 2), (6.5, 3), (7.5, 6)]))
+    assert list(ph) == ["supported", "waiting", "home", "rest", "held"]
+    assert (round(ph["held"]["t_start"], 2), round(ph["held"]["t_end"], 2)) \
+        == (7.5, 12.0)
+    near(ph["held"]["pd_max_error_deg"], 0.0, 1e-9)
+    ph = phases(write_track_log(d, "track_lost.csv", states=[
+        (3.01, 1), (6.01, 2), (6.3, 7)]))
+    assert list(ph) == ["supported", "waiting", "home", "held"], list(ph)
+    assert round(ph["home"]["t_end"], 2) == 6.29
+    # the run ended during the motion: no after phase
+    ph = phases(write_track_log(d, "track_short.csv", states=full,
+                                t_end=9.0))
+    assert list(ph)[-1] == "motion" and round(ph["motion"]["t_end"], 2) \
+        == 9.0, list(ph)
+    # a track refused (set=0): every row in state 0, the phases of a hold
+    ph = phases(write_track_log(d, "track_refused.csv", states=[(0.0, 0)],
+                                set_=0, t_end=6.0))
+    assert list(ph) == ["supported", "released"], list(ph)
+    near(ph["released"]["t_end"], 6.0)
+    # a track log without pd_track_state or its summary: refused
+    for kwargs in ({"state_column": False}, {"track_summary": False}):
+        r = run(write_track_log(d, "track_bad.csv", states=full, **kwargs))
+        assert r.returncode != 0 and "a track log (motion=track) without" \
+            in r.stderr, (kwargs, r.stderr)
 
     # refusals
     r = run(write_log(d, "empty.csv", rows=False))

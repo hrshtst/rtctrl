@@ -367,6 +367,18 @@ set_tests_properties(pd_step_regressions PROPERTIES
   PASS_REGULAR_EXPRESSION "pd step regressions OK"
   LABELS unit)
 
+# The plain report of an x7_pd --track log (its outcome, the home move, the
+# arrival, the motion, the speeds, torques, bounds and steps; no verdict) on
+# synthetic logs.
+add_test(NAME pd_track_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_track.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_track_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd track regressions OK"
+  LABELS unit)
+
 # x7_pd --breakaway logs read back (interval, still position, approach,
 # current medians, repeatability) on synthetic logs.
 add_test(NAME breakaway_regressions
@@ -799,7 +811,14 @@ set_tests_properties(x7_float_reply_smoke PROPERTIES
 # elbow's candidate A (--level A): its selection, deferred engagement and
 # ramp, its 1.0 Nm cap both ways with the elbow's gravity term positive and
 # negative and the limiter leaving the totals alone, its motion stop and its
-# normal end. The reply
+# normal end. The reply mode also covers candidate A following a recorded
+# motion (--track): completed, NOT ARRIVED, TRACK LOST in the motion and in
+# the home move, refused at the marker (outside the soft limits, a window
+# too short), refused right after the activation (the servo's limit leaving
+# less than 10 degrees of clearance: exit 1, never in current mode) and the
+# speed stop; every track log accepted by check_float_log.py --pd and read
+# by pd_phases.py and pd_track.py (through uv) with its outcome, and
+# tampered copies of the completed one refused. The reply
 # loop's test is RUN_SERIAL for the reason x7_float_reply_smoke's is.
 add_test(NAME x7_pd_log_smoke
   COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh grid

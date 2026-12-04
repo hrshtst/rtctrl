@@ -184,8 +184,11 @@
 #     T. (reply only) candidate A following a recorded motion (--level A
 #         --track FILE.zvs, the fixtures written by track_fixture into OUT),
 #         each run on a fresh emulator whose servos do not move under
-#         current. Its logs are read here (track_rows: greps and Python,
-#         never check_float_log.py or the pd tools) and stay out of GOOD;
+#         current. Its logs are read here (track_rows: greps and Python),
+#         then each accepted by check_float_log.py --pd with its outcome in
+#         the summary line and read by pd_phases.py (the phases from
+#         pd_track_state) and pd_track.py (its outcome line), through uv;
+#         they stay out of GOOD;
 #     T1. the elbow placed on the first frame, the motion within 10 degrees
 #         of it: the console's track lines in order (set, home move, waiting,
 #         motion started, motion over), the operator's end; "# track:" and
@@ -206,9 +209,20 @@
 #         the elbow carried 40 degrees before the release), and a window too
 #         short for the home move (the smallest the CLI accepts, from its
 #         own refusal, the elbow 30 degrees off);
+#     T5c. refused right after the activation: the elbow's upper limit
+#         register at -74.97 degrees, less than 10 degrees above the
+#         column's top: "(the servo's)" in the refusal, exit 1, no switch to
+#         current mode and no row, every servo in position mode with torque
+#         off afterwards;
 #     T6a. --speed-stop 2 and the elbow moved at 4 rad/s during the rest:
 #         the speed stop (exit 1, the closing block), the track's own limits
 #         in the instructions and the header;
+#     T7. tampered copies of T1's log, each refused by --pd for its own
+#         reason: pd_tau_applied or pd_tau_ff 1e-6 off on one row, a rest
+#         row put back to pending (an illegal pd_track_state change),
+#         displacement_rad=1 on the motion stop's line, the "# track:" line
+#         removed, effort_limit_nm=2, and the summary's motion_t0 10 ms
+#         late;
 #  4. tampered copies of the valid logs, each refused by --pd (including
 #     copies breaking the anchor=release rules, the motion stop's lines and
 #     its recomputation from the rows, the elbow's table, candidate A's
@@ -317,12 +331,13 @@ LINK20="$OUT/tty20"
 LINK21="$OUT/tty21"
 LINK22="$OUT/tty22"
 LINK23="$OUT/tty23"
+LINK24="$OUT/tty24"
 STALLED="$(dirname "$0")/stalled_reader.py"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
 rm -f "$LINK" "$LINK2" "$LINK3" "$LINK4" "$LINK5" "$LINK6" "$LINK7" \
   "$LINK8" "$LINK9" "$LINK10" "$LINK11" "$LINK12" "$LINK13" "$LINK14" \
   "$LINK15" "$LINK16" "$LINK17" "$LINK18" "$LINK19" "$LINK20" "$LINK21" \
-  "$LINK22" "$LINK23" "$OUT"/*.csv "$OUT"/*.txt
+  "$LINK22" "$LINK23" "$LINK24" "$OUT"/*.csv "$OUT"/*.txt
 EMU_PIDS=""
 trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
 
@@ -2095,8 +2110,9 @@ EOF
   # servos do not move under current, so the elbow stays where it is placed
   # (or carried by a ramp) while the reference moves. The fixtures are
   # written here (track_fixture). The track's logs are read by greps and
-  # track_rows only (check_float_log.py and the pd tools are not asked
-  # about them) and stay out of GOOD.
+  # track_rows, then (after T6a) by check_float_log.py --pd, pd_phases.py
+  # and pd_track.py; they stay out of GOOD (their tampered copies are
+  # refused here, after them).
   for kind in small far; do
     track_fixture "$OUT/track_$kind.zvs" "$kind"
   done
@@ -2797,6 +2813,197 @@ EOF
   track_rows "$OUT/elbow_track_stop.csv" "$OUT/elbow_track_stop.txt" \
     "$OUT/track_small.zvs" stop
   echo "a track run's speed stop (--speed-stop 2) ends the run by the verified shutdown, exit 1"
+
+  # T5c: refused right after the activation, against the servo's own
+  # limits. The elbow's upper limit register at 1195 pulses (-74.97
+  # degrees): the small motion's column, up to -82.0 degrees, keeps less
+  # than the 10 degrees of clearance a track needs from it (the model's
+  # limit, 0 degrees, is checked before any bus contact and passes). The
+  # elbow on the first frame (1024 pulses) is clear of the limit's margin
+  # band, so the clearance is what refuses. x7_pd says "(the servo's)",
+  # shuts down and exits 1 before the switch to current mode: no
+  # instructions, no switch, no row; afterwards every servo is still in
+  # position mode (3) with torque off. (The activation itself torques the
+  # servos in position mode, holding the posture, before this check; the
+  # emulator does not record that, and this case does not assert it.)
+  start_emu "$LINK24" "$OUT/emu24.log"
+  place_servo "$LINK24" 5 1024
+  "$INSPECT" --port "$LINK24" write 5 max_position_limit 1195 >/dev/null
+  set +e
+  RUN=$("$PD" --config "$CONFIG" --port "$LINK24" "${LOOP[@]}" \
+    --joint elbow --level A --track "$OUT/track_small.zvs" \
+    --log "$OUT/elbow_track_servo_limit.csv" --evaluation-time 12 25 \
+    </dev/null 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  [ "$RC" -eq 1 ] || { echo "T5c: expected exit 1, got $RC"; exit 1; }
+  echo "$RUN" | grep -q "^x7_pd --track refuses this motion: the motion takes the elbow to -82\.0[0-9] degrees (-1\.431[0-9] rad), above -84\.97 degrees (-1\.483[0-9] rad): its upper limit of -74\.97 degrees (the servo's) less the 10 degrees of clearance a track keeps$" || {
+    echo "T5c: missing the refusal against the servo's limit"; exit 1;
+  }
+  if echo "$RUN" | grep -q "switching to current mode\|elbow PD DEMONSTRATION\|release marker\|READY"; then
+    echo "T5c: the run went on past the refusal"; exit 1
+  fi
+  if [ -e "$OUT/elbow_track_servo_limit.csv" ] &&
+     grep -q '^[0-9]' "$OUT/elbow_track_servo_limit.csv"; then
+    echo "T5c: the refused run logged a row"; exit 1
+  fi
+  for id in 2 3 4 5 6 7 8 9; do
+    MODE_NOW=$("$INSPECT" --port "$LINK24" read "$id" operating_mode)
+    TORQUE_NOW=$("$INSPECT" --port "$LINK24" read "$id" torque_enable)
+    [ "$MODE_NOW" = 3 ] && [ "$TORQUE_NOW" = 0 ] || {
+      echo "T5c: servo id $id in operating mode $MODE_NOW, torque_enable $TORQUE_NOW (expected 3 and 0: never in current mode, released)"
+      exit 1;
+    }
+  done
+  echo "a track whose column keeps less than 10 degrees from the servo's limit is refused after the activation, exit 1, never in current mode"
+
+  # The track logs read by check_float_log.py --pd, each accepted with its
+  # outcome in the summary line (every float mode refuses them, as any
+  # elbow-PD log), and by pd_phases.py and pd_track.py through uv: exit 0,
+  # the phases from pd_track_state, the fitting outcome line.
+  refused_by_float_modes "$OUT/elbow_track.csv" elbow
+  # track_checked LOG OUTCOME-PATTERN PD_TRACK-OUTCOME PHASE...
+  track_checked() {
+    local log="$1" said="$2" outcome="$3" tool out phase
+    shift 3
+    python3 "$CHECK" --pd "$OUT/$log.csv" >"$OUT/check_$log.txt" 2>&1 || {
+      cat "$OUT/check_$log.txt"
+      echo "check_float_log.py --pd refused $log.csv"; exit 1;
+    }
+    cat "$OUT/check_$log.txt"
+    grep -q "elbow PD candidate A verified (anchor at release, .*$said" \
+      "$OUT/check_$log.txt" || {
+      echo "check_float_log.py --pd on $log.csv: no \"$said\""; exit 1;
+    }
+    for tool in pd_phases pd_track; do
+      out="$OUT/${tool}_$log.txt"
+      uv run --project tools python "tools/$tool.py" "$OUT/$log.csv" \
+        >"$out" 2>&1 || {
+        cat "$out"; echo "$tool.py refused $log.csv"; exit 1;
+      }
+    done
+    grep -qx "outcome: $outcome" "$OUT/pd_track_$log.txt" || {
+      cat "$OUT/pd_track_$log.txt"
+      echo "pd_track.py on $log.csv: no line \"outcome: $outcome\""; exit 1;
+    }
+    for phase in "$@"; do
+      grep -q "^  $phase  " "$OUT/pd_phases_$log.txt" || {
+        cat "$OUT/pd_phases_$log.txt"
+        echo "pd_phases.py on $log.csv: no $phase phase"; exit 1;
+      }
+    done
+  }
+  track_checked elbow_track \
+    "; motion followed from t=[0-9.]* s to its end, its last posture held;" \
+    COMPLETED waiting home rest motion after
+  track_checked elbow_track_far \
+    "; NOT ARRIVED (position +0\.[0-9]* at t=[0-9.]* s), held at the deciding reading;" \
+    "NOT ARRIVED" home rest held
+  track_checked elbow_track_lost \
+    "; TRACK LOST at t=[0-9.]* s during the motion (" \
+    "TRACK LOST" motion held
+  track_checked elbow_track_home \
+    "; TRACK LOST at t=[0-9.]* s during the home move (" \
+    "TRACK LOST" home held
+  track_checked elbow_track_outside \
+    "; track refused at the engaging row (the anchor outside the soft limits" \
+    REFUSED released
+  track_checked elbow_track_short \
+    "; track refused at the engaging row (from the anchor the track needs " \
+    REFUSED released
+  track_checked elbow_track_stop \
+    "; the run ended before the motion; .*MOTION STOP ended the run" \
+    "MOTION STOP" home rest
+  if grep -q "^  motion  " "$OUT/pd_phases_elbow_track_far.txt"; then
+    echo "pd_phases.py found a motion phase in the NOT ARRIVED log"; exit 1
+  fi
+  cat "$OUT/pd_track_elbow_track.txt"
+  echo "the track logs validate with --pd; pd_phases.py and pd_track.py read them with their outcomes"
+
+  # T7: tampered copies of T1's log, each refused by --pd for its own
+  # reason: pd_tau_applied and pd_tau_ff 1e-6 off on one row of the motion,
+  # a rest row put back to pending (3 -> 1), the motion stop given a
+  # displacement limit, the "# track:" line removed, another effort limit,
+  # and the summary's motion_t0 10 ms late.
+  # track_tamper SRC DST WHAT: a row or summary edit of SRC as DST.
+  track_tamper() {
+    python3 - "$@" <<'EOF'
+import sys
+src, dst, what = sys.argv[1:4]
+lines = open(src).read().splitlines()
+head = next(i for i, ln in enumerate(lines) if not ln.startswith("#"))
+col = {c: i for i, c in enumerate(lines[head].split(","))}
+rows = [i for i in range(head + 1, len(lines))
+        if not lines[i].startswith("#")]
+
+
+def middle(state):
+    """The middle row in the state."""
+    ks = [i for i in rows
+          if lines[i].split(",")[col["pd_track_state"]] == state]
+    return ks[len(ks) // 2]
+
+
+def edit(i, name, value):
+    cells = lines[i].split(",")
+    cells[col[name]] = value(cells[col[name]])
+    lines[i] = ",".join(cells)
+
+
+if what in ("pd_tau_applied", "pd_tau_ff"):
+    edit(middle("4"), what, lambda v: f"{float(v) + 1e-6:.9f}")
+elif what == "rest_to_pending":
+    edit(middle("3"), "pd_track_state", lambda v: "1")
+elif what == "motion_t0_late":
+    k = next(i for i, ln in enumerate(lines)
+             if ln.startswith("# track_summary: "))
+    lines[k] = " ".join(
+        f"motion_t0={float(t.split('=')[1]) + 0.01:.6f}"
+        if t.startswith("motion_t0=") else t for t in lines[k].split(" "))
+else:
+    raise SystemExit(f"unknown tampering {what}")
+open(dst, "w").write("\n".join(lines) + "\n")
+EOF
+  }
+  TRACK_SRC="$OUT/elbow_track.csv"
+  track_tamper "$TRACK_SRC" "$OUT/track_bad_applied.csv" pd_tau_applied
+  track_tamper "$TRACK_SRC" "$OUT/track_bad_tau_ff.csv" pd_tau_ff
+  track_tamper "$TRACK_SRC" "$OUT/track_bad_state.csv" rest_to_pending
+  track_tamper "$TRACK_SRC" "$OUT/track_bad_motion_t0.csv" motion_t0_late
+  sed 's/^\(# motion_stop: \)displacement_rad=none /\1displacement_rad=1 /' \
+    "$TRACK_SRC" >"$OUT/track_bad_displacement.csv"
+  sed '/^# track: /d' "$TRACK_SRC" >"$OUT/track_bad_no_track_line.csv"
+  sed 's/^\(# track: .*\) effort_limit_nm=1\.5 /\1 effort_limit_nm=2 /' \
+    "$TRACK_SRC" >"$OUT/track_bad_effort.csv"
+  # track_refused NAME REASON: the copy differs and --pd refuses it with
+  # REASON (a fixed string) in its message.
+  track_refused() {
+    local name="$1" reason="$2" why
+    if cmp -s "$TRACK_SRC" "$OUT/$name.csv"; then
+      echo "$name.csv: the tampering changed nothing"; exit 1
+    fi
+    if why=$(python3 "$CHECK" --pd "$OUT/$name.csv" 2>&1); then
+      echo "$name.csv validated with --pd"; exit 1
+    fi
+    echo "$name.csv refused: $(echo "$why" | tail -n 1)"
+    echo "$why" | grep -qF -- "$reason" || {
+      echo "$name.csv refused for another reason than: $reason"; exit 1;
+    }
+  }
+  track_refused track_bad_applied "is not pd_tau + pd_tau_ff = "
+  track_refused track_bad_tau_ff "is not the terms' sum "
+  track_refused track_bad_state \
+    "pd_track_state 3 -> 1 (rest on the first frame -> pending), not a change JointPd makes"
+  track_refused track_bad_displacement \
+    "--pd: motion stop displacement_rad=1 in a track log (a track has no displacement limit: none)"
+  track_refused track_bad_no_track_line \
+    "--pd: one '# track:' line expected (motion=track)"
+  track_refused track_bad_effort \
+    "--pd: track effort_limit_nm=2, the setting is 1.5"
+  track_refused track_bad_motion_t0 \
+    ", the motion's first row's run time is "
+  echo "tampered track logs correctly refused"
 fi
 
 # Phase 4: tampered copies, each refused by --pd. Rows are edited in place
