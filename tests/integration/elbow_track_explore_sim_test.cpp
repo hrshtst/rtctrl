@@ -169,6 +169,16 @@ bool loadReference(const std::string& path, int column, int passes,
   return true;
 }
 
+// The motion stop's own measures with limits that never act: its latched
+// stop freezes the largest values it reports, so the whole run's 50 ms
+// mean speeds come from a second instance.
+MotionEnvelope::Limits unlimited() {
+  MotionEnvelope::Limits l;
+  l.displacement_rad = 1e6;
+  l.speed_rad_s = 1e6;
+  return l;
+}
+
 // JointPd's law on one joint (no hysteresis, no residual, deferred
 // engagement), with a reference that moves: the anchor plus an offset and
 // its rate, both functions of the run time. A feedforward torque can be
@@ -324,7 +334,8 @@ struct TrackResult {
   // the motion stop as built (30 degrees from the engagement, 2 rad/s over
   // 50 ms), as an observer: the first stop, had it been running
   MotionEnvelope::Stop stop;
-  double stop_speed = 0.0;       // its largest mean speed [rad/s]
+  double stop_speed = 0.0;       // the largest 50 ms mean speed of any
+                                 // arm joint over the whole run [rad/s]
 };
 
 struct TrackProbe : CycleObserver {
@@ -343,9 +354,13 @@ struct TrackProbe : CycleObserver {
     for (int i = 0; i < kCanonicalDof; ++i) measured[i] = state.q[i];
     if (!envelope_.armed()) {
       envelope_.arm(t, measured);
+      wide_.arm(t, measured);
       for (int i = 0; i < kCanonicalDof; ++i) q_engage_[i] = truth.q[i];
-    } else if (!envelope_.stopped() && envelope_.update(t, measured)) {
-      result_.stop = envelope_.stop();
+    } else {
+      if (!envelope_.stopped() && envelope_.update(t, measured)) {
+        result_.stop = envelope_.stop();
+      }
+      (void)wide_.update(t, measured);
     }
     const double t0 = pd_.engageTime() + kStartAfterS;
     const double s = t - t0;
@@ -396,7 +411,7 @@ struct TrackProbe : CycleObserver {
                            static_cast<double>(moving_);
     result_.clamped = pd_.clampedUpdates();
     for (int i = 0; i < x7::gravity::kStopJoints; ++i) {
-      result_.stop_speed = std::max(result_.stop_speed, envelope_.maxSpeed(i));
+      result_.stop_speed = std::max(result_.stop_speed, wide_.maxSpeed(i));
     }
     result_.done = true;
     return false;
@@ -409,6 +424,7 @@ struct TrackProbe : CycleObserver {
   TrackResult& result_;
   std::FILE* trace_;
   MotionEnvelope envelope_;
+  MotionEnvelope wide_{unlimited()};
   bool engage_asked_ = false;
   bool was_stuck_ = true;
   double q_engage_[kCanonicalDof] = {};
