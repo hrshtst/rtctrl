@@ -2813,7 +2813,7 @@ the law itself (candidate A: 8 Nm/rad, 0.25 Nm s/rad, velocity filter
   and the sample timing decide). The number of two-count jumps stays in
   the report for that reason. While the readings stay on two adjacent counts the RMS
   cannot tell that growth from a drifting flicker (a 13 Hz cycle of one
-  count either side reads 0.038 Nm, the negative run's white flicker
+  count either side reads 0.038 Nm, the negative run's observed ripple
   0.038 to 0.041 Nm). An allowance of 0.062 Nm with the ratio kept, the
   version inside the reviewer's outline, would still have failed a
   ripple above it that grew by more than 1.5 times: a hold on three

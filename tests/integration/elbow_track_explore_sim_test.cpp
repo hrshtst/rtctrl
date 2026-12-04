@@ -39,6 +39,7 @@
 #include "rtctrl/arm/sim_arm.hpp"
 #include "rtctrl/model/chain_model.hpp"
 #include "rtctrl/model/joint_map.hpp"
+#include "rtctrl/model/trajectory.hpp"
 
 using rtctrl::arm::CommandReceipt;
 using rtctrl::arm::CommandSnapshot;
@@ -668,6 +669,290 @@ TEST_CASE("elbow track explore: an inertia feedforward beside the friction's",
           CHECK(r.done);
         }
       }
+    }
+  }
+}
+
+// ---- JointPd's own track (startTrack): the home move from a release
+// posture away from the motion's first frame, the arrival, then the elbow's
+// column, on the controller itself and not on the copy above. ----
+namespace {
+
+// The taught motion as a model::Trajectory of the 8 canonical joints: the
+// elbow's smoothed column at a playback speed, every other joint on the
+// first frame.
+class ElbowMotion : public rtctrl::model::Trajectory {
+ public:
+  ElbowMotion(const Reference& ref, double speed) : ref_(ref), speed_(speed) {}
+  int size() const override { return kCanonicalDof; }
+  double duration() const override { return ref_.duration() / speed_; }
+  void sample(double s, zVec q, zVec dq, zVec ddq) const override {
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      zVecElemNC(q, i) = ref_.first[static_cast<std::size_t>(i)];
+      if (dq != nullptr) zVecElemNC(dq, i) = 0.0;
+      if (ddq != nullptr) zVecElemNC(ddq, i) = 0.0;
+    }
+    double off = 0.0, rate = 0.0;
+    ref_.at(speed_ * s, &off, &rate);
+    zVecElemNC(q, elbow::kJoint) = ref_.q.front() + off;
+    if (dq != nullptr) zVecElemNC(dq, elbow::kJoint) = speed_ * rate;
+    if (ddq != nullptr) {
+      const double h = 0.005;
+      double o2 = 0.0, r_hi = 0.0, r_lo = 0.0;
+      ref_.at(speed_ * s + h, &o2, &r_hi);
+      ref_.at(speed_ * s - h, &o2, &r_lo);
+      zVecElemNC(ddq, elbow::kJoint) =
+          speed_ * speed_ * (r_hi - r_lo) / (2.0 * h);
+    }
+  }
+
+ private:
+  const Reference& ref_;
+  double speed_;
+};
+
+struct HomeCase {
+  double release_deg = 0.0;  // the elbow's release posture from the first
+                             // frame [deg]
+  double fs = 0.65, ratio = 1.0, rotor = 0.02, speed = 1.0;
+  double ff_friction = 0.65;  // [Nm] the feedforward's level
+  double ff_rotor = 0.02;     // [kg m^2]
+  bool ff_model = true;
+  double tol_deg = 1e3;       // arrival tolerance: wide, to see the error
+  const char* label = "";
+};
+
+struct HomeResult {
+  bool done = false;
+  JointPd::TrackState state = JointPd::TrackState::kNone;
+  double home_T = 0.0;
+  double arrive_read_deg = 0.0, arrive_true_deg = 0.0;  // at the deciding
+                                                        // update
+  double home_err_max_deg = 0.0;   // true position against the reference
+  double home_speed = 0.0;         // largest 50 ms mean during the home move
+  double err_max_deg = 0.0, err_rms_deg = 0.0, residual_deg = 0.0;
+  double run_speed = 0.0;          // largest 50 ms mean, whole run
+  double peak_ff = 0.0, peak_pd = 0.0;
+  std::uint64_t pd_clamped = 0, ff_clamped = 0;
+};
+
+constexpr double kHomePeak = 0.25;   // [rad/s]
+constexpr double kHomeRestS = 1.0;   // [s]
+constexpr double kFfLimitNm = 1.5;   // [Nm]
+
+struct HomeProbe : CycleObserver {
+  HomeProbe(SimArm& sim, JointPd& pd, const ElbowMotion& motion, double first,
+            const HomeCase& c, HomeResult& r)
+      : sim_(sim), pd_(pd), motion_(motion), first_(first), case_(c), r_(r) {}
+
+  bool observe(double t, const JointState& state, const CommandSnapshot&,
+               const JointCommand&, const CommandReceipt&) override {
+    JointState truth;
+    if (!sim_.readState(truth)) return false;
+    const int e = elbow::kJoint;
+    if (!engage_asked_ && t >= kEngageS) engage_asked_ = pd_.engage();
+    if (!pd_.engaged()) return true;
+    if (!track_asked_) {
+      JointPd::TrackOptions o;
+      o.home_peak_speed = kHomePeak;
+      o.home_rest_s = kHomeRestS;
+      o.arrival_tol = case_.tol_deg / kRadToDeg;
+      // the home move starts once the gains have ramped in
+      track_asked_ = pd_.startTrack(
+          motion_, pd_.engageTime() + elbow::kRampS + 0.5, o);
+      REQUIRE(track_asked_);
+      r_.home_T = pd_.trackHomeDuration();
+    }
+    double measured[kCanonicalDof];
+    for (int i = 0; i < kCanonicalDof; ++i) measured[i] = state.q[i];
+    if (!wide_.armed()) {
+      wide_.arm(t, measured);
+    } else {
+      (void)wide_.update(t, measured);
+    }
+    const JointPd::Telemetry& tel = pd_.telemetry(e);
+    const JointPd::TrackState st = pd_.trackState();
+    const double err = truth.q[e] - tel.q_ref;
+    r_.peak_ff = std::max(r_.peak_ff, std::fabs(tel.tau_ff));
+    r_.peak_pd = std::max(r_.peak_pd, std::fabs(tel.tau_pd));
+    if (st == JointPd::TrackState::kHome ||
+        st == JointPd::TrackState::kHomeRest) {
+      r_.home_err_max_deg =
+          std::max(r_.home_err_max_deg, kRadToDeg * std::fabs(err));
+      r_.home_speed = wide_.maxSpeed(e);
+    }
+    if (!decided_ && (st == JointPd::TrackState::kTracking ||
+                      st == JointPd::TrackState::kNotArrived)) {
+      decided_ = true;
+      r_.arrive_read_deg = kRadToDeg * (state.q[e] - first_);
+      r_.arrive_true_deg = kRadToDeg * (truth.q[e] - first_);
+      t_decided_ = t;
+    }
+    if (st == JointPd::TrackState::kTracking) {
+      ++n_;
+      r_.err_max_deg = std::max(r_.err_max_deg, kRadToDeg * std::fabs(err));
+      sum_sq_ += err * err;
+    }
+    const bool over =
+        (st == JointPd::TrackState::kDone && t >= t_done_ + kTailS) ||
+        (st == JointPd::TrackState::kNotArrived && t >= t_decided_ + kTailS);
+    if (st == JointPd::TrackState::kDone && t_done_ > 1e17) t_done_ = t;
+    if (!over) return true;
+    r_.state = st;
+    r_.residual_deg = kRadToDeg * err;
+    r_.err_rms_deg = kRadToDeg *
+                     std::sqrt(sum_sq_ / static_cast<double>(
+                                             std::max<std::uint64_t>(1, n_)));
+    r_.run_speed = wide_.maxSpeed(e);
+    r_.pd_clamped = pd_.clampedUpdates(e);
+    r_.ff_clamped = pd_.ffClampedUpdates(e);
+    r_.done = true;
+    return false;
+  }
+
+  SimArm& sim_;
+  JointPd& pd_;
+  const ElbowMotion& motion_;
+  const double first_;
+  const HomeCase& case_;
+  HomeResult& r_;
+  MotionEnvelope wide_{unlimited()};
+  bool engage_asked_ = false, track_asked_ = false, decided_ = false;
+  double t_decided_ = 0.0, t_done_ = 1e18;
+  double sum_sq_ = 0.0;
+  std::uint64_t n_ = 0;
+};
+
+HomeResult runHome(const Reference& ref, const HomeCase& c) {
+  SimArm::Options opt;
+  opt.model_path = kModelPath;
+  opt.initial_q8.assign(kCanonicalDof, 0.0);
+  for (int i = 0; i < kCanonicalDof; ++i) {
+    opt.initial_q8[static_cast<std::size_t>(i)] =
+        ref.first[static_cast<std::size_t>(i)];
+  }
+  opt.initial_q8[elbow::kJoint] += c.release_deg / kRadToDeg;
+  opt.control_dt = 0.001;
+  opt.reflected_inertia8.assign(kCanonicalDof, kOtherRotor);
+  opt.reflected_inertia8[elbow::kJoint] = c.rotor;
+  opt.numeric_damping_ratio8.assign(kCanonicalDof,
+                                    opt.numeric_damping_ratio);
+  opt.numeric_damping_ratio8[elbow::kJoint] = 0.0;
+  opt.static_friction8 = kOtherStatic;
+  opt.kinetic_friction8 = kOtherKinetic;
+  opt.static_friction8[elbow::kJoint] = c.fs;
+  opt.kinetic_friction8[elbow::kJoint] = c.ratio * c.fs;
+  SimArm sim{opt};
+  x7::LaggedArmOptions lag;
+  lag.delay_cycles = 1;
+  lag.first_passthrough = false;
+  x7::LaggedArm lagged{sim, kVelTau, lag};
+  ChainModel model{opt.model_path};
+  JointMap map{model};
+  JointPd pd{model, map};
+  pd.setJoint(elbow::kJoint, elbow::kCandidateA.kp, elbow::kCandidateA.kd,
+              elbow::kCandidateATorqueCapNm);
+  pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  pd.setRampTime(elbow::kRampS);
+  pd.setDeferredEngage(true);
+  JointPd::TrackFeedforward ff;
+  ff.rotor = c.ff_rotor;
+  ff.friction = c.ff_friction;
+  ff.limit = kFfLimitNm;
+  pd.setTrackFeedforward(elbow::kJoint, ff);
+  pd.setTrackModelFeedforward(c.ff_model);
+  ElbowMotion motion{ref, c.speed};
+
+  HomeResult r;
+  REQUIRE(sim.setMode(ControlMode::Current));
+  REQUIRE(sim.activate());
+  HomeProbe probe{sim, pd, motion, ref.q.front(), c, r};
+  RunReport report;
+  const x7::RandomGaps frequent{20261130, 100.0, 1, 3};
+  x7::GapArm robot(lagged, frequent);
+  (void)rtctrl::arm::run(robot, pd, motion.duration() + 60.0, &probe, &report,
+                         rtctrl::arm::replyPaced1kHzPolicy());
+  return r;
+}
+
+const char* trackStateName(JointPd::TrackState s) {
+  switch (s) {
+    case JointPd::TrackState::kDone: return "done";
+    case JointPd::TrackState::kNotArrived: return "NOT ARRIVED";
+    case JointPd::TrackState::kTracking: return "tracking";
+    default: return "?";
+  }
+}
+
+void printHome(const HomeCase& c, const HomeResult& r) {
+  std::printf(
+      "  %-10s release %+5.0f deg Fs %.2f ratio %.2f rotor %.3f x%.0f ff "
+      "%.2f Nm | home %.1f s: err max %5.2f, arrives %+5.2f deg (read "
+      "%+5.2f), mean speed %.2f | %s: err max %5.2f rms %5.2f resid %+5.2f "
+      "deg, mean speed %.2f | pd %.2f ff %.2f Nm, capped %llu / %llu%s\n",
+      c.label, c.release_deg, c.fs, c.ratio, c.rotor, c.speed, c.ff_friction,
+      r.home_T, r.home_err_max_deg, r.arrive_true_deg, r.arrive_read_deg,
+      r.home_speed, trackStateName(r.state), r.err_max_deg, r.err_rms_deg,
+      r.residual_deg, r.run_speed, r.peak_pd, r.peak_ff,
+      static_cast<unsigned long long>(r.pd_clamped),
+      static_cast<unsigned long long>(r.ff_clamped),
+      r.done ? "" : "  NOT DONE");
+}
+
+}  // namespace
+
+TEST_CASE("elbow track explore: the home move and the arrival on JointPd",
+          "[.][elbow_track_explore]") {
+  Reference ref;
+  if (!reference(&ref)) return;
+  std::printf("home move at %.2f rad/s peak, %.1f s of rest; the elbow's "
+              "first frame %.1f deg\n",
+              kHomePeak, kHomeRestS, kRadToDeg * ref.q.front());
+  const double releases[] = {0.0, 5.0, -5.0, 20.0, -20.0, 45.0, -45.0, 60.0};
+  std::printf("the feedforward's friction level exact, sliding as breakaway\n");
+  for (double fs : {0.4, 0.65, 0.9}) {
+    for (double rel : releases) {
+      HomeCase c;
+      c.release_deg = rel;
+      c.fs = fs;
+      c.ff_friction = fs;
+      c.label = "exact";
+      const HomeResult r = runHome(ref, c);
+      printHome(c, r);
+      CHECK(r.done);
+    }
+  }
+  std::printf("the feedforward's level fixed at 0.5 Nm against the friction "
+              "that is there\n");
+  for (double fs : {0.4, 0.65, 0.9}) {
+    for (double ratio : {1.0, 0.5}) {
+      for (double rotor : {0.005, 0.05}) {
+        for (double rel : {5.0, -45.0, 60.0}) {
+          HomeCase c;
+          c.release_deg = rel;
+          c.fs = fs;
+          c.ratio = ratio;
+          c.rotor = rotor;
+          c.ff_friction = 0.5;
+          c.label = "ff 0.5";
+          const HomeResult r = runHome(ref, c);
+          printHome(c, r);
+          CHECK(r.done);
+        }
+      }
+    }
+  }
+  std::printf("no friction term at all\n");
+  for (double fs : {0.4, 0.65, 0.9}) {
+    for (double rel : {5.0, -45.0, 60.0}) {
+      HomeCase c;
+      c.release_deg = rel;
+      c.fs = fs;
+      c.ff_friction = 0.0;
+      c.label = "no ff";
+      const HomeResult r = runHome(ref, c);
+      printHome(c, r);
+      CHECK(r.done);
     }
   }
 }
