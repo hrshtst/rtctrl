@@ -28,7 +28,7 @@ C4); the residual short and past; the run ending before t_step + 4 s, a
 5 ms gap in the window and one 0.05 s before the step, a refused step, no
 release marker (each INDETERMINATE, exit 2); a 2 ms gap (fine); irregular
 rows (0.9 to 1.2 ms) scored by time, not by row count; the wrist (joint 6)
-scored from q6; a step row that is not the first after the summary's
+measured from q6 and not scored; a step row that is not the first after the summary's
 move_t0, noted; a joint without pass figures (x7_pd --joint pan, tilt,
 twist, forearm or flex; the fixture's run_mode and joint): exit 4, the
 verdict NONE naming the joint, C1 to C4 measured with no figure (JSON:
@@ -1060,10 +1060,15 @@ with tempfile.TemporaryDirectory() as d:
     assert status == 1 and states(res)[0] == "not met", res
     assert 0.5 < res["beside"]["start_delay_s"] < 0.52
 
-    # the wrist (joint 6): scored from q6, joint 3 among the others
-    status, res = scored(write_log(d, "wrist.csv", joint=6,
-                                   path=on_grid(swing())))
-    assert status == 0 and states(res) == MET and res["joint"] == 6, res
+    # the wrist (joint 6): measured from q6, joint 3 among the others, and
+    # no longer scored (the figures are the elbow's; exit status 4)
+    wrist = run(write_log(d, "wrist.csv", joint=6, path=on_grid(swing())),
+                "--json")
+    assert wrist.returncode == 4 and wrist.stderr == "", wrist
+    res = json.loads(wrist.stdout)
+    assert res["verdict"] == "NONE" and res["joint"] == 6, res
+    assert states(res) == ["no figure"] * 4, states(res)
+    assert res["criteria"]["C1"]["value"] > 2, res["criteria"]["C1"]
     assert 3 in [x["joint"] for x in res["beside"]["other_joints"]]
     assert res["beside"]["max_abs_dqservo"]["column"] == "dqservo6"
 
@@ -1408,8 +1413,8 @@ with tempfile.TemporaryDirectory() as d:
     assert res["joint"] == 2 and res["indeterminate"] == [], res
     assert res["no_figures"] == (
         "no pass figures are set for the twist (joint 2): C1 to C4's figures "
-        "were chosen for the elbow's candidate A and score the elbow's and "
-        "the wrist's step runs only; the measures are printed, not scored")
+        "were chosen for the elbow's candidate A and score the elbow's step "
+        "runs only; the measures are printed, not scored")
     assert res["criteria"]["C1"]["value"] > 2, res["criteria"]["C1"]
     assert res["beside"]["max_abs_dqservo"]["column"] == "dqservo2"
     assert 3 in [x["joint"] for x in res["beside"]["other_joints"]]

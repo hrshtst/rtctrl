@@ -130,19 +130,21 @@ move_delay_s) is noted.
 Contact is not recorded: this scores the rows, not whether the hands were
 off.
 
-The joints scored: the elbow (joint 3), whose candidate A the figures were
-chosen for, and the wrist (joint 6), scored by them from the start. Every
-other joint (x7_pd --joint pan, tilt, twist, forearm or flex: joints 0, 1,
-2, 4 and 5) has no pass figures: its step run is measured as above and
-nothing is scored. The verdict is NONE (exit status 4), which says that no
+The joint scored: the elbow (joint 3), whose candidate A and 10 degree
+step the figures were chosen for. Every other joint (x7_pd --joint pan,
+tilt, twist, forearm, flex or wrist: joints 0, 1, 2, 4, 5 and 6) has no
+pass figures: its step run is measured as above and nothing is scored (the
+wrist was scored by the elbow's figures until its own step, 5 degrees,
+came with candidate A on every joint; no wrist step log existed then).
+The verdict is NONE (exit status 4), which says that no
 pass figures are set for the joint, named by its --joint name; C1 to C4
 are printed with their values and "no figure" (JSON: their figures and met
 null, their state "no figure"; "no_figures" says why), C5 as ever, and
 what would leave a scored run INDETERMINATE or its figures without
 evidence (the motion stop's end inside the window included) is listed as
 what the measures lack ("indeterminate" in the JSON). The first line names
-such a joint by its --joint name too ("joint 0 (pan)"); the elbow's and
-the wrist's logs keep their words.
+such a joint by its --joint name too ("joint 0 (pan)"); the elbow's logs
+keep their words.
 
 Refused (nothing scored, exit status 3): wrong arguments, a log without
 rows, not an x7_pd log, a log whose motion is not step (a hold or a move
@@ -154,7 +156,7 @@ that changes more than once from the engaging row on.
 
 usage: pd_step.py LOG.csv [--json]
 exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused, 4 no pass figures
-(a joint other than the elbow and the wrist: measured, not scored)
+(a joint other than the elbow: measured, not scored)
 """
 
 import csv
@@ -167,8 +169,8 @@ USAGE = ("usage: pd_step.py LOG.csv [--json]\n"
          "exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused (nothing "
          "scored: wrong arguments, not an x7_pd step log, a breakaway probe "
          "log, a step in pd_q_ref that disagrees with the header or the "
-         "summary), 4 no pass figures (a joint other than the elbow and the "
-         "wrist: measured, not scored)")
+         "summary), 4 no pass figures (a joint other than the elbow: "
+         "measured, not scored)")
 LSB = 2.0 * math.pi / 4096.0  # one encoder count [rad]
 STARTED_COUNTS = 2        # C1: more than this many counts toward the ref.
 START_WINDOW_S = 0.5      # C1: within this long after the step
@@ -198,9 +200,9 @@ CLOSING = ("contact is not recorded: this scores the rows, not whether the "
 # x7_pd --joint's names, canonical arm joints 0..6.
 JOINT_NAMES = dict(enumerate(("pan", "tilt", "twist", "elbow", "forearm",
                               "flex", "wrist")))
-# The joints C1 to C4 score (the docstring): the elbow and the wrist. Every
-# other joint has no pass figures.
-FIGURE_JOINTS = (3, 6)
+# The joints C1 to C4 score (the docstring): the elbow. Every other joint
+# has no pass figures.
+FIGURE_JOINTS = (3,)
 
 
 def joint_name(joint):
@@ -211,8 +213,8 @@ def joint_name(joint):
 def no_figures_text(joint):
     return (f"no pass figures are set for the {joint_name(joint)} (joint "
             f"{joint}): C1 to C4's figures were chosen for the elbow's "
-            "candidate A and score the elbow's and the wrist's step runs "
-            "only; the measures are printed, not scored")
+            "candidate A and score the elbow's step runs only; the measures "
+            "are printed, not scored")
 
 
 class Refused(Exception):
@@ -379,7 +381,7 @@ def rest_of(t, tn, q, c_anchor, hi):
 
 
 def analyse(path):
-    """The step run measured, and scored on the elbow and the wrist only
+    """The step run measured, and scored on the elbow only
     (FIGURE_JOINTS); on any other joint every figure, outcome and verdict
     is left out (the verdict NONE, the docstring)."""
     result = measure(path)

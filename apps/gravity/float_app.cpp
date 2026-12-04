@@ -249,7 +249,8 @@
 //      the words and the sign convention of --breakaway on the elbow, on
 //      the joint's own sign) adds candidate A's reference step to the hold:
 //      the trial of its return without a hand (owner's choice 2026-12-03;
-//      elbow_pd::kCandidateAStepRad, kCandidateAStepDelayS,
+//      the joint's own size, arm_pd::kJoints' step_rad: 10 degrees, 5 on
+//      the three small joints; elbow_pd::kCandidateAStepDelayS and
 //      kCandidateAStepClearanceRad, shared by every joint;
 //      PdJointSpec::candidate_a_step_*).
 //      Refused before the log is created and before any bus contact,
@@ -752,7 +753,7 @@ constexpr PdJointSpec candidateAOnlySpec(
       false,                                  // breakaway_offered
       &arm_pd::kJoints[joint],                // figures
       0.0,                                    // candidate_a_return_sim_rad_s
-      elbow_pd::kCandidateAStepRad,           // candidate_a_step_rad
+      arm_pd::kJoints[joint].step_rad,        // candidate_a_step_rad
       elbow_pd::kCandidateAStepDelayS,        // candidate_a_step_delay_s
       elbow_pd::kCandidateAStepClearanceRad,  // candidate_a_step_clearance_rad
       elbow_pd::kCandidateAStepRestCounts,    // candidate_a_step_rest_counts
@@ -820,7 +821,7 @@ constexpr PdJointSpec kWristPdSpec{
     false,                           // breakaway_offered
     &arm_pd::kJoints[wrist_pd::kJoint],  // figures
     0.0,                             // candidate_a_return_sim_rad_s
-    elbow_pd::kCandidateAStepRad,    // candidate_a_step_rad
+    arm_pd::kJoints[wrist_pd::kJoint].step_rad,  // candidate_a_step_rad
     elbow_pd::kCandidateAStepDelayS,  // candidate_a_step_delay_s
     elbow_pd::kCandidateAStepClearanceRad,  // candidate_a_step_clearance_rad
     elbow_pd::kCandidateAStepRestCounts,    // candidate_a_step_rest_counts
@@ -855,7 +856,7 @@ constexpr PdJointSpec kElbowPdSpec{
     true,                          // breakaway_offered
     &arm_pd::kJoints[elbow_pd::kJoint],     // figures
     kCandidateAReturnSpeedSimRadS,          // candidate_a_return_sim_rad_s
-    elbow_pd::kCandidateAStepRad,           // candidate_a_step_rad
+    arm_pd::kJoints[elbow_pd::kJoint].step_rad,  // candidate_a_step_rad
     elbow_pd::kCandidateAStepDelayS,        // candidate_a_step_delay_s
     elbow_pd::kCandidateAStepClearanceRad,  // candidate_a_step_clearance_rad
     elbow_pd::kCandidateAStepRestCounts,    // candidate_a_step_rest_counts

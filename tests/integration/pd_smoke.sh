@@ -278,7 +278,9 @@
 #     reply-paced loop, each run on a fresh emulator whose servos do not
 #     move under current. Per joint:
 #     J1. a hold ended by the operator 8 s after the first ENTER;
-#     J2. a positive --step, the joint never moved: the cap from the step
+#     J2. a positive --step of the joint's own size (10 degrees, 5 on the
+#         forearm, the flex and the wrist), the joint never moved: the
+#         feedback at Kp times the step, bounded by the cap, from the step
 #         to the operator's end 13 s after the first ENTER;
 #     J3. a --track of a small recorded motion of the joint's own column
 #         (joint_track_fixture: from -22.5 degrees, 8 degrees up and back,
@@ -291,16 +293,17 @@
 #     feedforward figures; each log is accepted by check_float_log.py --pd
 #     with the outcome in its verdict, refused as float evidence by every
 #     float mode, and read by pd_phases.py (the joint named) and the
-#     fitting tool: pd_hold.py and pd_step.py score the wrist and give a
-#     joint without pass figures no verdict (exit 4, NONE), pd_track.py
-#     reports the outcome naming the joint;
+#     fitting tool: pd_hold.py scores the wrist and gives a joint without
+#     pass figures no verdict (exit 4, NONE), pd_step.py gives none on any
+#     of the six, pd_track.py reports the outcome naming the joint;
 #     J4. the tilt placed 8 degrees off its first frame: NOT ARRIVED, the
 #         tilt held, through the checker, pd_phases.py and pd_track.py;
 #     J5. tampered copies of the forearm's logs, each refused by --pd with
 #         its own whole message: kp=6, ff_friction_nm=0.06, the elbow's
 #         earlier ff_friction_nm=0.5 (accepted on the elbow only), the pan's
 #         gains and cap, the pan's four feedforward figures, run_mode
-#         flex-pd, and level=1 (the forearm has no ladder).
+#         flex-pd, the large joints' 10 degree step, and level=1 (the
+#         forearm has no ladder).
 # The reply-paced phases run alone (RUN_SERIAL in ctest), as the float's do.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
@@ -593,9 +596,18 @@ if [ "$MODE" = joints ]; then
              J_STEP_DOES="the hand rotates in the joint's positive direction" ;;
       *) echo "joint_spec: no joint $1"; exit 1 ;;
     esac
+    # (the reference step: 10 degrees on the large joints, 5 on the small
+    # ones, as "# pd:" prints it, as the checker's verdict prints it, the
+    # room it needs with its 10 degree clearance, and the feedback while the
+    # emulated joint stays put: the cap on the large joints, Kp x 5 degrees
+    # under the cap on the small ones)
     case "$J" in
-      0|1|2) J_KP=8; J_CAP=1; J_ROTOR=0.02; J_FFL=1; J_EFF=1.5 ;;
-      *) J_KP=5; J_CAP=0.5; J_ROTOR=0.01; J_FFL=0.5; J_EFF=1 ;;
+      0|1|2) J_KP=8; J_CAP=1; J_ROTOR=0.02; J_FFL=1; J_EFF=1.5
+             J_STEP_DEG=10; J_STEP9=0.174532925; J_STEP6=0.174533
+             J_STEP_ROOM=20; J_STEP_TAU4=1.0000 ;;
+      *) J_KP=5; J_CAP=0.5; J_ROTOR=0.01; J_FFL=0.5; J_EFF=1
+         J_STEP_DEG=5; J_STEP9=0.0872664626; J_STEP6=0.0872665
+         J_STEP_ROOM=15; J_STEP_TAU4=0.4363 ;;
     esac
     case "$J" in
       0|2) J_FRICTION=0.1 ;;
@@ -738,8 +750,9 @@ EOF
     fi
     echo "$name: candidate A's hold names $J_TITLE, its log validates as the $name's"
 
-    # J2: a positive step, the joint never moved (the emulated servo holds
-    # its position in current mode): the cap from the step to the
+    # J2: a positive step of the joint's own size, the joint never moved
+    # (the emulated servo holds its position in current mode): the feedback
+    # at Kp times the step, bounded by the cap, from the step to the
     # operator's end 13 s after the first ENTER (past pd_step.py's window,
     # 4 s from the step).
     start_emu "$OUT/tty_${name}_step" "$OUT/emu_${name}_step.log"
@@ -748,35 +761,33 @@ EOF
     joint_clean "${name}_step"
     joint_named
     joint_said "^$name PD DEMONSTRATION on the reply-paced loop, candidate A (outer deadline 35 s).$" \
-      "^8 s after your first ENTER the program moves the $name's reference by 10 degrees in the positive direction of joint $J ($J_STEP_DOES), all at once.$" \
+      "^8 s after your first ENTER the program moves the $name's reference by $J_STEP_DEG degrees in the positive direction of joint $J ($J_STEP_DOES), all at once.$" \
+      "^With less than $J_STEP_ROOM degrees of room to the joint's limit on that side at your first ENTER, the step is refused and the $name just holds.$" \
       "^The step is taken only if the $name has stayed within 1 count of where it was at your first ENTER for the last 0.5 s before it; otherwise there is no step and the $name just holds.$" \
-      "^$name PD candidate A: the $J_CAP2 Nm cap acted in [0-9]* updates; reference step of 10 degrees in the positive direction, in effect from t=[0-9.]* s$"
-    [ "$(echo "$RUN" | grep -c "^$name reference step at t=[0-9.]* s: 10 degrees in the positive direction of joint $J, all at once; $J_STEP_LINE$")" -eq 1 ] || {
+      "^$name PD candidate A: the $J_CAP2 Nm cap acted in [0-9]* updates; reference step of $J_STEP_DEG degrees in the positive direction, in effect from t=[0-9.]* s$"
+    [ "$(echo "$RUN" | grep -c "^$name reference step at t=[0-9.]* s: $J_STEP_DEG degrees in the positive direction of joint $J, all at once; $J_STEP_LINE$")" -eq 1 ] || {
       echo "${name}_step: not one step line"; exit 1;
     }
-    grep -q "^# pd: joint=$J level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=step amplitude_rad=0.174532925 peak_speed_rad_s=$J_PEAK move_delay_s=8 anchor=release$" \
+    grep -q "^# pd: joint=$J level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=step amplitude_rad=$J_STEP9 peak_speed_rad_s=$J_PEAK move_delay_s=8 anchor=release$" \
       "$OUT/${name}_step.csv" || {
       echo "${name}_step: not the joint's \"# pd:\" line"; exit 1;
     }
-    pd_summary_of "$OUT/${name}_step.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=1 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=0.174532925 move_refused=0 limiter_clamped_rows=0 limiter_gated_rows=0$"
+    pd_summary_of "$OUT/${name}_step.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=1 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=$J_STEP9 move_refused=0 limiter_clamped_rows=0 limiter_gated_rows=0$"
     joint_checked "${name}_step" \
-      "^$name-PD log ok: .*, ended by the operator [0-9.]* s later, .*, $name PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step of +0.174533 rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate default; max |pd_tau| $J_CAP4 Nm, cap $J_CAP Nm acted on [0-9]* rows; limiter on joint $J: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
+      "^$name-PD log ok: .*, ended by the operator [0-9.]* s later, .*, $name PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step of +$J_STEP6 rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate default; max |pd_tau| $J_STEP_TAU4 Nm, cap $J_CAP Nm acted on [0-9]* rows; limiter on joint $J: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
     tool_status pd_phases "${name}_step" 0 \
       ": PD on $J_PHASES; peak / final displacement per phase \[deg\]$" \
       "^  step  "
-    if [ "$J" -eq 6 ]; then
-      tool_status pd_step "${name}_step" 1 "^verdict: MISS (C1 started: " \
-        "^  did not start: the wrist stayed where it was; the PD's answer at the end of the window is +0.5000 Nm (cap 0.5 Nm)$"
-    else
-      tool_status pd_step "${name}_step" 4 \
-        ": reference-step response of a PD step run on joint $J ($name), level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP " \
-        "^verdict: NONE (no pass figures are set for the $name (joint $J): C1 to C4's figures were chosen for the elbow's candidate A" \
-        "^  C1 started: .* (no figure on the $name)$" \
-        "^  C4 overshoot: .* (no figure on the $name)$"
-      if grep -q "did not start\|PASS\|MISS\|INDETERMINATE" "$OUT/pd_step_${name}_step.txt"; then
-        cat "$OUT/pd_step_${name}_step.txt"
-        echo "pd_step.py scored the $name's step"; exit 1
-      fi
+    # (no joint but the elbow has pass figures for its step: the wrist's
+    # log too is measured, not scored)
+    tool_status pd_step "${name}_step" 4 \
+      ": reference-step response of a PD step run on joint $J ($name), level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP ramp_s=0.5 amplitude_rad=$(printf '%g' "$J_STEP9") " \
+      "^verdict: NONE (no pass figures are set for the $name (joint $J): C1 to C4's figures were chosen for the elbow's candidate A" \
+      "^  C1 started: .* (no figure on the $name)$" \
+      "^  C4 overshoot: .* (no figure on the $name)$"
+    if grep -q "did not start\|PASS\|MISS\|INDETERMINATE" "$OUT/pd_step_${name}_step.txt"; then
+      cat "$OUT/pd_step_${name}_step.txt"
+      echo "pd_step.py scored the $name's step"; exit 1
     fi
     echo "$name: candidate A's step moves the $name's reference, its log validates as the $name's"
 
@@ -857,7 +868,8 @@ EOF
   # its own message (the whole last line): a wrong gain, a wrong friction,
   # the elbow's earlier friction (accepted on the elbow only), the pan's
   # gains and cap, the pan's four feedforward figures, a run mode of
-  # another joint, and a gain level on a joint without a ladder.
+  # another joint, the large joints' step size, and a gain level on a joint
+  # without a ladder.
   # joint_refused NAME SOURCE REASON SED-EXPRESSION...: SOURCE.csv edited
   # by sed into NAME.csv, which must differ and be refused with REASON.
   joint_refused() {
@@ -896,6 +908,9 @@ EOF
   joint_refused joints_bad_mode forearm_hold \
     "--pd: the PD is on joint 4, not the wrist flex joint 5 (run_mode flex-pd)" \
     's/^# run_mode: forearm-pd$/# run_mode: flex-pd/'
+  joint_refused joints_bad_step forearm_step \
+    "--pd: a step of amplitude_rad=0.174532925, candidate A's step is 0.0872664626 rad (5 degrees, unsigned)" \
+    's/^\(# pd: .*\) amplitude_rad=0\.0872664626 /\1 amplitude_rad=0.174532925 /'
   joint_refused joints_bad_level forearm_hold \
     "--pd: level=1 on the forearm twist joint 4: the forearm PD has no gain levels (candidate A only: level=A)" \
     's/^# pd: joint=4 level=A /# pd: joint=4 level=1 /'

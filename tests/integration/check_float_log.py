@@ -150,14 +150,17 @@ when it acted). A log of a joint without a ladder at any other level is
 refused. The summary line names the setting: "elbow PD candidate A
 verified" where a ladder log says "elbow PD level N verified".
 A candidate-A log may also say motion=step (x7_pd --level A --step: one
-reference step, elbow_pd::kCandidateAStepRad, kCandidateAStepDelayS, shared
-by every joint): accepted at level=A only (refused at a ladder level), with
-exactly amplitude_rad=0.174532925 (10 degrees, unsigned) and move_delay_s=8.
+reference step, the joint's own size, arm_pd::kJoints' step_rad, 8 s after
+the marker, elbow_pd::kCandidateAStepDelayS, shared by every joint):
+accepted at level=A only (refused at a ladder level), with exactly the
+joint's amplitude_rad (0.174532925, 10 degrees, on the four large joints;
+0.0872664626, 5 degrees, on the forearm twist, the wrist flex and the
+wrist rotation; unsigned) and move_delay_s=8.
 The summary records it in the move's keys. Refused at the engagement:
 move_refused=1 (no room on the step's side at the anchor, or the anchor
 outside the soft limits), move_t0=-1 and move_amplitude=0. Otherwise, once
 the PD engaged on a logged row, the step is set: move_t0 8 s after the
-marker and |move_amplitude| = 10 degrees (the sign is the operator's
+marker and |move_amplitude| = the joint's step (the sign is the operator's
 choice), and JointPd's rest check decides it at the first update after
 move_t0: taken (move_started=1) only when every reading of the elbow in the
 0.5 s up to and including that update lay within 1 encoder count of the
@@ -953,18 +956,23 @@ PD_STEP_NOT_AT_REST = 2
 # x7_pd --level A on every arm joint: candidate A and the track's per-joint
 # figures, mirroring rtctrl::arm::tuning::arm_pd::kJoints
 # (crane_x7_tuning.hpp) field by field and row by row: the joint, candidate
-# A's (kp, kd) and its cap [Nm], and the track's friction level [Nm], rotor
-# inertia [kg m^2], feedforward bound [Nm] and effort limit [Nm]. The
-# elbow's row is elbow_pd's, as there.
+# A's (kp, kd) and its cap [Nm], the track's friction level [Nm], rotor
+# inertia [kg m^2], feedforward bound [Nm] and effort limit [Nm], and the
+# reference step's size [rad] (the elbow's 10 degrees; 5 on the three small
+# joints, arm_pd::kSmallJointStepRad). The elbow's row is elbow_pd's, as
+# there.
+SMALL_JOINT_STEP_RAD = math.radians(5.0)
+_STEP_10 = ELBOW_PD_CANDIDATE_A_STEP_RAD
+_STEP_5 = SMALL_JOINT_STEP_RAD
 ARM_PD_JOINTS = (
-    (0, (8.0, 0.25), 1.0, 0.1, 0.02, 1.0, 1.5),    # shoulder pan (id 2)
-    (1, (8.0, 0.25), 1.0, 0.2, 0.02, 1.0, 1.5),    # shoulder tilt (id 3)
-    (2, (8.0, 0.25), 1.0, 0.1, 0.02, 1.0, 1.5),    # upper-arm twist (id 4)
+    (0, (8.0, 0.25), 1.0, 0.1, 0.02, 1.0, 1.5, _STEP_10),   # shoulder pan
+    (1, (8.0, 0.25), 1.0, 0.2, 0.02, 1.0, 1.5, _STEP_10),   # shoulder tilt
+    (2, (8.0, 0.25), 1.0, 0.1, 0.02, 1.0, 1.5, _STEP_10),   # upper-arm twist
     (ELBOW_PD_JOINT, ELBOW_PD_CANDIDATE_A, ELBOW_PD_CANDIDATE_A_CAP_NM,
-     0.2, 0.02, 1.0, 1.5),                         # the elbow (id 5)
-    (4, (5.0, 0.25), 0.5, 0.05, 0.01, 0.5, 1.0),   # forearm twist (id 6)
-    (5, (5.0, 0.25), 0.5, 0.05, 0.01, 0.5, 1.0),   # wrist flex (id 7)
-    (6, (5.0, 0.25), 0.5, 0.05, 0.01, 0.5, 1.0),   # wrist rotation (id 8)
+     0.2, 0.02, 1.0, 1.5, _STEP_10),                        # the elbow
+    (4, (5.0, 0.25), 0.5, 0.05, 0.01, 0.5, 1.0, _STEP_5),   # forearm twist
+    (5, (5.0, 0.25), 0.5, 0.05, 0.01, 0.5, 1.0, _STEP_5),   # wrist flex
+    (6, (5.0, 0.25), 0.5, 0.05, 0.01, 0.5, 1.0, _STEP_5),   # wrist rotation
 )
 assert all(row[0] == j for j, row in enumerate(ARM_PD_JOINTS))
 # The "# track:" line's keys that carry a joint's own figure (the rest of
@@ -979,11 +987,16 @@ def arm_pd_track_figures(joint):
     return dict(zip(TRACK_JOINT_KEYS, ARM_PD_JOINTS[joint][3:7]))
 
 
-# Candidate A's step: shared by every joint (elbow_pd::kCandidateAStep*).
-CANDIDATE_A_STEP = (ELBOW_PD_CANDIDATE_A_STEP_RAD,
-                    ELBOW_PD_CANDIDATE_A_STEP_DELAY_S,
-                    ELBOW_PD_CANDIDATE_A_STEP_REST_COUNTS,
-                    ELBOW_PD_CANDIDATE_A_STEP_REST_S)
+def candidate_a_step_of(joint):
+    """Candidate A's step on the joint: its own size (ARM_PD_JOINTS) and
+    the delay, rest counts and rest time shared by every joint
+    (elbow_pd::kCandidateAStepDelayS, kCandidateAStepRest*)."""
+    return (ARM_PD_JOINTS[joint][7],
+            ELBOW_PD_CANDIDATE_A_STEP_DELAY_S,
+            ELBOW_PD_CANDIDATE_A_STEP_REST_COUNTS,
+            ELBOW_PD_CANDIDATE_A_STEP_REST_S)
+
+
 # Each run mode's table (levels: the ladder's (kp, kd) per level, None on a
 # joint without one, where cap is None too; candidate_a: (kp, kd) and its
 # cap; candidate_a_step: the step's size, delay, rest counts and rest time).
@@ -997,7 +1010,7 @@ PD_TABLES = {
         "peak_speed": WRIST_PD_PEAK_SPEED,
         "candidate_a": ARM_PD_JOINTS[WRIST_PD_JOINT][1],
         "candidate_a_cap": ARM_PD_JOINTS[WRIST_PD_JOINT][2],
-        "candidate_a_step": CANDIDATE_A_STEP},
+        "candidate_a_step": candidate_a_step_of(WRIST_PD_JOINT)},
     "elbow-pd": {
         "name": "elbow", "title": "the elbow joint",
         "joint": ELBOW_PD_JOINT, "levels": ELBOW_PD_LEVELS,
@@ -1007,7 +1020,7 @@ PD_TABLES = {
         "peak_speed": ELBOW_PD_PEAK_SPEED,
         "candidate_a": ARM_PD_JOINTS[ELBOW_PD_JOINT][1],
         "candidate_a_cap": ARM_PD_JOINTS[ELBOW_PD_JOINT][2],
-        "candidate_a_step": CANDIDATE_A_STEP},
+        "candidate_a_step": candidate_a_step_of(ELBOW_PD_JOINT)},
 }
 # The joints without a ladder (x7_pd's candidateAOnlySpec): candidate A
 # only, the velocity filter and the gain ramp elbow_pd's, no velocity
@@ -1025,7 +1038,7 @@ for _joint, _title in ((0, "the shoulder pan joint"),
         "amplitude": 0.0, "peak_speed": 0.0,
         "candidate_a": ARM_PD_JOINTS[_joint][1],
         "candidate_a_cap": ARM_PD_JOINTS[_joint][2],
-        "candidate_a_step": CANDIDATE_A_STEP}
+        "candidate_a_step": candidate_a_step_of(_joint)}
 assert sorted(t["joint"] for t in PD_TABLES.values()) == list(
     range(len(PD_JOINT_NAMES)))
 assert all(PD_JOINT_NAMES[t["joint"]] == t["name"] for t in PD_TABLES.values())
@@ -1575,8 +1588,8 @@ if pd:
         step_rad = pd_table["candidate_a_step"][0]
         assert abs(pd_amplitude - step_rad) <= PD_STEP_PRINT_TOL, (
             f"--pd: a step of amplitude_rad={pd_params['amplitude_rad']}, "
-            f"candidate A's step is {step_rad:.9g} rad (10 degrees, "
-            "unsigned)")
+            f"candidate A's step is {step_rad:.9g} rad "
+            f"({math.degrees(step_rad):g} degrees, unsigned)")
     elif pd_motion == "track":
         # The elbow column's range (each figure printed with %.9g).
         span = track["max_rad"] - track["min_rad"]
@@ -4577,10 +4590,11 @@ if pd:
                     "without an engaging row")
         if move_started or step_set:
             if pd_motion == "step":
-                # Candidate A's step, signed: 10 degrees either way.
+                # Candidate A's step, signed: the joint's size either way.
                 assert abs(abs(amplitude) - step_rad) <= PD_STEP_PRINT_TOL, (
                     f"pd_summary move_amplitude={amplitude}, candidate A's "
-                    f"step is +-{step_rad:.9g} rad (10 degrees)")
+                    f"step is +-{step_rad:.9g} rad "
+                    f"({math.degrees(step_rad):g} degrees)")
             assert abs(abs(amplitude) - pd_amplitude) <= 1e-12, (
                 f"pd_summary move_amplitude={amplitude}, the header's "
                 f"amplitude_rad is {pd_amplitude:g}")

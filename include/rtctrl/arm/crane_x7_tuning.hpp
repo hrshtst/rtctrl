@@ -251,8 +251,10 @@ inline constexpr double kMovePeakSpeed = 0.3;
 // (tests/integration/joint_track_sim_test.cpp) and NOT yet run on the arm,
 // to be replaced joint by joint after its own runs.
 // Everything else of candidate A and of the track is SHARED by every joint
-// and stays in elbow_pd, where it was chosen: the step (kCandidateAStep*),
-// the velocity filter (kVelocityFilterTau), the gain ramp (kRampS) and every
+// and stays in elbow_pd, where it was chosen: the step's delay, clearance and
+// rest check (kCandidateAStepDelayS, kCandidateAStepClearanceRad,
+// kCandidateAStepRest*; its SIZE is the row's, step_rad), the velocity
+// filter (kVelocityFilterTau), the gain ramp (kRampS) and every
 // procedure setting of the track (kTrackStartDelayS, kTrackHome*,
 // kTrackArrival*, kTrackLoss*, kTrackSpeedStop*, kTrackClearanceRad,
 // kTrackTailS).
@@ -271,27 +273,38 @@ struct Joint {
   double track_ff_rotor;
   double track_ff_limit_nm;
   double track_effort_limit_nm;
+  // Candidate A's reference step [rad] (x7_pd --step). The elbow's 10
+  // degrees on the four large joints. 5 degrees on the three small ones:
+  // with their inertia (a rotor of 0.005 kg m^2 and next to no link) and
+  // little friction, the simulated 10 degree step reaches 2.0 to 2.2 rad/s
+  // averaged over 50 ms, above the motion stop's 2 rad/s; the 5 degree
+  // step stays at 1.1 rad/s or below (joint_track_sim_test.cpp,
+  // [joint_step], 2026-12-04).
+  double step_rad;
 };
+// 5 degrees [rad]: the small joints' reference step.
+inline constexpr double kSmallJointStepRad = 0.0872664625997164788;
 inline constexpr int kJointCount = 7;
 inline constexpr Joint kJoints[kJointCount] = {
     // 0: shoulder pan (DXL id 2)
-    {0, {8.0, 0.25}, 1.0, 0.1, 0.02, 1.0, 1.5},
+    {0, {8.0, 0.25}, 1.0, 0.1, 0.02, 1.0, 1.5, elbow_pd::kCandidateAStepRad},
     // 1: shoulder tilt (DXL id 3). The friction level is the elbow's: at
     // 0.4 Nm the simulated joint with little friction is pushed up to 7.6
     // degrees off, its feedback at the cap.
-    {1, {8.0, 0.25}, 1.0, 0.2, 0.02, 1.0, 1.5},
+    {1, {8.0, 0.25}, 1.0, 0.2, 0.02, 1.0, 1.5, elbow_pd::kCandidateAStepRad},
     // 2: upper-arm twist (DXL id 4)
-    {2, {8.0, 0.25}, 1.0, 0.1, 0.02, 1.0, 1.5},
+    {2, {8.0, 0.25}, 1.0, 0.1, 0.02, 1.0, 1.5, elbow_pd::kCandidateAStepRad},
     // 3: the elbow (DXL id 5): elbow_pd's
     {elbow_pd::kJoint, elbow_pd::kCandidateA, elbow_pd::kCandidateATorqueCapNm,
      elbow_pd::kTrackFfFrictionNm, elbow_pd::kTrackFfRotor,
-     elbow_pd::kTrackFfLimitNm, elbow_pd::kTrackEffortLimitNm},
+     elbow_pd::kTrackFfLimitNm, elbow_pd::kTrackEffortLimitNm,
+     elbow_pd::kCandidateAStepRad},
     // 4: forearm twist (DXL id 6)
-    {4, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0},
+    {4, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallJointStepRad},
     // 5: wrist flex (DXL id 7)
-    {5, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0},
+    {5, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallJointStepRad},
     // 6: wrist rotation (DXL id 8)
-    {6, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0},
+    {6, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallJointStepRad},
 };
 }  // namespace arm_pd
 

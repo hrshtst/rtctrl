@@ -3719,9 +3719,10 @@ row per joint; `e737a09`):
   the elbow read 0.48 there and 0.19 to 0.31 Nm in its tracking runs.
   The tilt's first value was 0.4 Nm; with little friction in the plant
   it pushed the tilt 7.6 degrees off and reached the cap, so it is 0.2.
-- **The step and the tracking procedure are shared:** the 10 degree
-  step, the home move, the arrival check, the loss watch and the speed
-  stop are the elbow's on every joint.
+- **The tracking procedure is shared:** the home move, the arrival
+  check, the loss watch and the speed stop are the elbow's on every
+  joint. So are the step's delay and its rest check; its size is per
+  joint (below).
 
 **The app, the checker and the tools.** `x7_pd --joint` takes the seven
 names above. Each joint has candidate A (`--level A`) as a hold, with
@@ -3732,9 +3733,9 @@ unchanged. `check_float_log.py --pd` reads any joint's log against the
 same table and refuses a log that carries another joint's figures
 (`947d0d7`); all 86 logs of the earlier sittings keep their verdicts and
 messages. `pd_track.py` and `pd_phases.py` name the joint. `pd_hold.py`
-and `pd_step.py` keep scoring the elbow and the wrist rotation; on the
-other five joints they print the measures and say that no pass figures
-are set. A new emulator test (`x7_pd_joints_smoke`) runs a hold, a step
+keeps scoring the elbow and the wrist rotation, `pd_step.py` the elbow
+alone; on the other joints they print the measures and say that no pass
+figures are set. A new emulator test (`x7_pd_joints_smoke`) runs a hold, a step
 and a small recorded motion on each of the six joints.
 
 **Rigid simulation: each joint alone on its taught column.** 72 runs per
@@ -3807,3 +3808,59 @@ upper-arm twist, shoulder pan, shoulder tilt. Per joint: a plain hold, a
 step in each direction, then the joint alone on its taught column with
 the others floating. Its friction level is then read from its own
 tracking run, as on the elbow. All seven together come after that.
+
+### The reference step on every joint: 5 degrees on the three small ones (2026-12-04)
+
+The step had not been simulated off the elbow. A hidden case
+(`[joint_step]` in `joint_track_sim_test.cpp`) runs candidate A's step on
+each joint of the rigid arm standing on the taught motion's first frame:
+breakaway friction 0.02, 0.07, 0.2 and 0.5 Nm, sliding at half or all of
+it, rotor 0.005, 0.02 and 0.05 kg m^2, both directions (48 runs per
+joint). The app's motion stop (2 rad/s averaged over 50 ms) only observes.
+
+**With 10 degrees everywhere:**
+
+| Joint | Fastest 50 ms mean [rad/s] | Overshoot [deg] | At rest within [s] | Ends short by up to [deg] | Motion stop would fire |
+|---|---|---|---|---|---|
+| Shoulder pan | 1.50 | 6.4 | 2.3 | 3.0 | never |
+| Shoulder tilt | 1.20 | 6.9 | 3.8 | 3.5 | never |
+| Upper-arm twist | 1.90 | 5.9 | 2.0 | 3.1 | never |
+| Elbow | 1.87 | 6.0 | 2.1 | 3.2 | never |
+| Forearm twist | 2.18 | 4.2 | 1.2 | 2.8 | 6 of 48 |
+| Wrist flex | 2.18 | 4.2 | 1.2 | 2.8 | 6 of 48 |
+| Wrist rotation | 2.18 | 4.2 | 1.2 | 2.8 | 8 of 48 |
+
+- **On a small joint the 10 degree step is sized at the motion stop.**
+  The feedback's 0.5 Nm on a rotor of 0.005 kg m^2 with next to no link
+  gives 2.0 to 2.2 rad/s over 50 ms when friction is 0.07 Nm or less. All
+  20 stops are in that corner; with a rotor of 0.02 the step peaks at
+  1.6 rad/s.
+- The large joints stay under the stop. The upper-arm twist comes closest
+  (1.90 rad/s with the lightest rotor and next to no friction), as the
+  elbow does in the same corner (1.87).
+- The tilt takes longest to settle (3.8 s with next to no friction): its
+  light damping at these gains, as noted above.
+
+**The step's size is now per joint** (`step_rad` in `arm_pd::kJoints`):
+10 degrees on the pan, the tilt, the twist and the elbow, 5 degrees on
+the forearm twist, the wrist flex and the wrist rotation. The room a step
+needs follows it (the step plus 10 degrees: 20, or 15 on the small
+joints). The checker reads each log against its joint's size and refuses
+a small joint's log that declares 10 degrees.
+
+**With 5 degrees on the small joints** (the same 48 runs each):
+
+| Joint | Fastest 50 ms mean [rad/s] | Overshoot [deg] | At rest within [s] | Ends short by up to [deg] | Does not start |
+|---|---|---|---|---|---|
+| Forearm twist | 1.10 | 2.1 | 0.8 | 2.3 | 12 of 48 |
+| Wrist flex | 1.10 | 2.1 | 0.9 | 2.2 | 12 of 48 |
+| Wrist rotation | 1.10 | 2.1 | 0.9 | 2.3 | 12 of 48 |
+
+- The stop never fires. The request is Kp times 5 degrees, 0.44 Nm, under
+  the 0.5 Nm cap, so the response is the linear one.
+- **A joint with 0.5 Nm of breakaway friction does not start** (all 12
+  such runs): 0.44 Nm does not break it loose. With 10 degrees 3 of those
+  12 started. The September log read 0.07 Nm on the wrist flex and none
+  on the forearm twist.
+- `pd_step.py` no longer scores the wrist rotation: its figures were
+  chosen for the elbow's 10 degree step. No wrist step log existed.

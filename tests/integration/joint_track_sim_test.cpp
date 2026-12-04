@@ -612,3 +612,262 @@ TEST_CASE("joint track explore: one arm joint follows its column of the "
       worst.peak_applied, worst.step_home, worst.step_handoff,
       worst.step_track, worst.others_travel_deg, worst.others_travel_joint);
 }
+
+// ------------------------------------------------- the reference step (hidden)
+//
+// Candidate A's reference step (JointPd::startStep, x7_pd --step) on every
+// arm joint with its row of arm_pd::kJoints (its gains, cap and step size;
+// RTCTRL_STEP_DEG gives every joint another size): a table for the run
+// sheets and the review note, nothing asserted about the outcome. Run with
+// integration_tests "[joint_step]" and RTCTRL_TRACK_REFERENCE set (the arm
+// stands on the taught motion's first frame). The simulated arm is
+// runTrack's, with the encoder in whole counts. The step comes 2 s after
+// the engagement (the app's 8 s shortened: the gain ramp and the rest check
+// fit in 1 s) and the run goes on for 4 s after it. The app's motion stop
+// (2 rad/s over 50 ms, 30 degrees) is an observer only: the first sample
+// at which it would have ended the run is reported, and the run goes on.
+
+namespace {
+
+constexpr double kStepLsb = 2.0 * M_PI / 4096.0;  // one encoder count [rad]
+constexpr double kStepDelayS = 2.0;
+constexpr double kStepWatchS = 4.0;
+
+struct StepScenario {
+  int joint = -1;
+  Setting set;
+  Plant plant;
+  int sign = 1;
+  double step_rad = elbow::kCandidateAStepRad;
+  std::vector<double> posture;  // [rad] canonical 8
+};
+
+struct StepResult {
+  bool done = false;
+  bool taken = false;
+  double started_counts = 0.0;  // largest move toward the new reference
+                                // within 0.5 s of the step [counts]
+  double peak_true_speed = 0.0; // [rad/s] the joint's own, true
+  double mean50 = 0.0;          // [rad/s] largest 50 ms mean of its readings
+  double overshoot_deg = 0.0;   // largest excursion past the new reference
+  double settle_s = 0.0;        // last time more than 2 counts from the final
+                                // reading [s after the step]
+  double final_err_deg = 0.0;   // final reading less the new reference
+  double peak_pd = 0.0;         // [Nm]
+  double end_pd = 0.0;          // [Nm] |feedback| at the end
+  MotionEnvelope::Stop stop;    // the app's stop, had it run
+  double stop_after_s = 0.0;
+  double others_travel_deg = 0.0;
+  int others_joint = -1;
+};
+
+struct StepProbe : CycleObserver {
+  StepProbe(SimArm& sim, JointPd& pd, const StepScenario& c, StepResult& r)
+      : sim_(sim), pd_(pd), c_(c), r_(r), j_(c.joint) {}
+
+  bool observe(double t, const JointState& state, const CommandSnapshot&,
+               const JointCommand&, const CommandReceipt&) override {
+    JointState truth;
+    if (!sim_.readState(truth)) return false;
+    if (!engage_asked_ && t >= kEngageS) engage_asked_ = pd_.engage();
+    if (!pd_.engaged()) return true;
+    if (!step_asked_) {
+      step_asked_ = pd_.startStep(
+          j_, pd_.engageTime() + kStepDelayS,
+          c_.sign * c_.step_rad,
+          (elbow::kCandidateAStepRestCounts + 0.5) * kStepLsb,
+          elbow::kCandidateAStepRestS);
+      REQUIRE(step_asked_);
+    }
+    double measured[kCanonicalDof];
+    for (int i = 0; i < kCanonicalDof; ++i) measured[i] = state.q[i];
+    if (!app_.armed()) {
+      app_.arm(t, measured);
+      wide_.arm(t, measured);
+    } else {
+      (void)wide_.update(t, measured);
+      if (!app_.stopped() && app_.update(t, measured)) {
+        r_.stop = app_.stop();
+        stop_t_ = t;
+      }
+    }
+    const JointPd::Telemetry& tel = pd_.telemetry(j_);
+    const JointPd::StepState st = pd_.stepState(j_);
+    if (st == JointPd::StepState::kNotAtRest) {
+      r_.done = true;
+      return false;
+    }
+    if (st != JointPd::StepState::kTaken) return true;
+    if (!r_.taken) {
+      r_.taken = true;
+      t_step_ = t;
+      q_step_ = state.q[j_];
+    }
+    const double since = t - t_step_;
+    const double toward = c_.sign * (state.q[j_] - q_step_);
+    if (since <= 0.5) {
+      r_.started_counts = std::max(r_.started_counts, toward / kStepLsb);
+    }
+    r_.peak_true_speed =
+        std::max(r_.peak_true_speed, std::fabs(truth.dq[j_]));
+    r_.overshoot_deg = std::max(
+        r_.overshoot_deg, kRadToDeg * c_.sign * (state.q[j_] - tel.q_ref));
+    r_.peak_pd = std::max(r_.peak_pd, std::fabs(tel.tau_pd));
+    history_.emplace_back(since, state.q[j_]);
+    if (since < kStepWatchS) return true;
+
+    const double final_q = state.q[j_];
+    for (const auto& h : history_) {
+      if (std::fabs(h.second - final_q) > 2.0 * kStepLsb) {
+        r_.settle_s = h.first;
+      }
+    }
+    r_.final_err_deg = kRadToDeg * (final_q - tel.q_ref);
+    r_.end_pd = std::fabs(tel.tau_pd);
+    r_.mean50 = wide_.maxSpeed(j_);
+    if (r_.stop.kind != MotionEnvelope::Kind::kNone) {
+      r_.stop_after_s = stop_t_ - t_step_;
+    }
+    for (int i = 0; i < kArmJoints; ++i) {
+      if (i == j_) continue;
+      const double d = kRadToDeg * wide_.maxDisplacement(i);
+      if (d > r_.others_travel_deg) {
+        r_.others_travel_deg = d;
+        r_.others_joint = i;
+      }
+    }
+    r_.done = true;
+    return false;
+  }
+
+  SimArm& sim_;
+  JointPd& pd_;
+  const StepScenario& c_;
+  StepResult& r_;
+  const int j_;
+  MotionEnvelope app_;
+  MotionEnvelope wide_{unlimited()};
+  bool engage_asked_ = false, step_asked_ = false;
+  double t_step_ = 0.0, q_step_ = 0.0, stop_t_ = 0.0;
+  std::vector<std::pair<double, double>> history_;
+};
+
+StepResult runStep(const StepScenario& c) {
+  const int jt = c.joint;
+  SimArm::Options opt;
+  opt.model_path = kModelPath;
+  opt.initial_q8 = c.posture;
+  opt.control_dt = 0.001;
+  opt.reflected_inertia8.assign(kCanonicalDof, kOtherRotor);
+  opt.reflected_inertia8[jt] = c.plant.rotor;
+  opt.numeric_damping_ratio8.assign(kCanonicalDof,
+                                    opt.numeric_damping_ratio);
+  opt.numeric_damping_ratio8[jt] = 0.0;
+  opt.static_friction8 = kOtherStatic;
+  opt.kinetic_friction8 = kOtherKinetic;
+  opt.static_friction8[jt] = c.plant.fs;
+  opt.kinetic_friction8[jt] = c.plant.ratio * c.plant.fs;
+  SimArm sim{opt};
+  x7::LaggedArmOptions lag;
+  lag.delay_cycles = 1;
+  lag.first_passthrough = false;
+  lag.quantize_pos = true;
+  x7::LaggedArm lagged{sim, kVelTau, lag};
+  ChainModel model{opt.model_path};
+  JointMap map{model};
+  JointPd pd{model, map};
+  pd.setJoint(jt, c.set.kp, c.set.kd, c.set.cap);
+  pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  pd.setRampTime(elbow::kRampS);
+  pd.setDeferredEngage(true);
+
+  StepResult r;
+  REQUIRE(sim.setMode(ControlMode::Current));
+  REQUIRE(sim.activate());
+  StepProbe probe{sim, pd, c, r};
+  RunReport report;
+  const x7::RandomGaps frequent{20261130, 100.0, 1, 3};
+  x7::GapArm robot(lagged, frequent);
+  (void)rtctrl::arm::run(robot, pd, 30.0, &probe, &report,
+                         rtctrl::arm::replyPaced1kHzPolicy());
+  return r;
+}
+
+}  // namespace
+
+TEST_CASE("joint step explore: candidate A's reference step on every arm "
+          "joint",
+          "[.][joint_step]") {
+  const std::unique_ptr<SplineTrajectory> motion = taught();
+  if (!motion) return;
+  ZVector first(kCanonicalDof);
+  motion->sample(0.0, first.get());
+  std::vector<double> posture(kCanonicalDof, 0.0);
+  for (int i = 0; i < kCanonicalDof; ++i) {
+    posture[static_cast<std::size_t>(i)] = first[i];
+  }
+  // RTCTRL_STEP_DEG: another step size [deg] for every joint (default: each
+  // joint's own, arm_pd::kJoints); RTCTRL_STEP_JOINTS: only the joints from
+  // this one on.
+  double step_rad = 0.0;
+  const char* step_text = std::getenv("RTCTRL_STEP_DEG");
+  if (step_text != nullptr && *step_text != '\0') {
+    std::vector<double> numbers;
+    REQUIRE(parseNumbers(step_text, ',', numbers));
+    REQUIRE(numbers.size() == 1);
+    REQUIRE(numbers[0] > 0.0);
+    step_rad = numbers[0] / kRadToDeg;
+  }
+  int first_joint = 0;
+  const char* from_text = std::getenv("RTCTRL_STEP_JOINTS");
+  if (from_text != nullptr && *from_text != '\0') {
+    first_joint = std::atoi(from_text);
+  }
+  if (step_rad > 0.0) {
+    std::printf("reference step of %.1f degrees, joints %d to 6\n",
+                kRadToDeg * step_rad, first_joint);
+  } else {
+    std::printf("reference step of each joint's own size, joints %d to 6\n",
+                first_joint);
+  }
+  for (const auto& figures : rtctrl::arm::tuning::arm_pd::kJoints) {
+    if (figures.joint < first_joint) continue;
+    for (double fs : {0.02, 0.07, 0.2, 0.5}) {
+      for (double ratio : {0.5, 1.0}) {
+        for (double rotor : {0.005, 0.02, 0.05}) {
+          for (int sign : {1, -1}) {
+            StepScenario c;
+            c.joint = figures.joint;
+            c.set.kp = figures.candidate_a.kp;
+            c.set.kd = figures.candidate_a.kd;
+            c.set.cap = figures.candidate_a_cap_nm;
+            c.plant = Plant{fs, ratio, rotor};
+            c.sign = sign;
+            c.step_rad = step_rad > 0.0 ? step_rad : figures.step_rad;
+            c.posture = posture;
+            const StepResult r = runStep(c);
+            std::printf(
+                "  step j%d %+d %4.1f deg Fs %.2f r %.1f J %.3f | %s started "
+                "%5.1f "
+                "counts | true peak %5.2f rad/s, 50 ms mean %5.2f | overshoot "
+                "%5.2f deg, settled %5.2f s, final %+5.2f deg | pd peak %.2f "
+                "end %.2f Nm | others %.2f deg (joint %d)",
+                c.joint, sign, kRadToDeg * c.step_rad, fs, ratio, rotor,
+                r.taken ? "taken" : "NOT TAKEN", r.started_counts,
+                r.peak_true_speed, r.mean50, r.overshoot_deg, r.settle_s,
+                r.final_err_deg, r.peak_pd, r.end_pd, r.others_travel_deg,
+                r.others_joint);
+            if (r.stop.kind != MotionEnvelope::Kind::kNone) {
+              std::printf(" | MOTION STOP (%s, joint %d) %.3f s after the "
+                          "step",
+                          x7::gravity::motionStopKindName(r.stop.kind),
+                          r.stop.joint, r.stop_after_s);
+            }
+            std::printf("%s\n", r.done ? "" : "  NOT DONE");
+            CHECK(r.done);
+          }
+        }
+      }
+    }
+  }
+}

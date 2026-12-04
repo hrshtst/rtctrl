@@ -1221,13 +1221,16 @@ other joint. It takes the float's options except `--feel`, plus:
   known. The instructions printed before the switch say so.
 - `--step positive|negative` (with `--level A` only):
   candidate A's reference step. 8 s after the release marker the joint's
-  reference moves 10 degrees in that direction of the joint, all at once,
-  and stays there (its speed is 0 throughout). On the elbow positive
+  reference moves in that direction of the joint, all at once, and stays
+  there (its speed is 0 throughout): by 10 degrees on the pan, the tilt,
+  the twist and the elbow, by 5 degrees on the forearm twist, the wrist
+  flex and the wrist rotation (in simulation a 10 degree step on these
+  three, with little friction, reaches the motion stop's 2 rad/s). On the elbow positive
   straightens it and negative bends it further; on the pan positive swings
   the whole arm counterclockwise seen from above and negative clockwise;
   on the other joints the instructions name the joint's own direction.
   The joint's moving part (the forearm on the elbow) then swings
-  about 10 degrees by itself, fast (about 2 rad/s in simulation on the
+  about that far by itself, fast (about 2 rad/s in simulation on the
   elbow; not yet known on the other joints), or does
   not move at all if friction holds it; either way the PD keeps pushing
   with up to candidate A's cap until the run ends, and the moving part may
@@ -1241,8 +1244,8 @@ other joint. It takes the float's options except `--feel`, plus:
   the arm must still be treated as powered). The same holds after a step that was not taken with
   the joint off its place: the hold still pushes it back. The direction is
   the operator's choice, never
-  swapped: with less than 20 degrees (the step plus 10 degrees of
-  clearance) between the joint and its soft limit on that side at the
+  swapped: with less than the step plus 10 degrees of clearance (20
+  degrees, 15 on the three small joints) between the joint and its soft limit on that side at the
   marker, or with the joint outside its limits, the step is refused (one
   console line) and the joint holds for the whole run. The step is taken
   only from rest: when its time comes, every reading of the joint in the
@@ -1342,8 +1345,8 @@ A step run is scored too: its window ends before the step.
 It scores the rows only: whether the hands were off is not recorded.
 
 `tools/pd_step.py LOG.csv` scores candidate A's reference-step response
-on the elbow and the wrist against the owner's criteria (chosen for the
-elbow's candidate A), over the 4 s after the step: started (more
+on the elbow against the owner's criteria (chosen for the elbow's
+candidate A and its 10 degree step), over the 4 s after the step: started (more
 than 2 counts toward the new reference within 0.5 s), at rest within 2 s,
 peak 10 ms encoder speed at most 2.0 rad/s with the motion stop not
 firing, overshoot at most 5 degrees, and the residual recorded. The peak
@@ -1358,7 +1361,7 @@ was refused or not taken, when rows are missing from 0.5 s before the
 step on, or when a reading of the 0.5 s before the step lies more than
 1 count from the anchor's. It scores the response to a step of the
 reference; recovery from an external push is a separate capability. Exit
-statuses as `pd_hold.py`: on the other five joints, where no pass figures
+statuses as `pd_hold.py`: on the other six joints, where no pass figures
 are set, it prints the measures with no verdict (`NONE`, exit 4).
 
 `--breakaway positive|negative` (with `--joint elbow --loop reply` only)

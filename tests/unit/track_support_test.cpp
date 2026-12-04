@@ -419,7 +419,12 @@ TEST_CASE("arm_pd's table has one sane row per arm joint and the elbow's "
     CHECK(j.track_ff_rotor >= 0.0);
     CHECK(j.track_ff_limit_nm > 0.0);
     CHECK(j.track_effort_limit_nm >= j.candidate_a_cap_nm);
+    // the reference step: the elbow's 10 degrees, or 5 on the three small
+    // joints (forearm twist, wrist flex, wrist rotation)
+    CHECK(j.step_rad == (i >= 4 ? arm_pd::kSmallJointStepRad
+                                : elbow::kCandidateAStepRad));
   }
+  CHECK(arm_pd::kSmallJointStepRad == 0.5 * elbow::kCandidateAStepRad);
   for (int i = 0; i < arm_pd::kJointCount; ++i) {
     INFO("joint " << i);
     CHECK(seen[i] == 1);
@@ -434,6 +439,7 @@ TEST_CASE("arm_pd's table has one sane row per arm joint and the elbow's "
   CHECK(e.track_ff_rotor == elbow::kTrackFfRotor);
   CHECK(e.track_ff_limit_nm == elbow::kTrackFfLimitNm);
   CHECK(e.track_effort_limit_nm == elbow::kTrackEffortLimitNm);
+  CHECK(e.step_rad == elbow::kCandidateAStepRad);
   // the wrist's row is the wrist's own canonical joint
   CHECK(arm_pd::kJoints[rtctrl::arm::tuning::wrist_pd::kJoint].joint ==
         rtctrl::arm::tuning::wrist_pd::kJoint);
