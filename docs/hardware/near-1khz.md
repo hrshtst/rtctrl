@@ -2674,14 +2674,24 @@ step passed.
   the answer rose with them from 0.002 to 0.012 Nm. The readings never
   left those two counts, the single samples came at irregular gaps (3 ms
   to 0.95 s), and after the step the rate stayed at 20 to 32 changes a
-  second with an RMS of 0.011 to 0.014 Nm for 8 s. The ripple that
-  missed is a fifth of sitting 9's, which passed.
-- **The flicker's rate depends on where the elbow sits between two
-  counts.** Three holds at the same gains: 2 to 22 reading changes a
-  second (this positive run), 205 to 288 (this negative run, RMS 0.037
-  to 0.041 Nm, steady before and after the step), about 480 (sitting 9,
-  0.056 Nm). Sitting 9 left open whether the gains or the place set the
-  rate; the place alone moves it by a factor of fifty.
+  second for 8 s, with an RMS about the mean of 0.011 to 0.014 Nm over
+  each second (0.0126 Nm from 1 s after the step to the end). That figure is
+  the variation about the steady answer of -0.187 Nm with which the PD
+  pulls the elbow back toward its reference; it is not the ripple
+  figure's RMS, which is of the whole answer and would read 0.187 Nm
+  there (labelled after the reviewer's reading). Before the step the
+  mean answer is zero and the two are the same. The ripple that missed
+  is a fifth of sitting 9's, which passed.
+- **The same gains gave very different flicker rates.** Three holds at
+  candidate A: 2 to 22 reading changes a second (this positive run),
+  181 to 308 (this negative run, RMS about the mean 0.035 to 0.043 Nm,
+  steady before and after the step), about 480 (sitting 9, 0.056 Nm).
+  So the gains alone do not set the rate. An elbow resting near the
+  transition between two counts is a plausible explanation, and no more
+  than that: these runs do not show where within a count the elbow sat,
+  nor that the place alone made the difference (corrected after the
+  reviewer's reading: this record first said that the place alone moves
+  the rate by a factor of fifty).
 - **Loop:** 22,198 and 26,142 cycles at a mean of 1000.03 Hz, no feedback
   interval over 1.5 ms (largest 1.180 and 1.157 ms on the
   `feedback_time` stamps), no read or write failure.
@@ -2695,3 +2705,50 @@ The operator saw and heard nothing unusual in either run, and caught the
 arm safely at the end of each, as he had expected. He reads the ripple
 figure as possibly too strict for a hold this quiet. The figure stands
 as written until he decides otherwise.
+
+### The reviewer's reading of sitting 10 (2026-12-04)
+
+The reviewer reran the checker and both scoring tools on the two logs
+and matched the four files against the archive manifest. His reading:
+
+- **Both 10 degree reference steps passed.** The negative run passed the
+  hold and the step; the positive run missed only the hold's ripple
+  figure, so only the negative run counts under the both-verdicts rule.
+  One swing each, with no sustained oscillation visible at the encoder's
+  resolution: a reactive reference-step response of the elbow in the two
+  tested postures. One run per direction leaves repeatability open.
+- **The ripple miss is real, and weak evidence of an instability.** In
+  the window's first 2 s, 7 of 2,000 readings were on the neighbouring
+  count; in its last 2 s, 16 of 2,000. That moved the RMS of the answer
+  from 0.006749 to 0.010152 Nm, 0.000028 Nm above the allowed value. The
+  elbow stayed on the same two adjacent counts and the largest answer
+  stayed at 0.1086 Nm. At so low a baseline a few more one-count
+  excursions decide the ratio.
+- **The recorded miss is kept.** If the figure is revised for future
+  sittings, he asks for an absolute ripple allowance for quiet holds,
+  defined beforehand, with the encoder and the largest-answer figures
+  retained. These two runs alone do not establish its value. Whether to
+  revise it is the owner's decision.
+- **Two interpretations corrected** in the section above: the flicker's
+  rate (a plausible explanation, not a shown cause), and the post-step
+  ripple (an RMS about the mean, not the ripple figure's RMS).
+- **The three commits:** no objection to the row intervals on the
+  `feedback_time` stamps or to the emulator test's strict check on the
+  stopped step. On the console's wording for the end of a step run he
+  agrees with removing the instruction to grip a forearm that may be
+  loaded, and objects to `goes limp at once; catch it then`: the second
+  ENTER requests the end of the run, and the program confirms torque-off
+  only after the shutdown sequence has succeeded. Neither run tested a
+  shutdown with the elbow stuck at its 1.0 Nm cap.
+- **The wording now says so.** The instructions read `this asks the
+  program to end the run and switch the torque off, and the whole arm
+  goes limp when it does, normally within a moment, so stay ready for
+  it. Only RUN OVER confirms that the torque is off`, with a reported
+  shutdown fault named as the case in which the arm is treated as
+  powered; the
+  marker's line reads `it asks for the shutdown; the torque is off only
+  once RUN OVER is printed`. The console no longer tells the operator to
+  catch the arm: catching it as it goes limp is the owner's own
+  procedure, by his decision of 2026-12-03. The program's behaviour is
+  unchanged, and the emulator test asserts the new lines and refuses
+  the old ones.
