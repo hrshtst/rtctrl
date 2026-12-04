@@ -3522,3 +3522,72 @@ completed, 5.2 degrees, the feedback inside its cap).
 
 **State:** the operator's build rebuilt at `da464d3`, no errors or
 warnings; full suite there 843 of 843.
+
+### The reviewer's reading of sitting 11 and of the lowered level (2026-12-04)
+
+The reviewer read MESSAGE-18, the archived log and the repeat's run
+sheet. His verification was offline and focused; he did not rerun the
+full suite or operate the arm.
+
+**The three corrections:** the sweep and the report's outcome are closed.
+The shutdown wording is closed for a live run, with one path left open:
+the refusal against the servo's limits before `READY` ran the verified
+shutdown and returned without printing anything, so a sheet that says
+"powered until `RUN OVER`" gave the operator nothing to wait for there.
+
+**Sitting 11's figures reproduced by him:** 4.86 degrees peak and 2.02
+degrees RMS over 14,441 tracking rows, 0.83 rad/s as the fastest 50 ms
+mean, 0.833 Nm as the largest command beyond gravity, no bound and no
+limiter acting, 1000.04 Hz with no read or write failure and a 1.191 ms
+largest interval.
+
+**His reading of the friction term:**
+
+- On rows with the reference faster than 0.1 rad/s the elbow led by
+  2.92 degrees in positive travel and 1.48 in negative, the feedback at
+  -0.414 and +0.203 Nm on average: the feedback opposed the friction
+  term throughout.
+- The directional half-difference of the commanded torque beyond
+  gravity, less the model and rotor terms, is 0.191 Nm (0.184 Nm above
+  0.2 rad/s). The 0.2 Nm level is therefore an effective compensation
+  estimate from that run, not a measurement of sliding friction.
+- The directional offset is not to be assigned to the gravity model
+  alone: it can hold posture, inertia-model error and differences
+  between the two passes.
+- A correction: from 18.7 to 19.7 s the reference's speed ranged from
+  -0.039 to +0.141 rad/s (the sitting's record above says "within 0.1 rad/s"),
+  while the friction term swung from -0.479 to +0.500 Nm. The near-pause
+  reading stands.
+
+**His decision for the repeat:** one run at 0.2 Nm with the blend at
+0.02 rad/s, the effort limit kept at 1.5 Nm and the speed stop at
+2 rad/s. The limit is not lowered: the stalled command (1.24 Nm) already
+holds the model and rotor terms besides the cap and the level, lowering
+it would change the stalled response too, and the clamp needs no nominal
+case to show it. The simulated improvement is a prediction from a plant
+fitted to sitting 11; the repeat is its first test on the arm.
+
+**What changed after his reply:**
+
+- `94a100e`: the three exits between the activation and the switch to
+  current mode (held-posture read failure, a posture inside the
+  soft-limit margin band, the track's clearance against the servo's
+  limits) print the same `RUN OVER` line as every other end when the
+  verified shutdown succeeded. On an unclean shutdown the guard's
+  `SHUTDOWN FAULT` stays the only message. The emulator test asserts
+  the line for the servo-limit refusal and reaches the margin-band
+  refusal in a new case; the read failure is not reached by a test.
+- The repeat's run sheet: a timing probe with any read or write failure
+  is kept and repeated before the powered run (his rule, adopted by the
+  owner), and the comparison with sitting 11 lists the release posture,
+  the arrival, the lead by direction, the RMS error and the excursion
+  about 6.5 s into the motion.
+
+**State:** the operator's build rebuilt at `94a100e`, no errors or
+warnings. Full suite there 842 of 843. The one failure is
+`x7_pd_breakaway_smoke`, in its `bad_gap_stop_escalated` case: the
+case's base emulator run had a real failed read while the suite ran in
+parallel, so the copy tampered to look like one was accepted. The same
+failure was seen once before under load; the test passed alone in the
+same build right after, and at `da464d3` in the full suite. The test is
+untouched and the cause is open.
