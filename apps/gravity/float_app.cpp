@@ -273,8 +273,8 @@
 //      move_t0 and move_amplitude. The instructions add what the step
 //      does, how the forearm may answer, that hands stay off until the run
 //      is over, and that the step is taken only from rest. A step run is
-//      ENDED WITH THE ARM UNTOUCHED (reviewer, 2026-12-03; the owner
-//      catches the arm as it goes limp): at its end the joint may still be
+//      ENDED WITH THE ARM UNTOUCHED (reviewer, 2026-12-03; catching the
+//      arm is the owner's own procedure): at its end the joint may still be
 //      pushed by the PD, with up to the cap after a step it could not
 //      follow, or with the hold's answer after a step not taken with the
 //      joint off its anchor, and a hand on the arm can break it loose. The
@@ -896,6 +896,8 @@ std::size_t formatReady(char* buf, std::size_t size, double t) {
 // to let go: the operator has already decided that. `untouched`: x7_pd
 // --step, whose run is ended with the arm untouched (the joint may still
 // be pushed by the PD at its end; see the instructions before the switch).
+// The press only asks for the shutdown: the line does not say that the arm
+// is limp, which RUN OVER alone confirms (reviewer, 2026-12-04).
 std::size_t formatMarker(char* buf, std::size_t size, bool feel, double t,
                          double outer_deadline_s, double evaluation_window_s,
                          bool untouched) {
@@ -903,8 +905,9 @@ std::size_t formatMarker(char* buf, std::size_t size, bool feel, double t,
     const int n = std::snprintf(
         buf, size,
         "release marker recorded (t=%.2f s): to end the run press ENTER "
-        "again WITHOUT touching the arm (it goes limp at once: catch it "
-        "then); without it the run ends at t=%.2f s and the arm goes limp\n",
+        "again WITHOUT touching the arm (it asks for the shutdown; the "
+        "torque is off only once RUN OVER is printed); without it the run "
+        "ends at t=%.2f s and the arm goes limp\n",
         t, t + evaluation_window_s);
     return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
   }
@@ -2862,15 +2865,23 @@ void printInstructions(bool reply, bool feel, bool demonstration,
     // A step run ends with the arm untouched (reviewer, 2026-12-03): at
     // its end the joint may still be pushed by the PD, after a step it
     // could not follow (up to the cap) or after a step not taken with the
-    // joint off its anchor, and a hand on the arm can break it loose.
+    // joint off its anchor, and a hand on the arm can break it loose. The
+    // second ENTER is a request: torque-off is confirmed by RUN OVER only,
+    // and the wording must not present the keypress as that confirmation
+    // (reviewer, 2026-12-04). How the arm is caught is the operator's own
+    // procedure and is not prescribed here.
     std::printf("To end the run, do NOT take hold of the arm first. The %s "
                 "may still be pushing with up to %.2f Nm (a step it could "
                 "not follow, or a step not taken with the %s off its "
                 "place), and a touch can set the forearm moving.\n"
-                "Press ENTER a second time with the arm untouched: the "
-                "whole arm goes limp at once. Catch it then, and handle it "
-                "freely only after RUN OVER is printed (an ENTER within "
-                "%.0f s of another is ignored).\n"
+                "Press ENTER a second time with the arm untouched: this "
+                "asks the program to end the run and switch the torque "
+                "off, and the whole arm goes limp when it does, normally "
+                "within a moment, so stay ready for it. Only RUN OVER "
+                "confirms that the torque is off: handle the arm freely "
+                "only after it is printed, and treat the arm as powered if "
+                "the program reports a shutdown fault instead (an ENTER "
+                "within %.0f s of another is ignored).\n"
                 "Without a second ENTER the run ends %.1f s after the "
                 "first; without any ENTER it ends %.0f s after the start. "
                 "Either way the arm then goes limp: stay ready to catch "

@@ -1279,8 +1279,8 @@ EOF
       "^With less than 20 degrees of room to the joint's limit on that side at your first ENTER, the step is refused and the elbow just holds.$" \
       "^The step is taken only if the elbow has stayed within 1 count of where it was at your first ENTER for the last 0.5 s before it; otherwise there is no step and the elbow just holds.$" \
       "^To end the run, do NOT take hold of the arm first. The elbow may still be pushing with up to 1.00 Nm (a step it could not follow, or a step not taken with the elbow off its place), and a touch can set the forearm moving.$" \
-      "^Press ENTER a second time with the arm untouched: the whole arm goes limp at once. Catch it then, and handle it freely only after RUN OVER is printed (an ENTER within 1 s of another is ignored).$" \
-      "^release marker recorded (t=[0-9.]* s): to end the run press ENTER again WITHOUT touching the arm (it goes limp at once: catch it then); without it the run ends at t=[0-9.]* s and the arm goes limp$" \
+      "^Press ENTER a second time with the arm untouched: this asks the program to end the run and switch the torque off, and the whole arm goes limp when it does, normally within a moment, so stay ready for it. Only RUN OVER confirms that the torque is off: handle the arm freely only after it is printed, and treat the arm as powered if the program reports a shutdown fault instead (an ENTER within 1 s of another is ignored).$" \
+      "^release marker recorded (t=[0-9.]* s): to end the run press ENTER again WITHOUT touching the arm (it asks for the shutdown; the torque is off only once RUN OVER is printed); without it the run ends at t=[0-9.]* s and the arm goes limp$" \
       "$STOP_SENTENCE"; do
       echo "$run" | grep -q -- "$line" || {
         echo "step run ($dir): missing the console line $line"; exit 1;
@@ -1291,6 +1291,12 @@ EOF
     # "take hold of the arm, then ENTER"
     if echo "$run" | grep -q "take hold of the arm again\|hold the arm and press ENTER again\|limp in your hands"; then
       echo "step run ($dir): told to take hold of the arm before the second ENTER"
+      exit 1
+    fi
+    # the second ENTER asks for the shutdown; only RUN OVER confirms that
+    # the torque is off (reviewer, 2026-12-04): never "limp at once"
+    if echo "$run" | grep -q "limp at once\|[Cc]atch it then"; then
+      echo "step run ($dir): the second ENTER presented as torque-off"
       exit 1
     fi
     if echo "$run" | grep -q "PD level\|, level [0-9]\|(level [0-9]\|hold (no reference motion)\|reference motion"; then
