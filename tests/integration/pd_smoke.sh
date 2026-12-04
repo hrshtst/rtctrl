@@ -248,13 +248,16 @@
 #     window, without --loop, and on --loop grid with --level 2 or 3 or
 #     --velocity-hysteresis; --joint with another value, without one or
 #     twice; --joint elbow on the grid loop or without a loop, with
-#     --velocity-hysteresis, with --level 4 or with --feel; --level A on the
-#     wrist (named or by default), with --move, with --breakaway, or on the
-#     grid loop, and --level a or AA on the elbow; --step at --level 1, 2,
-#     3 or without a level, on the wrist, with --move, with --breakaway,
-#     with another word, without one, or twice; --track with --step, --move
-#     or --breakaway, at a gain level or without one, on the wrist, on the
-#     grid loop, without a value or twice, a missing file, frames not evenly
+#     --velocity-hysteresis, with --level 4 or with --feel; --level A with
+#     --move (on the wrist and the elbow), with --velocity-hysteresis on the
+#     wrist, with --breakaway, or on the grid loop (the wrist's and the
+#     elbow's), and --level a or AA on the elbow; --step at --level 1, 2,
+#     3 or without a level (on the elbow and at the wrist's level 1), on
+#     the wrist's grid loop, with --move, with --breakaway, with another
+#     word, without one, or twice; --track with --step, --move
+#     or --breakaway, at a gain level or without one (on the elbow and at
+#     the wrist's level 1), on the grid loop (the wrist's and the elbow's),
+#     without a value or twice, a missing file, frames not evenly
 #     spaced, the elbow's column within 10 degrees of a limit, a reference
 #     faster than half the speed stop (the default's and --speed-stop
 #     1.5's), a window too short; --speed-stop without --track, out of
@@ -3537,14 +3540,15 @@ if [ "$MODE" = grid ]; then
     --loop grid --level 3 --move
   refuse "x7_pd --loop grid refuses --velocity-hysteresis" "$PD" \
     --loop grid --level 1 --velocity-hysteresis
-  # --joint: wrist or elbow, once; the elbow on the reply loop only, without
+  # --joint: one of the seven arm joints' names, once; the elbow on the
+  # reply loop only, without
   # the hysteresis, against its own ladder (the loop named reply, so that
   # each is refused for its own reason).
-  refuse "--joint must be wrist or elbow, not shoulder" "$PD" \
+  refuse "--joint must be pan, tilt, twist, elbow, forearm, flex or wrist, not shoulder" "$PD" \
     --joint shoulder --loop reply --level 1
   refuse "--joint given more than once" "$PD" --joint wrist --joint elbow \
     --loop reply --level 1
-  refuse "--joint requires a value (wrist or elbow)" "$PD" --joint \
+  refuse "--joint requires a value (pan, tilt, twist, elbow, forearm, flex or wrist)" "$PD" --joint \
     --loop reply --level 1
   refuse "x7_pd --joint elbow requires --loop reply" "$PD" --joint elbow \
     --loop grid --level 1
@@ -3558,13 +3562,15 @@ if [ "$MODE" = grid ]; then
     "$PD" --joint elbow --loop reply
   refuse "x7_pd has no feel-check mode (--feel is x7_float's): an elbow PD run is a demonstration" \
     "$PD" --joint elbow --loop reply --level 1 --feel
-  # --level A (candidate A): the capital letter only, on the elbow only, as
-  # a hold, never with --breakaway, and the elbow's reply-paced loop only.
-  refuse "x7_pd --level A (candidate A) is offered on the elbow only (--joint elbow), not on the wrist" \
-    "$PD" --loop reply --level A
-  refuse "x7_pd --level A (candidate A) is offered on the elbow only (--joint elbow), not on the wrist" \
-    "$PD" --joint wrist --loop reply --level A
-  refuse "x7_pd --level A (candidate A) is offered on the elbow only (--joint elbow), not on the wrist" \
+  # --level A (candidate A): the capital letter only, as a hold, never with
+  # --breakaway, on the reply-paced loop only; on the wrist (named or by
+  # default) never with --move or --velocity-hysteresis, nor on the grid
+  # loop.
+  refuse "x7_pd --level A refuses --move: candidate A's first trial is a hold, with no reference motion" \
+    "$PD" --loop reply --level A --move
+  refuse "x7_pd --level A refuses --velocity-hysteresis: candidate A runs with the default velocity estimate" \
+    "$PD" --joint wrist --loop reply --level A --velocity-hysteresis
+  refuse "x7_pd --level A requires --loop reply: candidate A runs on the reply-paced loop only" \
     "$PD" --loop grid --level A
   refuse "--level must be one of the elbow PD's gain levels 1..3, not a (candidate A is --level A, the capital letter only)" \
     "$PD" --joint elbow --loop reply --level a
@@ -3578,17 +3584,18 @@ if [ "$MODE" = grid ]; then
     --loop grid --level A
   refuse "x7_pd requires --level N, one of the elbow PD's gain levels 1..3 (softest first), or --level A (candidate A)" \
     "$PD" --joint elbow --loop reply --move
-  # --step (candidate A's reference step): with --joint elbow --level A
-  # only, never with --move or --breakaway, positive or negative, once.
+  # --step (candidate A's reference step): with --level A only (on the
+  # wrist too, on the reply loop), never with --move or --breakaway,
+  # positive or negative, once.
   for level in 1 2 3; do
     refuse "x7_pd --step requires --level A: the reference step is candidate A's trial, not a gain level's (given: --level $level)" \
       "$PD" --joint elbow --loop reply --level "$level" --step positive
   done
   refuse "x7_pd --step requires --level A: the reference step is candidate A's trial, not a gain level's" \
     "$PD" --joint elbow --loop reply --step negative
-  refuse "x7_pd --step is offered on the elbow only, with candidate A (--joint elbow --level A), not on the wrist" \
-    "$PD" --loop reply --level A --step positive
-  refuse "x7_pd --step is offered on the elbow only, with candidate A (--joint elbow --level A), not on the wrist" \
+  refuse "x7_pd --level A requires --loop reply: candidate A runs on the reply-paced loop only" \
+    "$PD" --loop grid --level A --step positive
+  refuse "x7_pd --step requires --level A: the reference step is candidate A's trial, not a gain level's (given: --level 1)" \
     "$PD" --joint wrist --loop reply --level 1 --step negative
   refuse "x7_pd --step refuses --move: one reference change per run, the step or the motion" \
     "$PD" --joint elbow --loop reply --level A --step positive --move
@@ -3601,8 +3608,8 @@ if [ "$MODE" = grid ]; then
     "$PD" --joint elbow --loop reply --level A --step positive --step negative
   refuse "--step requires a value (positive or negative)" \
     "$PD" --joint elbow --loop reply --level A --step
-  # --track (candidate A following a recorded motion): with --joint elbow
-  # --level A on the reply loop only, never with --step, --move or
+  # --track (candidate A following a recorded motion): with --level A on
+  # the reply loop only (on the wrist too), never with --step, --move or
   # --breakaway, once, with a value; the motion loaded and checked before
   # the log: a missing file, frames not evenly spaced, the elbow's column
   # within 10 degrees of a limit (the model's: the servo's are read only at
@@ -3628,9 +3635,9 @@ if [ "$MODE" = grid ]; then
   done
   refuse "x7_pd --track requires --level A: the recorded motion is candidate A's trial, not a gain level's" \
     "$PD" --joint elbow --loop reply --track "$TRACK"
-  refuse "x7_pd --track is offered on the elbow only, with candidate A (--joint elbow --level A), not on the wrist" \
-    "$PD" --loop reply --level A --track "$TRACK"
-  refuse "x7_pd --track is offered on the elbow only, with candidate A (--joint elbow --level A), not on the wrist" \
+  refuse "x7_pd --track requires --loop reply: the recorded motion is followed on the reply-paced loop only" \
+    "$PD" --loop grid --level A --track "$TRACK"
+  refuse "x7_pd --track requires --level A: the recorded motion is candidate A's trial, not a gain level's (given: --level 1)" \
     "$PD" --joint wrist --loop reply --level 1 --track "$TRACK"
   refuse "x7_pd --track requires --loop reply: the recorded motion is followed on the reply-paced loop only" \
     "$PD" --joint elbow --loop grid --level A --track "$TRACK"

@@ -1183,89 +1183,113 @@ too. Nothing else is printed during the run.
 
 #### The joint PD on this loop (`x7_pd`)
 
-`x7_pd` is the same program as `x7_float` with one addition: one joint, the
-wrist rotation (canonical joint 6) or the elbow (canonical joint 3), runs
-`arm::JointPd`, a PD with gravity feedforward, while every other joint
-floats. The wrist and the elbow's gain ladder have run on the arm; the
-elbow's candidate A (below) has not yet. It takes the float's options
-except `--feel`, plus:
+`x7_pd` is the same program as `x7_float` with one addition: one arm
+joint runs `arm::JointPd`, a PD with gravity feedforward, while every other
+joint floats. The wrist and the elbow's gain ladder have run on the arm; the
+elbow's candidate A (below) has not yet, and neither has candidate A on any
+other joint. It takes the float's options except `--feel`, plus:
 
-- `--joint wrist|elbow` (default `wrist`): the joint under the PD. Each
-  has its own gain ladder and reference motion. The elbow runs on the
-  reply-paced loop only and without `--velocity-hysteresis`.
+- `--joint NAME` (default `wrist`): the joint under the PD, one of the
+  seven arm joints (the gripper is not offered). `pan` is the shoulder pan
+  (canonical joint 0, servo ID 2), `tilt` the shoulder tilt (1, ID 3),
+  `twist` the upper-arm twist (2, ID 4), `elbow` the elbow (3, ID 5),
+  `forearm` the forearm twist (4, ID 6), `flex` the wrist flex (5, ID 7)
+  and `wrist` the wrist rotation (6, ID 8). The wrist and the elbow each
+  have their own gain ladder and reference motion; the other five have
+  neither and run candidate A only (`--level A`, below). Every joint but
+  the wrist runs on the reply-paced loop only and without
+  `--velocity-hysteresis`.
 - `--loop grid|reply` (required here; there is no default): on the 100 Hz
   loop only the wrist's level 1 runs, without `--velocity-hysteresis`.
-- `--level N` (required, 1 to 3): the gain level, softest first.
-- `--level A` (elbow only, the capital letter): candidate A, one stiffer
-  setting outside the ladder (8 Nm/rad, 0.25 Nm s/rad) with its own cap
-  of 1.0 Nm on the feedback torque. It runs as a hold, as a hold with
+- `--level N` (the wrist and the elbow only; required, 1 to 3): the gain
+  level, softest first. On the other joints `--level A` is required.
+- `--level A` (every joint, the capital letter, `--loop reply` only):
+  candidate A, one stiffer setting outside any ladder with its own cap on
+  the feedback torque, from the per-joint table `arm_pd::kJoints` in
+  `crane_x7_tuning.hpp`: 8 Nm/rad, 0.25 Nm s/rad and a cap of 1.0 Nm on
+  the pan, the tilt, the twist and the elbow, 5 Nm/rad, 0.25 Nm s/rad and
+  0.5 Nm on the forearm, the flex and the wrist. Only the elbow's are its
+  own; the others are first figures borrowed from the elbow or the wrist,
+  screened only in a rigid tracking simulation, to be replaced joint by
+  joint after their own runs. It runs as a hold, as a hold with
   one reference step (`--step`, below) or following a recorded motion
-  (`--track`, below); `--move` is refused. Once the
-  elbow's friction lets go it returns the forearm
+  (`--track`, below); `--move` and `--velocity-hysteresis` are refused.
+  Once the elbow's friction lets go it returns the forearm
   fast, up to about 2 rad/s in simulation, which is where the motion
   stop acts; where friction plus an opposing load reach the cap it does
-  not return at all. The instructions printed before the switch say so.
-- `--step positive|negative` (with `--joint elbow --level A` only):
-  candidate A's reference step. 8 s after the release marker the elbow's
-  reference moves 10 degrees in that direction of joint 3, all at once,
-  and stays there (its speed is 0 throughout). Positive straightens the
-  elbow, negative bends it further. The forearm then swings
-  about 10 degrees by itself, fast (about 2 rad/s in simulation), or does
+  not return at all. On the other joints how fast it returns is not yet
+  known. The instructions printed before the switch say so.
+- `--step positive|negative` (with `--level A` only):
+  candidate A's reference step. 8 s after the release marker the joint's
+  reference moves 10 degrees in that direction of the joint, all at once,
+  and stays there (its speed is 0 throughout). On the elbow positive
+  straightens it and negative bends it further; on the pan positive swings
+  the whole arm counterclockwise seen from above and negative clockwise;
+  on the other joints the instructions name the joint's own direction.
+  The joint's moving part (the forearm on the elbow) then swings
+  about 10 degrees by itself, fast (about 2 rad/s in simulation on the
+  elbow; not yet known on the other joints), or does
   not move at all if friction holds it; either way the PD keeps pushing
-  with up to 1.0 Nm until the run ends, and the forearm may swing when it
-  is touched. A step run is therefore ended with the arm untouched: hands
+  with up to candidate A's cap until the run ends, and the moving part may
+  swing when it is touched. A step run is therefore ended with the arm
+  untouched: hands
   stay off from the marker on, the second ENTER is pressed without taking
   hold, and it only requests shutdown, as a timeout does: the arm is
   treated as powered until `RUN OVER` confirms torque-off (the console's
   instructions and the marker's line say so, in place of the hold's
   "take hold, then ENTER"; a reported shutdown fault in its place means
   the arm must still be treated as powered). The same holds after a step that was not taken with
-  the elbow off its place: the hold still pushes it back. The direction is
+  the joint off its place: the hold still pushes it back. The direction is
   the operator's choice, never
   swapped: with less than 20 degrees (the step plus 10 degrees of
-  clearance) between the elbow and its soft limit on that side at the
-  marker, or with the elbow outside its limits, the step is refused (one
-  console line) and the elbow holds for the whole run. The step is taken
-  only from rest: when its time comes, every reading of the elbow in the
+  clearance) between the joint and its soft limit on that side at the
+  marker, or with the joint outside its limits, the step is refused (one
+  console line) and the joint holds for the whole run. The step is taken
+  only from rest: when its time comes, every reading of the joint in the
   last 0.5 s must lie within 1 encoder count of where it was at the
   marker; otherwise it is dropped for good (one console line with the
-  elbow's distance in counts, `move_refused=2` in the log's summary) and
+  joint's distance in counts, `move_refused=2` in the log's summary) and
   the run goes on as a hold. One console line
   marks the cycle in which the step takes effect. `--step` is refused
-  before any bus contact without `--level A` (with a gain level, or on
-  the wrist), with `--move` or `--breakaway`, with any other word, or
+  before any bus contact without `--level A` (with a gain level, or
+  without a level), with `--move` or `--breakaway`, with any other word, or
   given twice; `--level A` without `--step` is the hold, unchanged. The
   log's `# pd:` line says `motion=step amplitude_rad=0.174532925` and
   `move_delay_s=8`, and its summary records the step in the motion's
   keys (`move_started`, `move_amplitude` with the step's sign,
   `move_refused`); `check_float_log.py --pd` recomputes the reference row
   by row from them.
-- `--track FILE.zvs [--speed-stop RAD_S]` (with `--joint elbow --level A
-  --loop reply` only): candidate A follows a recorded motion of the elbow.
+- `--track FILE.zvs [--speed-stop RAD_S]` (with `--level A --loop reply`
+  only): candidate A follows the joint's own column of a recorded motion.
   The file is loaded and checked before any bus contact (evenly spaced
-  frames, the elbow at least 10 degrees inside its limits throughout, a
+  frames, the joint at least 10 degrees inside its limits throughout, a
   peak speed of at most half the speed stop, a window long enough for the
   whole track); a failed check refuses the run with its reason. 3 s after
-  the release marker the reference moves the elbow to the motion's first
+  the release marker the reference moves the joint to the motion's first
   posture (at most 0.25 rad/s), rests there for 1 s, follows the motion
-  and then holds its last posture. If the elbow is not within 5 degrees of
+  and then holds its last posture. If the joint is not within 5 degrees of
   that posture and slower than 0.5 rad/s over the last 0.5 s of the rest,
   the motion never starts (`NOT ARRIVED`); if it stays more than 20 degrees
   off its moving reference for 0.5 s, the track ends (`TRACK LOST`). In
-  both cases the elbow stays powered and holds where it is. A feedforward
-  of at most 1.0 Nm is added outside the cap, and the total is bounded at
-  1.5 Nm. A track run's motion stop has no displacement limit, only the
+  both cases the joint stays powered and holds where it is. These
+  settings are the same on every joint. A feedforward is added outside the
+  cap and the total is bounded, from the joint's row of the table: at
+  most 1.0 Nm and 1.5 Nm in all on the pan, the tilt, the twist and the
+  elbow, 0.5 Nm and 1.0 Nm on the forearm, the flex and the wrist. A track
+  run's motion stop has no displacement limit, only the
   speed limit set by `--speed-stop` (0.5 to 4 rad/s, default 4); it ends
   like a step run, with the arm untouched. The log adds a `# track:` line
   (with the file's SHA-256, never its name), nine columns and a
   `# track_summary:` line.
-- `--move`: one reference motion out and back, slowly (wrist 0.3 rad,
+- `--move` (with a gain level, so on the wrist and the elbow only): one
+  reference motion out and back, slowly (wrist 0.3 rad,
   elbow 0.2 rad), starting 2 s after the release marker. The direction is
   chosen at the marker from the room to the joint's limits; with too
   little room, or with the joint outside its limits at the marker, the
   motion is refused and the joint holds. Without `--move`
   the joint holds its position.
-- `--velocity-hysteresis` (wrist only): the velocity estimate that keeps
+- `--velocity-hysteresis` (the wrist's gain levels only): the velocity
+  estimate that keeps
   encoder flicker out of the damping torque. It costs stability margin in
   simulation and is not the default (see the near-1 kHz page).
 
@@ -1279,7 +1303,7 @@ The release procedure is the float's: support the arm, wait for `READY`,
 press ENTER as you let go, and press ENTER again, holding the arm, to end
 the run. The joint floats with the rest of the arm until that first ENTER;
 from then on the PD holds it where it was at that moment. Its feedback
-torque is capped at 0.5 Nm (candidate A: 1.0 Nm). After the first ENTER the run ends by itself,
+torque is capped at 0.5 Nm (candidate A: its own cap, 1.0 Nm on the elbow). After the first ENTER the run ends by itself,
 with the arm limp, if any arm joint moves more than 30 degrees from where
 it was at that ENTER or faster than 2 rad/s (`MOTION STOP`); nothing stops
 it on tracking error, so the power cutoff stays within reach. Runs are demonstrations (default window

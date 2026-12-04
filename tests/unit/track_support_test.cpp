@@ -1,7 +1,9 @@
 // x7_pd --track's pure logic (apps/gravity/track_support.hpp): the SHA-256
 // the log records of the motion's file, the home move's duration against
 // JointPd's own, the motion's column on a 1 ms grid, the refusals before
-// any bus contact and the decision at the release marker.
+// any bus contact (naming the run's joint) and the decision at the release
+// marker; and the per-joint table of candidate A and the track
+// (crane_x7_tuning.hpp, arm_pd::kJoints).
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -300,17 +302,17 @@ TEST_CASE("x7_pd --track keeps its clearance from the soft limits",
   // to -0.25, both included
   const double lo = -2.5, hi = 0.0, clearance = 0.25;
   CHECK(gravity::trackClearanceRefusal(column(-2.25, -0.25), lo, hi,
-                                       clearance, "model")
+                                       clearance, "model", "elbow")
             .empty());
   const std::string below = gravity::trackClearanceRefusal(
-      column(-2.2578125, -1.0), lo, hi, clearance, "the model's");
+      column(-2.2578125, -1.0), lo, hi, clearance, "the model's", "elbow");
   CHECK_THAT(below, ContainsSubstring("the motion takes the elbow to -129.36 "
                                       "degrees (-2.2578 rad), below -128.92 "
                                       "degrees (-2.2500 rad): its lower limit "
                                       "of -143.24 degrees (the model's) plus "
                                       "the 14 degrees of clearance"));
   const std::string above = gravity::trackClearanceRefusal(
-      column(-2.0, -0.2421875), lo, hi, clearance, "the servo's");
+      column(-2.0, -0.2421875), lo, hi, clearance, "the servo's", "elbow");
   CHECK_THAT(above, ContainsSubstring("the motion takes the elbow to -13.88 "
                                       "degrees (-0.2422 rad), above -14.32 "
                                       "degrees (-0.2500 rad): its upper limit "
@@ -319,24 +321,120 @@ TEST_CASE("x7_pd --track keeps its clearance from the soft limits",
   // the elbow's own clearance on its model limits
   CHECK_FALSE(gravity::trackClearanceRefusal(
                   column(-1.0, -0.1), -2.8, 0.0, elbow::kTrackClearanceRad,
-                  "model")
+                  "model", "elbow")
                   .empty());
   gravity::TrackColumn bad = column(-1.0, -0.5);
   bad.finite = false;
-  CHECK_THAT(gravity::trackClearanceRefusal(bad, lo, hi, clearance, "model"),
-             ContainsSubstring("not a number"));
+  CHECK_THAT(gravity::trackClearanceRefusal(bad, lo, hi, clearance, "model",
+                                            "elbow"),
+             ContainsSubstring("the motion gives the elbow a value that is "
+                               "not a number"));
+}
+
+// The refusals name the run's joint (x7_pd --joint's value), with the same
+// figures and bounds whichever it is.
+TEST_CASE("x7_pd --track's clearance refusal names the run's joint",
+          "[gravity][track]") {
+  const double lo = -2.5, hi = 0.0, clearance = 0.25;
+  CHECK(gravity::trackClearanceRefusal(column(-2.25, -0.25), lo, hi,
+                                       clearance, "model", "pan")
+            .empty());
+  const std::string below = gravity::trackClearanceRefusal(
+      column(-2.2578125, -1.0), lo, hi, clearance, "the model's", "pan");
+  CHECK_THAT(below, ContainsSubstring("the motion takes the pan to -129.36 "
+                                      "degrees (-2.2578 rad), below -128.92 "
+                                      "degrees (-2.2500 rad): its lower limit "
+                                      "of -143.24 degrees (the model's) plus "
+                                      "the 14 degrees of clearance"));
+  CHECK(below.find("elbow") == std::string::npos);
+  const std::string above = gravity::trackClearanceRefusal(
+      column(-2.0, -0.2421875), lo, hi, clearance, "the servo's", "flex");
+  CHECK_THAT(above, ContainsSubstring("the motion takes the flex to -13.88 "
+                                      "degrees (-0.2422 rad), above -14.32 "
+                                      "degrees (-0.2500 rad): its upper limit "
+                                      "of 0.00 degrees (the servo's) less the "
+                                      "14 degrees of clearance"));
+  gravity::TrackColumn bad = column(-1.0, -0.5);
+  bad.finite = false;
+  CHECK_THAT(gravity::trackClearanceRefusal(bad, lo, hi, clearance, "model",
+                                            "wrist"),
+             ContainsSubstring("the motion gives the wrist a value that is "
+                               "not a number"));
 }
 
 TEST_CASE("x7_pd --track's reference speed stays within half the speed stop",
           "[gravity][track]") {
-  CHECK(gravity::trackSpeedRefusal(column(-1.0, -0.5, 2.0), 4.0).empty());
-  CHECK(gravity::trackSpeedRefusal(column(-1.0, -0.5, 0.25), 0.5).empty());
+  CHECK(gravity::trackSpeedRefusal(column(-1.0, -0.5, 2.0), 4.0, "elbow")
+            .empty());
+  CHECK(gravity::trackSpeedRefusal(column(-1.0, -0.5, 0.25), 0.5, "elbow")
+            .empty());
   const std::string fast =
-      gravity::trackSpeedRefusal(column(-1.0, -0.5, 1.0000001), 2.0);
+      gravity::trackSpeedRefusal(column(-1.0, -0.5, 1.0000001), 2.0, "elbow");
   CHECK_THAT(fast, ContainsSubstring("the motion's peak elbow speed is 1.0000 "
                                      "rad/s, above 1.0000 rad/s: half the "
                                      "speed stop of 2 rad/s"));
-  CHECK_THAT(gravity::trackSpeedRefusal(column(-1.0, -0.5, 0.4), 0.75),
-             ContainsSubstring("above 0.3750 rad/s: half the speed stop of "
-                               "0.75 rad/s"));
+  CHECK_THAT(
+      gravity::trackSpeedRefusal(column(-1.0, -0.5, 0.4), 0.75, "elbow"),
+      ContainsSubstring("above 0.3750 rad/s: half the speed stop of "
+                        "0.75 rad/s"));
+  // another joint: its name, the same figures
+  CHECK(gravity::trackSpeedRefusal(column(-1.0, -0.5, 2.0), 4.0, "tilt")
+            .empty());
+  CHECK_THAT(
+      gravity::trackSpeedRefusal(column(-1.0, -0.5, 1.0000001), 2.0, "tilt"),
+      ContainsSubstring("the motion's peak tilt speed is 1.0000 rad/s, above "
+                        "1.0000 rad/s: half the speed stop of 2 rad/s"));
+}
+
+// The per-joint table of candidate A and the track (crane_x7_tuning.hpp,
+// arm_pd::kJoints): one row per arm joint, in canonical order; the elbow's
+// row is elbow_pd's figures; every row within the bounds the elbow's were
+// chosen under (Kd <= 0.25: 0.10 Nm per encoder count at most, see
+// elbow_pd), with an effort limit that leaves the feedback its whole cap.
+TEST_CASE("arm_pd's table has one sane row per arm joint and the elbow's "
+          "own figures",
+          "[gravity][track][tuning]") {
+  namespace arm_pd = rtctrl::arm::tuning::arm_pd;
+  REQUIRE(arm_pd::kJointCount == 7);
+  static_assert(sizeof arm_pd::kJoints / sizeof arm_pd::kJoints[0] == 7,
+                "one row per arm joint");
+  // the gripper (canonical 7) has no row
+  CHECK(arm_pd::kJointCount == kCanonicalDof - 1);
+  // indices 0..6, each once, each row at its own index
+  std::vector<int> seen(arm_pd::kJointCount, 0);
+  for (int i = 0; i < arm_pd::kJointCount; ++i) {
+    const arm_pd::Joint& j = arm_pd::kJoints[i];
+    INFO("row " << i << " (joint " << j.joint << ")");
+    CHECK(j.joint == i);
+    REQUIRE(j.joint >= 0);
+    REQUIRE(j.joint < arm_pd::kJointCount);
+    ++seen[j.joint];
+    CHECK(std::isfinite(j.candidate_a.kp));
+    CHECK(std::isfinite(j.candidate_a.kd));
+    CHECK(j.candidate_a.kp > 0.0);
+    CHECK(j.candidate_a.kd > 0.0);
+    CHECK(j.candidate_a.kd <= 0.25);
+    CHECK(j.candidate_a_cap_nm > 0.0);
+    CHECK(j.track_ff_friction_nm >= 0.0);
+    CHECK(j.track_ff_rotor >= 0.0);
+    CHECK(j.track_ff_limit_nm > 0.0);
+    CHECK(j.track_effort_limit_nm >= j.candidate_a_cap_nm);
+  }
+  for (int i = 0; i < arm_pd::kJointCount; ++i) {
+    INFO("joint " << i);
+    CHECK(seen[i] == 1);
+  }
+  // the elbow's row is elbow_pd's
+  const arm_pd::Joint& e = arm_pd::kJoints[elbow::kJoint];
+  CHECK(e.joint == elbow::kJoint);
+  CHECK(e.candidate_a.kp == elbow::kCandidateA.kp);
+  CHECK(e.candidate_a.kd == elbow::kCandidateA.kd);
+  CHECK(e.candidate_a_cap_nm == elbow::kCandidateATorqueCapNm);
+  CHECK(e.track_ff_friction_nm == elbow::kTrackFfFrictionNm);
+  CHECK(e.track_ff_rotor == elbow::kTrackFfRotor);
+  CHECK(e.track_ff_limit_nm == elbow::kTrackFfLimitNm);
+  CHECK(e.track_effort_limit_nm == elbow::kTrackEffortLimitNm);
+  // the wrist's row is the wrist's own canonical joint
+  CHECK(arm_pd::kJoints[rtctrl::arm::tuning::wrist_pd::kJoint].joint ==
+        rtctrl::arm::tuning::wrist_pd::kJoint);
 }

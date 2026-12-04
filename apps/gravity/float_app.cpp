@@ -75,13 +75,13 @@
 //                 [--loop grid|reply [--rt-priority N --rt-cpu C]]
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
-//                 [--joint wrist|elbow]
+//                 [--joint pan|tilt|twist|elbow|forearm|flex|wrist]
 //                 --level N|A [--move] [--step positive|negative]
 //                 [--velocity-hysteresis] [--evaluation-time seconds]
 //                 --loop grid|reply [--rt-priority N --rt-cpu C]
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
-//                 --joint elbow --level A --track motion.zvs
+//                 [--joint NAME] --level A --track motion.zvs
 //                 [--speed-stop rad/s] [--evaluation-time seconds]
 //                 --loop reply [--rt-priority N --rt-cpu C] [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
@@ -202,45 +202,58 @@
 //    * the end of the run prints a loop summary (rate, intervals,
 //      failures, reply-to-write times, why the arm stopped).
 //
-// x7_pd (FloatApp::kWristPd): one joint runs arm::JointPd at one of the
-// gain levels of its tuning table, every other joint floats exactly as in
+// x7_pd (FloatApp::kWristPd): one arm joint runs arm::JointPd at one of the
+// settings of its tuning, every other joint floats exactly as in
 // x7_float (JointPd emits the same g(q) there). --joint picks the joint
-// (PdJointSpec below): wrist (the default) is the wrist rotation joint
-// (canonical joint 6, rtctrl::arm::tuning::wrist_pd), on either loop;
-// elbow is the elbow (canonical joint 3, servo ID 5,
-// rtctrl::arm::tuning::elbow_pd), on the reply-paced loop only. Below,
-// "the joint" is the selected one and its constants are its table's.
+// (PdJointSpec below), one of the seven arm joints (canonical 0..6; the
+// gripper is not offered) by name: pan (0, servo ID 2), tilt (1, ID 3),
+// twist (2, ID 4), elbow (3, ID 5), forearm (4, ID 6), flex (5, ID 7) and
+// wrist (6, ID 8, the default). The wrist (the wrist rotation joint,
+// rtctrl::arm::tuning::wrist_pd) has a gain ladder and runs on either
+// loop; the elbow (rtctrl::arm::tuning::elbow_pd) has a gain ladder and
+// runs on the reply-paced loop only; every other joint has no ladder
+// (candidate A only) and runs on the reply-paced loop only. Every joint's
+// candidate A and track figures are its row of
+// rtctrl::arm::tuning::arm_pd::kJoints; the step's and the track's other
+// settings are shared (elbow_pd). Below, "the joint" is the selected one
+// and its constants are its table's.
 // Everything above holds unchanged (the activation, the position-mode
 // start, the soft-limit start check, the preloaded switch, the release
 // protocol, the backstops, the verified shutdown and the log), except:
-//    * --level N (required, 1..kLevelCount of the joint's ladder) picks the
-//      gains; --move asks for one reference motion; --feel is refused;
-//      --joint takes wrist or elbow, once. Each is refused before any bus
-//      contact when invalid.
-//    * --level A (the capital letter only) selects the elbow's candidate A
-//      (elbow_pd::kCandidateA: one stiffer setting OUTSIDE the ladder, with
-//      its own cap, kCandidateATorqueCapNm; PdJointSpec::candidate_a)
+//    * --level N (required, 1..kLevelCount of the joint's ladder; the wrist
+//      and the elbow only) picks the gains; --move asks for one reference
+//      motion (with a ladder level only); --feel is refused; --joint takes
+//      one of the seven names, once. Each is refused before any bus
+//      contact when invalid. On a joint without a ladder --level must be A.
+//    * --level A (the capital letter only) selects the joint's candidate A
+//      (arm_pd::kJoints[joint].candidate_a: one stiffer setting OUTSIDE any
+//      ladder, with its own cap, candidate_a_cap_nm; PdJointSpec::figures)
 //      instead of a ladder level. Refused before the log is created and
-//      before any bus contact: on the wrist, with --move (the reference
-//      motion is not part of A's first trial), and, as every level, with
+//      before any bus contact: with --move (the reference motion is not
+//      part of A's first trial), with --velocity-hysteresis (A runs with the
+//      default velocity estimate), on --loop grid (the wrist's grid loop
+//      runs its level 1 only), and, as every level, with
 //      --breakaway; any other token (a lower-case a too) is refused as an
 //      unknown level. Everything below holds for A unchanged, with the
 //      run's cap (PdRun::capNm) where the ladder's stands: configurePd, the
 //      "# pd:" line (level=A, A's kp, kd and cap_nm), the instructions and
 //      the closing summary ("candidate A" where a ladder run says
 //      "level N"). The instructions add two sentences for A: its feedback
-//      can reach the larger cap and returns the forearm quickly once it
-//      moves, and such a return can trip the motion stop. The motion stop,
-//      the release protocol, the backstops and the shutdown are the
-//      ladder's.
-//    * --step positive|negative (with --joint elbow --level A only, hence
-//      --loop reply; the words and the sign convention of --breakaway on
-//      joint 3) adds candidate A's reference step to the hold: the trial of
-//      its return without a hand (owner's choice 2026-12-03;
+//      can reach the larger cap and returns the joint's moving part (the
+//      forearm on the elbow; PdJointSpec::moving_part) quickly once it
+//      moves (the elbow's speed seen in simulation; on another joint, that
+//      it is not yet known), and such a return can trip the motion stop.
+//      The motion stop, the release protocol, the backstops and the
+//      shutdown are the ladder's.
+//    * --step positive|negative (with --level A only, hence --loop reply;
+//      the words and the sign convention of --breakaway on the elbow, on
+//      the joint's own sign) adds candidate A's reference step to the hold:
+//      the trial of its return without a hand (owner's choice 2026-12-03;
 //      elbow_pd::kCandidateAStepRad, kCandidateAStepDelayS,
-//      kCandidateAStepClearanceRad; PdJointSpec::candidate_a_step_*).
+//      kCandidateAStepClearanceRad, shared by every joint;
+//      PdJointSpec::candidate_a_step_*).
 //      Refused before the log is created and before any bus contact,
-//      each with its own message: with --breakaway, on the wrist, without
+//      each with its own message: with --breakaway, without
 //      --level A (a ladder level, or no level), with --move, with another
 //      word or without one, and given twice. The observer of the engaging
 //      sample decides it as it decides a move: when the anchor just taken
@@ -275,7 +288,8 @@
 //      when its time came (not at rest). A step set but not yet decided
 //      when the run ended has move_started=0 and move_refused=0 with its
 //      move_t0 and move_amplitude. The instructions add what the step
-//      does, how the forearm may answer, that hands stay off until the run
+//      does, how the joint's moving part (the forearm on the elbow) may
+//      answer, that hands stay off until the run
 //      is over, and that the step is taken only from rest. A step run is
 //      ENDED WITH THE ARM UNTOUCHED (reviewer, 2026-12-03; catching the
 //      arm is the owner's own procedure): at its end the joint may still be
@@ -289,19 +303,20 @@
 //      inside its 30 degrees), the cap, the gain ramp, the backstops, the
 //      second ENTER and the shutdown are unchanged. --level A without
 //      --step is the hold above, unchanged.
-//    * --track FILE.zvs (with --joint elbow --level A --loop reply only):
-//      candidate A follows a recorded motion on the elbow
-//      (JointPd::startTrack, elbow_pd::kTrack*; NOT yet run on the arm).
+//    * --track FILE.zvs (with --level A --loop reply only): candidate A
+//      follows the joint's column of a recorded motion (JointPd::startTrack;
+//      the shared elbow_pd::kTrack* and the joint's arm_pd feedforward and
+//      effort limit).
 //      Refused before the log is created and before any bus contact, each
 //      with its own message: with --step, --move or --breakaway, without
-//      --level A, on the wrist, on --loop grid, without a value or given
+//      --level A, on --loop grid, without a value or given
 //      twice; --speed-stop X (the track's motion stop, kTrackSpeedStopRadS
 //      by default, X within [kTrackSpeedStopMinRadS, kTrackSpeedStopRadS])
 //      without --track, out of that range, not a number, without a value or
 //      given twice. The file is loaded then (model::ZvsTrajectory, then
 //      model::SplineTrajectory::fromZvs with its default options: any
 //      exception is a refusal that prints its text) and checked on a 1 ms
-//      grid (gravity/track_support.hpp): the elbow's column within the
+//      grid (gravity/track_support.hpp): the joint's column within the
 //      model's joint limits less kTrackClearanceRad at either end, its peak
 //      reference speed at most half the speed stop, and the evaluation
 //      window at least the start delay, the shortest home move, the rest,
@@ -336,10 +351,11 @@
 //      --loop grid runs the wrist at --level 1 only, without
 //      --velocity-hysteresis: levels 2 and 3 and the hysteresis are
 //      qualified in simulation on the reply-paced loop only (at 100 Hz,
-//      level 3 oscillates against the cap in simulation). --joint elbow
+//      level 3 oscillates against the cap in simulation). Every other joint
 //      requires --loop reply and refuses --velocity-hysteresis (offered on
-//      the wrist only). Each refusal comes before the log is created and
-//      before any bus contact.
+//      the wrist only), and candidate A requires --loop reply on the wrist
+//      too. Each refusal comes before the log is created and before any bus
+//      contact.
 //    * PD runs are demonstrations, never acceptance evidence: the default
 //      evaluation window is 30 s (default duration 45 s), the window keeps
 //      the reviewed 5..50 s range and the duration rules, and the 10 s
@@ -352,8 +368,8 @@
 //      cycle's observer asks for the engagement, so the NEXT cycle's sample
 //      (the engaging sample) anchors the reference where the joint is at
 //      that moment and starts the gain ramp; its own feedback is zero. The
-//      feedback torque is capped at kTorqueCapNm (candidate A: at
-//      kCandidateATorqueCapNm); nothing stops or trips
+//      feedback torque is capped at kTorqueCapNm (candidate A: at the
+//      joint's candidate_a_cap_nm); nothing stops or trips
 //      the run on tracking error or on the PD's saturation (a nudge by hand
 //      saturates it by design).
 //    * the motion stop (gravity/motion_envelope.hpp; gate-2 review, owner
@@ -389,7 +405,8 @@
 //      outside the soft limits (the joint carried there before the marker;
 //      the motion's return leg would end outside them), the motion is
 //      REFUSED: the run continues as a hold, and one console line says so.
-//    * the log header says "# run_mode: wrist-pd" (or "elbow-pd") and adds
+//    * the log header says "# run_mode: <name>-pd" (wrist-pd, elbow-pd,
+//      pan-pd, ...: --joint's value) and adds
 //      a "# pd:" line (joint, level, gains, cap, filter, ramp, motion and
 //      its unsigned amplitude, anchor=release) and a "# motion_stop:" line
 //      (the stop's limits, joints 0-6, from the release); each row appends
@@ -441,8 +458,9 @@
 //      and ends the probe before the run ends, and the ended probe still
 //      records the tripping sample in its travel after the end (finding 3).
 //      One console line per probe transition (statements only).
-//      Refused before any bus contact: on the wrist, on --loop grid (or
-//      without --loop), with --level (the probe has no gain level), --move,
+//      Refused before any bus contact: on any joint but the elbow, on
+//      --loop grid (or without --loop), with --level (the probe has no gain
+//      level), --move,
 //      --velocity-hysteresis or --feel, given twice, without a value or with
 //      another; --breakaway-ceiling without --breakaway, given twice,
 //      without a value, not a number, or not well formed. Defaults follow
@@ -613,15 +631,19 @@ using ReportingGravityComp = Reporting<arm::GravityComp>;
 // [s].
 constexpr double kMoveDelayS = 2.0;
 
-// x7_pd --level A: the forearm's return speed seen in simulation, for the
-// instructions [rad/s] (crane_x7_tuning.hpp, elbow_pd::kCandidateA: up to
-// 1.6 rad/s on the dry-friction screen's assumptions, about 2 rad/s with
-// easier sliding).
+// x7_pd --level A on the elbow: the forearm's return speed seen in
+// simulation, for the instructions [rad/s] (crane_x7_tuning.hpp,
+// elbow_pd::kCandidateA: up to 1.6 rad/s on the dry-friction screen's
+// assumptions, about 2 rad/s with easier sliding). No other joint has one
+// (PdJointSpec::candidate_a_return_sim_rad_s).
 constexpr double kCandidateAReturnSpeedSimRadS = 2.0;
 
-// x7_pd's joint (--joint): its tuning table (crane_x7_tuning.hpp, one
-// source for the app, the sim acceptance and the tests) and how the console
-// names it. Every use of the joint's constants goes through one of these.
+// x7_pd's joint (--joint): its tuning (crane_x7_tuning.hpp, one source for
+// the app, the sim acceptance and the tests: the wrist's and the elbow's
+// ladders in wrist_pd and elbow_pd, candidate A and the track's per-joint
+// figures in arm_pd::kJoints, the step's and the track's shared settings in
+// elbow_pd) and how the console names it. Every use of the joint's constants
+// goes through one of these.
 struct PdJointSpec {
   const char* name;  // --joint's value; the log's run_mode is "<name>-pd"
   const char* article;  // "a" or "an", before the name in the texts
@@ -636,10 +658,19 @@ struct PdJointSpec {
   // line's ("the hand rotates" before the run, "the hand turns" at it).
   const char* motion_intro;
   const char* motion_start;
+  // What candidate A returns or a step moves, and how, in the instructions:
+  // "returns the <moving_part> quickly", "The <moving_part> then
+  // <moving_verb> about 10 degrees", "may <moving_verb_base> when it is
+  // touched" ("forearm", "swings", "swing" on the elbow).
+  const char* moving_part;
+  const char* moving_verb;
+  const char* moving_verb_base;
   // --loop grid (the 100 Hz loop) is offered: the wrist (at level 1 only),
-  // not the elbow.
+  // no other joint.
   bool grid_loop_offered;
-  const arm::tuning::PdLevel* levels;  // the gain ladder, softest first
+  // The gain ladder, softest first, and its cap: the wrist's and the
+  // elbow's; every other joint has none (null, 0 and 0: --level A only).
+  const arm::tuning::PdLevel* levels;
   int level_count;
   double torque_cap_nm;
   double velocity_filter_tau;  // [s]
@@ -649,37 +680,119 @@ struct PdJointSpec {
   double velocity_hysteresis_rad;
   double velocity_residual_tau;  // [s]
   double ramp_s;
+  // --move's reference motion: the wrist's and the elbow's (with a ladder
+  // level); 0 on every other joint, where it is not offered.
   double move_amplitude;   // [rad], unsigned
   double move_peak_speed;  // [rad/s]
   // --breakaway (the breakaway probe, gravity/breakaway_probe.hpp) is
-  // offered: the elbow, not the wrist.
+  // offered: the elbow only.
   bool breakaway_offered;
-  // --level A (candidate A: one setting outside the ladder, with its own
-  // bound on the feedback torque) is offered: the elbow's
-  // (elbow_pd::kCandidateA, kCandidateATorqueCapNm), not the wrist's (null
-  // and 0).
-  const arm::tuning::PdLevel* candidate_a;
-  double candidate_a_torque_cap_nm;
+  // --level A (candidate A: one setting outside any ladder, with its own
+  // bound on the feedback torque) and --track's feedforward and effort
+  // limit: the joint's row of arm_pd::kJoints (every arm joint has one).
+  const arm::tuning::arm_pd::Joint* figures;
+  // candidate A's return speed seen in simulation, for the instructions
+  // [rad/s]: the elbow's (kCandidateAReturnSpeedSimRadS); 0 on every other
+  // joint, where it is not yet known (the texts say so).
+  double candidate_a_return_sim_rad_s;
   // --step (candidate A's reference step): its size [rad], unsigned, its
   // time after the release marker [s] and the room it needs beyond its size
-  // on its side [rad] (elbow_pd::kCandidateAStep*); 0 where candidate A is
-  // not offered.
+  // on its side [rad] (elbow_pd::kCandidateAStep*, shared by every joint).
   double candidate_a_step_rad;
   double candidate_a_step_delay_s;
   double candidate_a_step_clearance_rad;
   // The step's rest check (JointPd::startStep): every reading of the
   // joint in the last candidate_a_step_rest_s [s] before the step within
   // candidate_a_step_rest_counts encoder counts of the anchor's
-  // (elbow_pd::kCandidateAStepRest*); 0 where candidate A is not offered.
+  // (elbow_pd::kCandidateAStepRest*, shared by every joint).
   int candidate_a_step_rest_counts;
   double candidate_a_step_rest_s;
   // What the operator sees the joint do on a positive and on a negative
-  // step, whatever the posture (the elbow's angle is 0 with the arm
-  // straight and negative when bent, limits -161 to 0 degrees); null where
-  // candidate A is not offered.
+  // step (and a home move that way), whatever the posture (the elbow's
+  // angle is 0 with the arm straight and negative when bent, limits -161 to
+  // 0 degrees).
   const char* step_positive_does;
   const char* step_negative_does;
 };
+
+namespace arm_pd = rtctrl::arm::tuning::arm_pd;
+
+// A joint with no gain ladder (every arm joint but the wrist and the
+// elbow): candidate A only, on the reply-paced loop, as a hold, with --step
+// or with --track; the step's and the track's shared settings from
+// elbow_pd.
+constexpr PdJointSpec candidateAOnlySpec(
+    const char* name, int joint, const char* part, int dxl_id,
+    const char* moves, const char* moving_part, const char* moving_verb,
+    const char* moving_verb_base, const char* step_positive_does,
+    const char* step_negative_does) {
+  return PdJointSpec{
+      name,                                   // name
+      "a",                                    // article
+      joint,                                  // joint
+      part,                                   // part
+      dxl_id,                                 // dxl_id
+      true,                                   // name_servo
+      moves,                                  // motion_intro
+      moves,                                  // motion_start
+      moving_part,                            // moving_part
+      moving_verb,                            // moving_verb
+      moving_verb_base,                       // moving_verb_base
+      false,                                  // grid_loop_offered
+      nullptr,                                // levels
+      0,                                      // level_count
+      0.0,                                    // torque_cap_nm
+      elbow_pd::kVelocityFilterTau,           // velocity_filter_tau
+      false,                                  // velocity_hysteresis_offered
+      0.0,                                    // velocity_hysteresis_rad
+      0.0,                                    // velocity_residual_tau
+      elbow_pd::kRampS,                       // ramp_s
+      0.0,                                    // move_amplitude
+      0.0,                                    // move_peak_speed
+      false,                                  // breakaway_offered
+      &arm_pd::kJoints[joint],                // figures
+      0.0,                                    // candidate_a_return_sim_rad_s
+      elbow_pd::kCandidateAStepRad,           // candidate_a_step_rad
+      elbow_pd::kCandidateAStepDelayS,        // candidate_a_step_delay_s
+      elbow_pd::kCandidateAStepClearanceRad,  // candidate_a_step_clearance_rad
+      elbow_pd::kCandidateAStepRestCounts,    // candidate_a_step_rest_counts
+      elbow_pd::kCandidateAStepRestS,         // candidate_a_step_rest_s
+      step_positive_does,                     // step_positive_does
+      step_negative_does,                     // step_negative_does
+  };
+}
+
+constexpr PdJointSpec kPanPdSpec = candidateAOnlySpec(
+    "pan", 0, "shoulder pan joint", 2, "the whole arm swings about the base",
+    "whole arm", "swings", "swing",
+    "the whole arm swings counterclockwise seen from above",
+    "the whole arm swings clockwise seen from above");
+
+constexpr PdJointSpec kTiltPdSpec = candidateAOnlySpec(
+    "tilt", 1, "shoulder tilt joint", 3,
+    "the upper arm tilts and the whole arm with it", "upper arm", "tilts",
+    "tilt", "the upper arm tilts in the joint's positive direction",
+    "the upper arm tilts in the joint's negative direction");
+
+constexpr PdJointSpec kTwistPdSpec = candidateAOnlySpec(
+    "twist", 2, "upper-arm twist joint", 4,
+    "the forearm swings about the upper arm", "forearm", "swings", "swing",
+    "the forearm swings about the upper arm in the joint's positive "
+    "direction",
+    "the forearm swings about the upper arm in the joint's negative "
+    "direction");
+
+constexpr PdJointSpec kForearmPdSpec = candidateAOnlySpec(
+    "forearm", 4, "forearm twist joint", 6, "the hand rolls about the forearm",
+    "hand", "rolls", "roll",
+    "the hand rolls about the forearm in the joint's positive direction",
+    "the hand rolls about the forearm in the joint's negative direction");
+
+constexpr PdJointSpec kFlexPdSpec = candidateAOnlySpec(
+    "flex", 5, "wrist flex joint", 7, "the hand bends at the wrist", "hand",
+    "bends", "bend",
+    "the hand bends at the wrist in the joint's positive direction",
+    "the hand bends at the wrist in the joint's negative direction");
 
 constexpr PdJointSpec kWristPdSpec{
     "wrist",                         // name
@@ -690,6 +803,9 @@ constexpr PdJointSpec kWristPdSpec{
     false,                           // name_servo
     "the hand rotates",              // motion_intro
     "the hand turns",                // motion_start
+    "hand",                          // moving_part
+    "rotates",                       // moving_verb
+    "rotate",                        // moving_verb_base
     true,                            // grid_loop_offered
     wrist_pd::kLevels,               // levels
     wrist_pd::kLevelCount,           // level_count
@@ -702,15 +818,15 @@ constexpr PdJointSpec kWristPdSpec{
     wrist_pd::kMoveAmplitude,        // move_amplitude
     wrist_pd::kMovePeakSpeed,        // move_peak_speed
     false,                           // breakaway_offered
-    nullptr,                         // candidate_a
-    0.0,                             // candidate_a_torque_cap_nm
-    0.0,                             // candidate_a_step_rad
-    0.0,                             // candidate_a_step_delay_s
-    0.0,                             // candidate_a_step_clearance_rad
-    0,                               // candidate_a_step_rest_counts
-    0.0,                             // candidate_a_step_rest_s
-    nullptr,                         // step_positive_does
-    nullptr,                         // step_negative_does
+    &arm_pd::kJoints[wrist_pd::kJoint],  // figures
+    0.0,                             // candidate_a_return_sim_rad_s
+    elbow_pd::kCandidateAStepRad,    // candidate_a_step_rad
+    elbow_pd::kCandidateAStepDelayS,  // candidate_a_step_delay_s
+    elbow_pd::kCandidateAStepClearanceRad,  // candidate_a_step_clearance_rad
+    elbow_pd::kCandidateAStepRestCounts,    // candidate_a_step_rest_counts
+    elbow_pd::kCandidateAStepRestS,         // candidate_a_step_rest_s
+    "the hand rotates in the joint's positive direction",  // step_positive_does
+    "the hand rotates in the joint's negative direction",  // step_negative_does
 };
 
 constexpr PdJointSpec kElbowPdSpec{
@@ -722,6 +838,9 @@ constexpr PdJointSpec kElbowPdSpec{
     true,                          // name_servo
     "the forearm swings",          // motion_intro
     "the forearm swings",          // motion_start
+    "forearm",                     // moving_part
+    "swings",                      // moving_verb
+    "swing",                       // moving_verb_base
     false,                         // grid_loop_offered
     elbow_pd::kLevels,             // levels
     elbow_pd::kLevelCount,         // level_count
@@ -734,16 +853,61 @@ constexpr PdJointSpec kElbowPdSpec{
     elbow_pd::kMoveAmplitude,      // move_amplitude
     elbow_pd::kMovePeakSpeed,      // move_peak_speed
     true,                          // breakaway_offered
-    &elbow_pd::kCandidateA,        // candidate_a
-    elbow_pd::kCandidateATorqueCapNm,  // candidate_a_torque_cap_nm
-    elbow_pd::kCandidateAStepRad,      // candidate_a_step_rad
-    elbow_pd::kCandidateAStepDelayS,   // candidate_a_step_delay_s
+    &arm_pd::kJoints[elbow_pd::kJoint],     // figures
+    kCandidateAReturnSpeedSimRadS,          // candidate_a_return_sim_rad_s
+    elbow_pd::kCandidateAStepRad,           // candidate_a_step_rad
+    elbow_pd::kCandidateAStepDelayS,        // candidate_a_step_delay_s
     elbow_pd::kCandidateAStepClearanceRad,  // candidate_a_step_clearance_rad
     elbow_pd::kCandidateAStepRestCounts,    // candidate_a_step_rest_counts
     elbow_pd::kCandidateAStepRestS,         // candidate_a_step_rest_s
     "the elbow straightens",       // step_positive_does
     "the elbow bends further",     // step_negative_does
 };
+
+// --joint's values, in canonical order (canonical arm joints 0..6; the
+// gripper, 7, is not offered).
+constexpr const PdJointSpec* kPdJointSpecs[] = {
+    &kPanPdSpec,     &kTiltPdSpec, &kTwistPdSpec, &kElbowPdSpec,
+    &kForearmPdSpec, &kFlexPdSpec, &kWristPdSpec};
+constexpr int kPdJointSpecCount =
+    static_cast<int>(sizeof kPdJointSpecs / sizeof kPdJointSpecs[0]);
+static_assert(kPdJointSpecCount == arm_pd::kJointCount,
+              "one --joint per arm joint");
+constexpr bool pdJointSpecsInOrder() {
+  for (int j = 0; j < kPdJointSpecCount; ++j) {
+    if (kPdJointSpecs[j]->joint != j) return false;
+    if (kPdJointSpecs[j]->figures->joint != j) return false;
+  }
+  return true;
+}
+static_assert(pdJointSpecsInOrder(),
+              "each --joint names its own canonical joint and its own row of "
+              "arm_pd::kJoints");
+
+// "pan, tilt, twist, elbow, forearm, flex or wrist": --joint's values, for
+// the messages.
+std::string pdJointNames() {
+  std::string out;
+  for (int j = 0; j < kPdJointSpecCount; ++j) {
+    if (j > 0) out += j == kPdJointSpecCount - 1 ? " or " : ", ";
+    out += kPdJointSpecs[j]->name;
+  }
+  return out;
+}
+
+// The instructions' account of candidate A's return speed: the one seen in
+// simulation (the elbow's), or that none is known yet on this joint.
+std::string candidateASpeedNote(const PdJointSpec& spec) {
+  char buf[96];
+  if (spec.candidate_a_return_sim_rad_s > 0.0) {
+    std::snprintf(buf, sizeof buf, "up to about %g rad/s in simulation",
+                  spec.candidate_a_return_sim_rad_s);
+  } else {
+    std::snprintf(buf, sizeof buf,
+                  "how fast is not yet known on this joint");
+  }
+  return buf;
+}
 
 // "the wrist rotation joint (joint 6)", "the elbow (joint 3, servo ID 5)".
 std::string pdJointTitle(const PdJointSpec& spec) {
@@ -769,7 +933,7 @@ struct PdTrack {
   double frame_dt_s = 0.0;      // their common spacing
   model::SplineTrajectory::Options options;  // the spline's (its defaults)
   int rest_frames = 0;                       // the spline's, at each end
-  x7::gravity::TrackColumn column;  // the elbow's, on the 1 ms grid
+  x7::gravity::TrackColumn column;  // the joint's, on the 1 ms grid
   // --speed-stop: the motion stop's speed limit of the track run [rad/s]
   double speed_stop_rad_s = elbow_pd::kTrackSpeedStopRadS;
 };
@@ -780,7 +944,7 @@ struct PdTrack {
 struct PdRun {
   const PdJointSpec* spec = &kWristPdSpec;  // --joint (wrist by default)
   int level = 0;  // 1..spec->level_count; 0 with candidate A
-  // --level A: candidate A (spec->candidate_a), outside the ladder.
+  // --level A: candidate A (spec->figures->candidate_a), outside any ladder.
   bool candidate_a = false;
   double kp = 0.0;
   double kd = 0.0;
@@ -788,7 +952,7 @@ struct PdRun {
   // own, or the joint's ladder cap (a breakaway probe run keeps the
   // ladder's, as before).
   double capNm() const {
-    return candidate_a ? spec->candidate_a_torque_cap_nm
+    return candidate_a ? spec->figures->candidate_a_cap_nm
                        : spec->torque_cap_nm;
   }
   bool move = false;
@@ -796,8 +960,8 @@ struct PdRun {
   // -1 (the operator's choice, never swapped); 0 without it.
   int step_sign = 0;
   bool step() const { return step_sign != 0; }
-  // --track: candidate A follows a recorded motion (the elbow only), and
-  // the motion once loaded (track_info.motion: null until then).
+  // --track: candidate A follows a recorded motion on the joint, and the
+  // motion once loaded (track_info.motion: null until then).
   bool track = false;
   PdTrack track_info;
   bool velocity_hysteresis = false;  // --velocity-hysteresis (wrist only)
@@ -854,21 +1018,24 @@ void configurePd(arm::JointPd& pd, const PdRun& run) {
     pd.setBiasLimit(spec.joint, run.breakaway_ceiling_nm);
   }
   if (run.track) {
-    // x7_pd --track (the elbow's candidate A only): the track's feedforward
-    // with the chain model's term, and the bound on the whole added torque,
-    // as tests/integration/elbow_track_sim_test.cpp sets them.
+    // x7_pd --track (candidate A only): the track's feedforward with the
+    // chain model's term, and the bound on the whole added torque, from the
+    // joint's row of arm_pd::kJoints, as tests/integration/
+    // elbow_track_sim_test.cpp (the elbow) and joint_track_sim_test.cpp (any
+    // arm joint) set them.
+    const arm::tuning::arm_pd::Joint& f = *spec.figures;
     arm::JointPd::TrackFeedforward ff;
-    ff.rotor = elbow_pd::kTrackFfRotor;
-    ff.friction = elbow_pd::kTrackFfFrictionNm;
-    ff.limit = elbow_pd::kTrackFfLimitNm;
+    ff.rotor = f.track_ff_rotor;
+    ff.friction = f.track_ff_friction_nm;
+    ff.limit = f.track_ff_limit_nm;
     pd.setTrackFeedforward(spec.joint, ff);
     pd.setTrackModelFeedforward(true);
-    pd.setTrackEffortLimit(spec.joint, elbow_pd::kTrackEffortLimitNm);
+    pd.setTrackEffortLimit(spec.joint, f.track_effort_limit_nm);
   }
 }
 
 // x7_pd --track: the options JointPd::startTrack gets, every one from
-// elbow_pd::kTrack*.
+// elbow_pd::kTrack* (the track's procedure, shared by every joint).
 arm::JointPd::TrackOptions trackOptions() {
   arm::JointPd::TrackOptions o;
   o.home_peak_speed = elbow_pd::kTrackHomePeakSpeed;
@@ -1160,7 +1327,7 @@ std::size_t formatPdStepRefused(char* buf, std::size_t size,
 //
 // The engaging cycle, the track set: how far the home move goes and which
 // way (none for a distance that reads 0.0 degrees), how long it takes from
-// when, and when the motion would start (if the elbow arrives).
+// when, and when the motion would start (if the joint arrives).
 std::size_t formatTrackSet(char* buf, std::size_t size,
                            const PdJointSpec& spec, double t, double distance,
                            double home_s, double t_start) {
@@ -2463,9 +2630,10 @@ void printPdSummary(const PdOutcome& pd, const PdRun& run) {
       std::printf("  track: home move of %.2f s from t=%.2f s; the "
                   "feedforward's %.2f Nm bound acted in %llu updates, the "
                   "%.2f Nm effort limit in %llu\n",
-                  pd.track_home_T, pd.track_t_start, elbow_pd::kTrackFfLimitNm,
+                  pd.track_home_T, pd.track_t_start,
+                  spec.figures->track_ff_limit_nm,
                   static_cast<unsigned long long>(pd.track_ff_clamped_updates),
-                  elbow_pd::kTrackEffortLimitNm,
+                  spec.figures->track_effort_limit_nm,
                   static_cast<unsigned long long>(
                       pd.track_effort_clamped_updates));
     }
@@ -3328,33 +3496,43 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 "every other joint throughout, the arm floats.\n",
                 pdJointTitle(spec).c_str(), pdSettingName(*pd).c_str(),
                 pd->kp, pd->kd, pd->capNm());
+    // Candidate A against the ladder where its cap is larger than the
+    // ladder's (the elbow: "Unlike the gain levels, candidate A's"), or
+    // alone ("Candidate A's": a joint with no ladder, or the wrist, whose
+    // candidate A has its ladder's cap).
+    const char* a_feedback =
+        spec.level_count > 0 &&
+                spec.figures->candidate_a_cap_nm > spec.torque_cap_nm
+            ? "Unlike the gain levels, candidate A's"
+            : "Candidate A's";
     if (pd->candidate_a && pd->track) {
       // x7_pd --track: the larger cap and the fast return, as below; the
       // track's motion stop (speed alone, the run's own limit) is stated
       // with the track's block, so nothing here promises what that stop
       // does not do.
-      std::printf("Unlike the gain levels, candidate A's feedback can reach "
-                  "%.2f Nm and returns the forearm quickly once it moves (up "
-                  "to about %g rad/s in simulation).\n",
-                  pd->capNm(), kCandidateAReturnSpeedSimRadS);
+      std::printf("%s feedback can reach %.2f Nm and returns the %s quickly "
+                  "once it moves (%s).\n",
+                  a_feedback, pd->capNm(), spec.moving_part,
+                  candidateASpeedNote(spec).c_str());
     } else if (pd->candidate_a) {
-      // What differs from the ladder (crane_x7_tuning.hpp, elbow_pd): the
+      // What differs from the ladder (crane_x7_tuning.hpp, arm_pd): the
       // larger cap, the fast return seen in simulation, and the motion stop
       // (gravity/motion_envelope.hpp) that such a return can reach.
-      std::printf("Unlike the gain levels, candidate A's feedback can reach "
-                  "%.2f Nm and returns the forearm quickly once it moves (up "
-                  "to about %g rad/s in simulation).\n"
+      std::printf("%s feedback can reach %.2f Nm and returns the %s quickly "
+                  "once it moves (%s).\n"
                   "A return that fast can trip the motion stop (%g rad/s "
                   "averaged over %.0f ms, %.0f degrees), which ends the run "
                   "with the whole arm limp.\n",
-                  pd->capNm(), kCandidateAReturnSpeedSimRadS,
+                  a_feedback, pd->capNm(), spec.moving_part,
+                  candidateASpeedNote(spec).c_str(),
                   x7::gravity::kStopSpeedRadS,
                   1e3 * x7::gravity::kStopSpeedWindowS,
                   x7::gravity::kStopDisplacementRad * 180.0 / M_PI);
     }
     if (pd->track) {
       // x7_pd --track, in place of the step's block, from the motion's
-      // column (track_support.hpp) and elbow_pd::kTrack*: the wait, the home
+      // column (track_support.hpp), the track's shared elbow_pd::kTrack* and
+      // the joint's arm_pd figures: the wait, the home
       // move and its rest, the motion and the last posture held; what the
       // other joints do, hands off, the two ends that keep the arm powered,
       // the feedforward's bounds and the refusals at the first ENTER.
@@ -3393,22 +3571,23 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                   "With the %s outside its limits at your first ENTER, or a "
                   "move to the first posture too long for the window, the "
                   "track is refused and the %s just holds.\n",
-                  elbow_pd::kTrackFfLimitNm, elbow_pd::kTrackEffortLimitNm,
-                  spec.name, spec.name);
+                  spec.figures->track_ff_limit_nm,
+                  spec.figures->track_effort_limit_nm, spec.name, spec.name);
     }
     if (pd->step()) {
       // Candidate A's reference step (--step), from its constants. The
-      // direction is joint 3's sign, as --breakaway names it, with what the
-      // operator sees the joint do (PdJointSpec::step_*_does).
+      // direction is the joint's sign, as --breakaway names it on the elbow,
+      // with what the operator sees the joint do (PdJointSpec::step_*_does)
+      // and what moves (PdJointSpec::moving_*).
       const double degrees = spec.candidate_a_step_rad * 180.0 / M_PI;
       std::printf("%.0f s after your first ENTER the program moves the %s's "
                   "reference by %.0f degrees in the %s direction of joint "
                   "%d (%s), all at once.\n"
-                  "The forearm then swings about %.0f degrees that way by "
-                  "itself, fast (up to about %g rad/s in simulation), or "
-                  "does not move at all if the joint's friction holds it: "
-                  "the PD then keeps pushing with %.1f Nm until the run "
-                  "ends, and the forearm may swing when it is touched.\n"
+                  "The %s then %s about %.0f degrees that way by itself, "
+                  "fast (%s), or does not move at all if the joint's "
+                  "friction holds it: the PD then keeps pushing with %.1f Nm "
+                  "until the run ends, and the %s may %s when it is "
+                  "touched.\n"
                   "Keep your hands off the arm from your first ENTER until "
                   "the run is over.\n"
                   "With less than %.0f degrees of room to the joint's limit "
@@ -3418,7 +3597,9 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                   directionName(pd->step_sign), spec.joint,
                   pd->step_sign > 0 ? spec.step_positive_does
                                     : spec.step_negative_does,
-                  degrees, kCandidateAReturnSpeedSimRadS, pd->capNm(),
+                  spec.moving_part, spec.moving_verb, degrees,
+                  candidateASpeedNote(spec).c_str(), pd->capNm(),
+                  spec.moving_part, spec.moving_verb_base,
                   (spec.candidate_a_step_rad +
                    spec.candidate_a_step_clearance_rad) *
                       180.0 / M_PI,
@@ -3475,7 +3656,7 @@ void printInstructions(bool reply, bool feel, bool demonstration,
     // towards a posture it could not reach, with up to the effort limit.
     std::printf("To end the run, do NOT take hold of the arm first. The %s "
                 "may still be pushing with up to %.2f Nm (towards a posture "
-                "it could not reach), and a touch can set the forearm "
+                "it could not reach), and a touch can set the %s "
                 "moving.\n"
                 "Press ENTER a second time with the arm untouched: this "
                 "asks the program to end the run and switch the torque "
@@ -3489,8 +3670,9 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 "first; without any ENTER it ends %.0f s after the start. "
                 "A timeout also requests shutdown. Treat the arm as "
                 "powered until RUN OVER confirms torque-off.\n",
-                pd->spec->name, elbow_pd::kTrackEffortLimitNm, kEndGuardS,
-                evaluation_window_s, kMarkerDeadlineS);
+                pd->spec->name, pd->spec->figures->track_effort_limit_nm,
+                pd->spec->moving_part, kEndGuardS, evaluation_window_s,
+                kMarkerDeadlineS);
   } else if (pd != nullptr && pd->step()) {
     // A step run ends with the arm untouched (reviewer, 2026-12-03): at
     // its end the joint may still be pushed by the PD, after a step it
@@ -3503,7 +3685,7 @@ void printInstructions(bool reply, bool feel, bool demonstration,
     std::printf("To end the run, do NOT take hold of the arm first. The %s "
                 "may still be pushing with up to %.2f Nm (a step it could "
                 "not follow, or a step not taken with the %s off its "
-                "place), and a touch can set the forearm moving.\n"
+                "place), and a touch can set the %s moving.\n"
                 "Press ENTER a second time with the arm untouched: this "
                 "asks the program to end the run and switch the torque "
                 "off, and the whole arm goes limp when it does, normally "
@@ -3516,8 +3698,9 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 "first; without any ENTER it ends %.0f s after the start. "
                 "A timeout also requests shutdown. Treat the arm as "
                 "powered until RUN OVER confirms torque-off.\n",
-                pd->spec->name, pd->capNm(), pd->spec->name, kEndGuardS,
-                evaluation_window_s, kMarkerDeadlineS);
+                pd->spec->name, pd->capNm(), pd->spec->name,
+                pd->spec->moving_part, kEndGuardS, evaluation_window_s,
+                kMarkerDeadlineS);
   } else {
     std::printf("To end the run, take hold of the arm again and then press "
                 "ENTER a second time: the arm goes limp in your hands (an "
@@ -3542,7 +3725,8 @@ std::FILE* openFloatLogFile(const std::string& path) {
 
 // reply (--loop reply only) adds the reply-mode lines after run_mode; null
 // leaves the grid header exactly as it was. pd (x7_pd only) makes the run
-// mode wrist-pd or elbow-pd and adds the "# pd:" and "# motion_stop:" lines
+// mode <name>-pd (wrist-pd, elbow-pd, pan-pd, ...: --joint's value) and
+// adds the "# pd:" and "# motion_stop:" lines
 // and the PD columns; null leaves the float's header exactly as it was. A
 // breakaway probe run (--breakaway) makes it elbow-breakaway, ends the
 // "# motion_stop:" line with the probed joint's own limit, adds the
@@ -3589,10 +3773,10 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
     // Candidate A's reference step (--step) is motion=step with the
     // unsigned step and the step's delay in move_delay_s (the same keys;
     // the summary records the signed step). peak_speed_rad_s is the
-    // table's in every case.
+    // table's in every case (0 on a joint that offers no --move).
     // anchor=release: the reference is anchored at the sample after the
     // release marker, not at the first cycle (earlier logs carry no key).
-    // x7_pd --track: motion=track, the elbow column's range in
+    // x7_pd --track: motion=track, the joint column's range in
     // amplitude_rad, its peak reference speed in peak_speed_rad_s and the
     // home move's delay in move_delay_s (the same keys, in the same order).
     const PdTrack& track = pd->track_info;
@@ -3623,9 +3807,10 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
     if (pd->track) {
       // x7_pd --track: the motion as loaded (the file's SHA-256, never its
       // path or name; its frames and their spacing; the spline's duration,
-      // rests included, and its options), the elbow's column on the 1 ms
-      // grid, and every elbow_pd::kTrack* in force with the run's speed
-      // stop.
+      // rests included, and its options), the joint's column on the 1 ms
+      // grid, and every track setting in force (the shared elbow_pd::kTrack*
+      // and the joint's arm_pd feedforward and effort limit) with the run's
+      // speed stop.
       const x7::gravity::TrackColumn& c = track.column;
       const arm::JointPd::TrackFeedforward ff_defaults;
       log.appendf(
@@ -3649,9 +3834,9 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
           elbow_pd::kTrackHomeRestS, elbow_pd::kTrackArrivalTolRad,
           elbow_pd::kTrackArrivalDwellS, elbow_pd::kTrackArrivalSpeed,
           elbow_pd::kTrackLossErrorRad, elbow_pd::kTrackLossTimeS,
-          elbow_pd::kTrackFfRotor, elbow_pd::kTrackFfFrictionNm,
-          ff_defaults.blend, elbow_pd::kTrackFfLimitNm,
-          elbow_pd::kTrackEffortLimitNm, track.speed_stop_rad_s,
+          spec.figures->track_ff_rotor, spec.figures->track_ff_friction_nm,
+          ff_defaults.blend, spec.figures->track_ff_limit_nm,
+          spec.figures->track_effort_limit_nm, track.speed_stop_rad_s,
           elbow_pd::kTrackTailS);
     }
     // The motion stop's limits (gravity/motion_envelope.hpp), measured on
@@ -3824,7 +4009,7 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
 }  // namespace
 
 int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
-  // x7_pd (a joint PD on the float's skeleton: the wrist or the elbow) or
+  // x7_pd (a joint PD on the float's skeleton: any one arm joint) or
   // x7_float: every branch on this flag is x7_pd's; with kFloat the program
   // is x7_float as ever.
   const bool wrist_pd_app = app == x7::FloatApp::kWristPd;
@@ -3871,7 +4056,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     } else if (wrist_pd_app && std::strcmp(rest[i], "--joint") == 0) {
       if (i + 1 >= rest.size() ||
           std::strncmp(rest[i + 1], "--", 2) == 0) {
-        std::fprintf(stderr, "--joint requires a value (wrist or elbow)\n");
+        std::fprintf(stderr, "--joint requires a value (%s)\n",
+                     pdJointNames().c_str());
         return 1;
       }
       if (pd_joint_given) {
@@ -3879,21 +4065,27 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         return 1;
       }
       const std::string joint = rest[++i];
-      if (joint == "wrist") {
-        pd_run.spec = &kWristPdSpec;
-      } else if (joint == "elbow") {
-        pd_run.spec = &kElbowPdSpec;
-      } else {
-        std::fprintf(stderr, "--joint must be wrist or elbow, not %s\n",
-                     joint.c_str());
+      const PdJointSpec* named = nullptr;
+      for (const PdJointSpec* spec : kPdJointSpecs) {
+        if (joint == spec->name) named = spec;
+      }
+      if (named == nullptr) {
+        std::fprintf(stderr, "--joint must be %s, not %s\n",
+                     pdJointNames().c_str(), joint.c_str());
         return 1;
       }
+      pd_run.spec = named;
       pd_joint_given = true;
     } else if (wrist_pd_app && std::strcmp(rest[i], "--level") == 0) {
       if (i + 1 >= rest.size() ||
           std::strncmp(rest[i + 1], "--", 2) == 0) {
-        std::fprintf(stderr, "--level requires a value (1..%d)\n",
-                     pd_run.spec->level_count);
+        // (the joint named so far: --joint may come later)
+        if (pd_run.spec->level_count > 0) {
+          std::fprintf(stderr, "--level requires a value (1..%d)\n",
+                       pd_run.spec->level_count);
+        } else {
+          std::fprintf(stderr, "--level requires a value (A)\n");
+        }
         return 1;
       }
       if (pd_level_given) {
@@ -3968,7 +4160,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         std::fprintf(stderr, "--step given more than once\n");
         return 1;
       }
-      // The direction on joint 3, in --breakaway's words and sign.
+      // The direction on the joint, in --breakaway's words and sign.
       const std::string direction = rest[++i];
       if (direction == "positive") {
         pd_run.step_sign = 1;
@@ -4087,20 +4279,23 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     } else if (duration_given) {
       if (wrist_pd_app) {
         std::fprintf(stderr, "usage: x7_pd [--config path] [--port dev] "
-                             "[--log out.csv] [--joint wrist|elbow] "
+                             "[--log out.csv] [--joint pan|tilt|twist|elbow|"
+                             "forearm|flex|wrist] "
                              "--level N|A [--move] "
                              "[--step positive|negative] "
                              "[--velocity-hysteresis] "
                              "[--evaluation-time seconds] --loop "
                              "grid|reply [--rt-priority N --rt-cpu C] "
                              "[seconds] (--loop grid: the wrist at --level 1 "
-                             "only, no --velocity-hysteresis; --joint elbow: "
-                             "--loop reply only, no "
-                             "--velocity-hysteresis; --level A: candidate A, "
-                             "--joint elbow only, no --move; --step "
+                             "only, no --velocity-hysteresis; every other "
+                             "joint: --loop reply only, no "
+                             "--velocity-hysteresis; --level N: the wrist "
+                             "and the elbow only; --level A: candidate A, "
+                             "every joint, --loop reply only, no --move or "
+                             "--velocity-hysteresis; --step "
                              "positive|negative: with --level A only)\n"
                              "       x7_pd [--config path] [--port dev] "
-                             "[--log out.csv] --joint elbow --level A "
+                             "[--log out.csv] [--joint NAME] --level A "
                              "--track motion.zvs [--speed-stop rad/s] "
                              "[--evaluation-time seconds] --loop reply "
                              "[--rt-priority N --rt-cpu C] [seconds] "
@@ -4132,8 +4327,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   // x7_pd: the joint is known now (--joint, wrist by default), and the
   // options that depend on it are checked against its table.
   const PdJointSpec& pd_spec = *pd_run.spec;
-  // x7_pd --track: candidate A following a recorded motion, on the elbow at
-  // --level A on the reply-paced loop only, with no other reference change.
+  // x7_pd --track: candidate A following a recorded motion, on any arm joint
+  // at --level A on the reply-paced loop only, with no other reference change.
   // Checked first, so that each refusal names the track's own reason, before
   // any bus contact and before the log is created (the file itself is
   // loaded and checked below, once the window is known). --speed-stop is
@@ -4175,13 +4370,6 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                    "has no feedback and no reference to follow\n");
       return 1;
     }
-    if (pd_spec.candidate_a == nullptr) {
-      std::fprintf(stderr,
-                   "x7_pd --track is offered on the elbow only, with "
-                   "candidate A (--joint elbow --level A), not on the %s\n",
-                   pd_spec.name);
-      return 1;
-    }
     if (!pd_level_given || pd_level_token != "A") {
       const std::string given =
           pd_level_given ? " (given: --level " + pd_level_token + ")" : "";
@@ -4198,7 +4386,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       return 1;
     }
   }
-  // x7_pd --step: candidate A's reference step, on the elbow at --level A
+  // x7_pd --step: candidate A's reference step, on any arm joint at --level A
   // only (hence the reply-paced loop, checked below for A). Checked first,
   // so that each refusal names the step's own reason, before any bus
   // contact and before the log is created.
@@ -4207,13 +4395,6 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       std::fprintf(stderr,
                    "x7_pd --step refuses --breakaway: the breakaway probe has "
                    "no feedback and no reference to step\n");
-      return 1;
-    }
-    if (pd_spec.candidate_a == nullptr) {
-      std::fprintf(stderr,
-                   "x7_pd --step is offered on the elbow only, with "
-                   "candidate A (--joint elbow --level A), not on the %s\n",
-                   pd_spec.name);
       return 1;
     }
     if (!pd_level_given || pd_level_token != "A") {
@@ -4347,27 +4528,26 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     return 1;
   }
   if (wrist_pd_app && !pd_run.breakaway() && !pd_level_given) {
-    std::fprintf(stderr,
-                 "x7_pd requires --level N, one of the %s PD's gain "
-                 "levels 1..%d (softest first)%s\n",
-                 pd_spec.name, pd_spec.level_count,
-                 pd_spec.candidate_a != nullptr
-                     ? ", or --level A (candidate A)"
-                     : "");
+    if (pd_spec.level_count > 0) {
+      std::fprintf(stderr,
+                   "x7_pd requires --level N, one of the %s PD's gain "
+                   "levels 1..%d (softest first), or --level A (candidate "
+                   "A)\n",
+                   pd_spec.name, pd_spec.level_count);
+    } else {
+      std::fprintf(stderr,
+                   "x7_pd requires --level A (candidate A) on the %s: the %s "
+                   "PD has no gain levels\n",
+                   pd_spec.name, pd_spec.name);
+    }
     return 1;
   }
   // A breakaway probe run keeps level 0 and zero gains (PdRun). --level A,
-  // the capital letter only, selects candidate A (level 0, its own gains
-  // and cap): on the elbow only, and as a hold (the reference motion is not
-  // part of its first trial).
+  // the capital letter only, selects candidate A (level 0, the joint's own
+  // gains and cap, arm_pd::kJoints): on every arm joint, as a hold (the
+  // reference motion is not part of its first trial), on the reply-paced
+  // loop and with the default velocity estimate (both checked below).
   if (wrist_pd_app && !pd_run.breakaway() && pd_level_token == "A") {
-    if (pd_spec.candidate_a == nullptr) {
-      std::fprintf(stderr,
-                   "x7_pd --level A (candidate A) is offered on the elbow "
-                   "only (--joint elbow), not on the %s\n",
-                   pd_spec.name);
-      return 1;
-    }
     if (pd_run.move) {
       std::fprintf(stderr,
                    "x7_pd --level A refuses --move: candidate A's first "
@@ -4375,29 +4555,35 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       return 1;
     }
     pd_run.candidate_a = true;
-    pd_run.kp = pd_spec.candidate_a->kp;
-    pd_run.kd = pd_spec.candidate_a->kd;
+    pd_run.kp = pd_spec.figures->candidate_a.kp;
+    pd_run.kd = pd_spec.figures->candidate_a.kd;
   } else if (wrist_pd_app && !pd_run.breakaway()) {
     long value = 0;
+    if (pd_spec.level_count == 0) {
+      // a joint with no ladder: candidate A is its only setting
+      std::fprintf(stderr,
+                   "--level must be A (candidate A, the capital letter only) "
+                   "on the %s, not %s: the %s PD has no gain levels\n",
+                   pd_spec.name, pd_level_token.c_str(), pd_spec.name);
+      return 1;
+    }
     if (!x7::parseStrictLong(pd_level_token.c_str(), &value) || value < 1 ||
         value > pd_spec.level_count) {
       std::fprintf(stderr,
                    "--level must be one of the %s PD's gain levels "
-                   "1..%d, not %s%s\n",
+                   "1..%d, not %s (candidate A is --level A, the capital "
+                   "letter only)\n",
                    pd_spec.name, pd_spec.level_count,
-                   pd_level_token.c_str(),
-                   pd_spec.candidate_a != nullptr
-                       ? " (candidate A is --level A, the capital letter "
-                         "only)"
-                       : "");
+                   pd_level_token.c_str());
       return 1;
     }
     pd_run.level = static_cast<int>(value);
     pd_run.kp = pd_spec.levels[value - 1].kp;
     pd_run.kd = pd_spec.levels[value - 1].kd;
   }
-  // x7_pd --joint elbow: the reply-paced loop only (the 100 Hz grid loop is
-  // not offered on the elbow), and the velocity hysteresis is the wrist's.
+  // x7_pd: every joint but the wrist runs on the reply-paced loop only (the
+  // 100 Hz grid loop is not offered there), and the velocity hysteresis is
+  // the wrist's.
   if (wrist_pd_app && !pd_spec.grid_loop_offered && !reply) {
     std::fprintf(stderr,
                  "x7_pd --joint %s requires --loop reply: the 100 Hz grid "
@@ -4414,14 +4600,29 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                  pd_spec.name);
     return 1;
   }
+  // x7_pd --level A runs with the default velocity estimate on every joint
+  // (on the wrist, the hysteresis stays with the ladder's levels).
+  if (wrist_pd_app && pd_run.candidate_a && pd_run.velocity_hysteresis) {
+    std::fprintf(stderr,
+                 "x7_pd --level A refuses --velocity-hysteresis: candidate A "
+                 "runs with the default velocity estimate\n");
+    return 1;
+  }
   // x7_pd: the loop is always named, and the 100 Hz grid loop runs only
   // what was qualified on it (review finding): level 1 with the default
-  // velocity estimate.
+  // velocity estimate. Candidate A runs on the reply-paced loop only (on
+  // the wrist too: every other joint is refused the grid loop above).
   if (wrist_pd_app && !loop_given) {
     std::fprintf(stderr,
                  "x7_pd requires --loop grid or --loop reply: every %s "
                  "PD run names its loop\n",
                  pd_spec.name);
+    return 1;
+  }
+  if (wrist_pd_app && !reply && pd_run.candidate_a) {
+    std::fprintf(stderr,
+                 "x7_pd --level A requires --loop reply: candidate A runs on "
+                 "the reply-paced loop only\n");
     return 1;
   }
   if (wrist_pd_app && !reply && pd_run.level != 1) {
@@ -4524,7 +4725,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   // x7_pd --track: the recorded motion, loaded and checked here, before the
   // log is created and before any bus contact (gravity/track_support.hpp,
   // on a 1 ms grid): model::ZvsTrajectory then the spline with its default
-  // options (any exception refuses, with its text); the elbow's column
+  // options (any exception refuses, with its text); the joint's column
   // within the model's joint limits less kTrackClearanceRad (the servo's
   // own limits are known only after the activation, and are checked again
   // there); its peak reference speed at most half the speed stop; and the
@@ -4558,14 +4759,14 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     }
     const std::string clearance = x7::gravity::trackClearanceRefusal(
         track.column, model_lo, model_hi, elbow_pd::kTrackClearanceRad,
-        "the model's");
+        "the model's", pd_spec.name);
     if (!clearance.empty()) {
       std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
                    clearance.c_str());
       return 1;
     }
     const std::string speed = x7::gravity::trackSpeedRefusal(
-        track.column, track.speed_stop_rad_s);
+        track.column, track.speed_stop_rad_s, pd_spec.name);
     if (!speed.empty()) {
       std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
                    speed.c_str());
@@ -4599,11 +4800,12 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     }
     const x7::gravity::TrackColumn& c = track.column;
     std::printf("track: %zu frames %g s apart (%.3f s with its rests), the "
-                "elbow from %.2f to %.2f degrees (first %.2f, last %.2f), "
+                "%s from %.2f to %.2f degrees (first %.2f, last %.2f), "
                 "peak speed %.4f rad/s, peak acceleration %.4f rad/s^2; "
                 "sha256 %s\n",
                 track.file_frames, track.frame_dt_s, c.duration_s,
-                c.min_rad * 180.0 / M_PI, c.max_rad * 180.0 / M_PI,
+                pd_spec.name, c.min_rad * 180.0 / M_PI,
+                c.max_rad * 180.0 / M_PI,
                 c.first_rad * 180.0 / M_PI, c.last_rad * 180.0 / M_PI,
                 c.peak_speed_rad_s, c.peak_accel_rad_s2,
                 track.sha256.c_str());
@@ -4795,7 +4997,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       const std::string clearance = x7::gravity::trackClearanceRefusal(
           pd_run.track_info.column, session.arm->softLimitLo()[pd_spec.joint],
           session.arm->softLimitHi()[pd_spec.joint],
-          elbow_pd::kTrackClearanceRad, "the servo's");
+          elbow_pd::kTrackClearanceRad, "the servo's", pd_spec.name);
       if (!clearance.empty()) {
         std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
                      clearance.c_str());

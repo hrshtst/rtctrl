@@ -1,5 +1,5 @@
 // Pure logic of x7_pd --track (candidate A following a recorded motion on
-// the elbow, JointPd::startTrack), kept out of the app so that it is unit
+// one arm joint, JointPd::startTrack), kept out of the app so that it is unit
 // tested: the motion's column on a 1 ms grid and the refusals before any
 // bus contact (soft limits with their clearance, the reference speed
 // against the speed stop, the evaluation window), the home move's duration
@@ -190,7 +190,9 @@ inline std::string shortestText(double v) {
 inline constexpr double kTrackHomeMinS = 0.2;
 
 // The home move's duration [s] for a distance of `distance` [rad] from the
-// anchor to the motion's first frame: JointPd::startTrack's formula for
+// anchor to the motion's first frame (the defaults are every joint's: the
+// track's procedure settings are shared, crane_x7_tuning.hpp's arm_pd):
+// JointPd::startTrack's formula for
 // one enabled joint, term by term in its order (so the result is the same
 // number JointPd::trackHomeDuration() reports),
 //
@@ -305,54 +307,59 @@ inline double trackDegrees(double rad) { return rad * 180.0 / M_PI; }
 
 // Every position of the column within [lo + clearance, hi - clearance]
 // (exactly on a bound is inside): "" when it is, otherwise why not, naming
-// the figure and the bound. `limits` names where lo and hi come from (the
-// model's joint limits before any bus contact, the servo's after its
-// activation).
+// the joint (x7_pd's --joint name: "elbow", "pan", ...), the figure and the
+// bound. `limits` names where lo and hi come from (the model's joint limits
+// before any bus contact, the servo's after its activation).
 inline std::string trackClearanceRefusal(const TrackColumn& c, double lo,
                                          double hi, double clearance,
-                                         const char* limits) {
+                                         const char* limits,
+                                         const char* joint) {
   char buf[400];
   if (!c.finite) {
     std::snprintf(buf, sizeof buf,
-                  "the motion gives the elbow a value that is not a number");
+                  "the motion gives the %s a value that is not a number",
+                  joint);
     return buf;
   }
   const double low = lo + clearance;
   const double high = hi - clearance;
   if (!(c.min_rad >= low)) {
     std::snprintf(buf, sizeof buf,
-                  "the motion takes the elbow to %.2f degrees (%.4f rad), "
+                  "the motion takes the %s to %.2f degrees (%.4f rad), "
                   "below %.2f degrees (%.4f rad): its lower limit of %.2f "
                   "degrees (%s) plus the %.0f degrees of clearance a track "
                   "keeps",
-                  trackDegrees(c.min_rad), c.min_rad, trackDegrees(low), low,
-                  trackDegrees(lo), limits, trackDegrees(clearance));
+                  joint, trackDegrees(c.min_rad), c.min_rad, trackDegrees(low),
+                  low, trackDegrees(lo), limits, trackDegrees(clearance));
     return buf;
   }
   if (!(c.max_rad <= high)) {
     std::snprintf(buf, sizeof buf,
-                  "the motion takes the elbow to %.2f degrees (%.4f rad), "
+                  "the motion takes the %s to %.2f degrees (%.4f rad), "
                   "above %.2f degrees (%.4f rad): its upper limit of %.2f "
                   "degrees (%s) less the %.0f degrees of clearance a track "
                   "keeps",
-                  trackDegrees(c.max_rad), c.max_rad, trackDegrees(high),
-                  high, trackDegrees(hi), limits, trackDegrees(clearance));
+                  joint, trackDegrees(c.max_rad), c.max_rad,
+                  trackDegrees(high), high, trackDegrees(hi), limits,
+                  trackDegrees(clearance));
     return buf;
   }
   return "";
 }
 
 // The column's peak reference speed at most half the speed stop: "" when it
-// is, otherwise why not, naming the figure and the bound.
+// is, otherwise why not, naming the joint (as above), the figure and the
+// bound.
 inline std::string trackSpeedRefusal(const TrackColumn& c,
-                                     double speed_stop_rad_s) {
+                                     double speed_stop_rad_s,
+                                     const char* joint) {
   const double bound = 0.5 * speed_stop_rad_s;
   if (c.peak_speed_rad_s <= bound) return "";
   char buf[256];
   std::snprintf(buf, sizeof buf,
-                "the motion's peak elbow speed is %.4f rad/s, above %.4f "
+                "the motion's peak %s speed is %.4f rad/s, above %.4f "
                 "rad/s: half the speed stop of %g rad/s",
-                c.peak_speed_rad_s, bound, speed_stop_rad_s);
+                joint, c.peak_speed_rad_s, bound, speed_stop_rad_s);
   return buf;
 }
 

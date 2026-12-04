@@ -242,4 +242,57 @@ inline constexpr double kMoveAmplitude = 0.2;
 inline constexpr double kMovePeakSpeed = 0.3;
 }  // namespace elbow_pd
 
+// Candidate A and the track on EVERY arm joint (x7_pd --joint NAME --level A,
+// with a hold, --step or --track; arm::JointPd on one joint, the others
+// floating): one row per canonical arm joint 0..6, indexed by it (the
+// gripper, 7, is not offered). The elbow's row is elbow_pd's own figures,
+// referenced. Every other row is a FIRST figure borrowed from the elbow or
+// the wrist, screened only in the rigid tracking simulation
+// (tests/integration/joint_track_sim_test.cpp) and NOT yet run on the arm,
+// to be replaced joint by joint after its own runs.
+// Everything else of candidate A and of the track is SHARED by every joint
+// and stays in elbow_pd, where it was chosen: the step (kCandidateAStep*),
+// the velocity filter (kVelocityFilterTau), the gain ramp (kRampS) and every
+// procedure setting of the track (kTrackStartDelayS, kTrackHome*,
+// kTrackArrival*, kTrackLoss*, kTrackSpeedStop*, kTrackClearanceRad,
+// kTrackTailS).
+namespace arm_pd {
+struct Joint {
+  int joint;  // canonical arm joint, 0..6: the row's own index
+  // Candidate A: stiffness [Nm/rad] and damping [Nm s/rad], and its bound on
+  // the feedback torque [Nm] (the gravity term is not capped).
+  PdLevel candidate_a;
+  double candidate_a_cap_nm;
+  // The track's feedforward: its friction level [Nm] on the reference's
+  // direction, its rotor inertia [kg m^2] on the reference's acceleration and
+  // its bound [Nm]; and the bound on feedback, bias and feedforward together
+  // [Nm] (elbow_pd's kTrack* comment explains each).
+  double track_ff_friction_nm;
+  double track_ff_rotor;
+  double track_ff_limit_nm;
+  double track_effort_limit_nm;
+};
+inline constexpr int kJointCount = 7;
+inline constexpr Joint kJoints[kJointCount] = {
+    // 0: shoulder pan (DXL id 2)
+    {0, {8.0, 0.25}, 1.0, 0.1, 0.02, 1.0, 1.5},
+    // 1: shoulder tilt (DXL id 3). The friction level is the elbow's: at
+    // 0.4 Nm the simulated joint with little friction is pushed up to 7.6
+    // degrees off, its feedback at the cap.
+    {1, {8.0, 0.25}, 1.0, 0.2, 0.02, 1.0, 1.5},
+    // 2: upper-arm twist (DXL id 4)
+    {2, {8.0, 0.25}, 1.0, 0.1, 0.02, 1.0, 1.5},
+    // 3: the elbow (DXL id 5): elbow_pd's
+    {elbow_pd::kJoint, elbow_pd::kCandidateA, elbow_pd::kCandidateATorqueCapNm,
+     elbow_pd::kTrackFfFrictionNm, elbow_pd::kTrackFfRotor,
+     elbow_pd::kTrackFfLimitNm, elbow_pd::kTrackEffortLimitNm},
+    // 4: forearm twist (DXL id 6)
+    {4, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0},
+    // 5: wrist flex (DXL id 7)
+    {5, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0},
+    // 6: wrist rotation (DXL id 8)
+    {6, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0},
+};
+}  // namespace arm_pd
+
 }  // namespace rtctrl::arm::tuning
