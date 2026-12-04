@@ -30,6 +30,14 @@ namespace rtctrl::arm {
 //   + ramp * clamp(model_i + rotor_i ddq_ref_i
 //                  + friction_i tanh(dq_ref_i / blend_i), +-ff_limit_i)
 //
+// With a track, a joint can also bound the whole torque added to its
+// gravity term, the capped feedback, the bias and that ramped feedforward
+// together (setTrackEffortLimit):
+//
+//   tau_i = g_i(q) + clamp(capped_i + bias_i + ff_i, +-effort_limit_i)
+//
+// with capped_i the clamped feedback above and ff_i the term just above.
+//
 //  * v_i is estimated on the host from the encoder position: a backward
 //    difference over the MEASURED interval, then a first-order low-pass.
 //    The servo's own PresentVelocity is not used: it lags the encoder by
@@ -57,7 +65,8 @@ namespace rtctrl::arm {
 //    (reviewer blocker, gate 2: the elbow moved 22 to 36 degrees between
 //    the first sample and the release marker in the wrist sitting).
 //  * The cap bounds the FEEDBACK torque alone; the gravity term passes
-//    unclamped, as in the float. A clamped cycle is counted.
+//    unclamped, as in the float (the track's effort limit, too, leaves
+//    gravity out). A clamped cycle is counted.
 //  * No integral term: the steady error from friction is tau_f / Kp and is
 //    left visible (an integrator hunted against stiction on this arm at
 //    100 Hz, docs/theory/computed-torque.md).
@@ -66,8 +75,9 @@ namespace rtctrl::arm {
 //    only from rest on the anchor. Until then the reference is the anchor.
 //  * Or one motion for every enabled joint together (startTrack): a
 //    minimum-jerk home move from the anchors to the motion's first frame,
-//    a rest there, and the motion itself once every enabled joint has
-//    arrived on its first frame.
+//    within a peak speed and a peak acceleration, a rest there, and the
+//    motion itself once every enabled joint has arrived on its first
+//    frame and stayed there, slow, through the end of the rest.
 //
 // Nothing here stops a run: the caller's loop keeps its own stop rules,
 // and the telemetry (reference, velocity estimate, feedback torque,
@@ -91,6 +101,18 @@ class JointPd : public Controller {
     // ramp (setTrackFeedforward)
     double tau_ff = 0.0;
     bool ff_clamped = false;  // the feedforward's bound acted in this update
+    // [Nm] the three terms the feedforward asked for in this update, before
+    // its bound and the ramp: model_i, rotor ddq_ref_i and friction
+    // tanh(dq_ref_i / blend); 0 when the joint has no feedforward then
+    double ff_model = 0.0;
+    double ff_rotor = 0.0;
+    double ff_friction = 0.0;
+    // [Nm] the torque added to the gravity term in this update, after the
+    // track's effort limit (setTrackEffortLimit): tau_pd + tau_bias +
+    // tau_ff (the parts before that limit), or that sum clamped; the
+    // command is tau_g plus this
+    double tau_applied = 0.0;
+    bool effort_clamped = false;  // the effort limit acted in this update
   };
 
   JointPd(model::ChainModel& chain, const model::JointMap& map)
@@ -324,9 +346,12 @@ class JointPd : public Controller {
   //   ff_i = model_i + rotor ddq_ref_i + friction tanh(dq_ref_i / blend)
   //
   // bounded to +-limit (an update in which the bound acts is counted,
-  // ffClampedUpdates), scaled by the gain ramp and added outside the cap,
-  // in every update from the first one after the track's t_start on (none
-  // before, and none without a track). model_i is the chain model's
+  // ffClampedUpdates), scaled by the gain ramp and added outside the cap
+  // (but within the joint's effort limit, when one is set:
+  // setTrackEffortLimit), in every update from the first one after the
+  // track's t_start on (none before, and none without a track). Its three
+  // terms are in the telemetry (ff_model, ff_rotor, ff_friction), before
+  // the bound and the ramp. model_i is the chain model's
   // dynamic term when it is switched on (setTrackModelFeedforward), 0
   // otherwise. A limit of 0 (the default) gives the joint no feedforward.
   struct TrackFeedforward {
@@ -366,12 +391,46 @@ class JointPd : public Controller {
     }
     trk_model_ff_ = on;
   }
+  // A bound on the whole torque enabled joint i adds to its gravity term
+  // while a track exists (any state but kNone, from startTrack on): the
+  // capped feedback, the bias and the feedforward (already bounded and
+  // ramped) are added up and that sum is clamped to +-limit [Nm]; an
+  // update in which it acts is counted (effortClampedUpdates). A limit of
+  // 0 (the default) bounds nothing, and without a track it has no effect.
+  // Before the first update() only. Throws (as setTrackFeedforward) on a
+  // bad joint, a joint that is not enabled, and a negative or non-finite
+  // limit.
+  void setTrackEffortLimit(int i, double limit) {
+    if (started()) {
+      throw std::logic_error("JointPd: setTrackEffortLimit after start");
+    }
+    checkJoint(i);
+    if (!joints_[i].enabled || !(limit >= 0.0) || !std::isfinite(limit)) {
+      throw std::invalid_argument("JointPd: invalid track effort limit");
+    }
+    joints_[i].effort_limit = limit;
+  }
 
   // What startTrack's caller asks of the home move and the arrival.
   struct TrackOptions {
     double home_peak_speed = 0.0;  // [rad/s] > 0
+    double home_peak_accel = 0.0;  // [rad/s^2] > 0
     double home_rest_s = 0.0;      // [s] >= 0, at rest on the first frame
     double arrival_tol = 0.0;      // [rad] > 0
+    double arrival_dwell_s = 0.0;  // [s] >= 0 and <= home_rest_s
+    double arrival_speed = 0.0;    // [rad/s] > 0
+    double loss_error = 0.0;       // [rad] > 0
+    double loss_time_s = 0.0;      // [s] >= 0
+  };
+  // The first reading that broke the arrival watch (startTrack): joint
+  // `joint` was off its first frame by `value` = q - first [rad], or, with
+  // by_speed, its velocity estimate was `value` [rad/s], in the update at
+  // run time t. joint -1: none.
+  struct TrackArrival {
+    int joint = -1;
+    bool by_speed = false;
+    double value = 0.0;
+    double t = 0.0;
   };
   // The state of the track (startTrack).
   enum class TrackState {
@@ -381,8 +440,21 @@ class JointPd : public Controller {
     kHomeRest,    // on the first frame, at rest, until the deciding update
     kTracking,    // following the motion
     kDone,        // the motion is over: its last frame, at rest, for good
-    kNotArrived,  // a joint was off its first frame at the deciding update:
-                  // the first frame, at rest, for good
+    kNotArrived,  // a joint was off its first frame, or too fast, in the
+                  // arrival watch (trackArrival): the first frame, at rest,
+                  // for good
+    kHeld,        // a joint stayed far off its moving reference (trackLoss):
+                  // every enabled joint's reading of that update, at rest,
+                  // for good
+  };
+  // The loss of tracking that ended the track in a hold (startTrack): joint
+  // `joint` read `error` = q - reference [rad] in the update at run time t,
+  // having been more than loss_error off since `since`. joint -1: none.
+  struct TrackLoss {
+    int joint = -1;
+    double error = 0.0;
+    double since = 0.0;
+    double t = 0.0;
   };
 
   // Starts following `motion` on every enabled joint (its own component,
@@ -392,27 +464,51 @@ class JointPd : public Controller {
   // here. Each enabled joint i's reference, with first_i its first frame:
   //  * kPending, up to and including t_start: the anchor, at rest.
   //  * kHome, then: a minimum-jerk move from the anchor to first_i, over
-  //    one common duration T = max(0.2 s, 15/8 max_i |first_i - anchor_i|
-  //    / home_peak_speed) fixed here, so the farthest joint's reference
-  //    rate peaks at home_peak_speed (trackHomeDuration).
+  //    one common duration fixed here (trackHomeDuration), with d_i =
+  //    |first_i - anchor_i|,
+  //
+  //      T = max(0.2 s, max_i max(15/8 d_i / home_peak_speed,
+  //                               sqrt(10/sqrt(3) d_i / home_peak_accel)))
+  //
+  //    so no joint's reference rate exceeds home_peak_speed nor its
+  //    acceleration home_peak_accel (the profile's peaks are 15/8 d_i / T
+  //    and 10/sqrt(3) d_i / T^2), and, unless the 0.2 s floor decides,
+  //    the joint that decides T reaches one of them.
   //  * kHomeRest, from t_start + T: first_i, at rest.
+  //  * The arrival watch: every update in kHomeRest at or after t_start +
+  //    T + home_rest_s - arrival_dwell_s, up to and including the deciding
+  //    one, checks every enabled joint: its reading within arrival_tol of
+  //    its first frame, and its velocity estimate of that same update (v_i,
+  //    the one the law uses) within arrival_speed in magnitude. The first
+  //    reading that fails is kept (trackArrival; a joint's position before
+  //    its speed, joints in index order). With a zero dwell the deciding
+  //    update alone is watched.
   //  * The first update at or after t_start + T + home_rest_s decides:
-  //    when every enabled joint's reading in it lies within arrival_tol of
-  //    its first frame, that update's time is the motion's time 0
-  //    (trackMotionStart) and from it on the reference is the motion's
-  //    sample at the time since, with its rate and acceleration
-  //    (kTracking), and from the first update at or past the motion's
-  //    duration its last frame, at rest, for good (kDone). Otherwise the
-  //    reference stays on the first frame, at rest, for good (kNotArrived):
-  //    the arm keeps holding, and nothing here stops a run.
+  //    when nothing failed in the watch, that update's time is the
+  //    motion's time 0 (trackMotionStart) and from it on the reference is
+  //    the motion's sample at the time since, with its rate and
+  //    acceleration (kTracking), and from the first update at or past the
+  //    motion's duration its last frame, at rest, for good (kDone).
+  //    Otherwise the reference stays on the first frame, at rest, for good
+  //    (kNotArrived): the arm keeps holding, and nothing here stops a run.
+  //  - While the reference moves (kHome and kTracking), a joint whose
+  //    reading is more than loss_error off its reference in every update
+  //    over loss_time_s has lost the track (trackLoss): from that update
+  //    on every enabled joint's reference is its own reading of that
+  //    update, at rest, for good (kHeld). The arm keeps holding where it
+  //    is; the error that had built up is dropped, not chased.
   // One track per controller and never together with a motion or a step:
   // refused (returns false, nothing changes) on a motion of another size
   // or with a duration that is not positive and finite, a non-finite
-  // t_start, a home_peak_speed or arrival_tol that is not positive and
-  // finite, a home_rest_s that is negative or not finite, with no joint
-  // enabled, before the controller has engaged (there are no anchors yet:
-  // a deferred controller before its engaging update, any controller
-  // before its first), when an enabled joint has a step or a motion set,
+  // t_start, a home_peak_speed, home_peak_accel, arrival_tol or
+  // arrival_speed that is not positive and finite, a home_rest_s that is
+  // negative or not finite, an arrival_dwell_s that is negative, not
+  // finite or longer than home_rest_s, a loss_error that is not positive
+  // and finite, a loss_time_s that is negative or not finite, with no
+  // joint enabled, before the
+  // controller has engaged (there are no anchors yet: a deferred
+  // controller before its engaging update, any controller before its
+  // first), when an enabled joint has a step or a motion set,
   // on a t_start before the last update's time (the home move would begin
   // part-way through its profile), on a first frame that is not finite
   // for an enabled joint, and when a track was already started. After it,
@@ -429,8 +525,18 @@ class JointPd : public Controller {
     if (!std::isfinite(t_start)) return false;
     if (!(options.home_peak_speed > 0.0) ||
         !std::isfinite(options.home_peak_speed) ||
+        !(options.home_peak_accel > 0.0) ||
+        !std::isfinite(options.home_peak_accel) ||
         !(options.home_rest_s >= 0.0) || !std::isfinite(options.home_rest_s) ||
-        !(options.arrival_tol > 0.0) || !std::isfinite(options.arrival_tol)) {
+        !(options.arrival_tol > 0.0) || !std::isfinite(options.arrival_tol) ||
+        !(options.arrival_dwell_s >= 0.0) ||
+        !std::isfinite(options.arrival_dwell_s) ||
+        !(options.arrival_dwell_s <= options.home_rest_s) ||
+        !(options.arrival_speed > 0.0) ||
+        !std::isfinite(options.arrival_speed) ||
+        !(options.loss_error > 0.0) || !std::isfinite(options.loss_error) ||
+        !(options.loss_time_s >= 0.0) ||
+        !std::isfinite(options.loss_time_s)) {
       return false;
     }
     if (!engaged()) return false;
@@ -450,8 +556,14 @@ class JointPd : public Controller {
       const Joint& j = joints_[i];
       if (!j.enabled) continue;
       if (!std::isfinite(trk_first_[i])) return false;
-      T = std::max(T, (15.0 / 8.0) * std::fabs(trk_first_[i] - j.anchor) /
-                          options.home_peak_speed);
+      const double d = std::fabs(trk_first_[i] - j.anchor);
+      // the duration at which this joint's rate peaks at the peak speed,
+      // and the one at which its acceleration peaks at the peak
+      // acceleration: the longer of the two keeps both within their peaks
+      const double by_speed = (15.0 / 8.0) * d / options.home_peak_speed;
+      const double by_accel =
+          std::sqrt((10.0 / std::sqrt(3.0)) * d / options.home_peak_accel);
+      T = std::max(T, std::max(by_speed, by_accel));
     }
     trk_motion_ = &motion;
     trk_duration_ = duration;
@@ -459,11 +571,19 @@ class JointPd : public Controller {
     trk_home_T_ = T;
     trk_home_end_ = t_start + T;
     trk_decide_ = trk_home_end_ + options.home_rest_s;
+    trk_watch_from_ = trk_decide_ - options.arrival_dwell_s;
     trk_tol_ = options.arrival_tol;
+    trk_arrival_speed_ = options.arrival_speed;
+    trk_loss_error_ = options.loss_error;
+    trk_loss_time_ = options.loss_time_s;
     track_state_ = TrackState::kPending;
     return true;
   }
   TrackState trackState() const { return track_state_; }
+  // The first reading that broke the arrival watch; joint -1 while none
+  // has (and always when the motion started).
+  TrackArrival trackArrival() const { return trk_arrival_; }
+  TrackLoss trackLoss() const { return trk_loss_; }
   // The home move's duration T [s]; negative when no track was started.
   double trackHomeDuration() const { return trk_home_T_; }
   // Run time of the update that started the motion (its time 0); negative
@@ -477,6 +597,11 @@ class JointPd : public Controller {
   std::uint64_t ffClampedUpdates(int i) const {
     checkJoint(i);
     return joints_[i].ff_clamped_updates;
+  }
+  // Updates in which the track's effort limit acted on joint i.
+  std::uint64_t effortClampedUpdates(int i) const {
+    checkJoint(i);
+    return joints_[i].effort_clamped_updates;
   }
 
   const Telemetry& telemetry(int i) const {
@@ -539,17 +664,13 @@ class JointPd : public Controller {
       const double ramp =
           !engaged() ? 0.0
                      : ramp_s_ <= 0.0 ? 1.0 : std::min(1.0, since / ramp_s_);
-      // A track (only an engaged controller has one): its state and every
-      // enabled joint's reference for this update, and the model's term
-      // when there is a feedforward (from the first update after t_start).
-      const bool track = track_state_ != TrackState::kNone;
-      if (track) trackUpdate(state, t);
-      const bool track_ff = track && track_state_ != TrackState::kPending;
+      // First pass: every enabled joint's velocity estimate of this update
+      // (each from the joint's own readings alone), so that the track's
+      // arrival watch below sees the estimate the law uses.
       for (int i = 0; i < model::kCanonicalDof; ++i) {
         Joint& j = joints_[i];
         if (!j.enabled) continue;
         const double q = zVecElemNC(state.q.get(), i);
-        const double tau_g = zVecElemNC(cmd.tau.get(), i);
         if (engaging) j.anchor = q;
         // the differentiated position: the reading itself, or (with a
         // hysteresis) dragged along only when the reading leaves its band
@@ -568,6 +689,19 @@ class JointPd : public Controller {
         }
         j.res = res;
         j.v = j.v_fast + j.v_res;
+      }
+      // A track (only an engaged controller has one): its state and every
+      // enabled joint's reference for this update, and the model's term
+      // when there is a feedforward (from the first update after t_start).
+      const bool track = track_state_ != TrackState::kNone;
+      if (track) trackUpdate(state, t);
+      const bool track_ff = track && track_state_ != TrackState::kPending;
+      // Second pass: the law.
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        Joint& j = joints_[i];
+        if (!j.enabled) continue;
+        const double q = zVecElemNC(state.q.get(), i);
+        const double tau_g = zVecElemNC(cmd.tau.get(), i);
         if (!engaged()) {
           // not engaged yet: the estimate keeps running, the reference is
           // the reading itself, and there is no feedback
@@ -604,21 +738,42 @@ class JointPd : public Controller {
         const double capped = std::clamp(pd, -j.cap, j.cap);
         const bool clamped = capped != pd;
         if (clamped) ++j.clamped_updates;
-        zVecElemNC(cmd.tau.get(), i) += capped + j.bias;
+        // with a track and an effort limit, the sum below is bounded and
+        // added once; otherwise each part is added as it comes
+        const bool effort_bound = track && j.effort_limit > 0.0;
+        if (!effort_bound) zVecElemNC(cmd.tau.get(), i) += capped + j.bias;
         // the track's feedforward: bounded, ramped, outside the cap
         double tau_ff = 0.0;
         bool ff_clamped = false;
+        double ff_model = 0.0;
+        double ff_rotor = 0.0;
+        double ff_friction = 0.0;
         if (track_ff && j.ff.limit > 0.0) {
-          const double ff = trk_model_[i] + j.ff.rotor * ddq_ref +
-                            j.ff.friction * std::tanh(dq_ref / j.ff.blend);
+          ff_model = trk_model_[i];
+          ff_rotor = j.ff.rotor * ddq_ref;
+          ff_friction = j.ff.friction * std::tanh(dq_ref / j.ff.blend);
+          const double ff = ff_model + ff_rotor + ff_friction;
           const double bounded = std::clamp(ff, -j.ff.limit, j.ff.limit);
           ff_clamped = bounded != ff;
           if (ff_clamped) ++j.ff_clamped_updates;
           tau_ff = ramp * bounded;
-          zVecElemNC(cmd.tau.get(), i) += tau_ff;
+          if (!effort_bound) zVecElemNC(cmd.tau.get(), i) += tau_ff;
         }
-        telemetry_[i] = {true,  q_ref,  dq_ref,  j.v,    capped,    clamped,
-                         tau_g, j.bias, ddq_ref, tau_ff, ff_clamped};
+        // the torque added to gravity: the capped feedback, the bias and
+        // the feedforward, bounded together by the track's effort limit
+        double applied = capped + j.bias + tau_ff;
+        bool effort_clamped = false;
+        if (effort_bound) {
+          const double sum = applied;
+          applied = std::clamp(sum, -j.effort_limit, j.effort_limit);
+          effort_clamped = applied != sum;
+          if (effort_clamped) ++j.effort_clamped_updates;
+          zVecElemNC(cmd.tau.get(), i) += applied;
+        }
+        telemetry_[i] = {true,     q_ref,       dq_ref,     j.v,
+                         capped,   clamped,     tau_g,      j.bias,
+                         ddq_ref,  tau_ff,      ff_clamped, ff_model,
+                         ff_rotor, ff_friction, applied,    effort_clamped};
       }
     }
     t_last_ = t;
@@ -661,6 +816,8 @@ class JointPd : public Controller {
     std::uint64_t clamped_updates = 0;
     TrackFeedforward ff;  // while a track is followed (setTrackFeedforward)
     std::uint64_t ff_clamped_updates = 0;
+    double effort_limit = 0.0;  // [Nm] with a track (setTrackEffortLimit)
+    std::uint64_t effort_clamped_updates = 0;
   };
 
   static void checkJoint(int i) {
@@ -682,8 +839,18 @@ class JointPd : public Controller {
   static double blendAcc(double u) {
     return 60.0 * u * (1.0 - u) * (1.0 - 2.0 * u);
   }
+  // Keeps a reading that broke the track's arrival watch, unless an
+  // earlier one was kept.
+  void noteArrival(int i, bool by_speed, double value, double t) {
+    if (trk_arrival_.joint >= 0) return;
+    trk_arrival_.joint = i;
+    trk_arrival_.by_speed = by_speed;
+    trk_arrival_.value = value;
+    trk_arrival_.t = t;
+  }
   // The track's update (startTrack): advances its state at run time t on
-  // the readings of `state`, fills every enabled joint's reference into
+  // the readings of `state` and the enabled joints' velocity estimates of
+  // this update (Joint::v), fills every enabled joint's reference into
   // trk_q_, trk_dq_ and trk_ddq_, and, with the model's feedforward
   // switched on and from the first update after t_start, the model's term
   // into trk_model_. Allocates nothing.
@@ -694,15 +861,24 @@ class JointPd : public Controller {
     if (track_state_ == TrackState::kHome && t >= trk_home_end_) {
       track_state_ = TrackState::kHomeRest;
     }
-    if (track_state_ == TrackState::kHomeRest && t >= trk_decide_) {
-      // the deciding update: every enabled joint on its first frame, or
-      // the motion never starts
-      bool arrived = true;
+    if (track_state_ == TrackState::kHomeRest && t >= trk_watch_from_) {
+      // the arrival watch, the deciding update included: every enabled
+      // joint on its first frame and slow; the first reading that is not
+      // is kept (a joint's position before its speed, in index order)
       for (int i = 0; i < model::kCanonicalDof; ++i) {
-        if (!joints_[i].enabled) continue;
-        const double q = zVecElemNC(state.q.get(), i);
-        if (!(std::fabs(q - trk_first_[i]) <= trk_tol_)) arrived = false;
+        const Joint& j = joints_[i];
+        if (!j.enabled) continue;
+        const double off = zVecElemNC(state.q.get(), i) - trk_first_[i];
+        if (!(std::fabs(off) <= trk_tol_)) noteArrival(i, false, off, t);
+        if (!(std::fabs(j.v) <= trk_arrival_speed_)) {
+          noteArrival(i, true, j.v, t);
+        }
       }
+    }
+    if (track_state_ == TrackState::kHomeRest && t >= trk_decide_) {
+      // the deciding update: nothing broke the watch, or the motion never
+      // starts
+      const bool arrived = trk_arrival_.joint < 0;
       if (arrived) {
         track_state_ = TrackState::kTracking;
         trk_t0_ = t;
@@ -769,10 +945,50 @@ class JointPd : public Controller {
         case TrackState::kDone:
           q_ref = trk_last_[i];
           break;
+        case TrackState::kHeld:
+          q_ref = trk_hold_[i];
+          break;
       }
       trk_q_[i] = q_ref;
       trk_dq_[i] = dq_ref;
       trk_ddq_[i] = ddq_ref;
+    }
+    // The loss watch, while the reference moves (the home move and the
+    // motion): a joint more than loss_error off its reference in every
+    // update over loss_time_s ends the track in a hold. From this update
+    // on every enabled joint's reference is its own reading of this
+    // update, at rest: the feedback starts again from zero error and the
+    // feedforward's terms are zero.
+    if (track_state_ == TrackState::kHome ||
+        track_state_ == TrackState::kTracking) {
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        if (!joints_[i].enabled) continue;
+        const double error = zVecElemNC(state.q.get(), i) - trk_q_[i];
+        if (std::fabs(error) <= trk_loss_error_) {
+          trk_loss_on_[i] = false;
+          continue;
+        }
+        if (!trk_loss_on_[i]) {
+          trk_loss_on_[i] = true;
+          trk_loss_since_[i] = t;
+        }
+        if (trk_loss_.joint < 0 && t - trk_loss_since_[i] >= trk_loss_time_) {
+          trk_loss_ = {i, error, trk_loss_since_[i], t};
+        }
+      }
+      if (trk_loss_.joint >= 0) {
+        track_state_ = TrackState::kHeld;
+        for (int i = 0; i < model::kCanonicalDof; ++i) {
+          if (!joints_[i].enabled) continue;
+          // (a reading that is not finite counts as lost; its joint
+          // keeps the reference it had)
+          const double q = zVecElemNC(state.q.get(), i);
+          trk_hold_[i] = std::isfinite(q) ? q : trk_q_[i];
+          trk_q_[i] = trk_hold_[i];
+          trk_dq_[i] = 0.0;
+          trk_ddq_[i] = 0.0;
+        }
+      }
     }
     if (trk_model_ff_ && track_state_ != TrackState::kPending) {
       // the posture: the enabled joints at their reference, every other
@@ -834,7 +1050,16 @@ class JointPd : public Controller {
   double trk_home_T_ = -1.0;    // [s] the home move's duration; < 0: none
   double trk_home_end_ = 0.0;   // [s] t_start + T
   double trk_decide_ = 0.0;     // [s] t_start + T + home_rest_s
+  double trk_watch_from_ = 0.0;  // [s] trk_decide_ - arrival_dwell_s
   double trk_tol_ = 0.0;        // [rad] the arrival tolerance
+  double trk_arrival_speed_ = 0.0;  // [rad/s] the arrival's speed bound
+  TrackArrival trk_arrival_;  // the first reading that broke the watch
+  double trk_loss_error_ = 0.0;  // [rad] the loss watch's error bound
+  double trk_loss_time_ = 0.0;   // [s] ... and how long it must last
+  bool trk_loss_on_[model::kCanonicalDof] = {};  // beyond it now
+  double trk_loss_since_[model::kCanonicalDof] = {};  // ... since
+  double trk_hold_[model::kCanonicalDof] = {};  // kHeld's references
+  TrackLoss trk_loss_;  // the loss that ended the track in a hold
   double trk_t0_ = -1.0;        // [s] the motion's time 0; < 0 until then
   bool trk_bad_sample_ = false;  // the motion gave a non-finite value
   model::ZVector trk_first_{model::kCanonicalDof};  // motion.sample(0)
