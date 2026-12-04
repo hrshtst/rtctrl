@@ -3956,8 +3956,9 @@ struct FlexStepResult {
 // from the engaging sample on (FlexProbe's, armed at the engagement).
 struct FlexStepProbe : CycleObserver {
   FlexStepProbe(x7::TwoMassArm& plant, JointPd& pd, int joint, int sign,
-                FlexStepResult& r)
-      : plant_(plant), pd_(pd), joint_(joint), sign_(sign), r_(r) {
+                double step_rad, FlexStepResult& r)
+      : plant_(plant), pd_(pd), joint_(joint), sign_(sign),
+        step_rad_(step_rad), r_(r) {
     history_.reserve(static_cast<std::size_t>(kAfterReleaseS / 0.001) + 16);
   }
 
@@ -3971,7 +3972,7 @@ struct FlexStepProbe : CycleObserver {
     if (!envelope_.armed()) {
       envelope_.arm(t, measured);
       if (!pd_.startStep(j, pd_.engageTime() + elbow::kCandidateAStepDelayS,
-                         sign_ * elbow::kCandidateAStepRad, kStepRestBand,
+                         sign_ * step_rad_, kStepRestBand,
                          elbow::kCandidateAStepRestS)) {
         return false;  // not done
       }
@@ -3979,7 +3980,7 @@ struct FlexStepProbe : CycleObserver {
       r_.stop = envelope_.stop();
     }
     const double link = plant_.linkPos(j);
-    const double q_ref = pd_.anchor(j) + sign_ * elbow::kCandidateAStepRad;
+    const double q_ref = pd_.anchor(j) + sign_ * step_rad_;
     const long counts = std::lround(state.q[j] / kPosLsb);
     if (r_.t_step < 0.0) {
       r_.rest_speed = std::max(r_.rest_speed, std::fabs(plant_.linkVel(j)));
@@ -4046,6 +4047,7 @@ struct FlexStepProbe : CycleObserver {
   JointPd& pd_;
   const int joint_;
   const int sign_;
+  const double step_rad_;  // [rad] unsigned
   FlexStepResult& r_;
   MotionEnvelope envelope_;
   bool engage_asked_ = false;
@@ -4056,8 +4058,10 @@ struct FlexStepProbe : CycleObserver {
 
 // runFlex's fixture (c's plant, loop and encoder) without the initial gear
 // deflection (c.deflect is not used: the joint rests from the start), with
-// the app's engagement and ramp, stepped in the direction `sign`.
-FlexStepResult runFlexStep(const FlexCase& c, int sign) {
+// the app's engagement and ramp, stepped in the direction `sign` by
+// `step_rad` (the joint's own step in the tuning table when not given).
+FlexStepResult runFlexStep(const FlexCase& c, int sign, double step_rad = 0.0) {
+  if (step_rad <= 0.0) step_rad = tuning::arm_pd::kJoints[c.joint].step_rad;
   x7::TwoMassArm::Options topt;
   topt.control_dt = 0.001;
   topt.joints[c.joint] =
@@ -4081,7 +4085,7 @@ FlexStepResult runFlexStep(const FlexCase& c, int sign) {
   FlexStepResult r;
   REQUIRE(plant.setMode(ControlMode::Current));
   REQUIRE(plant.activate());
-  FlexStepProbe probe{plant, pd, c.joint, sign, r};
+  FlexStepProbe probe{plant, pd, c.joint, sign, step_rad, r};
   RunReport report;
   const double run_cap_s =  // a backstop: the probe ends the run
       kEngageS + elbow::kCandidateAStepDelayS + kAfterReleaseS + 1.0;
@@ -4654,4 +4658,94 @@ TEST_CASE("elbow PD candidate A step screen: the step over the screen's grid "
       "differs in %d\n",
       worst_diff[0], worst_diff[1], worst_diff[2], worst_diff[3],
       worst_diff[4], started_differs);
+}
+
+// A table for the review note; not part of the suite. Run with
+// integration_tests "[arm_flex_step]". The reference step on the flexible
+// joint, frictionless, over the transmission's stiffness, the rotor and the
+// dead time. Joints: RTCTRL_FLEX_JOINTS ("3,4,5,6"; default the three small
+// joints 4, 5, 6). Gains: each joint's candidate A, or every triple of
+// RTCTRL_FLEX_GAINS ("kp:kd:cap;kp:kd:cap"). Step: each joint's own, or
+// RTCTRL_STEP_DEG.
+TEST_CASE("arm PD explore flex step: the reference step over the "
+          "transmission's stiffness",
+          "[.][arm_flex_step]") {
+  struct Gains {
+    double kp, kd, cap;
+  };
+  std::vector<Gains> gains;
+  if (const char* e = std::getenv("RTCTRL_FLEX_GAINS")) {
+    std::string text{e};
+    std::size_t at = 0;
+    while (at < text.size()) {
+      const std::size_t end = std::min(text.find(';', at), text.size());
+      Gains g{};
+      REQUIRE(std::sscanf(text.substr(at, end - at).c_str(), "%lf:%lf:%lf",
+                          &g.kp, &g.kd, &g.cap) == 3);
+      gains.push_back(g);
+      at = end + 1;
+    }
+  }
+  std::vector<int> joints = {4, 5, 6};
+  if (const char* e = std::getenv("RTCTRL_FLEX_JOINTS")) {
+    joints.clear();
+    for (const char* c = e; *c != '\0'; ++c) {
+      if (*c >= '0' && *c <= '6') joints.push_back(*c - '0');
+    }
+  }
+  double step_deg = 0.0;  // 0: the tuning table's
+  if (const char* e = std::getenv("RTCTRL_STEP_DEG")) step_deg = std::atof(e);
+  // the link inertia about each joint's axis [kg m^2], the smaller of the
+  // flexible hold screen's two ends
+  const double link[] = {0.038, 0.059, 0.018, kElbowLinkInertia,
+                         0.0003, 0.0005, 0.0002};
+  // the transmission: a planted mode [Hz] (> 0) or a stiffness [Nm/rad] (< 0)
+  const double transmissions[] = {13.0, -1.5, -3.0,  -5.0,  -10.0,
+                                  -15.0, -20.0, -30.0, -50.0, -81.0};
+  for (int j : joints) {
+    const tuning::arm_pd::Joint& row = tuning::arm_pd::kJoints[j];
+    std::vector<Gains> sets = gains;
+    if (sets.empty()) {
+      sets.push_back({row.candidate_a.kp, row.candidate_a.kd,
+                      row.candidate_a_cap_nm});
+    }
+    for (const Gains& g : sets) {
+      for (double j_m : {0.005, 0.01, 0.02, 0.05}) {
+        for (double tr : transmissions) {
+          for (int delay : {1, 3}) {
+            FlexCase c;
+            c.joint = j;
+            c.j_l = link[j];
+            c.j_m = j_m;
+            c.kp = g.kp;
+            c.kd = g.kd;
+            c.cap = g.cap;
+            c.zeta = 0.05;
+            c.f_hz = tr > 0.0 ? tr
+                              : std::sqrt(-tr * (1.0 / j_m + 1.0 / c.j_l)) /
+                                    (2.0 * M_PI);
+            c.delay_cycles = delay;
+            const double k_g =
+                x7::TwoMassArm::plantMode(c.j_l, c.j_m, c.f_hz, c.zeta).k_g;
+            const FlexStepResult r =
+                runFlexStep(c, +1, step_deg > 0.0 ? step_deg / kRadToDeg : 0.0);
+            std::printf(
+                "flexstep kp %.2f kd %.3f cap %.2f | j%d J_m %.3f k %6.2f "
+                "Nm/rad (%5.1f Hz) delay %d | %s done %d | peak link speed "
+                "%6.2f rad/s overshoot %6.2f deg settle %5.2f s | last "
+                "second: link %6.2f deg p2p, capped %4llu | stop %s (largest "
+                "mean %5.2f rad/s)\n",
+                c.kp, c.kd, c.cap, j, j_m, k_g, c.f_hz, delay,
+                stepStateName(r.step_state), r.done ? 1 : 0, r.peak_speed,
+                r.overshoot_deg, r.settle_s, kRadToDeg * r.pp_last,
+                static_cast<unsigned long long>(r.capped_last),
+                r.stop.kind == MotionEnvelope::Kind::kNone
+                    ? "none"
+                    : x7::gravity::motionStopKindName(r.stop.kind),
+                r.stop_speed);
+          }
+        }
+      }
+    }
+  }
 }

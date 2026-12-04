@@ -41,6 +41,7 @@
 
 #include "common/gap_arm.hpp"
 #include "common/lagged_arm.hpp"
+#include "common/two_mass_arm.hpp"
 #include "gravity/motion_envelope.hpp"
 #include "rtctrl/arm/crane_x7_tuning.hpp"
 #include "rtctrl/arm/gravity_comp.hpp"
@@ -866,6 +867,228 @@ TEST_CASE("joint step explore: candidate A's reference step on every arm "
             std::printf("%s\n", r.done ? "" : "  NOT DONE");
             CHECK(r.done);
           }
+        }
+      }
+    }
+  }
+}
+
+// ------------------------------------------------- the flexible joint's track
+
+namespace {
+
+struct FlexTrackCase {
+  int joint = -1;
+  double j_l = 0.0, j_m = 0.0;  // [kg m^2]
+  double f_hz = 0.0, zeta = 0.05;
+  int delay_cycles = 1;
+  double speed_stop = 2.0;      // [rad/s] the run's speed stop (observer)
+};
+
+struct FlexTrackResult {
+  bool done = false;
+  State state = State::kNone;
+  double k_g = 0.0;              // [Nm/rad]
+  double track_err_deg = 0.0;    // largest, true link against the reference
+  double track_rms_deg = 0.0;
+  double peak_speed = 0.0;       // [rad/s] largest |link speed|, whole run
+  double mean_speed = 0.0;       // [rad/s] largest 50 ms mean, measured
+  std::uint64_t capped_motion = 0;  // capped PD updates while tracking
+  std::uint64_t capped_last = 0;    // ... in the last second watched
+  double pp_last_deg = 0.0;      // the link's peak-to-peak, last second
+  MotionEnvelope::Stop stop;     // the first, had the speed stop been running
+};
+
+struct FlexTrackProbe : CycleObserver {
+  FlexTrackProbe(x7::TwoMassArm& plant, JointPd& pd,
+                 const SplineTrajectory& motion, const FlexTrackCase& c,
+                 FlexTrackResult& r)
+      : plant_(plant), pd_(pd), motion_(motion), c_(c), r_(r),
+        envelope_(limits(c.speed_stop)) {}
+
+  static MotionEnvelope::Limits limits(double speed) {
+    MotionEnvelope::Limits l;
+    l.displacement_rad = 1e9;  // a tracking run stops on speed alone
+    l.speed_rad_s = speed;
+    return l;
+  }
+
+  bool observe(double t, const JointState& state, const CommandSnapshot&,
+               const JointCommand&, const CommandReceipt&) override {
+    const int j = c_.joint;
+    if (!engage_asked_ && t >= kEngageS) engage_asked_ = pd_.engage();
+    if (!pd_.engaged()) return true;
+    if (!track_asked_) {
+      JointPd::TrackOptions o;
+      o.home_peak_speed = elbow::kTrackHomePeakSpeed;
+      o.home_peak_accel = elbow::kTrackHomePeakAccel;
+      o.home_rest_s = elbow::kTrackHomeRestS;
+      o.arrival_tol = elbow::kTrackArrivalTolRad;
+      o.arrival_dwell_s = elbow::kTrackArrivalDwellS;
+      o.arrival_speed = elbow::kTrackArrivalSpeed;
+      o.loss_error = elbow::kTrackLossErrorRad;
+      o.loss_time_s = elbow::kTrackLossTimeS;
+      track_asked_ = pd_.startTrack(
+          motion_, pd_.engageTime() + elbow::kTrackStartDelayS, o);
+      REQUIRE(track_asked_);
+    }
+    double measured[kCanonicalDof];
+    for (int i = 0; i < kCanonicalDof; ++i) measured[i] = state.q[i];
+    if (!envelope_.armed()) {
+      envelope_.arm(t, measured);
+    } else if (!envelope_.stopped() && envelope_.update(t, measured)) {
+      r_.stop = envelope_.stop();
+    }
+    const JointPd::Telemetry& tel = pd_.telemetry(j);
+    const State st = pd_.trackState();
+    if (st != last_state_) t_state_ = t;
+    last_state_ = st;
+    const double link = plant_.linkPos(j);
+    r_.peak_speed = std::max(r_.peak_speed, std::fabs(plant_.linkVel(j)));
+    if (st == State::kTracking) {
+      const double err = link - tel.q_ref;
+      ++n_;
+      sum_sq_ += err * err;
+      r_.track_err_deg =
+          std::max(r_.track_err_deg, kRadToDeg * std::fabs(err));
+      if (tel.clamped) ++r_.capped_motion;
+    }
+    const bool settled = st == State::kDone || st == State::kNotArrived ||
+                         st == State::kHeld;
+    if (!settled) return true;
+    if (t >= t_state_ + kTailS - 1.0) {
+      lo_ = std::min(lo_, link);
+      hi_ = std::max(hi_, link);
+      if (tel.clamped) ++r_.capped_last;
+    }
+    if (t < t_state_ + kTailS) return true;
+    r_.state = st;
+    r_.track_rms_deg =
+        kRadToDeg * std::sqrt(sum_sq_ / static_cast<double>(
+                                            std::max<std::uint64_t>(1, n_)));
+    r_.pp_last_deg = kRadToDeg * (hi_ - lo_);
+    r_.mean_speed = envelope_.maxSpeed(j);
+    r_.done = true;
+    return false;
+  }
+
+  static constexpr double kTailS = 3.0;  // watched after the track's end
+  x7::TwoMassArm& plant_;
+  JointPd& pd_;
+  const SplineTrajectory& motion_;
+  const FlexTrackCase& c_;
+  FlexTrackResult& r_;
+  MotionEnvelope envelope_;
+  bool engage_asked_ = false, track_asked_ = false;
+  State last_state_ = State::kNone;
+  double t_state_ = 0.0;
+  double sum_sq_ = 0.0;
+  std::uint64_t n_ = 0;
+  double lo_ = 1e9, hi_ = -1e9;
+};
+
+// One joint on its column of the motion, on the two-mass joint: released on
+// the motion's first posture, no gravity (the controller's model is scaled
+// to nothing, as in the flexible hold and step fixtures), no dry friction,
+// whole encoder counts, the app's engagement, ramp, feedforward and limits
+// from the tuning table.
+FlexTrackResult runFlexTrack(const SplineTrajectory& motion,
+                             const FlexTrackCase& c) {
+  const rtctrl::arm::tuning::arm_pd::Joint& row =
+      rtctrl::arm::tuning::arm_pd::kJoints[c.joint];
+  ZVector first(kCanonicalDof);
+  motion.sample(0.0, first.get());
+  x7::TwoMassArm::Options topt;
+  topt.control_dt = 0.001;
+  topt.initial_q8.assign(kCanonicalDof, 0.0);
+  for (int i = 0; i < kCanonicalDof; ++i) {
+    topt.initial_q8[static_cast<std::size_t>(i)] = first[i];
+  }
+  topt.joints[c.joint] =
+      x7::TwoMassArm::plantMode(c.j_l, c.j_m, c.f_hz, c.zeta);
+  topt.joints[c.joint].b_l = 0.0;
+  x7::TwoMassArm plant{topt};
+  x7::LaggedArmOptions lag;
+  lag.delay_cycles = c.delay_cycles;
+  lag.first_passthrough = false;
+  lag.quantize_pos = true;
+  x7::LaggedArm lagged{plant, kVelTau, lag};
+  ChainModel model{kModelPath};
+  model.scaleMassProperties(1e-9);  // no gravity in this fixture
+  JointMap map{model};
+  JointPd pd{model, map};
+  pd.setJoint(c.joint, row.candidate_a.kp, row.candidate_a.kd,
+              row.candidate_a_cap_nm);
+  pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  pd.setRampTime(elbow::kRampS);
+  pd.setDeferredEngage(true);
+  JointPd::TrackFeedforward ff;
+  ff.rotor = row.track_ff_rotor;
+  ff.friction = row.track_ff_friction_nm;
+  ff.limit = row.track_ff_limit_nm;
+  pd.setTrackFeedforward(c.joint, ff);
+  pd.setTrackModelFeedforward(true);
+  pd.setTrackEffortLimit(c.joint, row.track_effort_limit_nm);
+
+  FlexTrackResult r;
+  r.k_g = topt.joints[c.joint].k_g;
+  REQUIRE(plant.setMode(ControlMode::Current));
+  REQUIRE(plant.activate());
+  FlexTrackProbe probe{plant, pd, motion, c, r};
+  RunReport report;
+  (void)rtctrl::arm::run(lagged, pd, motion.duration() + 30.0, &probe,
+                         &report, rtctrl::arm::replyPaced1kHzPolicy());
+  return r;
+}
+
+}  // namespace
+
+// A table for the review note; not part of the suite. Run with
+// integration_tests "[joint_flex_track]" and RTCTRL_TRACK_REFERENCE set.
+// Joints: RTCTRL_FLEX_JOINTS ("3456"; default the three small joints).
+TEST_CASE("joint flex track explore: one joint follows its column on the "
+          "two-mass joint",
+          "[.][joint_flex_track]") {
+  const std::unique_ptr<SplineTrajectory> motion = taught();
+  if (!motion) return;
+  std::vector<int> joints = {4, 5, 6};
+  if (const char* e = std::getenv("RTCTRL_FLEX_JOINTS")) {
+    joints.clear();
+    for (const char* c = e; *c != '\0'; ++c) {
+      if (*c >= '0' && *c <= '6') joints.push_back(*c - '0');
+    }
+  }
+  const double link[] = {0.038, 0.059, 0.018, 0.031, 0.0003, 0.0005, 0.0002};
+  // the transmission: a planted mode [Hz] (> 0) or a stiffness [Nm/rad] (< 0)
+  const double transmissions[] = {13.0, -3.0, -10.0, -20.0, -30.0, -81.0};
+  for (int j : joints) {
+    for (double j_m : {0.005, 0.01, 0.02, 0.05}) {
+      for (double tr : transmissions) {
+        for (int delay : {1, 3}) {
+          FlexTrackCase c;
+          c.joint = j;
+          c.j_l = link[j];
+          c.j_m = j_m;
+          c.f_hz = tr > 0.0 ? tr
+                            : std::sqrt(-tr * (1.0 / j_m + 1.0 / c.j_l)) /
+                                  (2.0 * M_PI);
+          c.delay_cycles = delay;
+          const FlexTrackResult r = runFlexTrack(*motion, c);
+          std::printf(
+              "flextrack j%d J_m %.3f k %6.2f Nm/rad (%5.1f Hz) delay %d | "
+              "%s done %d | error %5.2f deg rms %5.2f | peak link speed "
+              "%6.2f rad/s, 50 ms mean %5.2f | capped in the motion %5llu | "
+              "last second: link %6.2f deg p2p, capped %4llu | speed stop "
+              "%s\n",
+              j, j_m, r.k_g, c.f_hz, delay, stateName(r.state),
+              r.done ? 1 : 0, r.track_err_deg, r.track_rms_deg, r.peak_speed,
+              r.mean_speed,
+              static_cast<unsigned long long>(r.capped_motion),
+              r.pp_last_deg, static_cast<unsigned long long>(r.capped_last),
+              r.stop.kind == MotionEnvelope::Kind::kNone
+                  ? "none"
+                  : x7::gravity::motionStopKindName(r.stop.kind));
+          CHECK(r.done);
         }
       }
     }
