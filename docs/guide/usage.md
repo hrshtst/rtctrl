@@ -1239,6 +1239,25 @@ except `--feel`, plus:
   keys (`move_started`, `move_amplitude` with the step's sign,
   `move_refused`); `check_float_log.py --pd` recomputes the reference row
   by row from them.
+- `--track FILE.zvs [--speed-stop RAD_S]` (with `--joint elbow --level A
+  --loop reply` only): candidate A follows a recorded motion of the elbow.
+  The file is loaded and checked before any bus contact (evenly spaced
+  frames, the elbow at least 10 degrees inside its limits throughout, a
+  peak speed of at most half the speed stop, a window long enough for the
+  whole track); a failed check refuses the run with its reason. 3 s after
+  the release marker the reference moves the elbow to the motion's first
+  posture (at most 0.25 rad/s), rests there for 1 s, follows the motion
+  and then holds its last posture. If the elbow is not within 5 degrees of
+  that posture and slower than 0.5 rad/s over the last 0.5 s of the rest,
+  the motion never starts (`NOT ARRIVED`); if it stays more than 20 degrees
+  off its moving reference for 0.5 s, the track ends (`TRACK LOST`). In
+  both cases the elbow stays powered and holds where it is. A feedforward
+  of at most 1.0 Nm is added outside the cap, and the total is bounded at
+  1.5 Nm. A track run's motion stop has no displacement limit, only the
+  speed limit set by `--speed-stop` (0.5 to 4 rad/s, default 4); it ends
+  like a step run, with the arm untouched. The log adds a `# track:` line
+  (with the file's SHA-256, never its name), nine columns and a
+  `# track_summary:` line.
 - `--move`: one reference motion out and back, slowly (wrist 0.3 rad,
   elbow 0.2 rad), starting 2 s after the release marker. The direction is
   chosen at the marker from the room to the joint's limits; with too

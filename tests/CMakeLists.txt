@@ -52,6 +52,7 @@ add_executable(unit_tests
   unit/gravity_demo_test.cpp
   unit/gravity_support_test.cpp
   unit/wrist_pd_support_test.cpp
+  unit/track_support_test.cpp
   unit/motion_envelope_test.cpp
   unit/breakaway_probe_test.cpp
   unit/breakaway_sequence_test.cpp

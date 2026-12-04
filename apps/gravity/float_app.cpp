@@ -81,6 +81,10 @@
 //                 --loop grid|reply [--rt-priority N --rt-cpu C]
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
+//                 --joint elbow --level A --track motion.zvs
+//                 [--speed-stop rad/s] [--evaluation-time seconds]
+//                 --loop reply [--rt-priority N --rt-cpu C] [seconds]
+//        x7_pd    [--config path] [--port dev] [--log out.csv]
 //                 --joint elbow --breakaway positive|negative|
 //                                           positive-negative|
 //                                           negative-positive
@@ -285,6 +289,49 @@
 //      inside its 30 degrees), the cap, the gain ramp, the backstops, the
 //      second ENTER and the shutdown are unchanged. --level A without
 //      --step is the hold above, unchanged.
+//    * --track FILE.zvs (with --joint elbow --level A --loop reply only):
+//      candidate A follows a recorded motion on the elbow
+//      (JointPd::startTrack, elbow_pd::kTrack*; NOT yet run on the arm).
+//      Refused before the log is created and before any bus contact, each
+//      with its own message: with --step, --move or --breakaway, without
+//      --level A, on the wrist, on --loop grid, without a value or given
+//      twice; --speed-stop X (the track's motion stop, kTrackSpeedStopRadS
+//      by default, X within [kTrackSpeedStopMinRadS, kTrackSpeedStopRadS])
+//      without --track, out of that range, not a number, without a value or
+//      given twice. The file is loaded then (model::ZvsTrajectory, then
+//      model::SplineTrajectory::fromZvs with its default options: any
+//      exception is a refusal that prints its text) and checked on a 1 ms
+//      grid (gravity/track_support.hpp): the elbow's column within the
+//      model's joint limits less kTrackClearanceRad at either end, its peak
+//      reference speed at most half the speed stop, and the evaluation
+//      window at least the start delay, the shortest home move, the rest,
+//      the motion and kTrackTailS. The same clearance is checked again
+//      against the servo's own soft limits right after the activation
+//      (before the switch to current mode). The file's SHA-256 is taken
+//      then too; the log never names the file. The observer of the engaging
+//      sample decides the track as it decides a step: with the anchor
+//      outside the soft limits (refused 1), or a home move from it so long
+//      that the track no longer fits in the window (refused 2), the track is
+//      REFUSED, the joint holds for the whole run and one console line says
+//      why; otherwise JointPd::startTrack starts the home move
+//      kTrackStartDelayS after the marker, and one line says how far, how
+//      long and when the motion would start. Each change of the track's
+//      state writes one line through the non-blocking console (the home
+//      move, the rest on the first frame, the motion with the reading's
+//      distance from its first frame, NOT ARRIVED, TRACK LOST, the motion
+//      over, or ended on a value that is not a number); none of them ends
+//      the run, which ends as a step run does (ENDED WITH THE ARM
+//      UNTOUCHED). A track run's motion stop is on speed alone (the speed
+//      stop over kStopSpeedWindowS on joints 0-6, no displacement limit:
+//      the owner's decision of 2026-12-04); every other run keeps 30
+//      degrees and 2 rad/s. The log's "# pd:" line says motion=track (the
+//      column's range in amplitude_rad, its peak reference speed in
+//      peak_speed_rad_s, kTrackStartDelayS in move_delay_s), a "# track:"
+//      line follows it (the file's SHA-256, its frames and spacing, the
+//      spline's options, the column, every kTrack* in force and the speed
+//      stop), "# motion_stop:" says displacement_rad=none, each row appends
+//      nine columns after pd_clamped (pd_tau then has nine decimals), and a
+//      "# track_summary:" line comes before "# motion_stop_summary:".
 //    * --loop grid|reply is REQUIRED (x7_float keeps its default), and
 //      --loop grid runs the wrist at --level 1 only, without
 //      --velocity-hysteresis: levels 2 and 3 and the hysteresis are
@@ -504,7 +551,9 @@
 #include "rtctrl/hw/command_current.hpp"
 #include "rtctrl/model/chain_model.hpp"
 #include "rtctrl/model/joint_map.hpp"
+#include "rtctrl/model/spline_trajectory.hpp"
 #include "rtctrl/model/zvector.hpp"
+#include "rtctrl/model/zvs_trajectory.hpp"
 #include "rtctrl/util/async_writer.hpp"
 #include "rtctrl/util/realtime.hpp"
 #include "common/operator_console.hpp"
@@ -515,6 +564,7 @@
 #include "gravity/float_app.hpp"
 #include "gravity/gravity_support.hpp"
 #include "gravity/motion_envelope.hpp"
+#include "gravity/track_support.hpp"
 #include "gravity/wrist_pd_support.hpp"
 
 namespace arm = rtctrl::arm;
@@ -708,6 +758,22 @@ std::string pdJointTitle(const PdJointSpec& spec) {
   return buf;
 }
 
+// x7_pd --track: the recorded motion, loaded and checked before any bus
+// contact (the spline itself is owned by floatAppMain and outlives the
+// run), and what the log and the texts say of it. The file's path or name
+// is never kept here: the log must not carry it.
+struct PdTrack {
+  const model::SplineTrajectory* motion = nullptr;
+  std::string sha256;           // of the file's bytes, hex
+  std::size_t file_frames = 0;  // the file's frames (no rests)
+  double frame_dt_s = 0.0;      // their common spacing
+  model::SplineTrajectory::Options options;  // the spline's (its defaults)
+  int rest_frames = 0;                       // the spline's, at each end
+  x7::gravity::TrackColumn column;  // the elbow's, on the 1 ms grid
+  // --speed-stop: the motion stop's speed limit of the track run [rad/s]
+  double speed_stop_rad_s = elbow_pd::kTrackSpeedStopRadS;
+};
+
 // x7_pd's run: the joint, the gain level and whether there is a reference
 // motion, fixed before the switch to current mode. The motion's direction
 // is not: it is chosen from the anchor, at the release marker.
@@ -730,6 +796,10 @@ struct PdRun {
   // -1 (the operator's choice, never swapped); 0 without it.
   int step_sign = 0;
   bool step() const { return step_sign != 0; }
+  // --track: candidate A follows a recorded motion (the elbow only), and
+  // the motion once loaded (track_info.motion: null until then).
+  bool track = false;
+  PdTrack track_info;
   bool velocity_hysteresis = false;  // --velocity-hysteresis (wrist only)
   // --breakaway: the bias direction on the joint, +1 or -1 (the first
   // leg's, with two legs); 0 for a PD run. A probe run has no level and zero
@@ -783,6 +853,33 @@ void configurePd(arm::JointPd& pd, const PdRun& run) {
   if (run.breakaway()) {
     pd.setBiasLimit(spec.joint, run.breakaway_ceiling_nm);
   }
+  if (run.track) {
+    // x7_pd --track (the elbow's candidate A only): the track's feedforward
+    // with the chain model's term, and the bound on the whole added torque,
+    // as tests/integration/elbow_track_sim_test.cpp sets them.
+    arm::JointPd::TrackFeedforward ff;
+    ff.rotor = elbow_pd::kTrackFfRotor;
+    ff.friction = elbow_pd::kTrackFfFrictionNm;
+    ff.limit = elbow_pd::kTrackFfLimitNm;
+    pd.setTrackFeedforward(spec.joint, ff);
+    pd.setTrackModelFeedforward(true);
+    pd.setTrackEffortLimit(spec.joint, elbow_pd::kTrackEffortLimitNm);
+  }
+}
+
+// x7_pd --track: the options JointPd::startTrack gets, every one from
+// elbow_pd::kTrack*.
+arm::JointPd::TrackOptions trackOptions() {
+  arm::JointPd::TrackOptions o;
+  o.home_peak_speed = elbow_pd::kTrackHomePeakSpeed;
+  o.home_peak_accel = elbow_pd::kTrackHomePeakAccel;
+  o.home_rest_s = elbow_pd::kTrackHomeRestS;
+  o.arrival_tol = elbow_pd::kTrackArrivalTolRad;
+  o.arrival_dwell_s = elbow_pd::kTrackArrivalDwellS;
+  o.arrival_speed = elbow_pd::kTrackArrivalSpeed;
+  o.loss_error = elbow_pd::kTrackLossErrorRad;
+  o.loss_time_s = elbow_pd::kTrackLossTimeS;
+  return o;
 }
 
 // Standard input made non-blocking for the release key, once.
@@ -1055,23 +1152,190 @@ std::size_t formatPdStepRefused(char* buf, std::size_t size,
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
+// x7_pd --track: the console's lines of the track, each written once
+// through the non-blocking console (reply only) in the cycle it reports.
+// Statements only: read late, none asks the operator to do anything, and
+// none says "now" (the console's let-go guard in pd_smoke.sh reads any NOW
+// as one).
+//
+// The engaging cycle, the track set: how far the home move goes and which
+// way (none for a distance that reads 0.0 degrees), how long it takes from
+// when, and when the motion would start (if the elbow arrives).
+std::size_t formatTrackSet(char* buf, std::size_t size,
+                           const PdJointSpec& spec, double t, double distance,
+                           double home_s, double t_start) {
+  const double degrees = std::fabs(distance) * 180.0 / M_PI;
+  char way[128] = "";
+  if (degrees >= 0.05) {
+    std::snprintf(way, sizeof way, " in the %s direction of joint %d (%s)",
+                  directionName(distance > 0.0 ? 1 : -1), spec.joint,
+                  distance > 0.0 ? spec.step_positive_does
+                                 : spec.step_negative_does);
+  }
+  const int n = std::snprintf(
+      buf, size,
+      "%s track set (t=%.2f s): a home move of %.1f degrees%s to the "
+      "motion's first posture, over %.2f s from t=%.2f s; the motion would "
+      "start at t=%.2f s\n",
+      spec.name, t, degrees, way, home_s, t_start,
+      t_start + home_s + elbow_pd::kTrackHomeRestS);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// The engaging cycle, the track refused: the anchor outside the soft
+// limits (refused 1), or a home move from it so long that the track does
+// not fit in the window (refused 2). The joint holds for the whole run.
+std::size_t formatTrackRefused(char* buf, std::size_t size,
+                               const PdJointSpec& spec, double t,
+                               const x7::gravity::TrackStartDecision& d,
+                               double anchor, double lo, double hi,
+                               double window_s) {
+  const int n =
+      d.refused == 1
+          ? std::snprintf(
+                buf, size,
+                "%s track refused (t=%.2f s): at the release posture joint %d "
+                "is at %.3f rad, outside its limits [%.3f, %.3f]; the %s is "
+                "held there, with no motion\n",
+                spec.name, t, spec.joint, anchor, lo, hi, spec.name)
+          : std::snprintf(
+                buf, size,
+                "%s track refused (t=%.2f s): from the release posture the "
+                "home move (%.1f degrees) takes %.2f s, and the track would "
+                "need a window of %.2f s, more than this run's %g s; the %s "
+                "is held there, with no motion\n",
+                spec.name, t, std::fabs(d.distance) * 180.0 / M_PI, d.home_s,
+                d.needed_s, window_s, spec.name);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// A change of the track's state, in the cycle whose update made it (its
+// sample's time t, its reading q of the joint). distance and home_s are the
+// home move's (formatTrackSet's), first the motion's first frame and
+// duration_s its duration. 0 for a state that has no line (kNone,
+// kPending).
+std::size_t formatTrackState(char* buf, std::size_t size,
+                             const PdJointSpec& spec,
+                             arm::JointPd::TrackState state, double t,
+                             double q, double distance, double home_s,
+                             double first, double duration_s,
+                             const arm::JointPd& pd) {
+  using TrackState = arm::JointPd::TrackState;
+  int n = 0;
+  switch (state) {
+    case TrackState::kNone:
+    case TrackState::kPending:
+      return 0;
+    case TrackState::kHome:
+      n = std::snprintf(buf, size,
+                        "%s home move started at t=%.2f s: %.1f degrees to "
+                        "the motion's first posture over %.2f s\n",
+                        spec.name, t, std::fabs(distance) * 180.0 / M_PI,
+                        home_s);
+      break;
+    case TrackState::kHomeRest:
+      n = std::snprintf(buf, size,
+                        "%s reference on the motion's first posture at "
+                        "t=%.2f s: waiting %g s at rest before the motion\n",
+                        spec.name, t, elbow_pd::kTrackHomeRestS);
+      break;
+    case TrackState::kTracking:
+      n = std::snprintf(buf, size,
+                        "%s motion started at t=%.2f s (the %s read %+.2f "
+                        "degrees from its first posture): it follows the "
+                        "recorded motion for %.2f s\n",
+                        spec.name, t, spec.name,
+                        (q - first) * 180.0 / M_PI, duration_s);
+      break;
+    case TrackState::kNotArrived: {
+      const arm::JointPd::TrackArrival a = pd.trackArrival();
+      n = a.by_speed
+              ? std::snprintf(
+                    buf, size,
+                    "%s NOT ARRIVED at t=%.2f s: the %s moved at %+.2f rad/s "
+                    "at t=%.2f s (faster than the %g rad/s allowed); there "
+                    "is no motion, and the %s keeps holding where it is, "
+                    "powered\n",
+                    spec.name, t, spec.name, a.value, a.t,
+                    elbow_pd::kTrackArrivalSpeed, spec.name)
+              : std::snprintf(
+                    buf, size,
+                    "%s NOT ARRIVED at t=%.2f s: the %s read %+.2f degrees "
+                    "from the motion's first posture at t=%.2f s (more than "
+                    "the %.0f degrees allowed); there is no motion, and the "
+                    "%s keeps holding where it is, powered\n",
+                    spec.name, t, spec.name, a.value * 180.0 / M_PI, a.t,
+                    elbow_pd::kTrackArrivalTolRad * 180.0 / M_PI, spec.name);
+      break;
+    }
+    case TrackState::kHeld: {
+      const arm::JointPd::TrackLoss l = pd.trackLoss();
+      n = std::snprintf(buf, size,
+                        "%s TRACK LOST at t=%.2f s: the %s was %.1f degrees "
+                        "off its moving reference, more than %.0f degrees "
+                        "since t=%.2f s; the track ends, and the %s keeps "
+                        "holding where it is, powered\n",
+                        spec.name, t, spec.name,
+                        std::fabs(l.error) * 180.0 / M_PI,
+                        elbow_pd::kTrackLossErrorRad * 180.0 / M_PI, l.since,
+                        spec.name);
+      break;
+    }
+    case TrackState::kDone:
+      n = pd.trackBadSample()
+              ? std::snprintf(buf, size,
+                              "%s motion ended at t=%.2f s: the motion gave "
+                              "a value that is not a number; the %s holds "
+                              "its last reference, powered\n",
+                              spec.name, t, spec.name)
+              : std::snprintf(buf, size,
+                              "%s motion over at t=%.2f s: the %s holds the "
+                              "motion's last posture\n",
+                              spec.name, t, spec.name);
+      break;
+  }
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
 // x7_pd: the motion stop's line on the reply loop, written once, in the
 // cycle whose sample tripped it (that sample's row is the log's last),
 // through the non-blocking console. It states what happened and what the
 // program does; it asks the operator to do nothing. The grid loop writes
 // nothing in that cycle (see the observer): its account is the closing
 // block after the verified shutdown.
+// The motion stop's speed limit [rad/s] as the texts state it: with one
+// decimal where that is the number itself (2.0, as every run's text said
+// before the track's), otherwise as %g (a track's --speed-stop 0.75).
+// Into a caller's buffer: it runs on the control thread (no allocation).
+void formatStopSpeed(char* buf, std::size_t size, double limit) {
+  std::snprintf(buf, size, "%.1f", limit);
+  if (std::strtod(buf, nullptr) != limit) {
+    std::snprintf(buf, size, "%g", limit);
+  }
+}
+
 std::size_t formatMotionStop(char* buf, std::size_t size,
                              const MotionEnvelope::Stop& stop,
                              const MotionEnvelope::Limits& limits) {
+  char speed[32];
+  formatStopSpeed(speed, sizeof speed, stop.limit);
   const int n =
       stop.kind == MotionEnvelope::Kind::kSpeed
           ? std::snprintf(buf, size,
                           "MOTION STOP (t=%.2f s): joint %d moved at %.2f "
-                          "rad/s over %.0f ms (limit %.1f rad/s); the run "
+                          "rad/s over %.0f ms (limit %s rad/s); the run "
                           "ends and the arm goes limp.\n",
                           stop.t, stop.joint, std::fabs(stop.value),
-                          1e3 * limits.speed_window_s, stop.limit)
+                          1e3 * limits.speed_window_s, speed)
+      // x7_pd --track: no displacement limit; only a reading that is not
+      // a number trips the stop as a displacement there
+      : !std::isfinite(stop.limit)
+          ? std::snprintf(buf, size,
+                          "MOTION STOP (t=%.2f s): joint %d read a position "
+                          "that is not a number (this run has no "
+                          "displacement limit); the run ends and the arm "
+                          "goes limp.\n",
+                          stop.t, stop.joint)
           : std::snprintf(buf, size,
                           "MOTION STOP (t=%.2f s): joint %d moved %.1f "
                           "degrees from where it was at the release marker "
@@ -1330,6 +1594,11 @@ struct FloatLogObserver : arm::CycleObserver {
                const arm::CommandReceipt& receipt) override {
     bool event_mark = false;
     bool end_press = false;
+    // x7_pd --track: the track's state as this cycle's update left it (the
+    // row's pd_track_state), before this cycle's observer may set it.
+    const arm::JointPd::TrackState track_state =
+        pd_track_ != nullptr ? pd_->trackState()
+                             : arm::JointPd::TrackState::kNone;
     if (!marker_->ready) {
       // Keys typed before the run was live never count: no key is accepted
       // until standard input has been observed empty, normally in the
@@ -1352,7 +1621,7 @@ struct FloatLogObserver : arm::CycleObserver {
         char line[320];
         say(line, formatMarker(line, sizeof line, feel_, t,
                                outer_deadline_s_, evaluation_window_s_,
-                               pd_step_sign_ != 0));
+                               pd_step_sign_ != 0 || pd_track_ != nullptr));
         // x7_pd: the feedback engages now. The controller ran before this
         // observer, on this thread, so the NEXT cycle's sample anchors the
         // reference and starts the gain ramp (see the motion below).
@@ -1426,6 +1695,21 @@ struct FloatLogObserver : arm::CycleObserver {
         if (pd_step_pending_ && t > pd_move_t0) {
           decidePdStep(t, q, motion_stop);
         }
+        // x7_pd --track: a change of the track's state in this cycle's
+        // update, once: its line, unless the motion stop tripped on this
+        // sample (its line says what happens now).
+        if (pd_track_set && track_state != pd_track_seen_) {
+          pd_track_seen_ = track_state;
+          if (!motion_stop) {
+            char line[384];
+            const std::size_t n = formatTrackState(
+                line, sizeof line, *pd_spec_, track_state, t,
+                q[pd_spec_->joint], pd_track_distance_,
+                pd_->trackHomeDuration(), pd_track_first_,
+                pd_track_duration_, *pd_);
+            if (n > 0) say(line, n);
+          }
+        }
         if (probe_attached_) {
           if (tripped) {
             if (seq_.running()) {
@@ -1447,6 +1731,7 @@ struct FloatLogObserver : arm::CycleObserver {
         envelope_.arm(t, q);
         if (pd_move_) startPdMotion(t);
         if (pd_step_sign_ != 0) startPdStep(t);
+        if (pd_track_ != nullptr) startPdTrack(t);
         // x7_pd --breakaway: the probe starts with the release posture.
         if (probe_attached_) seq_.start(t, probe_joint_, probe_sign_, q);
       }
@@ -1494,8 +1779,21 @@ struct FloatLogObserver : arm::CycleObserver {
       if (pd_ != nullptr) {
         // x7_pd: the joint PD's telemetry from this cycle's update.
         const auto& pd = pd_->telemetry(pd_spec_->joint);
-        log_->appendf(",%.6f,%.6f,%.6f,%.4f,%d", pd.q_ref, pd.dq_ref, pd.v,
-                      pd.tau_pd, pd.clamped ? 1 : 0);
+        if (pd_track_ != nullptr) {
+          // x7_pd --track: pd_tau with nine decimals (the rows' sums of
+          // feedback and feedforward are checked to 1e-6), then the track's
+          // nine columns from the same update.
+          log_->appendf(",%.6f,%.6f,%.6f,%.9f,%d", pd.q_ref, pd.dq_ref, pd.v,
+                        pd.tau_pd, pd.clamped ? 1 : 0);
+          log_->appendf(",%.9f,%.9f,%.9f,%.9f,%.9f,%d,%.9f,%d,%d",
+                        pd.ddq_ref, pd.ff_model, pd.ff_rotor, pd.ff_friction,
+                        pd.tau_ff, pd.ff_clamped ? 1 : 0, pd.tau_applied,
+                        pd.effort_clamped ? 1 : 0,
+                        static_cast<int>(track_state));
+        } else {
+          log_->appendf(",%.6f,%.6f,%.6f,%.4f,%d", pd.q_ref, pd.dq_ref, pd.v,
+                        pd.tau_pd, pd.clamped ? 1 : 0);
+        }
         if (probe_attached_) {
           // x7_pd --breakaway: the gravity term and the bias in this
           // cycle's command, and the probe after this cycle's sample (the
@@ -1571,6 +1869,26 @@ struct FloatLogObserver : arm::CycleObserver {
   // the run only.
   void attachStep(int sign) { pd_step_sign_ = sign; }
 
+  // x7_pd --track: candidate A follows `motion` (kept alive by the caller)
+  // on the PD's joint (attachPd first, without a move or a step; the
+  // controller configured with the track's feedforward and effort limit),
+  // decided in the engaging cycle against the soft limits given to attachPd
+  // and the evaluation window. first is the joint's first frame
+  // (motion.sample(0), as JointPd takes it), duration_s the motion's. The
+  // motion stop becomes the track run's: no displacement limit, the speed
+  // limit speed_stop_rad_s over the common window. Before the run only.
+  void attachTrack(const model::Trajectory* motion, double first,
+                   double duration_s, double speed_stop_rad_s) {
+    pd_track_ = motion;
+    pd_track_first_ = first;
+    pd_track_duration_ = duration_s;
+    MotionEnvelope::Limits limits;
+    limits.displacement_rad = std::numeric_limits<double>::infinity();
+    limits.speed_rad_s = speed_stop_rad_s;
+    limits.speed_window_s = x7::gravity::kStopSpeedWindowS;
+    envelope_ = MotionEnvelope(limits);
+  }
+
   // x7_pd --breakaway: the breakaway probe on the PD's joint (attachPd
   // first; its controller runs with zero gains and a bias limit), in the
   // direction sign (+1 or -1; the first leg's), up to the run's ceiling, in
@@ -1638,6 +1956,13 @@ struct FloatLogObserver : arm::CycleObserver {
   bool pd_step_set = false;
   double pd_step_decided_t = -1.0;
   long pd_step_dropped_counts = 0;
+  // x7_pd --track: set (startTrack accepted it at the engagement) with its
+  // t_start [s] (-1 when not set), or refused at the engagement (1: the
+  // anchor outside the soft limits; 2: the track does not fit in the
+  // window from the anchor).
+  bool pd_track_set = false;
+  double pd_track_t_start = -1.0;
+  int pd_track_refused = 0;
   // x7_pd: logged rows on which the limiter clamped (clampedN) or gated
   // (gatedN) the PD joint's command.
   std::uint64_t pd_limiter_clamped_rows = 0;
@@ -1735,6 +2060,48 @@ struct FloatLogObserver : arm::CycleObserver {
     }
   }
 
+  // x7_pd --track, in the engaging cycle: the decision from the anchor just
+  // taken, the joint's soft limits and the window
+  // (gravity/track_support.hpp: decideTrackStart): refused (the joint holds
+  // at the anchor for the whole run; one line says why), or JointPd::
+  // startTrack starts the home move kTrackStartDelayS after the marker (the
+  // move's time base; one line says how far, how long and when the motion
+  // would start). A refusal by startTrack itself is not expected (engaged,
+  // enabled, no step or move, a time ahead, a finite first frame): it is
+  // said, and the run stays a hold.
+  void startPdTrack(double t) {
+    const PdJointSpec& spec = *pd_spec_;
+    const double anchor = pd_->anchor(spec.joint);
+    const x7::gravity::TrackStartDecision d = x7::gravity::decideTrackStart(
+        anchor, pd_lo_, pd_hi_, pd_track_first_, pd_track_duration_,
+        evaluation_window_s_);
+    char line[384];
+    if (d.refused != 0) {
+      pd_track_refused = d.refused;
+      say(line, formatTrackRefused(line, sizeof line, spec, t, d, anchor,
+                                   pd_lo_, pd_hi_, evaluation_window_s_));
+      return;
+    }
+    const double t_start = marker_->t_released + elbow_pd::kTrackStartDelayS;
+    if (!pd_->startTrack(*pd_track_, t_start, trackOptions())) {
+      const int n = std::snprintf(
+          line, sizeof line,
+          "%s track NOT set (t=%.2f s): the controller refused it; the %s is "
+          "held there, with no motion\n",
+          spec.name, t, spec.name);
+      if (n > 0) {
+        say(line, std::min(static_cast<std::size_t>(n), sizeof line - 1));
+      }
+      return;
+    }
+    pd_track_set = true;
+    pd_track_t_start = t_start;
+    pd_track_distance_ = d.distance;
+    pd_track_seen_ = pd_->trackState();  // kPending
+    say(line, formatTrackSet(line, sizeof line, spec, t, d.distance,
+                             pd_->trackHomeDuration(), t_start));
+  }
+
   // The probe of leg 0 (the first) or 1 (the second; idle until started).
   const BreakawayProbe& probeLeg(int leg) const {
     return leg == 0 ? seq_.first() : seq_.second();
@@ -1805,6 +2172,14 @@ struct FloatLogObserver : arm::CycleObserver {
   bool pd_move_ = false;
   int pd_step_sign_ = 0;           // x7_pd --step: its direction, 0 without
   bool pd_step_pending_ = false;   // ... set, and not yet taken
+  // x7_pd --track (attachTrack): the motion (null without), the joint's
+  // first frame and the motion's duration, the home move's signed distance
+  // once set, and the track's state last reported on the console.
+  const model::Trajectory* pd_track_ = nullptr;
+  double pd_track_first_ = 0.0;
+  double pd_track_duration_ = 0.0;
+  double pd_track_distance_ = 0.0;
+  arm::JointPd::TrackState pd_track_seen_ = arm::JointPd::TrackState::kNone;
   double pd_lo_ = 0.0;  // the PD joint's soft limits [rad]
   double pd_hi_ = 0.0;
   bool pd_engage_seen_ = false;  // the engaging cycle has been observed
@@ -1846,6 +2221,24 @@ struct PdOutcome {
   // Logged rows on which the limiter clamped or gated the joint's command.
   std::uint64_t limiter_clamped_rows = 0;
   std::uint64_t limiter_gated_rows = 0;
+  // x7_pd --track: the observer's decision at the engagement (set with its
+  // t_start [s], -1 when not set; refused 0, 1 or 2) and JointPd's account
+  // of the track after the run (its state, the home move's duration, the
+  // motion's start, the arrival watch's and the loss watch's findings, a
+  // sample that was not a number, and the updates in which the
+  // feedforward's bound and the effort limit acted).
+  bool track = false;
+  bool track_set = false;
+  int track_refused = 0;
+  double track_t_start = -1.0;
+  arm::JointPd::TrackState track_state = arm::JointPd::TrackState::kNone;
+  double track_home_T = -1.0;
+  double track_motion_t0 = -1.0;
+  arm::JointPd::TrackArrival track_arrival;
+  arm::JointPd::TrackLoss track_loss;
+  bool track_bad_sample = false;
+  std::uint64_t track_ff_clamped_updates = 0;
+  std::uint64_t track_effort_clamped_updates = 0;
 };
 
 PdOutcome pdOutcome(const arm::JointPd& pd, const PdRun& run,
@@ -1863,6 +2256,21 @@ PdOutcome pdOutcome(const arm::JointPd& pd, const PdRun& run,
   out.engage_t = pd.engaged() ? pd.engageTime() : -1.0;
   out.limiter_clamped_rows = observer.pd_limiter_clamped_rows;
   out.limiter_gated_rows = observer.pd_limiter_gated_rows;
+  if (run.track) {
+    const int j = run.spec->joint;
+    out.track = true;
+    out.track_set = observer.pd_track_set;
+    out.track_refused = observer.pd_track_refused;
+    out.track_t_start = observer.pd_track_t_start;
+    out.track_state = pd.trackState();
+    out.track_home_T = pd.trackHomeDuration();
+    out.track_motion_t0 = pd.trackMotionStart();
+    out.track_arrival = pd.trackArrival();
+    out.track_loss = pd.trackLoss();
+    out.track_bad_sample = pd.trackBadSample();
+    out.track_ff_clamped_updates = pd.ffClampedUpdates(j);
+    out.track_effort_clamped_updates = pd.effortClampedUpdates(j);
+  }
   return out;
 }
 
@@ -1896,6 +2304,49 @@ bool appendPdSummary(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
       "limiter_gated_rows=%llu\n",
       timed ? pd.move_amplitude : 0.0, pd.move_refused,
       u(pd.limiter_clamped_rows), u(pd.limiter_gated_rows));
+  return log.commitRow();
+}
+
+// x7_pd --track: the track's summary line, between the "# pd_summary:" line
+// (whose move keys stay at their no-motion values in a track run) and the
+// motion stop's. set and refused are the engaging cycle's decision; state
+// is JointPd::TrackState in enum order (0 none, 1 pending, 2 home, 3
+// home_rest, 4 tracking, 5 done, 6 not_arrived, 7 held); times are run
+// times [s], -1 for none; arrival_value is the reading's distance from the
+// first frame [rad] or, with arrival_by_speed=1, its velocity estimate
+// [rad/s]; loss_error the reading less the reference [rad].
+bool appendTrackSummary(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
+  const auto time = [&log](const char* key, double v, bool known) {
+    if (known) {
+      log.appendf(" %s=%.6f", key, v);
+    } else {
+      log.appendf(" %s=-1", key);
+    }
+  };
+  log.appendf("# track_summary: set=%d refused=%d state=%d",
+              pd.track_set ? 1 : 0, pd.track_refused,
+              static_cast<int>(pd.track_state));
+  time("t_start", pd.track_t_start, pd.track_set);
+  time("home_T", pd.track_home_T, pd.track_home_T >= 0.0);
+  time("motion_t0", pd.track_motion_t0, pd.track_motion_t0 >= 0.0);
+  const arm::JointPd::TrackArrival& a = pd.track_arrival;
+  const bool arrival = a.joint >= 0;
+  log.appendf(" arrival_joint=%d arrival_by_speed=%d arrival_value=%.6f",
+              a.joint, arrival && a.by_speed ? 1 : 0,
+              arrival ? a.value : 0.0);
+  time("arrival_t", a.t, arrival);
+  const arm::JointPd::TrackLoss& l = pd.track_loss;
+  const bool loss = l.joint >= 0;
+  log.appendf(" loss_joint=%d loss_error=%.6f", l.joint,
+              loss ? l.error : 0.0);
+  time("loss_since", l.since, loss);
+  time("loss_t", l.t, loss);
+  log.appendf(" bad_sample=%d ff_clamped_updates=%llu "
+              "effort_clamped_updates=%llu\n",
+              pd.track_bad_sample ? 1 : 0,
+              static_cast<unsigned long long>(pd.track_ff_clamped_updates),
+              static_cast<unsigned long long>(
+                  pd.track_effort_clamped_updates));
   return log.commitRow();
 }
 
@@ -1941,7 +2392,84 @@ void printPdSummary(const PdOutcome& pd, const PdRun& run) {
               run.velocity_hysteresis ? " (velocity hysteresis on)" : "",
               run.capNm(),
               static_cast<unsigned long long>(pd.clamped_updates));
-  if (run.step()) {
+  if (run.track) {
+    // x7_pd --track: how the track ended, and (once set) its home move and
+    // the feedforward's and the effort limit's counts.
+    using TrackState = arm::JointPd::TrackState;
+    if (pd.track_refused == 1) {
+      std::printf("; track REFUSED (the %s outside its limits at the release "
+                  "posture; it was held there)\n",
+                  spec.name);
+    } else if (pd.track_refused == 2) {
+      std::printf("; track REFUSED (from the release posture the home move "
+                  "and the motion did not fit in the window; the %s was held "
+                  "there)\n",
+                  spec.name);
+    } else if (!pd.track_set && pd.engaged) {
+      std::printf("; track NOT set (the controller refused it; the %s was "
+                  "held there)\n",
+                  spec.name);
+    } else if (!pd.track_set) {
+      std::printf("; track never set (no release marker)\n");
+    } else {
+      switch (pd.track_state) {
+        case TrackState::kNone:
+        case TrackState::kPending:
+          std::printf("; track set for t=%.2f s; the run ended before its "
+                      "home move\n",
+                      pd.track_t_start);
+          break;
+        case TrackState::kHome:
+        case TrackState::kHomeRest:
+          std::printf("; track set for t=%.2f s; the run ended before the "
+                      "motion\n",
+                      pd.track_t_start);
+          break;
+        case TrackState::kTracking:
+          std::printf("; recorded motion started at t=%.2f s; the run ended "
+                      "during it\n",
+                      pd.track_motion_t0);
+          break;
+        case TrackState::kDone:
+          if (pd.track_bad_sample) {
+            std::printf("; recorded motion started at t=%.2f s and ended on "
+                        "a value that is not a number; the %s held its last "
+                        "reference\n",
+                        pd.track_motion_t0, spec.name);
+          } else {
+            std::printf("; recorded motion followed from t=%.2f s to its "
+                        "end, then its last posture held\n",
+                        pd.track_motion_t0);
+          }
+          break;
+        case TrackState::kNotArrived:
+          // (the time of the first reading that broke the arrival watch)
+          std::printf("; NOT ARRIVED (%s at t=%.2f s), no motion; the %s was "
+                      "held where it was\n",
+                      pd.track_arrival.by_speed
+                          ? "moving too fast"
+                          : "too far from the first posture",
+                      pd.track_arrival.t, spec.name);
+          break;
+        case TrackState::kHeld:
+          std::printf("; TRACK LOST at t=%.2f s (%.1f degrees off its "
+                      "reference since t=%.2f s); the %s was held where it "
+                      "was\n",
+                      pd.track_loss.t,
+                      std::fabs(pd.track_loss.error) * 180.0 / M_PI,
+                      pd.track_loss.since, spec.name);
+          break;
+      }
+      std::printf("  track: home move of %.2f s from t=%.2f s; the "
+                  "feedforward's %.2f Nm bound acted in %llu updates, the "
+                  "%.2f Nm effort limit in %llu\n",
+                  pd.track_home_T, pd.track_t_start, elbow_pd::kTrackFfLimitNm,
+                  static_cast<unsigned long long>(pd.track_ff_clamped_updates),
+                  elbow_pd::kTrackEffortLimitNm,
+                  static_cast<unsigned long long>(
+                      pd.track_effort_clamped_updates));
+    }
+  } else if (run.step()) {
     // x7_pd --step (candidate A's reference step).
     const double degrees = spec.candidate_a_step_rad * 180.0 / M_PI;
     const int rest_counts = spec.candidate_a_step_rest_counts;
@@ -2447,10 +2975,19 @@ void printMotionStopEnd(const ReleaseMarker& marker,
               "release marker: ",
               stop.t, stop.t - marker.t_released);
   if (stop.kind == MotionEnvelope::Kind::kSpeed) {
+    // the limit as the stop's own line states it (x7_pd --track: the run's
+    // speed stop)
+    char speed[32];
+    formatStopSpeed(speed, sizeof speed, stop.limit);
     std::printf("joint %d moved at %.2f rad/s over at least %.0f ms (limit "
-                "%.1f rad/s).\n",
+                "%s rad/s).\n",
                 stop.joint, std::fabs(stop.value),
-                1e3 * limits.speed_window_s, stop.limit);
+                1e3 * limits.speed_window_s, speed);
+  } else if (!std::isfinite(stop.limit)) {
+    // x7_pd --track: no displacement limit; a reading that is not a number
+    std::printf("joint %d read a position that is not a number (this run "
+                "has no displacement limit).\n",
+                stop.joint);
   } else {
     std::printf("joint %d moved %.1f degrees from where it was at the "
                 "release posture (limit %.0f degrees).\n",
@@ -2714,6 +3251,10 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 "s).\n",
                 pd->spec->name, loop, directionName(pd->breakaway_sign),
                 duration_s);
+  } else if (pd != nullptr && pd->track) {
+    std::printf("%s PD DEMONSTRATION%s, %s, following a recorded motion "
+                "(outer deadline %.0f s).\n",
+                pd->spec->name, loop, pdSettingName(*pd).c_str(), duration_s);
   } else if (pd != nullptr) {
     std::printf("%s PD DEMONSTRATION%s, %s (outer deadline %.0f s).\n",
                 pd->spec->name, loop, pdSettingName(*pd).c_str(), duration_s);
@@ -2787,7 +3328,16 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 "every other joint throughout, the arm floats.\n",
                 pdJointTitle(spec).c_str(), pdSettingName(*pd).c_str(),
                 pd->kp, pd->kd, pd->capNm());
-    if (pd->candidate_a) {
+    if (pd->candidate_a && pd->track) {
+      // x7_pd --track: the larger cap and the fast return, as below; the
+      // track's motion stop (speed alone, the run's own limit) is stated
+      // with the track's block, so nothing here promises what that stop
+      // does not do.
+      std::printf("Unlike the gain levels, candidate A's feedback can reach "
+                  "%.2f Nm and returns the forearm quickly once it moves (up "
+                  "to about %g rad/s in simulation).\n",
+                  pd->capNm(), kCandidateAReturnSpeedSimRadS);
+    } else if (pd->candidate_a) {
       // What differs from the ladder (crane_x7_tuning.hpp, elbow_pd): the
       // larger cap, the fast return seen in simulation, and the motion stop
       // (gravity/motion_envelope.hpp) that such a return can reach.
@@ -2801,6 +3351,50 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                   x7::gravity::kStopSpeedRadS,
                   1e3 * x7::gravity::kStopSpeedWindowS,
                   x7::gravity::kStopDisplacementRad * 180.0 / M_PI);
+    }
+    if (pd->track) {
+      // x7_pd --track, in place of the step's block, from the motion's
+      // column (track_support.hpp) and elbow_pd::kTrack*: the wait, the home
+      // move and its rest, the motion and the last posture held; what the
+      // other joints do, hands off, the two ends that keep the arm powered,
+      // the feedforward's bounds and the refusals at the first ENTER.
+      const x7::gravity::TrackColumn& c = pd->track_info.column;
+      const auto deg = [](double rad) { return rad * 180.0 / M_PI; };
+      std::printf("%g s after your first ENTER the %s moves by itself, "
+                  "slowly (at most %g rad/s), from where it is to the first "
+                  "posture of the recorded motion (joint %d at %.1f "
+                  "degrees), and rests there for %g s.\n"
+                  "Then it follows the recorded motion for %.1f s (joint %d "
+                  "between %.1f and %.1f degrees, at up to %.2f rad/s) and "
+                  "holds the motion's last posture until the run ends.\n"
+                  "The other six joints only float.\n"
+                  "Keep your hands off the arm from the first ENTER on.\n",
+                  elbow_pd::kTrackStartDelayS, spec.name,
+                  elbow_pd::kTrackHomePeakSpeed, spec.joint,
+                  deg(c.first_rad), elbow_pd::kTrackHomeRestS, c.duration_s,
+                  spec.joint, deg(c.min_rad), deg(c.max_rad),
+                  c.peak_speed_rad_s);
+      std::printf("NOT ARRIVED: if in the last %g s of that rest the %s is "
+                  "more than %.0f degrees from the first posture, or moves "
+                  "faster than %g rad/s, the motion does not start; the %s "
+                  "stays powered and holds where it is.\n"
+                  "TRACK LOST: if on the way to the first posture or during "
+                  "the motion the %s stays more than %.0f degrees off its "
+                  "moving reference for %g s, the track ends there; the %s "
+                  "stays powered and holds where it is.\n",
+                  elbow_pd::kTrackArrivalDwellS, spec.name,
+                  deg(elbow_pd::kTrackArrivalTolRad),
+                  elbow_pd::kTrackArrivalSpeed, spec.name, spec.name,
+                  deg(elbow_pd::kTrackLossErrorRad), elbow_pd::kTrackLossTimeS,
+                  spec.name);
+      std::printf("The motion's feedforward adds up to %.2f Nm outside the "
+                  "feedback's cap, and the two together are bounded at %.2f "
+                  "Nm.\n"
+                  "With the %s outside its limits at your first ENTER, or a "
+                  "move to the first posture too long for the window, the "
+                  "track is refused and the %s just holds.\n",
+                  elbow_pd::kTrackFfLimitNm, elbow_pd::kTrackEffortLimitNm,
+                  spec.name, spec.name);
     }
     if (pd->step()) {
       // Candidate A's reference step (--step), from its constants. The
@@ -2849,12 +3443,23 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                   spec.move_amplitude * 180.0 / M_PI, spec.move_amplitude,
                   spec.move_peak_speed, spec.name);
     }
-    // The motion stop (gravity/motion_envelope.hpp), from its constants.
-    std::printf("The run ends by itself, arm limp, if any arm joint moves "
-                "more than %.0f degrees from where it is at your first "
-                "ENTER or faster than %g rad/s.\n",
-                x7::gravity::kStopDisplacementRad * 180.0 / M_PI,
-                x7::gravity::kStopSpeedRadS);
+    // The motion stop (gravity/motion_envelope.hpp), from its constants; a
+    // track run's (attachTrack) on speed alone, at the run's speed stop.
+    if (pd->track) {
+      char speed[32];
+      formatStopSpeed(speed, sizeof speed, pd->track_info.speed_stop_rad_s);
+      std::printf("The run ends by itself, arm limp, if any arm joint moves "
+                  "faster than %s rad/s averaged over %.0f ms; nothing in "
+                  "this run stops it on how far a joint moves from where it "
+                  "is at your first ENTER.\n",
+                  speed, 1e3 * x7::gravity::kStopSpeedWindowS);
+    } else {
+      std::printf("The run ends by itself, arm limp, if any arm joint moves "
+                  "more than %.0f degrees from where it is at your first "
+                  "ENTER or faster than %g rad/s.\n",
+                  x7::gravity::kStopDisplacementRad * 180.0 / M_PI,
+                  x7::gravity::kStopSpeedRadS);
+    }
   }
   if (feel) {
     std::printf("Without ENTER the run ends %.0f s after the start and the "
@@ -2863,6 +3468,29 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 "and press ENTER at each notch to log an EVENT MARK; the "
                 "arm then goes limp.\n",
                 kMarkerDeadlineS, duration_s);
+  } else if (pd != nullptr && pd->track) {
+    // x7_pd --track ends as a step run does (reviewer, 2026-12-03 and
+    // 2026-12-04): with the arm untouched, the second ENTER a request,
+    // RUN OVER the only confirmation. At its end the joint may still push,
+    // towards a posture it could not reach, with up to the effort limit.
+    std::printf("To end the run, do NOT take hold of the arm first. The %s "
+                "may still be pushing with up to %.2f Nm (towards a posture "
+                "it could not reach), and a touch can set the forearm "
+                "moving.\n"
+                "Press ENTER a second time with the arm untouched: this "
+                "asks the program to end the run and switch the torque "
+                "off, and the whole arm goes limp when it does, normally "
+                "within a moment, so stay ready for it. Only RUN OVER "
+                "confirms that the torque is off: handle the arm freely "
+                "only after it is printed, and treat the arm as powered if "
+                "the program reports a shutdown fault instead (an ENTER "
+                "within %.0f s of another is ignored).\n"
+                "Without a second ENTER the run ends %.1f s after the "
+                "first; without any ENTER it ends %.0f s after the start. "
+                "A timeout also requests shutdown. Treat the arm as "
+                "powered until RUN OVER confirms torque-off.\n",
+                pd->spec->name, elbow_pd::kTrackEffortLimitNm, kEndGuardS,
+                evaluation_window_s, kMarkerDeadlineS);
   } else if (pd != nullptr && pd->step()) {
     // A step run ends with the arm untouched (reviewer, 2026-12-03): at
     // its end the joint may still be pushed by the PD, after a step it
@@ -2964,12 +3592,24 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
     // table's in every case.
     // anchor=release: the reference is anchored at the sample after the
     // release marker, not at the first cycle (earlier logs carry no key).
-    const char* motion = pd->move ? "move" : pd->step() ? "step" : "hold";
-    const double amplitude = pd->move     ? spec.move_amplitude
-                             : pd->step() ? spec.candidate_a_step_rad
-                                          : 0.0;
-    const double delay =
-        pd->step() ? spec.candidate_a_step_delay_s : kMoveDelayS;
+    // x7_pd --track: motion=track, the elbow column's range in
+    // amplitude_rad, its peak reference speed in peak_speed_rad_s and the
+    // home move's delay in move_delay_s (the same keys, in the same order).
+    const PdTrack& track = pd->track_info;
+    const char* motion = pd->track     ? "track"
+                         : pd->move    ? "move"
+                         : pd->step()  ? "step"
+                                       : "hold";
+    const double amplitude =
+        pd->track    ? track.column.max_rad - track.column.min_rad
+        : pd->move   ? spec.move_amplitude
+        : pd->step() ? spec.candidate_a_step_rad
+                     : 0.0;
+    const double peak_speed =
+        pd->track ? track.column.peak_speed_rad_s : spec.move_peak_speed;
+    const double delay = pd->track    ? elbow_pd::kTrackStartDelayS
+                         : pd->step() ? spec.candidate_a_step_delay_s
+                                      : kMoveDelayS;
     log.appendf(
         "# pd: joint=%d level=%s kp=%.9g kd=%.9g cap_nm=%.9g "
         "vel_tau_s=%.9g vel_hyst_rad=%.9g vel_res_tau_s=%.9g ramp_s=%.9g "
@@ -2979,15 +3619,58 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
         spec.velocity_filter_tau,
         pd->velocity_hysteresis ? spec.velocity_hysteresis_rad : 0.0,
         pd->velocity_hysteresis ? spec.velocity_residual_tau : 0.0,
-        spec.ramp_s, motion, amplitude, spec.move_peak_speed, delay);
+        spec.ramp_s, motion, amplitude, peak_speed, delay);
+    if (pd->track) {
+      // x7_pd --track: the motion as loaded (the file's SHA-256, never its
+      // path or name; its frames and their spacing; the spline's duration,
+      // rests included, and its options), the elbow's column on the 1 ms
+      // grid, and every elbow_pd::kTrack* in force with the run's speed
+      // stop.
+      const x7::gravity::TrackColumn& c = track.column;
+      const arm::JointPd::TrackFeedforward ff_defaults;
+      log.appendf(
+          "# track: file_sha256=%s frames=%zu frame_dt_s=%.9g "
+          "duration_s=%.9g speed=%.9g smooth_window=%d smooth_passes=%d "
+          "rest_frames=%d first_rad=%.9g last_rad=%.9g min_rad=%.9g "
+          "max_rad=%.9g peak_speed_rad_s=%.9g peak_accel_rad_s2=%.9g "
+          "start_delay_s=%.9g home_peak_speed_rad_s=%.9g "
+          "home_peak_accel_rad_s2=%.9g home_rest_s=%.9g "
+          "arrival_tol_rad=%.9g arrival_dwell_s=%.9g "
+          "arrival_speed_rad_s=%.9g loss_error_rad=%.9g loss_time_s=%.9g "
+          "ff_model=1 ff_rotor_kgm2=%.9g ff_friction_nm=%.9g "
+          "ff_blend_rad_s=%.9g ff_limit_nm=%.9g effort_limit_nm=%.9g "
+          "speed_stop_rad_s=%.9g tail_s=%.9g\n",
+          track.sha256.c_str(), track.file_frames, track.frame_dt_s,
+          c.duration_s, track.options.speed, track.options.smooth_window,
+          track.options.smooth_passes, track.rest_frames, c.first_rad,
+          c.last_rad, c.min_rad, c.max_rad, c.peak_speed_rad_s,
+          c.peak_accel_rad_s2, elbow_pd::kTrackStartDelayS,
+          elbow_pd::kTrackHomePeakSpeed, elbow_pd::kTrackHomePeakAccel,
+          elbow_pd::kTrackHomeRestS, elbow_pd::kTrackArrivalTolRad,
+          elbow_pd::kTrackArrivalDwellS, elbow_pd::kTrackArrivalSpeed,
+          elbow_pd::kTrackLossErrorRad, elbow_pd::kTrackLossTimeS,
+          elbow_pd::kTrackFfRotor, elbow_pd::kTrackFfFrictionNm,
+          ff_defaults.blend, elbow_pd::kTrackFfLimitNm,
+          elbow_pd::kTrackEffortLimitNm, track.speed_stop_rad_s,
+          elbow_pd::kTrackTailS);
+    }
     // The motion stop's limits (gravity/motion_envelope.hpp), measured on
     // the arm joints from the release posture (the engaging sample). Its
     // presence marks this header generation (earlier logs carry no line).
-    log.appendf(
-        "# motion_stop: displacement_rad=%.6f speed_rad_s=%g "
-        "speed_window_s=%g joints=0-%d from=release",
-        x7::gravity::kStopDisplacementRad, x7::gravity::kStopSpeedRadS,
-        x7::gravity::kStopSpeedWindowS, x7::gravity::kStopJoints - 1);
+    // x7_pd --track: no displacement limit, the run's speed stop.
+    if (pd->track) {
+      log.appendf(
+          "# motion_stop: displacement_rad=none speed_rad_s=%g "
+          "speed_window_s=%g joints=0-%d from=release",
+          track.speed_stop_rad_s, x7::gravity::kStopSpeedWindowS,
+          x7::gravity::kStopJoints - 1);
+    } else {
+      log.appendf(
+          "# motion_stop: displacement_rad=%.6f speed_rad_s=%g "
+          "speed_window_s=%g joints=0-%d from=release",
+          x7::gravity::kStopDisplacementRad, x7::gravity::kStopSpeedRadS,
+          x7::gravity::kStopSpeedWindowS, x7::gravity::kStopJoints - 1);
+    }
     if (pd->breakaway()) {
       // x7_pd --breakaway: the probed joint's own displacement limit, and
       // the probe's constants (gravity/breakaway_probe.hpp) with the run's
@@ -3070,6 +3753,24 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
         "marker, whose position is the anchor) the reference is the row's "
         "own q%d and there is no feedback.",
         pd->spec->name, joint, joint, joint);
+    if (pd->track) {
+      log.appendf(
+          " Track run (--track; pd_tau with nine decimals): from THIS "
+          "CYCLE'S update too, pd_ddq_ref is the reference's acceleration; "
+          "pd_ff_model, pd_ff_rotor and pd_ff_friction the feedforward's "
+          "three terms (the chain model's, the rotor's, the friction's) "
+          "before its bound and the gain ramp; pd_tau_ff the feedforward "
+          "added (bounded to +-ff_limit_nm, then ramped) and pd_ff_clamped "
+          "whether its bound acted; pd_tau_applied the torque added to the "
+          "gravity term (pd_tau + pd_tau_ff, bounded to +-effort_limit_nm "
+          "while a track exists: tau_request%d = gravity + pd_tau_applied) "
+          "and pd_effort_clamped whether that bound acted; pd_track_state "
+          "the track's state as this update left it (0 none, 1 pending, 2 "
+          "home move, 3 rest on the first frame, 4 following the motion, 5 "
+          "done, 6 not arrived, 7 track lost: held), 0 on the engaging row "
+          "(the track is set after its update).",
+          joint);
+    }
     if (pd->breakaway()) {
       log.appendf(
           " Breakaway probe (zero gains: pd_tau is 0): probe_gravity is the "
@@ -3106,6 +3807,11 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
   }
   if (pd != nullptr) {
     log.appendf(",pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped");
+    if (pd->track) {
+      log.appendf(",pd_ddq_ref,pd_ff_model,pd_ff_rotor,pd_ff_friction,"
+                  "pd_tau_ff,pd_ff_clamped,pd_tau_applied,pd_effort_clamped,"
+                  "pd_track_state");
+    }
     if (pd->breakaway()) {
       log.appendf(",probe_gravity,probe_bias,probe_level,probe_state,"
                   "probe_leg");
@@ -3147,6 +3853,13 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   bool pd_ceiling_given = false;    // --breakaway-ceiling (its ceiling)
   std::string pd_ceiling_token;     // ... as given, for the messages
   bool pd_step_given = false;       // --step (candidate A's reference step)
+  // --track (candidate A following a recorded motion): the file, loaded
+  // and checked once the options are; never written to the log.
+  std::string pd_track_path;
+  bool pd_speed_stop_given = false;  // --speed-stop (the track's stop)
+  std::string pd_speed_stop_token;   // ... as given, for the messages
+  // The recorded motion (x7_pd --track): owned here, alive through the run.
+  std::optional<model::SplineTrajectory> pd_track_motion;
   const auto& rest = cli.rest;
   for (std::size_t i = 0; i < rest.size(); ++i) {
     if (std::strcmp(rest[i], "--feel") == 0) {
@@ -3267,6 +3980,43 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         return 1;
       }
       pd_step_given = true;
+    } else if (wrist_pd_app && std::strcmp(rest[i], "--track") == 0) {
+      // As --log: a flag-looking next token is a missing value.
+      if (i + 1 >= rest.size() ||
+          std::strncmp(rest[i + 1], "--", 2) == 0) {
+        std::fprintf(stderr,
+                     "--track requires a value (the recorded motion, a .zvs "
+                     "file)\n");
+        return 1;
+      }
+      if (pd_run.track) {
+        std::fprintf(stderr, "--track given more than once\n");
+        return 1;
+      }
+      pd_track_path = rest[++i];
+      pd_run.track = true;
+    } else if (wrist_pd_app && std::strcmp(rest[i], "--speed-stop") == 0) {
+      // As --log: a flag-looking next token is a missing value (a negative
+      // number is a value, refused below as out of range).
+      if (i + 1 >= rest.size() ||
+          std::strncmp(rest[i + 1], "--", 2) == 0) {
+        std::fprintf(stderr,
+                     "--speed-stop requires a value (the track's speed stop "
+                     "in rad/s)\n");
+        return 1;
+      }
+      if (pd_speed_stop_given) {
+        std::fprintf(stderr, "--speed-stop given more than once\n");
+        return 1;
+      }
+      pd_speed_stop_token = rest[++i];
+      if (!x7::parseStrictDouble(pd_speed_stop_token.c_str(),
+                                 &pd_run.track_info.speed_stop_rad_s)) {
+        std::fprintf(stderr, "--speed-stop: not a number: %s\n",
+                     pd_speed_stop_token.c_str());
+        return 1;
+      }
+      pd_speed_stop_given = true;
     } else if (wrist_pd_app && std::strcmp(rest[i], "--move") == 0) {
       pd_run.move = true;
     } else if (wrist_pd_app &&
@@ -3350,6 +4100,13 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "--joint elbow only, no --move; --step "
                              "positive|negative: with --level A only)\n"
                              "       x7_pd [--config path] [--port dev] "
+                             "[--log out.csv] --joint elbow --level A "
+                             "--track motion.zvs [--speed-stop rad/s] "
+                             "[--evaluation-time seconds] --loop reply "
+                             "[--rt-priority N --rt-cpu C] [seconds] "
+                             "(candidate A following a recorded motion: no "
+                             "--move, --step or --breakaway)\n"
+                             "       x7_pd [--config path] [--port dev] "
                              "[--log out.csv] --joint elbow --breakaway "
                              "positive|negative|positive-negative|"
                              "negative-positive [--breakaway-ceiling Nm] "
@@ -3375,6 +4132,72 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   // x7_pd: the joint is known now (--joint, wrist by default), and the
   // options that depend on it are checked against its table.
   const PdJointSpec& pd_spec = *pd_run.spec;
+  // x7_pd --track: candidate A following a recorded motion, on the elbow at
+  // --level A on the reply-paced loop only, with no other reference change.
+  // Checked first, so that each refusal names the track's own reason, before
+  // any bus contact and before the log is created (the file itself is
+  // loaded and checked below, once the window is known). --speed-stop is
+  // the track's alone.
+  if (wrist_pd_app && pd_speed_stop_given) {
+    if (!pd_run.track) {
+      std::fprintf(stderr,
+                   "x7_pd --speed-stop applies to --track only (the speed "
+                   "limit of a track run's motion stop)\n");
+      return 1;
+    }
+    const double x = pd_run.track_info.speed_stop_rad_s;
+    if (!(std::isfinite(x) && x >= elbow_pd::kTrackSpeedStopMinRadS &&
+          x <= elbow_pd::kTrackSpeedStopRadS)) {
+      std::fprintf(stderr,
+                   "--speed-stop must be within [%g, %g] rad/s, not %s\n",
+                   elbow_pd::kTrackSpeedStopMinRadS,
+                   elbow_pd::kTrackSpeedStopRadS,
+                   pd_speed_stop_token.c_str());
+      return 1;
+    }
+  }
+  if (wrist_pd_app && pd_run.track) {
+    if (pd_run.step()) {
+      std::fprintf(stderr,
+                   "x7_pd --track refuses --step: one reference change per "
+                   "run, the recorded motion or the step\n");
+      return 1;
+    }
+    if (pd_run.move) {
+      std::fprintf(stderr,
+                   "x7_pd --track refuses --move: one reference change per "
+                   "run, the recorded motion or the move\n");
+      return 1;
+    }
+    if (pd_run.breakaway()) {
+      std::fprintf(stderr,
+                   "x7_pd --track refuses --breakaway: the breakaway probe "
+                   "has no feedback and no reference to follow\n");
+      return 1;
+    }
+    if (pd_spec.candidate_a == nullptr) {
+      std::fprintf(stderr,
+                   "x7_pd --track is offered on the elbow only, with "
+                   "candidate A (--joint elbow --level A), not on the %s\n",
+                   pd_spec.name);
+      return 1;
+    }
+    if (!pd_level_given || pd_level_token != "A") {
+      const std::string given =
+          pd_level_given ? " (given: --level " + pd_level_token + ")" : "";
+      std::fprintf(stderr,
+                   "x7_pd --track requires --level A: the recorded motion is "
+                   "candidate A's trial, not a gain level's%s\n",
+                   given.c_str());
+      return 1;
+    }
+    if (loop_given && !reply) {
+      std::fprintf(stderr,
+                   "x7_pd --track requires --loop reply: the recorded motion "
+                   "is followed on the reply-paced loop only\n");
+      return 1;
+    }
+  }
   // x7_pd --step: candidate A's reference step, on the elbow at --level A
   // only (hence the reply-paced loop, checked below for A). Checked first,
   // so that each refusal names the step's own reason, before any bus
@@ -3698,6 +4521,93 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       return 1;
     }
   }
+  // x7_pd --track: the recorded motion, loaded and checked here, before the
+  // log is created and before any bus contact (gravity/track_support.hpp,
+  // on a 1 ms grid): model::ZvsTrajectory then the spline with its default
+  // options (any exception refuses, with its text); the elbow's column
+  // within the model's joint limits less kTrackClearanceRad (the servo's
+  // own limits are known only after the activation, and are checked again
+  // there); its peak reference speed at most half the speed stop; and the
+  // evaluation window long enough for the wait, the shortest home move, the
+  // rest, the motion and the tail (the home move from the release posture
+  // is checked at the marker). The file's SHA-256 is taken here too, for
+  // the log's "# track:" line; the log never names the file.
+  if (wrist_pd_app && pd_run.track) {
+    PdTrack& track = pd_run.track_info;
+    double model_lo = 0.0;
+    double model_hi = 0.0;
+    try {
+      model::ChainModel chain("models/crane_x7/crane_x7.ztk");
+      model::JointMap map(chain);
+      const model::ZvsTrajectory zvs(pd_track_path, map);
+      pd_track_motion.emplace(
+          model::SplineTrajectory::fromZvs(zvs, track.options));
+      track.file_frames = zvs.frames();
+      track.frame_dt_s =
+          model::SplineTrajectory::evenSpacing(zvs.frameTimes());
+      track.rest_frames = pd_track_motion->restFrames();
+      track.motion = &*pd_track_motion;
+      track.column = x7::gravity::trackColumn(*pd_track_motion, pd_spec.joint);
+      model_lo = chain.jointMin(map.linkId(pd_spec.joint));
+      model_hi = chain.jointMax(map.linkId(pd_spec.joint));
+    } catch (const std::exception& e) {
+      std::fprintf(stderr,
+                   "x7_pd --track cannot use the recorded motion: %s\n",
+                   e.what());
+      return 1;
+    }
+    const std::string clearance = x7::gravity::trackClearanceRefusal(
+        track.column, model_lo, model_hi, elbow_pd::kTrackClearanceRad,
+        "the model's");
+    if (!clearance.empty()) {
+      std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
+                   clearance.c_str());
+      return 1;
+    }
+    const std::string speed = x7::gravity::trackSpeedRefusal(
+        track.column, track.speed_stop_rad_s);
+    if (!speed.empty()) {
+      std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
+                   speed.c_str());
+      return 1;
+    }
+    const double needed = x7::gravity::trackNeededWindowS(
+        x7::gravity::kTrackHomeMinS, track.column.duration_s);
+    if (!(evaluation_window_s >= needed)) {
+      const std::string given =
+          evaluation_window_given
+              ? "the " + evaluation_window_token + " s given"
+              : "the default " + x7::gravity::shortestText(evaluation_window_s) +
+                    " s";
+      std::fprintf(stderr,
+                   "x7_pd --track: this motion needs an evaluation window of "
+                   "at least %s s (the %g s wait after the first ENTER, a "
+                   "home move of at least %g s, the %g s rest, the motion's "
+                   "%s s and %g s after it), more than %s\n",
+                   x7::gravity::shortestText(needed).c_str(),
+                   elbow_pd::kTrackStartDelayS, x7::gravity::kTrackHomeMinS,
+                   elbow_pd::kTrackHomeRestS,
+                   x7::gravity::shortestText(track.column.duration_s).c_str(),
+                   elbow_pd::kTrackTailS, given.c_str());
+      return 1;
+    }
+    if (!x7::gravity::sha256OfFile(pd_track_path, &track.sha256)) {
+      std::fprintf(stderr,
+                   "x7_pd --track cannot read the recorded motion's file to "
+                   "hash it\n");
+      return 1;
+    }
+    const x7::gravity::TrackColumn& c = track.column;
+    std::printf("track: %zu frames %g s apart (%.3f s with its rests), the "
+                "elbow from %.2f to %.2f degrees (first %.2f, last %.2f), "
+                "peak speed %.4f rad/s, peak acceleration %.4f rad/s^2; "
+                "sha256 %s\n",
+                track.file_frames, track.frame_dt_s, c.duration_s,
+                c.min_rad * 180.0 / M_PI, c.max_rad * 180.0 / M_PI,
+                c.first_rad * 180.0 / M_PI, c.last_rad * 180.0 / M_PI,
+                c.peak_speed_rad_s, c.peak_accel_rad_s2,
+                track.sha256.c_str());
+  }
   const ReplyLoop loop = replyLoop();
   // Reply mode: the console the control thread writes its few lines on,
   // never blocking (common/operator_console.hpp). Set up before any bus
@@ -3866,6 +4776,22 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       shutdown.run();
       return 1;
     }
+    // x7_pd --track: the motion's clearance once more, against the servo's
+    // own soft limits (its position limit registers, read at the
+    // activation, with the config's margin): refused as a posture outside
+    // them is, before the switch to current mode.
+    if (wrist_pd_app && pd_run.track) {
+      const std::string clearance = x7::gravity::trackClearanceRefusal(
+          pd_run.track_info.column, session.arm->softLimitLo()[pd_spec.joint],
+          session.arm->softLimitHi()[pd_spec.joint],
+          elbow_pd::kTrackClearanceRad, "the servo's");
+      if (!clearance.empty()) {
+        std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
+                     clearance.c_str());
+        shutdown.run();
+        return 1;
+      }
+    }
     // x7_pd --move: no direction is chosen here. The joint may be moved
     // before the release marker, so the observer chooses it from the
     // anchor the PD takes after the marker (and refuses the motion when
@@ -3902,6 +4828,12 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                                  session.arm->softLimitLo()[pd_spec.joint],
                                  session.arm->softLimitHi()[pd_spec.joint]);
         if (pd_run.step()) reply_observer->attachStep(pd_run.step_sign);
+        if (pd_run.track) {
+          const PdTrack& track = pd_run.track_info;
+          reply_observer->attachTrack(track.motion, track.column.first_rad,
+                                      track.column.duration_s,
+                                      track.speed_stop_rad_s);
+        }
         if (pd_run.breakaway()) {
           reply_observer->attachProbe(pd_run.breakaway_sign,
                                       pd_run.breakaway_ceiling_nm,
@@ -4007,6 +4939,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                                 *reply_observer);
         if (wrist_pd_app) {
           (void)appendPdSummary(*log, pd_outcome);
+          if (pd_run.track) (void)appendTrackSummary(*log, pd_outcome);
           if (pd_run.breakaway()) {
             (void)appendProbeSummary(*log, probe_outcome);
             (void)appendServoTemperature(*log, probe_outcome);

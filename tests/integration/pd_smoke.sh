@@ -181,6 +181,34 @@
 #         time (asserted: more than 0.5 s), then carried as in D1 after the
 #         step: the step IS taken, with D1's console, summary, rows and
 #         verdict;
+#     T. (reply only) candidate A following a recorded motion (--level A
+#         --track FILE.zvs, the fixtures written by track_fixture into OUT),
+#         each run on a fresh emulator whose servos do not move under
+#         current. Its logs are read here (track_rows: greps and Python,
+#         never check_float_log.py or the pd tools) and stay out of GOOD;
+#     T1. the elbow placed on the first frame, the motion within 10 degrees
+#         of it: the console's track lines in order (set, home move, waiting,
+#         motion started, motion over), the operator's end; "# track:" and
+#         "# track_summary:" (state 5, no arrival or loss joint), the nine
+#         columns with pd_track_state 0, 1, 2, 3, 4, 5 in order,
+#         pd_tau_applied the bounded sum of pd_tau and pd_tau_ff and
+#         pd_tau_ff the bounded sum of its terms on every row, and every
+#         other joint's tau_request C1's hold at the same posture;
+#     T2. placed 8 degrees off: NOT ARRIVED (position, state 6), the
+#         reference the deciding row's reading from it on; with joint 4
+#         carried 35 degrees slowly after the release (T6b): no motion stop;
+#     T3. the motion 40 degrees away: TRACK LOST during it (state 7), the
+#         effort limit reached before the hold, the reference the deciding
+#         row's reading from it on;
+#     T4. placed 30 degrees off: TRACK LOST during the home move;
+#     T5. refused at the marker, held, no track: the anchor outside the
+#         servo's soft limits (an upper limit register set to -60 degrees,
+#         the elbow carried 40 degrees before the release), and a window too
+#         short for the home move (the smallest the CLI accepts, from its
+#         own refusal, the elbow 30 degrees off);
+#     T6a. --speed-stop 2 and the elbow moved at 4 rad/s during the rest:
+#         the speed stop (exit 1, the closing block), the track's own limits
+#         in the instructions and the header;
 #  4. tampered copies of the valid logs, each refused by --pd (including
 #     copies breaking the anchor=release rules, the motion stop's lines and
 #     its recomputation from the rows, the elbow's table, candidate A's
@@ -207,9 +235,16 @@
 #     wrist (named or by default), with --move, with --breakaway, or on the
 #     grid loop, and --level a or AA on the elbow; --step at --level 1, 2,
 #     3 or without a level, on the wrist, with --move, with --breakaway,
-#     with another word, without one, or twice; x7_float with --level,
-#     --move, --joint or --step (unknown options). None opens the log (and
-#     so never the port, which is opened after it);
+#     with another word, without one, or twice; --track with --step, --move
+#     or --breakaway, at a gain level or without one, on the wrist, on the
+#     grid loop, without a value or twice, a missing file, frames not evenly
+#     spaced, the elbow's column within 10 degrees of a limit, a reference
+#     faster than half the speed stop (the default's and --speed-stop
+#     1.5's), a window too short; --speed-stop without --track, out of
+#     [0.5, 4], not a number, without a value or twice; x7_float with
+#     --level, --move, --joint, --step, --track or --speed-stop (unknown
+#     options). None opens the log (and so never the port, which is opened
+#     after it);
 #  6. (reply only) tools/rate_limits.py reads the reply-paced PD logs (the
 #     elbow's and candidate A's holds too) and calls their ends normal, and
 #     tools/pd_phases.py reads candidate A's C1 and C2 logs (the stopped
@@ -275,11 +310,19 @@ LINK13="$OUT/tty13"
 LINK14="$OUT/tty14"
 LINK15="$OUT/tty15"
 LINK16="$OUT/tty16"
+LINK17="$OUT/tty17"
+LINK18="$OUT/tty18"
+LINK19="$OUT/tty19"
+LINK20="$OUT/tty20"
+LINK21="$OUT/tty21"
+LINK22="$OUT/tty22"
+LINK23="$OUT/tty23"
 STALLED="$(dirname "$0")/stalled_reader.py"
 # x7_pd creates logs EXCLUSIVELY, so every log of a previous run goes.
 rm -f "$LINK" "$LINK2" "$LINK3" "$LINK4" "$LINK5" "$LINK6" "$LINK7" \
   "$LINK8" "$LINK9" "$LINK10" "$LINK11" "$LINK12" "$LINK13" "$LINK14" \
-  "$LINK15" "$LINK16" "$OUT"/*.csv "$OUT"/*.txt
+  "$LINK15" "$LINK16" "$LINK17" "$LINK18" "$LINK19" "$LINK20" "$LINK21" \
+  "$LINK22" "$LINK23" "$OUT"/*.csv "$OUT"/*.txt
 EMU_PIDS=""
 trap 'for p in $EMU_PIDS; do kill "$p" 2>/dev/null || true; done' EXIT
 
@@ -349,6 +392,49 @@ STOP_SENTENCE='^The run ends by itself, arm limp, if any arm joint moves more th
 # The PD's summary line (the last but one) and the motion stop's (the last).
 pd_summary_of() { tail -n 2 "$1" | head -n 1; }
 stop_summary_of() { tail -n 1 "$1"; }
+# track_fixture FILE KIND: a recorded motion for x7_pd --track, written
+# here (lines "0.01 8 ( ... )", 100 frames per second, 301 frames: 3 s, and
+# 3.4 s with the spline's rests): every joint at the emulator's default (0
+# rad) but the elbow, whose first frame is -pi/2 (1024 pulses). KIND: small
+# (8 degrees up and back over 3 s: 1 - cos), far (40 degrees up over 1.5 s,
+# minimum jerk, then held), fast (60 degrees up over 0.6 s, then held:
+# about 3 rad/s), uneven (small with one frame 0.02 s after the one
+# before), near (the elbow held at -5 degrees, 5 from its upper limit).
+track_fixture() {
+  python3 - "$1" "$2" <<'EOF'
+import math
+import sys
+
+path, kind = sys.argv[1], sys.argv[2]
+DT, FRAMES, Q0 = 0.01, 301, -math.pi / 2
+
+
+def min_jerk(u):
+    u = min(max(u, 0.0), 1.0)
+    return u ** 3 * (10.0 - 15.0 * u + 6.0 * u * u)
+
+
+def elbow(k):
+    t = k * DT
+    if kind in ("small", "uneven"):
+        return Q0 + math.radians(8.0) * (1.0 - math.cos(2.0 * math.pi * t / 3.0)) / 2.0
+    if kind == "far":
+        return Q0 + math.radians(40.0) * min_jerk(t / 1.5)
+    if kind == "fast":
+        return Q0 + math.radians(60.0) * min_jerk(t / 0.6)
+    if kind == "near":
+        return math.radians(-5.0)
+    raise SystemExit(f"unknown fixture kind {kind}")
+
+
+with open(path, "w") as out:
+    for k in range(FRAMES):
+        q = [0.0] * 8
+        q[3] = elbow(k)
+        dt = 0.02 if kind == "uneven" and k == 10 else DT
+        out.write(f"{dt} 8 ( " + " ".join(repr(v) for v in q) + " )\n")
+EOF
+}
 
 # Phase 1: hold, level 1, ended by the operator.
 set +e
@@ -2000,6 +2086,717 @@ EOF
     "$OUT/elbow_a_step_back.check"
   echo "candidate A's step is taken after the elbow came back onto its anchor's count more than 0.5 s before it"
   GOOD="$GOOD elbow_a_step_off elbow_a_step_moving elbow_a_step_back"
+
+  # Phase T: candidate A following a recorded motion (--level A --track
+  # FILE.zvs; elbow_pd::kTrack*): kTrackStartDelayS = 3 s after the marker
+  # the home move to the motion's first frame (at most 0.25 rad/s), 1 s at
+  # rest there, the motion (3.4 s with its rests), its last posture held.
+  # Each run on a fresh emulator, the elbow placed as said; the emulated
+  # servos do not move under current, so the elbow stays where it is placed
+  # (or carried by a ramp) while the reference moves. The fixtures are
+  # written here (track_fixture). The track's logs are read by greps and
+  # track_rows only (check_float_log.py and the pd tools are not asked
+  # about them) and stay out of GOOD.
+  for kind in small far; do
+    track_fixture "$OUT/track_$kind.zvs" "$kind"
+  done
+  TRACK_PD_HEADER='^# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=track amplitude_rad=[0-9.e-]* peak_speed_rad_s=[0-9.e-]* move_delay_s=3 anchor=release$'
+  # track_run NAME LINK SECOND FIXTURE WINDOW [x7_pd options]: one track run
+  # (an outer deadline of 25 s), the first ENTER 4 s after the launch (the
+  # marker about 3.45 s into the run) and the second SECOND s after it (-:
+  # none); RUN and RC are its result, its console also in NAME.txt.
+  track_run() {
+    local name="$1" link="$2" second="$3" fixture="$4" window="$5"
+    local feed="sleep 4; echo"
+    shift 5
+    [ "$second" = - ] || feed="$feed; sleep $second; echo"
+    set +e
+    RUN=$(bash -c "$feed" | "$PD" --config "$CONFIG" --port "$link" \
+      "${LOOP[@]}" --joint elbow --level A --track "$OUT/$fixture.zvs" "$@" \
+      --log "$OUT/$name.csv" --evaluation-time "$window" 25 2>&1)
+    RC=$?
+    set -e
+    echo "$RUN"
+    echo "$RUN" >"$OUT/$name.txt"
+    no_let_go "$RUN"
+    grep -q '^# run_mode: elbow-pd$' "$OUT/$name.csv"
+    grep -q "$TRACK_PD_HEADER" "$OUT/$name.csv" || {
+      echo "$name: missing the track's \"# pd:\" line"; exit 1;
+    }
+  }
+  # track_end NAME: the run ended by the operator's second ENTER and the
+  # verified shutdown, exit 0, nothing else ending it.
+  track_end() {
+    local name="$1"
+    [ "$RC" -eq 0 ] || { echo "$name: track run failed (exit $RC)"; exit 1; }
+    echo "$RUN" | grep -q "^run ended by the operator at t=.*NOT acceptance evidence" || {
+      echo "$name: missing the operator-end message"; exit 1;
+    }
+    echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+      echo "$name: missing the verified shutdown"; exit 1;
+    }
+    if echo "$RUN" | grep -q "MOTION STOP\|DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE"; then
+      echo "$name: the run did not end cleanly"; exit 1
+    fi
+    grep -q '^# reply_paced: .* operator_end=1 ' "$OUT/$name.csv"
+  }
+  # track_said RUN SPEED: the instructions of a track run of the small
+  # fixture whose speed stop is SPEED rad/s (as the texts write it): the
+  # headline, candidate A's first sentence only, the track's block in
+  # order, the step's end of the run with the track's effort limit, and the
+  # speed stop alone; never the step's or the hold's own words, nor the
+  # 30-degree displacement stop.
+  track_said() {
+    local run="$1" speed="$2" line
+    for line in \
+      "^elbow PD DEMONSTRATION on the reply-paced loop, candidate A, following a recorded motion (outer deadline 25 s).$" \
+      "^From your first ENTER on, the elbow (joint 3, servo ID 5) is held where it is at that moment by a PD controller (candidate A: Kp 8.00 Nm/rad, Kd 0.25 Nm s/rad, its torque capped at 1.00 Nm); until then, and on every other joint throughout, the arm floats.$" \
+      "^Unlike the gain levels, candidate A's feedback can reach 1.00 Nm and returns the forearm quickly once it moves (up to about 2 rad/s in simulation).$" \
+      "^3 s after your first ENTER the elbow moves by itself, slowly (at most 0.25 rad/s), from where it is to the first posture of the recorded motion (joint 3 at -90.0 degrees), and rests there for 1 s.$" \
+      "^Then it follows the recorded motion for 3.4 s (joint 3 between -90.0 and -82.0 degrees, at up to 0.15 rad/s) and holds the motion's last posture until the run ends.$" \
+      "^The other six joints only float.$" \
+      "^Keep your hands off the arm from the first ENTER on.$" \
+      "^NOT ARRIVED: if in the last 0.5 s of that rest the elbow is more than 5 degrees from the first posture, or moves faster than 0.5 rad/s, the motion does not start; the elbow stays powered and holds where it is.$" \
+      "^TRACK LOST: if on the way to the first posture or during the motion the elbow stays more than 20 degrees off its moving reference for 0.5 s, the track ends there; the elbow stays powered and holds where it is.$" \
+      "^The motion's feedforward adds up to 1.00 Nm outside the feedback's cap, and the two together are bounded at 1.50 Nm.$" \
+      "^With the elbow outside its limits at your first ENTER, or a move to the first posture too long for the window, the track is refused and the elbow just holds.$" \
+      "^To end the run, do NOT take hold of the arm first. The elbow may still be pushing with up to 1.50 Nm (towards a posture it could not reach), and a touch can set the forearm moving.$" \
+      "^Press ENTER a second time with the arm untouched: this asks the program to end the run and switch the torque off, and the whole arm goes limp when it does, normally within a moment, so stay ready for it. Only RUN OVER confirms that the torque is off: handle the arm freely only after it is printed, and treat the arm as powered if the program reports a shutdown fault instead (an ENTER within 1 s of another is ignored).$" \
+      "^Without a second ENTER the run ends [0-9.]* s after the first; without any ENTER it ends 8 s after the start. A timeout also requests shutdown. Treat the arm as powered until RUN OVER confirms torque-off.$" \
+      "^The run ends by itself, arm limp, if any arm joint moves faster than $speed rad/s averaged over 50 ms; nothing in this run stops it on how far a joint moves from where it is at your first ENTER.$" \
+      "^release marker recorded (t=[0-9.]* s): to end the run press ENTER again WITHOUT touching the arm (it requests shutdown; treat the arm as powered until RUN OVER confirms torque-off); without it a timeout requests shutdown at t=[0-9.]* s$" \
+      "^track: 301 frames 0.01 s apart (3.400 s with its rests), the elbow from -90.00 to -82.0[0-9] degrees (first -90.00, last -90.00), peak speed 0.1[0-9]* rad/s, peak acceleration 0.[0-9]* rad/s^2; sha256 [0-9a-f]\{64\}$"; do
+      echo "$run" | grep -q -- "$line" || {
+        echo "track run: missing the console line $line"; exit 1;
+      }
+    done
+    # the track's block in this order, each line once
+    local at=0 now
+    for line in "^3 s after your first ENTER" "^Then it follows" \
+        "^The other six" "^Keep your hands off" "^NOT ARRIVED: if" \
+        "^TRACK LOST: if" "^The motion's feedforward" \
+        "^With the elbow outside" "^To end the run, do NOT"; do
+      [ "$(echo "$run" | grep -c -- "$line")" -eq 1 ] || {
+        echo "track run: not one line $line"; exit 1;
+      }
+      now=$(echo "$run" | grep -n -- "$line" | cut -d: -f1)
+      [ "$now" -gt "$at" ] || {
+        echo "track run: the track's block out of order at $line"; exit 1;
+      }
+      at=$now
+    done
+    if echo "$run" | grep -q "take hold of the arm again\|hold the arm and press ENTER again\|limp in your hands\|limp at once\|PD level\|, level [0-9]\|(level [0-9]\|hold (no reference motion)\|reference step\|A return that fast\|30 degrees\|$STOP_SENTENCE"; then
+      echo "track run: a hold's, a step's or a ladder's words, or the displacement stop"
+      exit 1
+    fi
+  }
+  # track_rows LOG CONSOLE FIXTURE KIND [EXTRA]: a track run's log and
+  # console against its fixture and what the emulator did. KIND: done (T1;
+  # EXTRA a hold's log at the same posture), not_arrived (T2 with T6b),
+  # lost_motion (T3), lost_home (T4), refused1 (T5a), refused2 (T5b; EXTRA
+  # the run's window), stop (T6a).
+  track_rows() {
+    python3 - "$@" <<'EOF'
+import csv
+import hashlib
+import math
+import os
+import re
+import sys
+
+log, console, fixture, kind = sys.argv[1:5]
+extra = sys.argv[5] if len(sys.argv) > 5 else None
+text = open(log).read()
+lines = text.splitlines()
+rows = list(csv.DictReader(ln for ln in lines if not ln.startswith("#")))
+said = open(console).read().splitlines()
+n = len(rows)
+
+
+def kv(line):
+    return dict(tok.split("=", 1) for tok in line.split(":", 1)[1].split())
+
+
+def rle(values):
+    out = []
+    for v in values:
+        if not out or out[-1] != v:
+            out.append(v)
+    return out
+
+
+# elbow_pd::kCandidateA's ramp and the kTrack* constants
+# (crane_x7_tuning.hpp), JointPd::TrackFeedforward's default blend.
+RAMP_S = 0.5
+FF_ROTOR, FF_FRICTION, FF_BLEND, FF_LIMIT = 0.02, 0.5, 0.02, 1.0
+EFFORT = 1.5
+HOME_SPEED, HOME_ACCEL, HOME_REST = 0.25, 1.0, 1.0
+LOSS = math.radians(20.0)
+DURATION = 3.4  # the fixtures' 3 s with the spline's rests
+SUM_TOL = 1e-6  # sums of %.9f columns (the task's figure)
+Q_TOL = 2e-6  # two %.6f roundings
+T_TOL = 1e-4  # %.4f row times against %.6f summary times
+LINE_T_TOL = 0.005 + 1e-4  # a %.2f console time against a %.4f row time
+SPEED_STOP = 2.0 if kind == "stop" else 4.0
+
+
+def home_T(d):
+    """JointPd::trackHomeDuration's formula (track_support.hpp)."""
+    d = abs(d)
+    return max(0.2, 15.0 / 8.0 * d / HOME_SPEED,
+               math.sqrt(10.0 / math.sqrt(3.0) * d / HOME_ACCEL))
+
+
+# The footer: the PD's, the track's and the motion stop's summaries.
+assert lines[-3].startswith("# pd_summary: "), lines[-3]
+assert lines[-2].startswith("# track_summary: "), lines[-2]
+assert lines[-1].startswith("# motion_stop_summary: "), lines[-1]
+pd_sum, trk, stop = kv(lines[-3]), kv(lines[-2]), kv(lines[-1])
+assert list(trk) == (
+    "set refused state t_start home_T motion_t0 arrival_joint "
+    "arrival_by_speed arrival_value arrival_t loss_joint loss_error "
+    "loss_since loss_t bad_sample ff_clamped_updates "
+    "effort_clamped_updates").split(), list(trk)
+# The header: "# track:" right after "# pd:", with the file's hash and
+# never its name; the motion stop without a displacement limit.
+k_pd = next(i for i, ln in enumerate(lines) if ln.startswith("# pd: "))
+pd_hdr = kv(lines[k_pd])
+assert lines[k_pd + 1].startswith("# track: "), lines[k_pd + 1]
+hdr = kv(lines[k_pd + 1])
+assert list(hdr) == (
+    "file_sha256 frames frame_dt_s duration_s speed smooth_window "
+    "smooth_passes rest_frames first_rad last_rad min_rad max_rad "
+    "peak_speed_rad_s peak_accel_rad_s2 start_delay_s home_peak_speed_rad_s "
+    "home_peak_accel_rad_s2 home_rest_s arrival_tol_rad arrival_dwell_s "
+    "arrival_speed_rad_s loss_error_rad loss_time_s ff_model ff_rotor_kgm2 "
+    "ff_friction_nm ff_blend_rad_s ff_limit_nm effort_limit_nm "
+    "speed_stop_rad_s tail_s").split(), list(hdr)
+assert hdr["file_sha256"] == hashlib.sha256(open(fixture, "rb").read()) \
+    .hexdigest(), hdr["file_sha256"]
+name = os.path.basename(fixture)
+assert os.path.splitext(name)[0] not in text, f"the log names {name}"
+want = {"frames": 301, "frame_dt_s": 0.01, "duration_s": DURATION,
+        "speed": 1, "smooth_window": 5, "smooth_passes": 3,
+        "rest_frames": 20, "start_delay_s": 3,
+        "home_peak_speed_rad_s": HOME_SPEED,
+        "home_peak_accel_rad_s2": HOME_ACCEL, "home_rest_s": HOME_REST,
+        "arrival_tol_rad": math.radians(5.0), "arrival_dwell_s": 0.5,
+        "arrival_speed_rad_s": 0.5, "loss_error_rad": LOSS,
+        "loss_time_s": 0.5, "ff_model": 1, "ff_rotor_kgm2": FF_ROTOR,
+        "ff_friction_nm": FF_FRICTION, "ff_blend_rad_s": FF_BLEND,
+        "ff_limit_nm": FF_LIMIT, "effort_limit_nm": EFFORT,
+        "speed_stop_rad_s": SPEED_STOP, "tail_s": 1}
+for key, value in want.items():
+    assert abs(float(hdr[key]) - value) <= 1e-8, (key, hdr[key], value)
+first, last = float(hdr["first_rad"]), float(hdr["last_rad"])
+lo, hi = float(hdr["min_rad"]), float(hdr["max_rad"])
+assert abs(first + math.pi / 2) <= 1e-8, first
+assert abs(float(pd_hdr["amplitude_rad"]) - (hi - lo)) <= 1e-8, pd_hdr
+assert pd_hdr["peak_speed_rad_s"] == hdr["peak_speed_rad_s"], pd_hdr
+ms = next(ln for ln in lines if ln.startswith("# motion_stop: "))
+assert ms == ("# motion_stop: displacement_rad=none speed_rad_s=%g "
+              "speed_window_s=0.05 joints=0-6 from=release" % SPEED_STOP), ms
+said_track = [ln for ln in said if ln.startswith("track: ")]
+assert len(said_track) == 1 and said_track[0].endswith(
+    "; sha256 " + hdr["file_sha256"]), said_track
+# The nine columns right after pd_clamped, the last ones of the row.
+cols = list(rows[0])
+k_c = cols.index("pd_clamped")
+assert cols[k_c + 1:] == [
+    "pd_ddq_ref", "pd_ff_model", "pd_ff_rotor", "pd_ff_friction",
+    "pd_tau_ff", "pd_ff_clamped", "pd_tau_applied", "pd_effort_clamped",
+    "pd_track_state"], cols[k_c:]
+k_marker = next(k for k, r in enumerate(rows) if r["released"] == "1")
+e = k_marker + 1
+t_marker = float(rows[k_marker]["t"])
+t_e = float(pd_sum["engage_t"])
+assert abs(float(rows[e]["t"]) - t_e) <= T_TOL, (rows[e]["t"], t_e)
+anchor = float(rows[e]["q3"])
+state = [int(r["pd_track_state"]) for r in rows]
+assert all(0 <= s <= 7 for s in state), set(state)
+assert not any(state[:e + 1]), "a track state through the engaging row"
+# Every row: the torque added to gravity the sum of the feedback and the
+# feedforward bounded at the effort limit; the feedforward (after the gain
+# ramp) the sum of its three terms bounded at its own limit; the rotor's
+# term its inertia times the reference's acceleration; and the flags and
+# counts of both bounds.
+for r in rows:
+    tau, ff = float(r["pd_tau"]), float(r["pd_tau_ff"])
+    applied, s = float(r["pd_tau_applied"]), tau + ff
+    assert abs(applied - min(EFFORT, max(-EFFORT, s))) <= SUM_TOL, (
+        f"t={r['t']}: pd_tau_applied {applied} is not the bounded sum of "
+        f"pd_tau {tau} and pd_tau_ff {ff}")
+    if abs(abs(s) - EFFORT) > SUM_TOL:
+        assert r["pd_effort_clamped"] == ("1" if abs(s) > EFFORT else "0"), (
+            r["t"], s, r["pd_effort_clamped"])
+    assert abs(float(r["pd_ff_rotor"]) - FF_ROTOR * float(r["pd_ddq_ref"])) \
+        <= SUM_TOL, (r["t"], r["pd_ff_rotor"], r["pd_ddq_ref"])
+    if float(r["t"]) >= t_e + RAMP_S:
+        terms = (float(r["pd_ff_model"]) + float(r["pd_ff_rotor"])
+                 + float(r["pd_ff_friction"]))
+        assert abs(ff - min(FF_LIMIT, max(-FF_LIMIT, terms))) <= SUM_TOL, (
+            f"t={r['t']}: pd_tau_ff {ff} is not the bounded sum {terms} of "
+            "its terms")
+        if abs(abs(terms) - FF_LIMIT) > SUM_TOL:
+            assert r["pd_ff_clamped"] == (
+                "1" if abs(terms) > FF_LIMIT else "0"), (r["t"], terms)
+effort_rows = sum(r["pd_effort_clamped"] == "1" for r in rows)
+ff_rows = sum(r["pd_ff_clamped"] == "1" for r in rows)
+assert int(trk["effort_clamped_updates"]) == effort_rows, (trk, effort_rows)
+assert int(trk["ff_clamped_updates"]) == ff_rows, (trk, ff_rows)
+assert trk["bad_sample"] == "0", trk
+
+
+def find(pattern):
+    hits = [i for i, ln in enumerate(said) if re.fullmatch(pattern, ln)]
+    assert len(hits) == 1, (pattern, [said[i] for i in hits])
+    return hits[0]
+
+
+# The starts of the console's track lines (the instructions' "NOT ARRIVED:
+# if ..." and "TRACK LOST: if ..." are not among them).
+STARTS = {
+    "set": r"elbow track set \(", "home": r"elbow home move started at ",
+    "wait": r"elbow reference on the motion's first posture at ",
+    "go": r"elbow motion started at ",
+    "over": r"elbow motion (?:over|ended) at ",
+    "not_arrived": r"elbow NOT ARRIVED at ", "lost": r"elbow TRACK LOST at ",
+    "refused": r"elbow track (?:refused|NOT set) \(", "stop": r"MOTION STOP",
+    "track_line": r"  track: ",
+}
+
+
+def absent(*names):
+    for name in names:
+        hits = [ln for ln in said if re.match(STARTS[name], ln)]
+        assert not hits, (name, hits)
+
+
+def first_row(s):
+    return next(k for k in range(n) if state[k] == s)
+
+
+def line_at(i, k):
+    """The console line i's time is row k's."""
+    t = float(re.search(r"t=([0-9.]+) s", said[i]).group(1))  # the first
+    assert abs(t - float(rows[k]["t"])) <= LINE_T_TOL, (said[i], rows[k]["t"])
+
+
+def held_from(k0):
+    """From row k0 on the reference is row k0's reading, at rest."""
+    off = [k for k in range(k0, n) if rows[k]["pd_q_ref"] != rows[k0]["q3"]
+           or float(rows[k]["pd_dq_ref"]) != 0.0
+           or float(rows[k]["pd_ddq_ref"]) != 0.0]
+    assert not off, f"the reference left the reading at t={rows[off[0]]['t']}"
+
+
+SET = (r"elbow track set \(t=[0-9.]+ s\): a home move of ([0-9.]+) degrees"
+       r"(?: in the (positive|negative) direction of joint 3 \(the elbow "
+       r"(?:straightens|bends further)\))? to the motion's first posture, "
+       r"over ([0-9.]+) s from t=([0-9.]+) s; the motion would start at "
+       r"t=([0-9.]+) s")
+HOME = (r"elbow home move started at t=[0-9.]+ s: ([0-9.]+) degrees to the "
+        r"motion's first posture over ([0-9.]+) s")
+WAIT = (r"elbow reference on the motion's first posture at t=[0-9.]+ s: "
+        r"waiting 1 s at rest before the motion")
+GO = (r"elbow motion started at t=[0-9.]+ s \(the elbow read ([+-][0-9.]+) "
+      r"degrees from its first posture\): it follows the recorded motion "
+      r"for 3\.40 s")
+OVER = (r"elbow motion over at t=[0-9.]+ s: the elbow holds the motion's "
+        r"last posture")
+NOT_ARRIVED = (r"elbow NOT ARRIVED at t=[0-9.]+ s: the elbow read "
+               r"([+-][0-9.]+) degrees from the motion's first posture at "
+               r"t=([0-9.]+) s \(more than the 5 degrees allowed\); there is "
+               r"no motion, and the elbow keeps holding where it is, powered")
+LOST = (r"elbow TRACK LOST at t=[0-9.]+ s: the elbow was ([0-9.]+) degrees "
+        r"off its moving reference, more than 20 degrees since "
+        r"t=([0-9.]+) s; the track ends, and the elbow keeps holding where "
+        r"it is, powered")
+CAP = r"elbow PD candidate A: the 1\.00 Nm cap acted in ([0-9]+) updates; "
+TRACK_LINE = (r"  track: home move of ([0-9.]+) s from t=([0-9.]+) s; the "
+              r"feedforward's 1\.00 Nm bound acted in ([0-9]+) updates, the "
+              r"1\.50 Nm effort limit in ([0-9]+)")
+
+
+def summary(rest):
+    m = re.fullmatch(CAP + rest, said[find(CAP + rest)])
+    assert m.group(1) == pd_sum["clamped_updates"], (m.group(1), pd_sum)
+    return m
+
+
+def was_set():
+    """The track set at the engaging row: its line, its summary and the
+    PD summary's second line agree with the home move from the anchor."""
+    assert trk["set"] == "1" and trk["refused"] == "0", trk
+    t_start, T = float(trk["t_start"]), float(trk["home_T"])
+    assert abs(t_start - (t_marker + 3.0)) <= T_TOL, (t_start, t_marker)
+    assert abs(T - home_T(first - anchor)) <= 1e-5, (T, first, anchor)
+    i = find(SET)
+    m = re.fullmatch(SET, said[i])
+    line_at(i, e)
+    assert abs(float(m.group(1)) - math.degrees(abs(first - anchor))) \
+        <= 0.05 + 1e-6, (said[i], first, anchor)
+    if m.group(2):
+        assert m.group(2) == ("positive" if first > anchor else "negative")
+    assert abs(float(m.group(3)) - T) <= 0.005 + 1e-6, said[i]
+    assert abs(float(m.group(4)) - t_start) <= 0.005 + 1e-6, said[i]
+    assert abs(float(m.group(5)) - (t_start + T + HOME_REST)) <= 0.005 + 1e-6
+    m = re.fullmatch(TRACK_LINE, said[find(TRACK_LINE)])
+    assert abs(float(m.group(1)) - T) <= 0.005 + 1e-6
+    assert abs(float(m.group(2)) - t_start) <= 0.005 + 1e-6
+    assert (m.group(3), m.group(4)) == (trk["ff_clamped_updates"],
+                                        trk["effort_clamped_updates"])
+    # the home move from the first update after t_start
+    k2 = first_row(2)
+    assert float(rows[k2]["t"]) > t_start - T_TOL and \
+        float(rows[k2 - 1]["t"]) <= t_start + T_TOL, rows[k2]["t"]
+    i = find(HOME)
+    line_at(i, k2)
+    m = re.fullmatch(HOME, said[i])
+    assert abs(float(m.group(1)) - math.degrees(abs(first - anchor))) \
+        <= 0.05 + 1e-6 and abs(float(m.group(2)) - T) <= 0.005 + 1e-6, said[i]
+    return t_start, T, k2
+
+
+order = []
+if kind == "done":
+    # T1: on the first frame, followed to the end, the last posture held.
+    assert rle(state) == [0, 1, 2, 3, 4, 5], rle(state)
+    t_start, T, k2 = was_set()
+    k3, k4, k5 = first_row(3), first_row(4), first_row(5)
+    order = [find(SET), find(HOME), find(WAIT), find(GO), find(OVER)]
+    line_at(order[2], k3)
+    line_at(order[3], k4)
+    line_at(order[4], k5)
+    m = re.fullmatch(GO, said[order[3]])
+    assert abs(float(m.group(1))) <= 0.005, said[order[3]]
+    absent("not_arrived", "lost", "refused", "stop")
+    assert trk["state"] == "5" and trk["arrival_joint"] == "-1" \
+        and trk["arrival_by_speed"] == "0" and trk["loss_joint"] == "-1", trk
+    assert abs(float(rows[k4]["t"]) - float(trk["motion_t0"])) <= T_TOL
+    assert float(rows[k5]["t"]) - float(trk["motion_t0"]) \
+        >= DURATION - T_TOL, (rows[k5]["t"], trk["motion_t0"])
+    summary(r"recorded motion followed from t=([0-9.]+) s to its end, then "
+            r"its last posture held")
+    # The elbow on the first frame on every row; the reference within 10
+    # degrees of it on every row, the last frame from the end on.
+    assert abs(float(rows[0]["q3"]) - first) <= Q_TOL, rows[0]["q3"]
+    assert all(r["q3"] == rows[0]["q3"] for r in rows), "the elbow moved"
+    far = max(abs(float(r["pd_q_ref"]) - first) for r in rows)
+    assert 0.1 < far <= math.radians(10.0), far
+    assert all(abs(float(rows[k]["pd_q_ref"]) - last) <= Q_TOL
+               and float(rows[k]["pd_dq_ref"]) == 0.0 for k in range(k5, n))
+    # Every other joint's request the hold's at the same posture (the
+    # model's feedforward is the elbow's alone).
+    hold = list(csv.DictReader(
+        ln for ln in open(extra).read().splitlines()
+        if not ln.startswith("#")))
+    Q = [f"q{j}" for j in range(8)]
+    others = [j for j in range(8) if j != 3]
+    # per posture, the hold's distinct requests of the other joints (each
+    # with a row's time, for the message)
+    ref = {}
+    for h in hold:
+        key = tuple(h[c] for c in Q)
+        taus = tuple(h[f"tau_request{j}"] for j in others)
+        ref.setdefault(key, {}).setdefault(taus, h["t"])
+    for r in rows:
+        same = ref.get(tuple(r[c] for c in Q))
+        assert same, f"t={r['t']}: no hold row at this posture"
+        for taus, t_h in same.items():
+            for j, h_tau in zip(others, taus):
+                c = f"tau_request{j}"
+                assert abs(float(r[c]) - float(h_tau)) <= SUM_TOL, (
+                    f"t={r['t']}: {c} {r[c]}, the hold's {h_tau} at t={t_h}")
+    n_hold = sum(tuple(h[c] for c in Q) == tuple(rows[0][c] for c in Q)
+                 for h in hold)
+    print(f"T1: {n} rows, the reference up to {math.degrees(far):.2f} "
+          f"degrees from the first frame; the other joints' requests equal "
+          f"the hold's at the same posture ({n_hold} hold rows); effort "
+          f"bound on {effort_rows} rows, the feedforward's on {ff_rows}")
+elif kind == "not_arrived":
+    # T2: placed 8 degrees off, the elbow never arrives; with T6b.
+    assert rle(state) == [0, 1, 2, 3, 6], rle(state)
+    t_start, T, k2 = was_set()
+    k3, k6 = first_row(3), first_row(6)
+    order = [find(SET), find(HOME), find(WAIT), find(NOT_ARRIVED)]
+    line_at(order[2], k3)
+    line_at(order[3], k6)
+    absent("go", "over", "lost", "refused", "stop")
+    assert trk["state"] == "6" and trk["arrival_joint"] == "3" \
+        and trk["arrival_by_speed"] == "0" and trk["loss_joint"] == "-1" \
+        and trk["motion_t0"] == "-1", trk
+    off = float(trk["arrival_value"])
+    assert abs(off - (anchor - first)) <= Q_TOL and off > math.radians(5.0), (
+        off, anchor, first)
+    t_arr = float(trk["arrival_t"])
+    assert t_start + T + HOME_REST - 0.5 - T_TOL <= t_arr \
+        <= float(rows[k6]["t"]) + T_TOL, (t_arr, t_start, T)
+    m = re.fullmatch(NOT_ARRIVED, said[order[3]])
+    assert abs(float(m.group(1)) - math.degrees(off)) <= 0.005 + 1e-6
+    assert abs(float(m.group(2)) - t_arr) <= 0.005 + 1e-6
+    summary(r"NOT ARRIVED \(too far from the first posture at t=([0-9.]+) "
+            r"s\), no motion; the elbow was held where it was")
+    held_from(k6)
+    # T6b: joint 4 carried 35 degrees after the release, slowly, with no
+    # motion stop (a track run has no displacement limit).
+    assert stop["stopped"] == "0" and stop["kind"] == "none", stop
+    disp = [float(v) for v in stop["max_displacement_rad"].split(",")]
+    moved = float(rows[-1]["q4"]) - float(rows[e]["q4"])
+    assert moved > 0.6 and disp[4] >= moved - Q_TOL \
+        and disp[4] > math.radians(30.0), (moved, disp)
+    print(f"T2: NOT ARRIVED {math.degrees(off):+.2f} degrees off, held on "
+          f"the deciding row's reading over {n - k6} rows; joint 4 carried "
+          f"{math.degrees(moved):.1f} degrees from the release posture "
+          "with no motion stop")
+elif kind in ("lost_motion", "lost_home"):
+    t_start, T, k2 = was_set()
+    k7 = first_row(7)
+    if kind == "lost_motion":
+        assert rle(state) == [0, 1, 2, 3, 4, 7], rle(state)
+        k4 = first_row(4)
+        order = [find(SET), find(HOME), find(WAIT), find(GO), find(LOST)]
+        line_at(order[3], k4)
+        absent("over", "not_arrived", "refused", "stop")
+        assert float(trk["motion_t0"]) <= float(trk["loss_since"]), trk
+        # the effort limit reached while the motion pulled away, before
+        # the hold
+        at_limit = [k for k in range(k4, k7)
+                    if rows[k]["pd_effort_clamped"] == "1"
+                    and abs(abs(float(rows[k]["pd_tau_applied"])) - EFFORT)
+                    <= SUM_TOL]
+        assert at_limit, "the effort limit never reached before the hold"
+        reached = f"; the effort limit on {len(at_limit)} rows before it"
+    else:
+        assert rle(state) == [0, 1, 2, 7], rle(state)
+        order = [find(SET), find(HOME), find(LOST)]
+        absent("wait", "go", "over", "not_arrived", "refused", "stop")
+        assert trk["motion_t0"] == "-1", trk
+        assert float(trk["loss_since"]) < t_start + T, (trk, t_start, T)
+        reached = ""
+    line_at(order[-1], k7)
+    assert trk["state"] == "7" and trk["loss_joint"] == "3" \
+        and trk["arrival_joint"] == "-1", trk
+    error, since, t_loss = (float(trk["loss_error"]),
+                            float(trk["loss_since"]), float(trk["loss_t"]))
+    assert abs(error) > LOSS and t_loss - since >= 0.5 - 1e-6, trk
+    assert abs(float(rows[k7]["t"]) - t_loss) <= T_TOL, (rows[k7]["t"], trk)
+    m = re.fullmatch(LOST, said[order[-1]])
+    assert abs(float(m.group(1)) - math.degrees(abs(error))) <= 0.05 + 1e-6
+    assert abs(float(m.group(2)) - since) <= 0.005 + 1e-6
+    summary(r"TRACK LOST at t=([0-9.]+) s \(([0-9.]+) degrees off its "
+            r"reference since t=([0-9.]+) s\); the elbow was held where it "
+            r"was")
+    held_from(k7)
+    print(f"{kind}: TRACK LOST {math.degrees(abs(error)):.1f} degrees off "
+          f"since t={since:.3f} s, held on the deciding row's reading over "
+          f"{n - k7} rows{reached}")
+elif kind in ("refused1", "refused2"):
+    # T5: refused at the marker: no track, the anchor held to the end.
+    assert rle(state) == [0], rle(state)
+    assert trk["set"] == "0" and trk["refused"] == kind[-1] \
+        and trk["state"] == "0" and trk["t_start"] == "-1" \
+        and trk["home_T"] == "-1" and trk["motion_t0"] == "-1" \
+        and trk["arrival_joint"] == "-1" and trk["loss_joint"] == "-1" \
+        and trk["ff_clamped_updates"] == "0" \
+        and trk["effort_clamped_updates"] == "0", trk
+    absent("set", "home", "wait", "go", "over", "not_arrived", "lost",
+           "stop", "track_line")
+    held_from(e)
+    if kind == "refused1":
+        i = find(r"elbow track refused \(t=[0-9.]+ s\): at the release "
+                 r"posture joint 3 is at (-?[0-9.]+) rad, outside its limits "
+                 r"\[(-?[0-9.]+), (-?[0-9.]+)\]; the elbow is held there, "
+                 r"with no motion")
+        m = re.search(r"is at (-?[0-9.]+) rad, outside its limits "
+                      r"\[(-?[0-9.]+), (-?[0-9.]+)\]", said[i])
+        a, lim_lo, lim_hi = (float(g) for g in m.groups())
+        assert abs(a - anchor) <= 0.0005 + 1e-6 and anchor > lim_hi + 0.01, (
+            said[i], anchor)
+        summary(r"track REFUSED \(the elbow outside its limits at the "
+                r"release posture; it was held there\)")
+        print(f"T5a: refused at the marker, the anchor {anchor:.4f} rad "
+              f"outside the upper limit {lim_hi}; held over {n - e} rows")
+    else:
+        window = float(extra)
+        i = find(r"elbow track refused \(t=[0-9.]+ s\): from the release "
+                 r"posture the home move \(([0-9.]+) degrees\) takes "
+                 r"([0-9.]+) s, and the track would need a window of "
+                 r"([0-9.]+) s, more than this run's ([0-9.]+) s; the elbow "
+                 r"is held there, with no motion")
+        m = re.search(r"move \(([0-9.]+) degrees\) takes ([0-9.]+) s, and "
+                      r"the track would need a window of ([0-9.]+) s, more "
+                      r"than this run's ([0-9.]+) s", said[i])
+        T = home_T(first - anchor)
+        need = 3.0 + T + HOME_REST + DURATION + 1.0
+        assert abs(float(m.group(1)) - math.degrees(abs(first - anchor))) \
+            <= 0.05 + 1e-6, said[i]
+        assert abs(float(m.group(2)) - T) <= 0.005 + 1e-6, (said[i], T)
+        assert abs(float(m.group(3)) - need) <= 0.005 + 1e-6, (said[i], need)
+        # (the window as %g: six significant digits)
+        assert abs(float(m.group(4)) - window) <= 1e-5 * window \
+            and need > window, said[i]
+        summary(r"track REFUSED \(from the release posture the home move "
+                r"and the motion did not fit in the window; the elbow was "
+                r"held there\)")
+        print(f"T5b: refused at the marker, a window of {need:.3f} s needed "
+              f"(home move {T:.3f} s), {window} s given; held over "
+              f"{n - e} rows")
+    line_at(i, e)
+elif kind == "stop":
+    # T6a: the speed stop at --speed-stop 2 during the rest.
+    assert rle(state) == [0, 1, 2, 3], rle(state)
+    t_start, T, k2 = was_set()
+    order = [find(SET), find(HOME), find(WAIT)]
+    absent("go", "not_arrived", "lost", "refused")
+    assert trk["state"] == "3" and trk["motion_t0"] == "-1", trk
+    assert stop["stopped"] == "1" and stop["kind"] == "speed" \
+        and stop["joint"] == "3" and stop["limit"] == "2.000000", stop
+    assert abs(float(stop["t"]) - float(rows[-1]["t"])) <= T_TOL, stop
+    summary(r"track set for t=([0-9.]+) s; the run ended before the motion")
+    print(f"T6a: the speed stop at t={stop['t']} s ({stop['value']} rad/s, "
+          "limit 2), during the rest on the first frame")
+else:
+    raise SystemExit(f"unknown kind {kind}")
+assert order == sorted(order), order
+EOF
+  }
+
+  # T1: the elbow placed on the motion's first frame (-pi/2, 1024 pulses);
+  # the small motion (8 degrees, inside the 20-degree loss watch) followed
+  # to its end with the elbow where it was placed, then the operator's end
+  # (the second ENTER 10 s after the first: the motion over about 7.6 s
+  # after the marker). The other joints' requests are compared with C1's
+  # hold (elbow_a.csv), whose first rows have the same posture.
+  start_emu "$LINK17" "$OUT/emu17.log"
+  place_servo "$LINK17" 5 1024
+  track_run elbow_track "$LINK17" 10 track_small 12
+  track_end elbow_track
+  track_said "$RUN" 4.0
+  echo "$RUN" | grep -q "^  limiter on joint 3 (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$" || {
+    echo "T1: the limiter acted on the elbow"; exit 1;
+  }
+  track_rows "$OUT/elbow_track.csv" "$OUT/elbow_track.txt" \
+    "$OUT/track_small.zvs" done "$OUT/elbow_a.csv"
+  echo "candidate A follows a recorded motion to its end and holds its last posture"
+
+  # T2 (and T6b): the elbow placed 8 degrees off the first frame (1115
+  # pulses, the straightening side): the home move takes the reference
+  # there, the elbow stays: NOT ARRIVED (by position) at the end of the
+  # rest, about 5.05 s after the marker. Joint 4 (id 6) carried 35 degrees
+  # over 2.5 s from 4.0 s of emulator time (after the release, about 0.24
+  # rad/s): past the 30 degrees that stop every other x7_pd run, and no
+  # motion stop here.
+  start_emu "$LINK18" "$OUT/emu18.log" --ramp 6:4.0:0.6108652382:2.5
+  grep -q "^ramp on id 6: +0.6109 rad over 2.500 s, 4.000 s after torque-on in current mode" \
+    "$OUT/emu18.log"
+  place_servo "$LINK18" 5 1115
+  track_run elbow_track_far "$LINK18" 7 track_small 12
+  track_end elbow_track_far
+  stop_summary_of "$OUT/elbow_track_far.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
+  track_rows "$OUT/elbow_track_far.csv" "$OUT/elbow_track_far.txt" \
+    "$OUT/track_small.zvs" not_arrived
+  echo "a track whose first posture is not reached: NOT ARRIVED, the elbow held, powered; a 35-degree carry of another joint does not stop a track run"
+
+  # T3: the far motion (40 degrees away over 1.5 s) with the elbow placed
+  # on its first frame: the reference leaves the elbow behind, more than
+  # 20 degrees for 0.5 s: TRACK LOST during the motion, about 5.65 s after
+  # the marker.
+  start_emu "$LINK19" "$OUT/emu19.log"
+  place_servo "$LINK19" 5 1024
+  track_run elbow_track_lost "$LINK19" 8 track_far 12
+  track_end elbow_track_lost
+  track_rows "$OUT/elbow_track_lost.csv" "$OUT/elbow_track_lost.txt" \
+    "$OUT/track_far.zvs" lost_motion
+  echo "a track left behind during the motion: TRACK LOST, the elbow held, powered"
+
+  # T4: the elbow placed 30 degrees off the first frame (1365 pulses): the
+  # home move (about 3.92 s; the window 15 s fits it) leaves it behind:
+  # TRACK LOST during the home move, about 5.9 s after the marker.
+  start_emu "$LINK20" "$OUT/emu20.log"
+  place_servo "$LINK20" 5 1365
+  track_run elbow_track_home "$LINK20" 8.5 track_small 15
+  track_end elbow_track_home
+  track_rows "$OUT/elbow_track_home.csv" "$OUT/elbow_track_home.txt" \
+    "$OUT/track_small.zvs" lost_home
+  echo "a track left behind during the home move: TRACK LOST, the elbow held, powered"
+
+  # T5a: the anchor outside the servo's soft limits. The elbow's upper
+  # limit register at 1365 pulses (-60 degrees: the small motion's column,
+  # up to -82 degrees, keeps its 10 degrees of clearance), the elbow placed
+  # at 1024 (inside) and carried +40 degrees over 1 s from 0.5 s of
+  # emulator time, before the marker: at the release it is outside, and the
+  # track is refused.
+  start_emu "$LINK21" "$OUT/emu21.log" --ramp 5:0.5:0.6981317008:1.0
+  grep -q "^ramp on id 5: +0.6981 rad over 1.000 s, 0.500 s after torque-on in current mode" \
+    "$OUT/emu21.log"
+  place_servo "$LINK21" 5 1024
+  "$INSPECT" --port "$LINK21" write 5 max_position_limit 1365 >/dev/null
+  track_run elbow_track_outside "$LINK21" 3 track_small 12
+  track_end elbow_track_outside
+  track_rows "$OUT/elbow_track_outside.csv" "$OUT/elbow_track_outside.txt" \
+    "$OUT/track_small.zvs" refused1
+  echo "a track whose release posture is outside the soft limits is refused; the elbow holds"
+
+  # T5b: a window too short for the home move from the release posture.
+  # The smallest window the CLI accepts for this motion, read from its own
+  # refusal (before any bus contact), and the elbow placed 30 degrees off
+  # (1365 pulses): the home move of about 3.92 s does not fit.
+  set +e
+  WHY=$("$PD" --config "$CONFIG" --port /nonexistent-rtctrl-port \
+    "${LOOP[@]}" --joint elbow --level A --track "$OUT/track_small.zvs" \
+    --log "$OUT/never.csv" --evaluation-time 5 25 2>&1)
+  RC=$?
+  set -e
+  [ "$RC" -ne 0 ] && [ ! -e "$OUT/never.csv" ] || {
+    echo "T5b: the short window was not refused before the log"; exit 1;
+  }
+  MIN_WINDOW=$(echo "$WHY" | sed -n 's/^x7_pd --track: this motion needs an evaluation window of at least \([0-9.]*\) s .*/\1/p')
+  [ -n "$MIN_WINDOW" ] || { echo "T5b: no window in: $WHY"; exit 1; }
+  start_emu "$LINK22" "$OUT/emu22.log"
+  place_servo "$LINK22" 5 1365
+  track_run elbow_track_short "$LINK22" 3 track_small "$MIN_WINDOW"
+  track_end elbow_track_short
+  track_rows "$OUT/elbow_track_short.csv" "$OUT/elbow_track_short.txt" \
+    "$OUT/track_small.zvs" refused2 "$MIN_WINDOW"
+  echo "a track whose home move does not fit the window ($MIN_WINDOW s, the smallest accepted) is refused; the elbow holds"
+
+  # T6a: --speed-stop 2, the elbow on the first frame and moved 0.4 rad in
+  # 0.1 s (4 rad/s) from 6.6 s of emulator time: during the rest on the
+  # first frame (from about 3.2 to 4.2 s after the marker). The speed stop
+  # ends the run (exit 1), with the track's limits in every text.
+  start_emu "$LINK23" "$OUT/emu23.log" --ramp 5:6.6:0.4:0.1
+  grep -q "^ramp on id 5: +0.4000 rad over 0.100 s, 6.600 s after torque-on in current mode" \
+    "$OUT/emu23.log"
+  place_servo "$LINK23" 5 1024
+  track_run elbow_track_stop "$LINK23" - track_small 12 --speed-stop 2
+  [ "$RC" -eq 1 ] || { echo "T6a: expected exit 1 (the motion stop), got $RC"; exit 1; }
+  track_said "$RUN" 2.0
+  echo "$RUN" | grep -q "^  The PD and the gravity support are off: torque is off on every servo and the arm is limp.$" || {
+    echo "T6a: missing the closing block's shutdown line"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  The log $OUT/elbow_track_stop.csv is kept; its last row is the sample that tripped the stop, and its last line the motion_stop_summary.$" || {
+    echo "T6a: missing the closing block's log line"; exit 1;
+  }
+  echo "$RUN" | grep -q "^An unsuccessful run (NOT a completed demonstration).$" || {
+    echo "T6a: missing the closing block's verdict"; exit 1;
+  }
+  echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+    echo "T6a: missing the verified shutdown"; exit 1;
+  }
+  if echo "$RUN" | grep -q "window complete\|^run ended by the operator\|INCOMPLETE"; then
+    echo "T6a: the run ended otherwise than by the motion stop"; exit 1
+  fi
+  [ "$(echo "$RUN" | grep -c "^MOTION STOP (t=[0-9.]* s): joint 3 moved at [0-9.]* rad/s over 50 ms (limit 2.0 rad/s); the run ends and the arm goes limp.$")" -eq 1 ] || {
+    echo "T6a: not one MOTION STOP line in the tripping cycle"; exit 1;
+  }
+  [ "$(echo "$RUN" | grep -c "^MOTION STOP ended this run at t=[0-9.]* s, [0-9.]* s after the release marker: joint 3 moved at [0-9.]* rad/s over at least 50 ms (limit 2.0 rad/s).$")" -eq 1 ] || {
+    echo "T6a: not one closing MOTION STOP line"; exit 1;
+  }
+  stop_summary_of "$OUT/elbow_track_stop.csv" | grep -q "^# motion_stop_summary: stopped=1 kind=speed joint=3 value=[0-9.]* limit=2.000000 t=[0-9.]* armed=1 $STOP_MAX"
+  track_rows "$OUT/elbow_track_stop.csv" "$OUT/elbow_track_stop.txt" \
+    "$OUT/track_small.zvs" stop
+  echo "a track run's speed stop (--speed-stop 2) ends the run by the verified shutdown, exit 1"
 fi
 
 # Phase 4: tampered copies, each refused by --pd. Rows are edited in place
@@ -2530,12 +3327,84 @@ if [ "$MODE" = grid ]; then
     "$PD" --joint elbow --loop reply --level A --step positive --step negative
   refuse "--step requires a value (positive or negative)" \
     "$PD" --joint elbow --loop reply --level A --step
+  # --track (candidate A following a recorded motion): with --joint elbow
+  # --level A on the reply loop only, never with --step, --move or
+  # --breakaway, once, with a value; the motion loaded and checked before
+  # the log: a missing file, frames not evenly spaced, the elbow's column
+  # within 10 degrees of a limit (the model's: the servo's are read only at
+  # the activation), a reference faster than half the speed stop, a window
+  # too short for the wait, the shortest home move, the rest, the motion
+  # and the tail. --speed-stop: with --track only, a number in [0.5, 4].
+  for kind in small far fast uneven near; do
+    track_fixture "$OUT/track_$kind.zvs" "$kind"
+  done
+  TRACK="$OUT/track_small.zvs"
+  refuse "x7_pd --track refuses --step: one reference change per run, the recorded motion or the step" \
+    "$PD" --joint elbow --loop reply --level A --track "$TRACK" --step positive
+  refuse "x7_pd --track refuses --move: one reference change per run, the recorded motion or the move" \
+    "$PD" --joint elbow --loop reply --level A --track "$TRACK" --move
+  refuse "x7_pd --track refuses --breakaway: the breakaway probe has no feedback and no reference to follow" \
+    "$PD" --joint elbow --loop reply --track "$TRACK" --breakaway positive
+  refuse "x7_pd --track refuses --breakaway: the breakaway probe has no feedback and no reference to follow" \
+    "$PD" --joint elbow --loop reply --level A --track "$TRACK" \
+    --breakaway negative
+  for level in 1 2 3; do
+    refuse "x7_pd --track requires --level A: the recorded motion is candidate A's trial, not a gain level's (given: --level $level)" \
+      "$PD" --joint elbow --loop reply --level "$level" --track "$TRACK"
+  done
+  refuse "x7_pd --track requires --level A: the recorded motion is candidate A's trial, not a gain level's" \
+    "$PD" --joint elbow --loop reply --track "$TRACK"
+  refuse "x7_pd --track is offered on the elbow only, with candidate A (--joint elbow --level A), not on the wrist" \
+    "$PD" --loop reply --level A --track "$TRACK"
+  refuse "x7_pd --track is offered on the elbow only, with candidate A (--joint elbow --level A), not on the wrist" \
+    "$PD" --joint wrist --loop reply --level 1 --track "$TRACK"
+  refuse "x7_pd --track requires --loop reply: the recorded motion is followed on the reply-paced loop only" \
+    "$PD" --joint elbow --loop grid --level A --track "$TRACK"
+  refuse "--track requires a value (the recorded motion, a .zvs file)" \
+    "$PD" --joint elbow --loop reply --level A --track
+  refuse "--track given more than once" \
+    "$PD" --joint elbow --loop reply --level A --track "$TRACK" \
+    --track "$TRACK"
+  refuse "x7_pd --track cannot use the recorded motion: ZVS reference: cannot read '$OUT/track_missing.zvs'" \
+    "$PD" --joint elbow --loop reply --level A \
+    --track "$OUT/track_missing.zvs"
+  refuse "x7_pd --track cannot use the recorded motion: SplineTrajectory: the frames are not evenly spaced" \
+    "$PD" --joint elbow --loop reply --level A --track "$OUT/track_uneven.zvs"
+  refuse "x7_pd --track refuses this motion: the motion takes the elbow to -5.00 degrees (-0.0873 rad), above -10.00 degrees (-0.1745 rad): its upper limit of 0.00 degrees (the model's) less the 10 degrees of clearance a track keeps" \
+    "$PD" --joint elbow --loop reply --level A --track "$OUT/track_near.zvs"
+  refuse "x7_pd --track refuses this motion: the motion's peak elbow speed is [0-9.]* rad/s, above 2.0000 rad/s: half the speed stop of 4 rad/s" \
+    "$PD" --joint elbow --loop reply --level A --track "$OUT/track_fast.zvs"
+  refuse "x7_pd --track refuses this motion: the motion's peak elbow speed is 0.87[0-9]* rad/s, above 0.7500 rad/s: half the speed stop of 1.5 rad/s" \
+    "$PD" --joint elbow --loop reply --level A --track "$OUT/track_far.zvs" \
+    --speed-stop 1.5
+  refuse "x7_pd --track: this motion needs an evaluation window of at least 8.6 s (the 3 s wait after the first ENTER, a home move of at least 0.2 s, the 1 s rest, the motion's 3.4 s and 1 s after it), more than the 8.5 s given" \
+    "$PD" --joint elbow --loop reply --level A --track "$TRACK" \
+    --evaluation-time 8.5 30
+  refuse "x7_pd --speed-stop applies to --track only (the speed limit of a track run's motion stop)" \
+    "$PD" --joint elbow --loop reply --level A --speed-stop 2
+  for x in 4.5 0.4 -1; do
+    refuse "--speed-stop must be within \[0.5, 4\] rad/s, not $x" \
+      "$PD" --joint elbow --loop reply --level A --track "$TRACK" \
+      --speed-stop "$x"
+  done
+  for x in fast nan inf 2x; do
+    refuse "--speed-stop: not a number: $x" \
+      "$PD" --joint elbow --loop reply --level A --track "$TRACK" \
+      --speed-stop "$x"
+  done
+  refuse "--speed-stop requires a value (the track's speed stop in rad/s)" \
+    "$PD" --joint elbow --loop reply --level A --track "$TRACK" --speed-stop
+  refuse "--speed-stop given more than once" \
+    "$PD" --joint elbow --loop reply --level A --track "$TRACK" \
+    --speed-stop 2 --speed-stop 3
   refuse "unknown argument: --level" "$FLOAT" --level 1
   refuse "unknown argument: --move" "$FLOAT" --move
   refuse "unknown argument: --velocity-hysteresis" "$FLOAT" \
     --velocity-hysteresis
   refuse "unknown argument: --joint" "$FLOAT" --joint elbow
   refuse "unknown argument: --step" "$FLOAT" --step positive
+  refuse "unknown argument: --track" "$FLOAT" --track "$TRACK"
+  refuse "unknown argument: --speed-stop" "$FLOAT" --speed-stop 2
   echo "x7_pd and x7_float option refusals before any bus contact OK"
 else
   # Phase 6: rate_limits.py reads the reply-paced PD logs (five more
