@@ -3163,3 +3163,168 @@ the arm.
 - **The first run on the arm** is the elbow alone on its own column of
   the taught motion, the other six joints floating as in the sittings
   so far.
+
+### The reviewer's reading of the tracking plan, and the owner's two answers (2026-12-04)
+
+The reviewer closed his three items from sitting 10 and supported the
+home move in current mode and the elbow first. One phrase he still
+found in the record (the negative run's "white flicker") now reads
+"observed ripple". Before the first powered tracking run he asked for
+four things:
+
+1. **Loss of tracking while the arm stays powered.** A speed stop alone
+   does not see a joint that never starts (114 degrees of error in the
+   seven-joint simulation), and at 4 rad/s its 50 ms window is 11.5
+   degrees of travel. He asked for the first run's threshold from that
+   run's simulated envelope, and for a persistent lack of progress to
+   suspend the reference and end in a tested, bounded hold.
+2. **A bound on what the moving reference adds.** The 1.0 Nm cap acts on
+   the feedback; the feedforward is added after it, and a stalled joint
+   keeps receiving the friction term of the desired velocity. He asked
+   for a joint's limit on the combined non-gravity command, the gravity
+   headroom, the components in the log, and the bound shown on a
+   stalled joint and at a reversal.
+3. **The home move:** an acceleration bound in its duration, position
+   and low measured velocity throughout the arrival dwell, and an
+   explicit playback origin (not re-anchored on a short arrival), with
+   a short arrival, a refusal and an accepted hand-over tested.
+4. **The real first configuration:** the elbow alone with six joints
+   floating at their measured postures, only the elbow receiving
+   tracking effort; and position, rate and acceleration of the
+   reference from one trajectory.
+
+Before a second joint is held: its own flexible screen (near-zero
+friction included) and a stationary hold on the arm first.
+
+Item 1 touched the owner's decision that a tracking run has no rule on
+position. Asked, he decided:
+
+- **A hold on a gross loss of tracking.** A joint that stays far behind
+  its moving reference (about 20 degrees for about 0.5 s, the numbers to
+  be settled after simulation) ends the track in a hold where the arm
+  is. The arm stays powered; nothing goes limp.
+- **2 rad/s as the speed stop of the first elbow run only.** The default
+  stays 4 rad/s, to be revisited after results on the arm.
+
+### The tracking controller as built, and the elbow alone in simulation (2026-12-04)
+
+**The reference** is `model::SplineTrajectory`: the recording's frames,
+smoothed (three zero-phase five-frame averages), then one cubic spline
+at rest at both ends. Position, rate and acceleration are the spline's
+value and its two derivatives, so they agree everywhere and the
+acceleration is continuous. Each end is extended by 0.2 s of its own
+frame first: the taught motion starts while the hand is already moving
+the elbow (a count every three frames from the first frame on), which
+without the rests made the hand-over jump by 0.29 Nm.
+
+**The controller** is `JointPd::startTrack`, on every joint the PD
+holds; the other joints get gravity compensation alone.
+
+| Stage | Reference | Ends when |
+|---|---|---|
+| wait | the release posture | 3 s after the release marker |
+| home move | minimum-jerk to the motion's first frame, peak 0.25 rad/s and 1 rad/s^2 | its duration is over |
+| rest | the first frame | 1 s later: the arrival is decided |
+| motion | the spline, on its own absolute positions | its duration is over |
+| done | the last frame | the run ends |
+
+- **Arrival:** in every update of the rest's last 0.5 s the joint reads
+  within 5 degrees of the first frame and its velocity estimate stays
+  under 0.5 rad/s. Otherwise the motion never starts and the reference
+  becomes the reading of that moment: the arm keeps holding where it
+  is. The estimate is a 3 ms low-pass of encoder differences, in which
+  one count of flicker alone reads 0.38 rad/s, so the speed bound tells
+  a joint in transit from one at rest and no more; the position kept
+  over the whole dwell is what shows rest.
+- **Loss:** while the reference moves, a joint more than 20 degrees off
+  it in every update over 0.5 s ends the track: every held joint's
+  reference becomes its own reading, at rest. The error that had built
+  up is dropped, not chased.
+- **The command** of a held joint:
+
+```text
+tau = g(q) + clamp( clamp(ramp (Kp (q_d - q) + Kd (dq_d - v)), 1.0 Nm)
+                    + ramp clamp(model + J_rotor ddq_d + F tanh(dq_d / 0.02), 1.0 Nm),
+                    1.5 Nm )
+model = ID(q_p, dq_p, ddq_p) - g(q_p)
+```
+
+  with the posture `q_p` taking the held joints at their reference and
+  every other joint where it reads, at rest (zero rate and
+  acceleration). For the elbow: `J_rotor` 0.02 kg m^2, `F` 0.5 Nm (0.48
+  in the arm's position-mode log, 0.4 to 0.9 in the breakaway probe).
+  The largest gravity torque on the elbow along the taught motion is
+  1.32 Nm; with the 1.5 Nm limit that leaves 1.2 Nm to the 4.0 Nm
+  effort limit.
+- **Refused before it starts:** a start time in the past, a first frame
+  that is not finite. A value that is not finite later ends the track
+  on the references of the update before.
+- The settings are `elbow_pd::kTrack*` in `crane_x7_tuning.hpp`,
+  candidates until the reviewer has read them.
+
+**Simulation** (`tests/integration/elbow_track_sim_test.cpp`): the elbow
+alone under candidate A, six joints floating, dry friction with
+sticking, one cycle of dead time, quantization, feedback gaps. The
+cases ctest runs use a motion made in the test; the tables below are
+the taught motion (hidden cases, the reference being private data).
+
+The taught motion, 54 runs (breakaway 0.4, 0.65, 0.9 Nm; sliding equal
+to it or half; rotor 0.005, 0.02, 0.05 kg m^2; released 5, -45 and 60
+degrees from the first frame). Every run completes.
+
+| Breakaway [Nm], sliding ratio | Arrival error [deg] | Tracking error, largest [deg] | RMS [deg] | Fastest 50 ms mean [rad/s] | Added to gravity [Nm] |
+|---|---|---|---|---|---|
+| 0.40, 1.0 | 0.9 | 2.1 | 0.9 | 0.72 | 0.96 |
+| 0.40, 0.5 | 2.2 | 5.7 | 2.5 | 1.20 | 1.25 |
+| 0.65, 1.0 | 1.8 | 2.5 | 1.1 | 0.57 | 0.93 |
+| 0.65, 0.5 | 2.3 | 3.4 | 1.6 | 0.88 | 1.06 |
+| 0.90, 1.0 | 3.6 | 4.7 | 2.6 | 0.63 | 1.20 |
+| 0.90, 0.5 | 3.2 | 3.2 | 1.7 | 0.93 | 1.03 |
+
+- Neither bound acts in any of them (feedback at most 0.88 Nm, the
+  feedforward 0.77 Nm). The command changes by at most 0.18 Nm between
+  two updates (one encoder count is answered with 0.11 Nm), and by
+  0.000 Nm into the motion's first update.
+- In every update of every run the other seven commands equal gravity
+  compensation's to the bit.
+- Without the feedforward the same home move arrives 2.8, 4.7 and 6.4
+  degrees short at the three friction levels; the last is refused by
+  the arrival check and holds.
+
+When the elbow cannot follow:
+
+| Case | End | What then |
+|---|---|---|
+| friction beyond the effort limit, from the first frame | loss in the motion, 22 degrees behind | holds; no travel, no feedback left |
+| the same, released 45 degrees off | loss in the home move, 27 degrees behind | holds |
+| a hand stops the elbow in the motion (three moments) | loss in two of three | the elbow stays when the hand opens |
+| the same with the watch off | the motion goes on | the freed elbow catches up at up to 2.9 rad/s |
+| a hand keeps the elbow short of the first frame (made motion) | arrival refused | holds, and stays when the hand opens |
+
+While stuck the command is at the 1.5 Nm limit and never beyond it.
+
+**What the 20 degree watch leaves possible.** In one of the three hand
+cases the elbow was never 20 degrees behind for 0.5 s; it was freed
+with a stored error and caught up at 2.9 rad/s. The catch-up speed
+against the error a hand leaves (84 runs, watch off, the friction range
+above):
+
+| Error left [deg] | Catch-up, fastest 50 ms mean [rad/s] |
+|---|---|
+| under 5 | up to 1.3 |
+| 5 to 8 | up to 1.5 |
+| 8 to 11 | up to 2.3 |
+| 11 to 14 | up to 2.6 |
+| 17 to 20 | up to 2.9 |
+| 20 to 25 | up to 3.9 |
+
+The feedback is at its cap from 7.2 degrees on, so beyond that the
+elbow is pushed with the same torque whatever the error and nothing
+brakes it until it is close. A watch at 20 degrees for 0.5 s therefore
+bounds what a block can store, and does not keep a freed elbow under
+the first run's 2 rad/s. It needs a block that lets go; a free arm
+stores no such error in these runs (the largest is 5.7 degrees).
+
+**Not shown:** the model's shape wrong, friction that differs by
+direction, the gripper, any joint but the elbow under a PD, and
+everything on the arm.
