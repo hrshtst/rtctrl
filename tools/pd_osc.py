@@ -4,14 +4,15 @@ swinging, and does its feedback keep running into its cap?
 
 The motion stop of x7_pd measures a joint's net displacement over 50 ms,
 so a joint that reverses within that window passes under it. This tool
-looks at what the stop cannot see: per window of one second from the
-release marker on, the swing of the joint's error, the number of its
-reversals and the number of rows whose feedback torque was capped. It is
-the check between two powered runs of a sitting.
+looks at what the stop cannot see: from the release marker on, the swing
+of the joint's error, the number of its reversals and the number of rows
+whose feedback torque was capped. It is the check between two powered
+runs of a sitting.
 
-The run is cut at its own records into spans, each cut into windows of
-one second from the span's first row (a last piece of 0.5 s or more is
-shown with its length; a shorter one is left out):
+THE TABLE (for the reader). The run is cut at its own records into
+spans, each cut into windows of one second from the span's first row (a
+last piece of 0.5 s or more is shown with its length; a shorter one is
+left out of the table, not out of the flags):
 
   hold   released  the marker .. the last row
   step   released  the marker .. the row before the step row
@@ -24,48 +25,66 @@ give the one span of a hold.
 
 Per window: the reference at its last row [deg], the error's swing (peak
 to peak) [encoder counts], the error's mean [deg], the reversals (the
-error turns back by REVERSAL_COUNTS or more), the largest feedback torque
-and its RMS about the window's mean [Nm], and the capped rows
-(pd_clamped).
+error turns back by REVERSAL_COUNTS or more), the largest feedback
+torque [Nm], the feedback torque's ripple (its RMS about the window's
+own mean: a constant holding torque reads zero) [Nm], and the capped
+rows (pd_clamped).
 
-QUIET windows are the full windows in which nothing is asked of the joint
-and nobody is expected at the arm:
+THE FLAGS are judged on the rows themselves, in stretches, and within a
+stretch on ROLLING windows of one second, one every ROLL_STEP_S and a
+last one flush with the stretch's end, so that a burst across a table
+boundary counts whole and no row of a stretch is left out:
 
-  hold   from 2 s after the marker to 12 s after it (the operator takes
-         hold of the arm again after 15 s)
-  step   before the step from 2 s after the marker; after it from 2 s
-         after the step row
-  track  waiting from 2 s after the marker; after from 1 s after the
-         motion's end
+  quiet   nothing is asked of the joint and nobody is expected at the
+          arm:
+            hold   from 2 s after the marker to 12 s after it (the
+                   operator takes hold of the arm again after 15 s)
+            step   from 2 s after the marker to the step row; from 2 s
+                   after the step row to the last row
+            track  waiting from 2 s after the marker; after from 1 s
+                   after the motion's end to its last row
+  step    the 2 s from the step row
+  moving  a track's home, rest and motion and the first second after
+          the motion
 
 Flags, each a reason to stop and look before the next powered run (they
 are fixed before the runs; a flag is not a verdict on the controller):
 
-  capped-at-rest   a capped row in a quiet window
-  swinging-at-rest REST_REVERSALS or more reversals in a quiet window
-  off-reference    the mean error of a quiet window beyond OFF_REFERENCE_DEG
-  rings            RING_REVERSALS or more reversals in the step's first
-                   second, or TRACK_RING_REVERSALS or more in a window of
-                   a track's home, rest or motion (a joint with friction
-                   moves in catches there: the elbow's accepted track
-                   runs of 2026-12-04 show up to 6 a second, which is why
-                   the count asked there is twice that; a slower swing
-                   while the track moves is left to at-the-cap, to the
-                   quiet windows after the motion and to the reader of
-                   the table)
-  at-the-cap       more than STEP_CAPPED_ROWS capped rows in the step's
-                   first second, or more than TRACK_CAPPED_ROWS in a window
-                   of a track's home, rest or motion
+  capped-at-rest   a capped row in a quiet stretch
+  swinging-at-rest REST_REVERSALS or more reversals within a second of a
+                   quiet stretch
+  off-reference    the mean error over a second of a quiet stretch
+                   beyond OFF_REFERENCE_DEG
+  rings            RING_REVERSALS or more reversals within a second of
+                   the step stretch, or TRACK_RING_REVERSALS or more
+                   within a second of the moving stretch (a joint with
+                   friction moves in catches there: the elbow's accepted
+                   track runs of 2026-12-04 show up to 6 a second, which
+                   is why the count asked there is twice that; a slower
+                   swing while the track moves is left to at-the-cap, to
+                   the quiet stretch after the motion and to the reader
+                   of the table)
+  at-the-cap       more than STEP_CAPPED_ROWS capped rows within a second
+                   of the step stretch, or more than TRACK_CAPPED_ROWS
+                   within a second of the moving stretch
   near-the-stop    the program's largest 50 ms speed of an arm joint at
                    SPEED_FRACTION of the stop's limit or more
   motion-stop      the motion stop ended the run
   step-missing     a step run without a step row (refused, not taken, or
                    ended before the step's time)
-  track-incomplete a track run that did not reach the hold after the
-                   motion (refused, NOT ARRIVED, TRACK LOST, ended early)
-  no-quiet-window  the run has no quiet window to judge
+  track-incomplete a track run that did not follow its motion to the end
+                   (refused, NOT ARRIVED, TRACK LOST, ended early, or
+                   ended on a bad sample: track_summary bad_sample)
+  no-quiet-window  not enough rows to judge the rest by: a taken step
+                   without a full second of quiet stretch AFTER it, a
+                   completed track without one AFTER its motion, any
+                   other run without one at all. A quiet second before
+                   the motion says nothing about how the motion ended.
 
-The log does not record contact: a hand on the arm in a quiet window
+A quiet stretch shorter than a second is still read for the first three
+flags; it does not count as the evidence no-quiet-window asks for.
+
+The log does not record contact: a hand on the arm in a quiet stretch
 raises the same flags as the controller would.
 
 usage: pd_osc.py LOG.csv [--json]
@@ -73,6 +92,7 @@ exit: 0 no flag, 1 a flag, 2 usage or not an x7_pd log, 3 no release
 marker (the PD never engaged: nothing to trace)
 """
 
+import bisect
 import csv
 import json
 import math
@@ -81,19 +101,20 @@ import sys
 USAGE = "usage: pd_osc.py LOG.csv [--json]"
 LSB = 2.0 * math.pi / 4096.0  # one encoder count [rad]
 WINDOW_S = 1.0
+ROLL_STEP_S = 0.1         # the flags' rolling windows: one this often
 MIN_PIECE_S = 0.5
 REVERSAL_COUNTS = 3       # a reversal: the error turns back this far
 REST_REVERSALS = 2        # swinging-at-rest: this many in a quiet window
-RING_REVERSALS = 6        # rings: this many in the step's first second
+RING_REVERSALS = 6        # rings: this many in a second after the step
 TRACK_RING_REVERSALS = 12  # rings: this many in a window while it moves
 OFF_REFERENCE_DEG = 2.0   # off-reference: a quiet window's mean error
-STEP_CAPPED_ROWS = 200    # at-the-cap: the step's first second
+STEP_CAPPED_ROWS = 200    # at-the-cap: a second after the step
 TRACK_CAPPED_ROWS = 500   # at-the-cap: a window while the track moves
 SPEED_FRACTION = 0.8      # near-the-stop: of the stop's speed limit
 HOLD_QUIET_FROM_S = 2.0   # after the marker
 HOLD_QUIET_TO_S = 12.0    # after the marker (a hold ends hands-on)
-STEP_QUIET_FROM_S = 2.0   # after the step row
-TRACK_QUIET_FROM_S = 1.0  # after the motion's end
+STEP_QUIET_FROM_S = 2.0   # after the step row (the step stretch before)
+TRACK_QUIET_FROM_S = 1.0  # after the motion's end (moving until then)
 TRACK_PHASES = ("waiting", "waiting", "home", "rest", "motion", "after",
                 "held", "held")
 MOVING_PHASES = ("home", "rest", "motion")
@@ -174,6 +195,92 @@ def spans_of(kind, t, ref, state, i0):
     return [("released", i0, n)], None
 
 
+def row_at(t, x):
+    """The first row at or after time x."""
+    return bisect.bisect_left(t, x - TIME_SLACK_S)
+
+
+def stretches_of(kind, track_set, t, spans, step_row, i0):
+    """[(class, span name, first row, one past the last row)]: the rows
+    the flags are judged on (classes quiet, step and moving)."""
+    n = len(t)
+    t_rel = t[i0]
+    quiet_from = row_at(t, t_rel + HOLD_QUIET_FROM_S)
+    out = []
+    if kind == "track" and track_set:
+        by_name = {}
+        for name, a, b in spans:
+            lo, hi = by_name.get(name, (a, b))
+            by_name[name] = (min(lo, a), max(hi, b))
+        if "waiting" in by_name:
+            out.append(("quiet", "waiting", quiet_from,
+                        by_name["waiting"][1]))
+        moving = [by_name[m] for m in MOVING_PHASES if m in by_name]
+        after = by_name.get("after")
+        settled = None
+        if after:
+            settled = min(row_at(t, t[after[0]] + TRACK_QUIET_FROM_S),
+                          after[1])
+        if moving:
+            out.append(("moving", "moving", min(a for a, _ in moving),
+                        settled if settled is not None
+                        else max(b for _, b in moving)))
+        if after:
+            out.append(("quiet", "after", settled, after[1]))
+    elif step_row is not None:
+        settled = min(row_at(t, t[step_row] + STEP_QUIET_FROM_S), n)
+        out += [("quiet", "released", quiet_from, step_row),
+                ("step", "step", step_row, settled),
+                ("quiet", "step", settled, n)]
+    elif kind == "hold":
+        out.append(("quiet", "released", quiet_from,
+                    min(row_at(t, t_rel + HOLD_QUIET_TO_S), n)))
+    else:
+        out.append(("quiet", "released", quiet_from, n))
+    return [(c, name, a, b) for c, name, a, b in out if b > a]
+
+
+def rolling(t, a, b):
+    """Row ranges of the one-second windows through rows a..b: one every
+    ROLL_STEP_S and a last one flush with the end; the rows themselves
+    when they span less than a second."""
+    if t[b - 1] - t[a] < WINDOW_S - 0.002:
+        return [(a, b)]
+    out = []
+    last = row_at(t, t[b - 1] - WINDOW_S)
+    start = t[a]
+    while True:
+        i = row_at(t, start)
+        if i >= last:
+            break
+        out.append((i, row_at(t, start + WINDOW_S)))
+        start += ROLL_STEP_S
+    out.append((last, b))
+    return out
+
+
+def judge(t, e, cap, c, name, a, b):
+    """What the flags need of one stretch: the worst rolling window of
+    each kind, with the time it starts at."""
+    worst = {"reversals": (0, t[a]), "capped_rows": (0, t[a]),
+             "mean_error_deg": (0.0, t[a])}
+    for i, j in rolling(t, a, b):
+        rev = reversals(e[i:j], REVERSAL_COUNTS)
+        capped = sum(cap[i:j])
+        mean = math.degrees(sum(e[i:j]) / (j - i) * LSB)
+        if rev > worst["reversals"][0]:
+            worst["reversals"] = (rev, t[i])
+        if capped > worst["capped_rows"][0]:
+            worst["capped_rows"] = (capped, t[i])
+        if abs(mean) > abs(worst["mean_error_deg"][0]):
+            worst["mean_error_deg"] = (mean, t[i])
+    length = t[b - 1] - t[a]
+    return {"class": c, "span": name, "from_t": t[a], "to_t": t[b - 1],
+            "first_row": a, "end_row": b,
+            "full_second": length >= WINDOW_S - 0.002,
+            "capped_rows_total": sum(cap[a:b]), **worst}
+
+
 def analyse(path):
     records, rows = read_log(path)
     if "pd" not in records or not rows:
@@ -208,6 +315,12 @@ def analyse(path):
     result.update(released=True, release_t=t_rel, end_t=t[-1],
                   step_t=t[step_row] if step_row is not None else None)
 
+    e_all = [(q[k] - ref[k]) / LSB for k in range(len(t))]
+    stretches = [judge(t, e_all, cap, *s)
+                 for s in stretches_of(kind, track_set, t, spans, step_row,
+                                       i0)]
+    result["stretches"] = stretches
+
     windows = []
     for name, a, b in spans:
         start = t[a]
@@ -221,7 +334,7 @@ def analyse(path):
             full = j < b or length >= WINDOW_S - 0.002
             if not full and length < MIN_PIECE_S:
                 break
-            e = [(q[k] - ref[k]) / LSB for k in range(i, j)]
+            e = e_all[i:j]
             mean_tau = sum(tau[i:j]) / (j - i)
             w = {"span": name, "from_marker_s": w0 - t_rel,
                  "from_span_s": w0 - start, "length_s": length,
@@ -231,10 +344,13 @@ def analyse(path):
                  "mean_error_deg": math.degrees(sum(e) / len(e) * LSB),
                  "reversals": reversals(e, REVERSAL_COUNTS),
                  "tau_max_nm": max(abs(x) for x in tau[i:j]),
-                 "tau_rms_nm": math.sqrt(
+                 "tau_ripple_rms_nm": math.sqrt(
                      sum((x - mean_tau) ** 2 for x in tau[i:j]) / (j - i)),
                  "capped_rows": sum(cap[i:j])}
-            w["quiet"] = full and is_quiet(kind, track_set, w)
+            # the table's mark: a full window inside a quiet stretch
+            w["quiet"] = full and any(
+                s["class"] == "quiet" and s["first_row"] <= i
+                and j <= s["end_row"] for s in stretches)
             windows.append(w)
             i = j
     result["windows"] = windows
@@ -252,63 +368,50 @@ def analyse(path):
     result["motion_stop"] = stopped.get("stopped") == "1"
     result["track_state"] = (int(track["state"]) if "state" in track
                              else None)
+    result["track_bad_sample"] = track.get("bad_sample", "0") != "0"
     result["flags"] = flags_of(result, kind, track_set, step_row)
     return result
-
-
-def is_quiet(kind, track_set, w):
-    """Whether a full window is one in which nothing is asked of the joint
-    and nobody is expected at the arm."""
-    from_marker = w["from_marker_s"]
-    if kind == "track" and track_set:
-        if w["span"] == "waiting":
-            return from_marker >= HOLD_QUIET_FROM_S - TIME_SLACK_S
-        return (w["span"] == "after"
-                and w["from_span_s"] >= TRACK_QUIET_FROM_S - TIME_SLACK_S)
-    if w["span"] == "step":
-        return w["from_span_s"] >= STEP_QUIET_FROM_S - TIME_SLACK_S
-    if from_marker < HOLD_QUIET_FROM_S - TIME_SLACK_S:
-        return False
-    if kind == "hold":
-        return (from_marker + w["length_s"]
-                <= HOLD_QUIET_TO_S + 0.002)
-    return True
 
 
 def flags_of(r, kind, track_set, step_row):
     """[(flag, what raised it)] in a fixed order."""
     out = []
 
-    def where(w):
-        return f"{w['span']} +{w['from_span_s']:.0f} s"
+    def at(s, key):
+        return f"in the second from t={s[key][1]:.2f} s"
 
-    quiet = [w for w in r["windows"] if w["quiet"]]
-    hit = [w for w in quiet if w["capped_rows"] > 0]
+    quiet = [s for s in r["stretches"] if s["class"] == "quiet"]
+    stepped = [s for s in r["stretches"] if s["class"] == "step"]
+    moving = [s for s in r["stretches"] if s["class"] == "moving"]
+    hit = [s for s in quiet if s["capped_rows_total"] > 0]
     if hit:
         out.append(("capped-at-rest", ", ".join(
-            f"{where(w)}: {w['capped_rows']} rows" for w in hit)))
-    hit = [w for w in quiet if w["reversals"] >= REST_REVERSALS]
+            f"{s['span']}: {s['capped_rows_total']} rows" for s in hit)))
+    hit = [s for s in quiet if s["reversals"][0] >= REST_REVERSALS]
     if hit:
         out.append(("swinging-at-rest", ", ".join(
-            f"{where(w)}: {w['reversals']} reversals, swing "
-            f"{w['swing_counts']:.0f} counts" for w in hit)))
-    hit = [w for w in quiet if abs(w["mean_error_deg"]) > OFF_REFERENCE_DEG]
+            f"{s['span']}: {s['reversals'][0]} reversals "
+            f"{at(s, 'reversals')}" for s in hit)))
+    hit = [s for s in quiet
+           if abs(s["mean_error_deg"][0]) > OFF_REFERENCE_DEG]
     if hit:
         out.append(("off-reference", ", ".join(
-            f"{where(w)}: {w['mean_error_deg']:+.2f} deg" for w in hit)))
-    first = [w for w in r["windows"]
-             if w["span"] == "step" and w["from_span_s"] < TIME_SLACK_S]
-    moving = [w for w in r["windows"] if w["span"] in MOVING_PHASES]
-    hit = ([w for w in first if w["reversals"] >= RING_REVERSALS]
-           + [w for w in moving if w["reversals"] >= TRACK_RING_REVERSALS])
+            f"{s['span']}: {s['mean_error_deg'][0]:+.2f} deg "
+            f"{at(s, 'mean_error_deg')}" for s in hit)))
+    hit = ([s for s in stepped if s["reversals"][0] >= RING_REVERSALS]
+           + [s for s in moving
+              if s["reversals"][0] >= TRACK_RING_REVERSALS])
     if hit:
         out.append(("rings", ", ".join(
-            f"{where(w)}: {w['reversals']} reversals" for w in hit)))
-    hit = ([w for w in first if w["capped_rows"] > STEP_CAPPED_ROWS]
-           + [w for w in moving if w["capped_rows"] > TRACK_CAPPED_ROWS])
+            f"{s['span']}: {s['reversals'][0]} reversals "
+            f"{at(s, 'reversals')}" for s in hit)))
+    hit = ([s for s in stepped if s["capped_rows"][0] > STEP_CAPPED_ROWS]
+           + [s for s in moving
+              if s["capped_rows"][0] > TRACK_CAPPED_ROWS])
     if hit:
         out.append(("at-the-cap", ", ".join(
-            f"{where(w)}: {w['capped_rows']} rows" for w in hit)))
+            f"{s['span']}: {s['capped_rows'][0]} rows "
+            f"{at(s, 'capped_rows')}" for s in hit)))
     speeds, limit = r["largest_speed_rad_s"], r["speed_limit_rad_s"]
     if speeds and limit:
         fast = [(j, v) for j, v in enumerate(speeds)
@@ -320,11 +423,23 @@ def flags_of(r, kind, track_set, step_row):
         out.append(("motion-stop", "the motion stop ended the run"))
     if kind == "step" and step_row is None:
         out.append(("step-missing", "no step row"))
-    if kind == "track" and not (track_set and r["track_state"] == 5):
+    completed = (kind == "track" and track_set and r["track_state"] == 5
+                 and not r["track_bad_sample"])
+    if kind == "track" and not completed:
         state = r["track_state"]
         out.append(("track-incomplete",
-                    "never set" if not track_set else f"state {state}"))
-    if not quiet:
+                    "never set" if not track_set
+                    else "ended on a bad sample" if state == 5
+                    else f"state {state}"))
+    evidence = [s for s in quiet if s["full_second"]]
+    if step_row is not None or completed:
+        what = "step" if step_row is not None else "motion"
+        if not any(s["span"] == ("step" if step_row is not None
+                                 else "after") for s in evidence):
+            out.append(("no-quiet-window",
+                        f"no full quiet second after the {what}: the "
+                        f"log ends at t={r['end_t']:.2f} s"))
+    elif not evidence:
         out.append(("no-quiet-window", "nothing to judge the rest by"))
     return out
 
@@ -341,14 +456,25 @@ def render(r):
                      f"({r['step_t'] - r['release_t']:.2f} s after the "
                      "marker)")
     lines.append("span      +s  len s | ref deg | swing cnt | mean err deg "
-                 "| rev | |tau| max | tau rms | capped | quiet")
+                 "| rev | |tau| max | tau ripple rms | capped | quiet")
     for w in r["windows"]:
         lines.append(
             f"{w['span']:<8} {w['from_span_s']:3.0f}  {w['length_s']:5.2f} "
             f"| {w['ref_deg']:7.2f} | {w['swing_counts']:9.1f} "
             f"| {w['mean_error_deg']:+12.2f} | {w['reversals']:3d} "
-            f"| {w['tau_max_nm']:9.3f} | {w['tau_rms_nm']:7.3f} "
+            f"| {w['tau_max_nm']:9.3f} | {w['tau_ripple_rms_nm']:14.3f} "
             f"| {w['capped_rows']:6d} | {'yes' if w['quiet'] else ''}")
+    lines.append("the flags' stretches (rolling one-second windows): class "
+                 "span from..to [s] | most reversals in a second | most "
+                 "capped rows in a second | capped rows in all | largest "
+                 "mean error over a second [deg]")
+    for st in r["stretches"]:
+        lines.append(
+            f"  {st['class']:<6} {st['span']:<8} {st['from_t']:7.2f}.."
+            f"{st['to_t']:7.2f} | {st['reversals'][0]:3d} "
+            f"| {st['capped_rows'][0]:4d} | {st['capped_rows_total']:5d} "
+            f"| {st['mean_error_deg'][0]:+6.2f}"
+            + ("" if st["full_second"] else " | shorter than a second"))
     if r["largest_speed_rad_s"]:
         limit = r["speed_limit_rad_s"]
         lines.append(

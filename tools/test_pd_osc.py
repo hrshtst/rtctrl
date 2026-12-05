@@ -3,22 +3,31 @@
 
 Synthetic x7_pd logs at 1 kHz with a known history of the PD joint
 (joint 5), the marker at 3 s. Checked: the reversal count itself; a quiet
-hold (no flag, exit 0); a hold that swings 20 counts at 5 Hz with its
-feedback capped (capped-at-rest and swinging-at-rest, exit 1); the same
-swing only from 13 s on, where the operator's hand is expected (no flag);
-a step that overshoots once and rests (the step row's time, no flag); a
-step that rings for 0.8 s and rests (rings alone); a step that keeps
-swinging at the cap (rings, at-the-cap, capped-at-rest and
-swinging-at-rest); a step the joint does not follow (off-reference); a
-step run without a step row (step-missing); a complete track (its spans
-from pd_track_state, no flag), one capped for 0.6 s of a second of its
-motion (at-the-cap), one in catches at 4 reversals a second (no flag)
-and at 16 (rings), one that ended in TRACK LOST and one never set
-(track-incomplete); the program's largest speed at 1.7 of 2 rad/s
-(near-the-stop) and a run the motion stop ended (motion-stop); a hold
-too short for a quiet window (no-quiet-window); the JSON output; a log
-without a marker (exit 3); and the refusals (not an x7_pd log, wrong
-arguments: exit 2).
+hold (no flag, exit 0, the ripple column's label); a hold that swings 20
+counts at 5 Hz with its feedback capped (capped-at-rest and
+swinging-at-rest, exit 1); the same swing only from 13 s on, where the
+operator's hand is expected (no flag); a step that overshoots once and
+rests (the step row's time, no flag); a step that rings for 0.8 s and
+rests (rings alone); a step that keeps swinging at the cap (rings,
+at-the-cap, capped-at-rest and swinging-at-rest); a step the joint does
+not follow (off-reference); a step run without a step row
+(step-missing); a complete track (its spans from pd_track_state, no
+flag), one capped for 0.6 s of a second of its motion (at-the-cap), one
+in catches at 4 reversals a second (no flag) and at 16 (rings), one that
+ended in TRACK LOST and one never set (track-incomplete). The reviewer's
+cases of 2026-12-05: a track whose log ends 0.2 s after its motion and a
+step whose log ends 0.25 s or 2.5 s after it (no-quiet-window, although
+a quiet second came before the motion), the same runs with a full quiet
+second after (no flag); a half-second 13 Hz burst and 0.6 s of capping
+laid across a boundary of the table's windows (rings and at-the-cap from
+the rolling windows, the table's own windows each under the count);
+capped rows in a last piece the table leaves out (capped-at-rest); a
+track that ended on a bad sample in state 5 (track-incomplete). Then the
+program's largest speed at 1.7 of 2 rad/s (near-the-stop) and a run the
+motion stop ended (motion-stop); a hold too short for a quiet stretch
+(no-quiet-window); the JSON output with its stretches; a log without a
+marker (exit 3); and the refusals (not an x7_pd log, wrong arguments:
+exit 2).
 """
 
 import json
@@ -42,8 +51,8 @@ JOINT = 5
 def write_log(d, name, *, kind="hold", t_end=20.0,
               marker: float | None = MARKER,
               error=None, capped=None, step_t=None, follow=True,
-              states=None, track_set=1, final_state=5, speed=0.03,
-              stopped=0, pd_line=True):
+              states=None, track_set=1, final_state=5, bad_sample=0,
+              speed=0.03, stopped=0, pd_line=True):
     """error(t) -> the joint's error [counts] added to its reference;
     capped(t) -> bool; step_t: the reference steps by STEP on the first
     row after it; states(t) -> pd_track_state of a track run."""
@@ -78,7 +87,7 @@ def write_log(d, name, *, kind="hold", t_end=20.0,
     lines.append("# pd_summary: clamped_updates=0 engaged=1")
     if kind == "track":
         lines.append(f"# track_summary: set={track_set} refused=0 "
-                     f"state={final_state}")
+                     f"state={final_state} bad_sample={bad_sample}")
     speeds = ",".join(["0.0307"] * JOINT + [f"{speed:.4f}"]
                       + ["0.0307"] * (6 - JOINT))
     lines.append(f"# motion_stop_summary: stopped={stopped} kind=none "
@@ -132,7 +141,8 @@ def main():
         flicker = swing(0.6, 37.0, 0.0)
 
         code, out, _ = run(write_log(d, "hold.csv", error=flicker))
-        check(code == 0 and "no flag" in out, f"quiet hold: {code}\n{out}")
+        check(code == 0 and "no flag" in out and "tau ripple rms" in out,
+              f"quiet hold: {code}\n{out}")
         check(out.count("| yes") == 10, f"a hold's ten quiet windows\n{out}")
 
         code, out, _ = run(write_log(
@@ -226,6 +236,68 @@ def main():
         check(code == 1 and flags(out) == ["track-incomplete"],
               f"track never set: {code}\n{out}")
 
+        # the reviewer's cases of 2026-12-05: a log that ends before a
+        # full quiet second after the motion is not evidence of its end
+        code, out, _ = run(write_log(d, "track-short.csv", kind="track",
+                                     states=track_states, t_end=15.2))
+        check(code == 1 and flags(out) == ["no-quiet-window"]
+              and "after the motion" in out,
+              f"track ending 0.2 s after its motion: {code}\n{out}")
+        code, out, _ = run(write_log(d, "track-2s.csv", kind="track",
+                                     states=track_states, t_end=17.05))
+        check(code == 0, f"track ending 2 s after its motion: {code}\n{out}")
+
+        code, out, _ = run(write_log(d, "step-short.csv", kind="step",
+                                     step_t=step_t, error=settle(step_t),
+                                     t_end=step_t + 0.25))
+        check(code == 1 and flags(out) == ["no-quiet-window"]
+              and "after the step" in out,
+              f"step ending 0.25 s after it: {code}\n{out}")
+        code, out, _ = run(write_log(d, "step-2s5.csv", kind="step",
+                                     step_t=step_t, error=settle(step_t),
+                                     t_end=step_t + 2.5))
+        check(code == 1 and flags(out) == ["no-quiet-window"],
+              f"step ending 2.5 s after it: {code}\n{out}")
+        code, out, _ = run(write_log(d, "step-3s.csv", kind="step",
+                                     step_t=step_t, error=settle(step_t),
+                                     t_end=step_t + 3.05))
+        check(code == 0, f"step ending 3 s after it: {code}\n{out}")
+
+        # a half-second 13 Hz burst of 50 counts across a table boundary
+        # (the motion's windows start at 9 s): 7 reversals in each table
+        # window, 13 in a rolling one
+        code, out, _ = run(write_log(
+            d, "track-burst.csv", kind="track", states=track_states,
+            error=swing(25.0, 13.0, 10.75, 11.25)))
+        check(code == 1 and flags(out) == ["rings"],
+              f"burst across a boundary: {code}\n{out}")
+        r = json.loads(run(str(pathlib.Path(d) / "track-burst.csv"),
+                           "--json")[1])
+        split = [w["reversals"] for w in r["windows"]
+                 if w["span"] == "motion"][1:3]
+        check(max(split) < 12 and sum(split) >= 12,
+              f"the burst is split by the table: {split}")
+
+        code, out, _ = run(write_log(
+            d, "track-cap-split.csv", kind="track", states=track_states,
+            capped=lambda t: 10.6 <= t < 11.2))
+        check(code == 1 and flags(out) == ["at-the-cap"],
+              f"capping across a boundary: {code}\n{out}")
+
+        # rows the table leaves out (a last piece under 0.5 s) are judged
+        code, out, _ = run(write_log(
+            d, "step-tail.csv", kind="step", step_t=step_t,
+            error=settle(step_t), t_end=step_t + 3.3,
+            capped=lambda t: step_t + 3.1 <= t < step_t + 3.2))
+        check(code == 1 and flags(out) == ["capped-at-rest"],
+              f"capped rows in the last piece: {code}\n{out}")
+
+        code, out, _ = run(write_log(d, "track-bad.csv", kind="track",
+                                     states=track_states, bad_sample=1))
+        check(code == 1 and flags(out) == ["track-incomplete"]
+              and "bad sample" in out,
+              f"track ended on a bad sample: {code}\n{out}")
+
         code, out, _ = run(write_log(d, "fast.csv", speed=1.7))
         check(code == 1 and flags(out) == ["near-the-stop"]
               and "joint 5: 1.70 rad/s of 2" in out,
@@ -243,7 +315,9 @@ def main():
                            "--json")
         r = json.loads(out)
         check(code == 0 and r["joint"] == JOINT and r["flags"] == []
-              and len(r["windows"]) == 17 and r["windows"][2]["quiet"],
+              and len(r["windows"]) == 17 and r["windows"][2]["quiet"]
+              and "tau_ripple_rms_nm" in r["windows"][0]
+              and [s["class"] for s in r["stretches"]] == ["quiet"],
               f"json: {code}")
 
         code, out, _ = run(write_log(d, "nomarker.csv", marker=None))

@@ -3985,3 +3985,69 @@ a moving track was first 6, flagged one of them, and was set to 12
 before any small-joint run. A slower swing that exists only while the
 track moves and stays below the cap is not flagged: the table shows it
 and the reader decides.
+
+### The reviewer's reading of the check and of the stiffness argument (2026-12-05)
+
+**His reading.** The first run (the wrist rotation's hold) can proceed,
+and the decisions between two runs are the owner's and the developer's.
+The check catches the sustained swing of his earlier review: a synthetic
+13 Hz step response raises four flags, and the archived elbow step and
+track raise none. He would keep the thresholds. Two findings concern
+which rows the tool examined:
+
+1. **A run passed without a quiet second after its motion.** A completed
+   track whose log ended 0.2 s after `motion over`, and a step whose log
+   ended 0.25 s after the step, gave `no flag`: a quiet window before
+   the motion satisfied the coverage check.
+2. **A fast burst across two windows passed.** A half-second 13 Hz burst
+   of 4.4 degrees peak to peak laid across a boundary counted 7
+   reversals in each window, under the 12 asked of a moving track.
+
+He also asked that a track which ended on a bad sample in its last state
+count as incomplete, as `pd_track.py` reports it, and that the torque
+column be labelled as what it is: the RMS about the window's own mean, a
+ripple, which reads zero for a constant holding torque.
+
+**On the stiffness:** 30 Nm/rad is a result of the sampled frictionless
+model and not a measured lower bound for the three joints. The elbow's
+quick settling is consistent with a stiffer transmission, and friction
+can give the same observation with a softer one. The flexible track
+screen starts exactly on the first frame with the model's masses scaled
+to next to nothing: it exercises the playback with the rotor and
+friction feedforward and leaves the home excursion and the link-inertia
+feedforward largely untested. The stronger evidence for the wrist
+rotation is its own history at these gains (no capped row in the hold
+and in the programmed move, 0.165 Nm of feedback at most in the move).
+He supports the wrist rotation's step as the next single trial after a
+quiet hold, and would keep a separate decision before the first moving
+command of the wrist flex and of the forearm twist: a check after a run
+can prevent repeating an unfavourable response and cannot interrupt its
+first occurrence. He would not give one approval for all twelve runs.
+
+**The tool as changed.** The table for the reader is unchanged except
+for the column's label. The flags are now judged on the rows themselves:
+
+- **Stretches in place of table windows.** Quiet stretches (as before:
+  hands off, nothing asked), the 2 s from the step row, and a track's
+  home, rest and motion with the first second after the motion. No row
+  of a stretch is left out, the last piece the table drops included.
+- **Rolling windows.** Within a stretch every count is taken over one
+  second, one window every 0.1 s and a last one flush with the end. A
+  burst across a table boundary counts whole: his burst gives 13.
+- **A quiet second after the motion is required.** A taken step without
+  a full quiet second after it (so a log shorter than 3 s after the
+  step) and a completed track without one after its motion (shorter
+  than 2 s after it) raise `no-quiet-window`.
+- **`track-incomplete`** also on a bad sample.
+
+The archived elbow step, hold and track logs still raise no flag (at
+most 6 reversals in any rolling second of the two track runs). The wrist
+rotation's hold of 2026-11-30 with twists by hand now raises
+`swinging-at-rest`, as a hand in a quiet stretch should.
+
+**The owner's decision:** the twelve runs stay in one sitting, with one
+change. Before the first moving command of the wrist flex and of the
+forearm twist the sitting pauses: he is given what the wrist rotation's
+block showed and that joint's hold trace, and gives an explicit go or
+stop. In run 4 the operator waits five seconds after `motion over`
+before ending the run, so that the log holds its quiet seconds.
