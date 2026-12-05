@@ -31,9 +31,14 @@ own mean: a constant holding torque reads zero) [Nm], and the capped
 rows (pd_clamped).
 
 THE FLAGS are judged on the rows themselves, in stretches, and within a
-stretch on ROLLING windows of one second, one every ROLL_STEP_S and a
-last one flush with the stretch's end, so that a burst across a table
-boundary counts whole and no row of a stretch is left out:
+stretch on ROLLING windows of one second, so that a burst across a table
+boundary counts whole and no row of a stretch is left out. The capped
+rows are counted in the window starting at EVERY row of the stretch: the
+largest count is that of any one second. The reversals and the mean
+error are taken in windows SAMPLED every ROLL_STEP_S, with a last one
+flush with the stretch's end: a count that needs one particular second
+can come out lower by what 0.1 s holds. No window reaches outside its
+stretch:
 
   quiet   nothing is asked of the joint and nobody is expected at the
           arm:
@@ -51,22 +56,22 @@ Flags, each a reason to stop and look before the next powered run (they
 are fixed before the runs; a flag is not a verdict on the controller):
 
   capped-at-rest   a capped row in a quiet stretch
-  swinging-at-rest REST_REVERSALS or more reversals within a second of a
-                   quiet stretch
-  off-reference    the mean error over a second of a quiet stretch
-                   beyond OFF_REFERENCE_DEG
-  rings            RING_REVERSALS or more reversals within a second of
-                   the step stretch, or TRACK_RING_REVERSALS or more
-                   within a second of the moving stretch (a joint with
+  swinging-at-rest REST_REVERSALS or more reversals within a sampled
+                   second of a quiet stretch
+  off-reference    the mean error over a sampled second of a quiet
+                   stretch beyond OFF_REFERENCE_DEG
+  rings            RING_REVERSALS or more reversals within a sampled
+                   second of the step stretch, or TRACK_RING_REVERSALS
+                   or more within one of the moving stretch (a joint with
                    friction moves in catches there: the elbow's accepted
                    track runs of 2026-12-04 show up to 6 a second, which
                    is why the count asked there is twice that; a slower
                    swing while the track moves is left to at-the-cap, to
                    the quiet stretch after the motion and to the reader
                    of the table)
-  at-the-cap       more than STEP_CAPPED_ROWS capped rows within a second
-                   of the step stretch, or more than TRACK_CAPPED_ROWS
-                   within a second of the moving stretch
+  at-the-cap       more than STEP_CAPPED_ROWS capped rows within any one
+                   second of the step stretch, or more than
+                   TRACK_CAPPED_ROWS within any one of the moving stretch
   near-the-stop    the program's largest 50 ms speed of an arm joint at
                    SPEED_FRACTION of the stop's limit or more
   motion-stop      the motion stop ended the run
@@ -101,7 +106,7 @@ import sys
 USAGE = "usage: pd_osc.py LOG.csv [--json]"
 LSB = 2.0 * math.pi / 4096.0  # one encoder count [rad]
 WINDOW_S = 1.0
-ROLL_STEP_S = 0.1         # the flags' rolling windows: one this often
+ROLL_STEP_S = 0.1         # reversals and mean error: a window this often
 MIN_PIECE_S = 0.5
 REVERSAL_COUNTS = 3       # a reversal: the error turns back this far
 REST_REVERSALS = 2        # swinging-at-rest: this many in a quiet window
@@ -241,13 +246,17 @@ def stretches_of(kind, track_set, t, spans, step_row, i0):
 
 
 def rolling(t, a, b):
-    """Row ranges of the one-second windows through rows a..b: one every
-    ROLL_STEP_S and a last one flush with the end; the rows themselves
-    when they span less than a second."""
+    """Row ranges of the sampled one-second windows through rows a..b:
+    one every ROLL_STEP_S and a last one flush with the end, none
+    reaching before row a; the rows themselves when they span less than
+    a second."""
     if t[b - 1] - t[a] < WINDOW_S - 0.002:
         return [(a, b)]
     out = []
-    last = row_at(t, t[b - 1] - WINDOW_S)
+    # the last window ends on the last row: it starts on the first row
+    # less than a second before it, and never before the stretch
+    last = max(a, bisect.bisect_right(
+        t, t[b - 1] - WINDOW_S + TIME_SLACK_S, a, b))
     start = t[a]
     while True:
         i = row_at(t, start)
@@ -260,20 +269,28 @@ def rolling(t, a, b):
 
 
 def judge(t, e, cap, c, name, a, b):
-    """What the flags need of one stretch: the worst rolling window of
-    each kind, with the time it starts at."""
+    """What the flags need of one stretch: the worst window of each
+    kind, with the time it starts at. The capped rows in the window from
+    every row (any one second); the reversals and the mean error in the
+    sampled windows."""
     worst = {"reversals": (0, t[a]), "capped_rows": (0, t[a]),
              "mean_error_deg": (0.0, t[a])}
     for i, j in rolling(t, a, b):
         rev = reversals(e[i:j], REVERSAL_COUNTS)
-        capped = sum(cap[i:j])
         mean = math.degrees(sum(e[i:j]) / (j - i) * LSB)
         if rev > worst["reversals"][0]:
             worst["reversals"] = (rev, t[i])
-        if capped > worst["capped_rows"][0]:
-            worst["capped_rows"] = (capped, t[i])
         if abs(mean) > abs(worst["mean_error_deg"][0]):
             worst["mean_error_deg"] = (mean, t[i])
+    j = a
+    inside = 0  # capped rows in rows i..j, j the window's end
+    for i in range(a, b):
+        while j < b and t[j] < t[i] + WINDOW_S - TIME_SLACK_S:
+            inside += cap[j]
+            j += 1
+        if inside > worst["capped_rows"][0]:
+            worst["capped_rows"] = (inside, t[i])
+        inside -= cap[i]
     length = t[b - 1] - t[a]
     return {"class": c, "span": name, "from_t": t[a], "to_t": t[b - 1],
             "first_row": a, "end_row": b,
@@ -464,10 +481,10 @@ def render(r):
             f"| {w['mean_error_deg']:+12.2f} | {w['reversals']:3d} "
             f"| {w['tau_max_nm']:9.3f} | {w['tau_ripple_rms_nm']:14.3f} "
             f"| {w['capped_rows']:6d} | {'yes' if w['quiet'] else ''}")
-    lines.append("the flags' stretches (rolling one-second windows): class "
-                 "span from..to [s] | most reversals in a second | most "
-                 "capped rows in a second | capped rows in all | largest "
-                 "mean error over a second [deg]")
+    lines.append("the flags' stretches: class span from..to [s] | most "
+                 "reversals in a sampled second | most capped rows in any "
+                 "one second | capped rows in all | largest mean error "
+                 "over a sampled second [deg]")
     for st in r["stretches"]:
         lines.append(
             f"  {st['class']:<6} {st['span']:<8} {st['from_t']:7.2f}.."

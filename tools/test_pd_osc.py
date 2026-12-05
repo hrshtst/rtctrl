@@ -20,7 +20,11 @@ step whose log ends 0.25 s or 2.5 s after it (no-quiet-window, although
 a quiet second came before the motion), the same runs with a full quiet
 second after (no flag); a half-second 13 Hz burst and 0.6 s of capping
 laid across a boundary of the table's windows (rings and at-the-cap from
-the rolling windows, the table's own windows each under the count);
+the rolling windows, the table's own windows each under the count); 510
+capped rows within one second laid so that each window sampled every
+0.1 s holds 460 (at-the-cap: the capped rows are counted from every
+row); the sampled windows of a stretch of exactly one second, of half a
+second and of 1.25 s (none reaching outside the stretch);
 capped rows in a last piece the table leaves out (capped-at-rest); a
 track that ended on a bad sample in state 5 (track-incomplete). Then the
 program's largest speed at 1.7 of 2 rad/s (near-the-stop) and a run the
@@ -136,6 +140,20 @@ def main():
     sine = [10.0 * math.sin(2.0 * math.pi * 5.0 * i * DT)
             for i in range(1000)]
     check(pd_osc.reversals(sine, 3) in (9, 10), "5 Hz for a second")
+
+    # the sampled windows stay inside their stretch: a stretch of exactly
+    # one second on the 1 kHz grid is its own single window (the
+    # reviewer's case: the last window started one row early)
+    grid = [i * DT for i in range(3000)]
+    check(pd_osc.rolling(grid, 1000, 2000) == [(1000, 2000)],
+          f"exact second: {pd_osc.rolling(grid, 1000, 2000)}")
+    check(pd_osc.rolling(grid, 1000, 1500) == [(1000, 1500)], "half second")
+    spans = pd_osc.rolling(grid, 1000, 2250)
+    check(min(i for i, _ in spans) == 1000
+          and max(j for _, j in spans) == 2250
+          and spans[-1] == (1250, 2250)
+          and all(j - i == 1000 for i, j in spans),
+          f"a stretch of 1.25 s: {spans}")
 
     with tempfile.TemporaryDirectory() as d:
         flicker = swing(0.6, 37.0, 0.0)
@@ -283,6 +301,21 @@ def main():
             capped=lambda t: 10.6 <= t < 11.2))
         check(code == 1 and flags(out) == ["at-the-cap"],
               f"capping across a boundary: {code}\n{out}")
+
+        # the reviewer's case: 510 capped rows within the second from
+        # 9.05 s, laid so that every window sampled each 0.1 s holds 460.
+        # The capped rows are counted from every row: any one second.
+        code, out, _ = run(write_log(
+            d, "track-cap-510.csv", kind="track", states=track_states,
+            capped=lambda t: (9.05 - 1e-9 <= t < 9.305 - 1e-9
+                              or 9.795 - 1e-9 <= t < 10.05 - 1e-9)))
+        r = json.loads(run(str(pathlib.Path(d) / "track-cap-510.csv"),
+                           "--json")[1])
+        moving = [s for s in r["stretches"] if s["class"] == "moving"][0]
+        check(code == 1 and flags(out) == ["at-the-cap"]
+              and moving["capped_rows"][0] == 510
+              and moving["capped_rows_total"] == 510,
+              f"510 capped rows in one second: {code}\n{out}")
 
         # rows the table leaves out (a last piece under 0.5 s) are judged
         code, out, _ = run(write_log(

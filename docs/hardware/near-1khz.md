@@ -4051,3 +4051,16 @@ forearm twist the sitting pauses: he is given what the wrist rotation's
 block showed and that joint's hold trace, and gives an explicit go or
 stop. In run 4 the operator waits five seconds after `motion over`
 before ending the run, so that the log holds its quiet seconds.
+
+**Two narrower corrections from his next reading (the same day).** He
+confirmed the two fixes, replayed the archived elbow steps and track
+runs (all clear) and supports starting the sitting, one run at a time,
+with the owner's two pauses as the separate decision he meant. He found
+that "any one second" overstated the rule: with windows sampled every
+0.1 s, 510 capped rows within one second can show as 460 in the best
+sampled window and stay under the 500. He also found that the last
+sampled window of a stretch of exactly one second started one row
+before the stretch. Now the capped rows are counted in the window from
+every row of a stretch, which is any one second; the reversals and the
+mean error stay on windows sampled every 0.1 s and are described so;
+and no window reaches outside its stretch.
