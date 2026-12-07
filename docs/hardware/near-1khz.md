@@ -4201,3 +4201,7 @@ both steps were taken at the first try. The rule is unchanged.
   holding it, is a controller change; neither is made.
 - `pd_osc.py` says nothing about another joint's travel in a track run.
 - The full suite has not been run since `931447a`.
+
+The owner closed the sitting. It is archived as `near1k-s13-20261207/`
+(sixteen files and their inventory); the manifest in
+`docs/records/data-archive.md` carries every checksum.

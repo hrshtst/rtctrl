@@ -770,3 +770,34 @@ control-rate sections; checksums taken 2026-12-04.
 | `p1-probe-3.csv` | Torque-off probe at 19:22, right before the run, reply-paced, 60 s: 60,002 cycles, mean 1000.03 Hz, largest period 1.323 ms, no read or write failures | `787ca81f7e807beb323459a9e1ffa4b09176bc154e94cf0d82d686e0842df481` |
 | `p1-probe-3.summary.toml` | Probe summary of the above | `a760ef76f348fa19fcee64424243ef7d6a00ab274d84b7a96e791b943e607ee8` |
 | `t2-track.csv` | The elbow follows the taught motion after a home move of 32.8 deg, ended by the operator 4.5 s after the motion's end: completed (arrival -0.97 deg, tracking error at most 3.29 deg, RMS 1.30 deg, fastest 50 ms mean 0.77 rad/s against the 2 rad/s stop, no bound acting, 1000.03 Hz with no read or write failure); no motion stop | `ec5d227a167a96ab683feb7a88b7ae3f221b564ac63222bb901ed3aaa23fd084` |
+
+## `near1k-s13-20261207/` (near-1 kHz sitting 13, the three small joints: a hold, a step each way and the taught motion, 2026-12-07)
+
+Thirteen launches of `x7_pd --loop reply --level A` on the program
+built at `931447a`, with `--joint wrist`, `flex` and `forearm` in turn:
+a hold, `--step positive`, `--step negative` (5 degrees) and `--track`
+with `--speed-stop 2 --evaluation-time 35`. One joint under the PD in
+each run; the other six float. No run had a read or write failure or a
+capped update. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor
+calibration. Kept on the same volume as the control-rate sections;
+checksums taken 2026-12-07.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 16 files (168 MiB); taken from the originals and verified on the copies | `a81822a1622c079ea8c67b87c5b98e8e6f1d2ce85a408aac79c8ccb083c7b8b5` |
+| `motion.zvs` | The recorded motion the three track runs followed: the same file as sitting 11's, copied from sitting 12's directory; each log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `p1-probe.csv` | Torque-off probe at 10:19, right before the first run, reply-paced, 60 s: 60,001 cycles, mean 1000.01 Hz, largest period 1.709 ms, one overrun, no read or write failures | `14b58d8f8e50a658a33a367f9e3dd7e3cedfde970f71118546b9b1ee6b75fc43` |
+| `p1-probe.summary.toml` | Probe summary of the above | `4db8b89f7319c4533cb2dbb0a43ae986e49b7be57e7a8f1e1589f49bbfcd55bd` |
+| `w1-hold.csv` | Wrist rotation (servo ID 8), hold: ended by the motion stop 15.2 s after the marker, the floating forearm twist (servo ID 6) 30.1 deg from the release posture; the wrist rotation itself within one count. A valid log of an unsuccessful run | `de52e5432ab4dad52b1f1236f32c84dcea31bf40709186ec48384d3de8ffe9c8` |
+| `w1-hold-2.csv` | Wrist rotation, the hold repeated: 18.0 s after the marker, within one count, every other arm joint within one count; ended by the operator | `fc4461904ee76eb84fdcce4cbc8fdcad22c1b6edf0f2c7254c48dd95fb717b4f` |
+| `w2-step-pos.csv` | Wrist rotation, +5 deg step 8 s after the marker: 90 percent in 0.17 s, no overshoot, rests 0.08 deg short, feedback at most 0.49 Nm, fastest 50 ms mean 0.96 rad/s | `91fff25c273d0e60469027271e4079c6078dde0a277b86afbd7de6f558b76d42` |
+| `w3-step-neg.csv` | Wrist rotation, -5 deg step: 90 percent in 0.19 s, no overshoot, rests 0.09 deg short, feedback at most 0.44 Nm, 0.98 rad/s | `dc963dd7d338a4b2e992d287964ae47936a86e13c540b92147debe65f90beb06` |
+| `w4-track.csv` | Wrist rotation follows its column of the taught motion after a home move of 16.1 deg: completed (tracking error at most 0.40 deg, RMS 0.10 deg, no bound acting) | `15baf06b40bbc44379d4945c65ee503eaa74c1e8d37d0500caa564a7c280a9e9` |
+| `f1-hold.csv` | Wrist flex (servo ID 7), hold: 17.7 s after the marker, within one count; ended by the operator | `b960f24b9cf8459ffd14c3ba72efc5fb74a2d0ed264d324970d34bff9b985378` |
+| `f2-step-pos.csv` | Wrist flex, +5 deg step: moves 4.13 deg and rests 0.87 deg short with the feedback near 0.08 Nm, no overshoot, feedback at most 0.44 Nm, 0.86 rad/s | `2fe9c9731876a5e69b46e6ea81a12b6bc730a319eb4865c4d4e4a1b01bc1ef88` |
+| `f3-step-neg.csv` | Wrist flex, -5 deg step: moves 4.39 deg and rests 0.60 deg short, no overshoot, feedback at most 0.43 Nm, 0.77 rad/s | `867b850199cc2fdf55e0bb5a0558f98eafd727da7d553ca5963168c47d4e8454` |
+| `f4-track.csv` | Wrist flex follows its column of the taught motion after a home move of 24.5 deg: completed (tracking error at most 1.29 deg, RMS 0.53 deg, no bound acting), ended by its 35 s window. The floating forearm twist rolled to +81 deg (at most 1.14 rad/s over 50 ms) and back during the run | `45f5445e1029e4e4de97ea80bae7b7d9300abce50a56b3b706c3a74808abdcb8` |
+| `r1-hold.csv` | Forearm twist (servo ID 6), hold: 22.9 s after the marker, one count off its reference with flickers to two; ended by the operator | `cadcceff7a81c38f6ccd8aef999cc50f3e871e9e5da23cd40eaf7f6cb9f99144` |
+| `r2-step-pos.csv` | Forearm twist, +5 deg step: 90 percent in 0.12 s, overshoot 0.19 deg, on its reference from 0.2 s, feedback at most 0.44 Nm, 1.17 rad/s | `9b65a2edcaad057386867db1eb9286e309b30857907f986b41a1fad95683209e` |
+| `r3-step-neg.csv` | Forearm twist, -5 deg step: 90 percent in 0.18 s, no overshoot, rests 0.17 deg short, feedback at most 0.45 Nm, 0.98 rad/s | `b42dab917d9d4b690147b7fed0fab7b95177bb5e1c0512624af425d2b6c3d944` |
+| `r4-track.csv` | Forearm twist follows its column of the taught motion after a home move of 0.4 deg: completed (tracking error at most 0.80 deg, RMS 0.34 deg, no bound acting), ended by the operator 7.7 s after the motion's end | `1f23f96b1235a2542cfb4632ab86ed4afebf52699096eae9730b924fbc61c053` |
