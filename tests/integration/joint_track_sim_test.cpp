@@ -42,6 +42,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -195,14 +196,24 @@ struct Probe : CycleObserver {
     if (!sim_.readState(truth)) return false;
     const double q = truth.q[j_];
 
-    // every other joint: gravity compensation alone, to the bit
-    gravity_.update(state, gravity_cmd_, t);
+    // every other joint: gravity compensation alone, to the bit. On a
+    // duplicate controller time (the runner's second startup sample, at
+    // t = 0 again) JointPd emits its previous command again, whatever the
+    // new reading is, so there the command is compared with the one
+    // before it. Without encoder flicker the two are the same.
+    const bool duplicate = seen_ && !(t > t_seen_);
+    if (!duplicate) gravity_.update(state, gravity_cmd_, t);
     bool off = false;
     for (int i = 0; i < kCanonicalDof; ++i) {
-      if (i == j_) continue;
-      if (cmd.tau[i] != gravity_cmd_.tau[i]) off = true;
-      if (pd_.telemetry(i).enabled) r_.others_disabled = false;
+      if (i != j_) {
+        const double want = duplicate ? tau_seen_[i] : gravity_cmd_.tau[i];
+        if (cmd.tau[i] != want) off = true;
+        if (pd_.telemetry(i).enabled) r_.others_disabled = false;
+      }
+      tau_seen_[i] = cmd.tau[i];
     }
+    seen_ = true;
+    t_seen_ = t;
     if (off) ++r_.others_off_gravity;
 
     if (!engage_asked_ && t >= kEngageS) engage_asked_ = pd_.engage();
@@ -326,6 +337,9 @@ struct Probe : CycleObserver {
   JointMap gravity_map_{gravity_model_};
   GravityComp gravity_{gravity_model_, gravity_map_};
   JointCommand gravity_cmd_;
+  bool seen_ = false;      // an update was observed
+  double t_seen_ = 0.0;    // its controller time
+  std::array<double, kCanonicalDof> tau_seen_{};  // and its command
   MotionEnvelope wide_{unlimited()}, held_{unlimited()};
   bool engage_asked_ = false, track_asked_ = false;
   State last_state_ = State::kNone;

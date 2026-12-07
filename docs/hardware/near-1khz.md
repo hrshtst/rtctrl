@@ -4672,3 +4672,66 @@ hysteresis`, and four tampered copies refused for their own reasons.
 **Not changed:** the default estimate, the gains, the caps, the steps,
 the stops, the ladders. No run sheet uses the flag until the reviewer
 has read this.
+
+### The reviewer's reading of the option, and what it corrected (2026-12-07)
+
+The reviewer read the change, the screens and the run sheet's fifth
+version; he reran both log checkers on the pan's hold and the estimator
+replay. He supports starting again at the pan's hold with the option, in
+the holds, the steps and the tracks, and found no controller defect. The
+friction scale proposed for the pan's creep (one count of proportional
+torque, 12 mNm) stays a hypothesis. Four points of his reading, each
+checked here before it was taken over:
+
+**The run sheet gave two responses to the same visible motion.** Its
+hold said to finish the run if the pan flickered again; its general rule
+cuts the power on a tremble that lasts two seconds, and the pan's 4.4 Hz
+flicker fits both. The sheet is revised before the next powered run.
+
+**The estimate also decides a track's arrival.** `JointPd` uses the
+velocity estimate in two places: the damping, and the arrival watch
+before a track's motion (every enabled joint slower than 0.5 rad/s). The
+step's rest rule reads the position. So the option also changes whether
+a track starts, which is why more simulated tracks arrive with it. A
+one-count change still enters the estimate, through the 30 ms path.
+
+**The loose track screen's 56 of 56 counts completed trajectories.** In
+that first round every run, with either estimate, also failed the
+screen's own check of the floating joints' commands, once:
+
+- the runner controls its first two samples at `t = 0` (the time origin
+  latches on the first fresh sample);
+- on the second, `JointPd` emits its previous command again, as it does
+  for any duplicate time;
+- the screen recomputed gravity from the new reading, which the flicker
+  had changed by one count.
+
+The check now compares with the command before it on a duplicate time
+and stays exact, to the bit, on every advancing sample
+(`joint_track_sim_test.cpp` and the scratch copy). Rerun:
+
+| Screen | Cases | Result |
+|---|---|---|
+| Loose arm with flicker 0.1, both estimates | 112 | the same case lines as the first round, no failed check |
+| The same, the pan released 60 and 96 degrees before the first posture | 8 per estimate | all complete; error up to 1.49 degrees, the floating twist gives way by up to 2.37 |
+| In-tree `[joint_track]`, the pan, with the option | 72 | the same case lines as before, no failed check; no failed check with flicker 0.1 either |
+
+**The twist's step on the flexible joint, counted with the option.** The
+run sheet quoted the default estimate's figures. In its grouping (the
+planted 13 Hz mode, or 30 Nm/rad and stiffer; 32 cases a joint):
+
+| Joint, step | Estimate | Quiet | Speed stop | Still swinging | Fastest 50 ms mean among the quiet [rad/s] |
+|---|---|---|---|---|---|
+| Twist, 5 degrees | default | 23 | 6 | 3 | 1.26 |
+| Twist, 5 degrees | option | 25 | 6 | 1 | 1.38 |
+| Pan, 5 degrees | either | 32 | 0 | 0 | 1.11 |
+| Tilt, 10 degrees | either | 32 | 0 | 0 | 1.62 |
+
+The six speed stops are the same cases with either estimate (30 Nm/rad
+with a rotor of 0.01 or 0.02, and 13 Hz with a rotor of 0.005). My
+summary script had grouped by "29 Nm/rad and stiffer", which left the
+twist's two 13 Hz cases with the smallest rotor (26.1 Nm/rad) out of the
+group; the case-by-case comparisons above do not depend on the grouping.
+
+The elbow's flexible track case that the option loses (rotor 0.02,
+30 Nm/rad, one cycle of dead time) stays open for the elbow's own work.
