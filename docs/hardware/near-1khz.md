@@ -4064,3 +4064,140 @@ before the stretch. Now the capped rows are counted in the window from
 every row of a stretch, which is any one second; the reversals and the
 mean error stay on windows sampled every 0.1 s and are described so;
 and no window reaches outside its stretch.
+
+### Sitting 13: the three small joints, a hold, a step each way and the taught motion (2026-12-07)
+
+Thirteen powered runs between 10:21 and 11:06 on the operator's build of
+`931447a` (the app's sources are unchanged up to the head `bf4fffb`),
+after one timing probe with no read or write failure (1000.01 Hz, one
+overrun). Every run: `check_float_log.py --pd` exit 0, no read or write
+failure, largest feedback interval 1.06 to 1.25 ms, no capped update,
+no limiter row. No joint kept swinging after a step.
+
+**How the sitting went, against the sheet.**
+
+- The first hold (`w1-hold.csv`) was ended by the motion stop: the
+  floating forearm twist turned 30 degrees (below). It was repeated as
+  `w1-hold-2.csv`.
+- The two steps and the track of the wrist rotation (W2, W3, W4) were
+  run back to back, without the check between them that the sheet asks
+  for; the three logs were checked together afterwards and raised no
+  flag. From F1 on every run was checked before the next.
+- The two pauses were held: after F1 and after R1 the owner was given
+  the earlier runs' findings and that joint's hold trace, and started
+  F2 and R2 himself.
+
+**The steps** (5 degrees, 8 s after the release marker, Kp 5, Kd 0.25,
+cap 0.5 Nm):
+
+| Run | 90 percent [s] | Overshoot [deg] | At rest, from the reference [deg] | Feedback, largest [Nm] | Fastest 50 ms mean [rad/s] | Reversals in the 2 s after the step |
+|---|---|---|---|---|---|---|
+| Wrist rotation, positive (`w2-step-pos.csv`) | 0.17 | none | 0.08 short | 0.49 | 0.96 | 0 |
+| Wrist rotation, negative (`w3-step-neg.csv`) | 0.19 | none | 0.09 short | 0.44 | 0.98 | 0 |
+| Wrist flex, positive (`f2-step-pos.csv`) | not reached | none | 0.87 short | 0.44 | 0.86 | 0 |
+| Wrist flex, negative (`f3-step-neg.csv`) | not reached | none | 0.60 short | 0.43 | 0.77 | 0 |
+| Forearm twist, positive (`r2-step-pos.csv`) | 0.12 | 0.19 | 0.02 | 0.44 | 1.17 | 0 |
+| Forearm twist, negative (`r3-step-neg.csv`) | 0.18 | none | 0.17 short | 0.45 | 0.98 | 0 |
+
+The wrist flex covers 4.0 to 4.2 degrees in 0.15 to 0.2 s and stops
+there, with the feedback at 0.05 to 0.08 Nm: its friction holds it, and
+the controller has no integral term. The sustained swinging at the cap
+of the flexible model appeared on none of the three joints. That does
+not measure a stiffness; it says that the sampled soft cases are not
+this arm's.
+
+**The taught motion:**
+
+| Figure | Wrist rotation (`w4-track.csv`) | Wrist flex (`f4-track.csv`) | Forearm twist (`r4-track.csv`) |
+|---|---|---|---|
+| Home move [deg] | 16.1 | 24.5 | 0.4 |
+| Home move: largest error [deg] | 0.48 | 0.40 | 0.38 |
+| Tracking error, largest [deg] | 0.40 | 1.29 | 0.80 |
+| Tracking error, RMS [deg] | 0.10 | 0.53 | 0.34 |
+| Most reversals in a sampled second while moving | 3 | 5 | 6 |
+| Feedback, largest [Nm] | 0.22 | 0.20 | 0.21 |
+| Fastest 50 ms mean of the joint [rad/s] | 0.30 | 0.80 | 0.46 |
+| Residual after the motion [deg] | +0.05 | -0.70 | 0.00 |
+
+**The friction estimates** (tracking rows with the reference faster
+than 0.05 to 0.2 rad/s, by direction: the half-difference of the torque
+beyond gravity less the model and rotor terms, as for the elbow):
+
+| Joint | Half-difference [Nm] | Offset [Nm] | Feedforward level used [Nm] |
+|---|---|---|---|
+| Wrist flex | 0.073 to 0.084 | +0.012 to +0.020 | 0.05 |
+| Forearm twist | 0.016 to 0.029 | -0.016 to -0.024 | 0.05 |
+| Wrist rotation | no estimate | | 0.05 |
+
+- The wrist rotation's motion travels almost only one way. Its home
+  move, in the negative direction, took 0.044 to 0.053 Nm.
+- The forearm twist is lopsided: next to no torque in positive travel
+  and 0.03 to 0.05 Nm in negative travel, and in positive travel the
+  joint ran 0.5 degrees ahead of its reference. The level of 0.05 Nm is
+  too high for it.
+- F4 ran for the most part with the forearm rolled a quarter turn
+  (below), where gravity loads the flex least. Its figure is the flex's
+  friction; the run is not the taught motion in the taught plane.
+
+The feedforward levels are unchanged. Setting them from these figures
+is a change to the controller's table and goes to the reviewer.
+
+**Why the floating forearm twist rolls.** The question was open since
+2026-12-01. In `w1-hold.csv` the joint stood still to the count for 9 s
+after the marker with a gravity command of 2.5 mNm, which rounds to no
+current. The floating upper-arm twist crept and then slid 4.4 degrees to
+its zero; that raised the forearm twist's command to 3.0 mNm, and at
+11.869 s its goal current went from 0 to 1 count. The joint was two
+counts away 54 ms later and rolled at 4 to 5 degrees per second, the
+command growing with the roll, until the 30-degree stop.
+
+Over all the sittings' logs, in stretches of 0.5 s or more at one value
+of the forearm twist's goal current:
+
+| Goal current | Stretches | Seconds | Rolling faster than 1 degree per second |
+|---|---|---|---|
+| 0 counts | 31 | 740 | 4 |
+| +1 count | 29 | 53 | 28 (median +4.8 degrees per second) |
+
+- The floating wrist flex and upper-arm twist stay put at one to three
+  counts; the floating wrist rotation never left zero counts. It is
+  this servo (ID 6).
+- One count is about 5 mNm. In F4 the joint also turned at -1 and -2
+  counts, and coasted for 3 s at zero counts until the hand hung in
+  balance. Under the PD it once stood one count off its reference
+  against one count of current (R1). So its friction is of the order of
+  a count of current: far less than the wrist flex's.
+- What inside the servo sets the steady speed is not known.
+- The model's gravity torque, computed offline for a logged posture,
+  reproduces the logged commands on the upper-arm twist, the forearm
+  twist and the wrist flex to the log's resolution (0.1 mNm). With it
+  the forearm twist's
+  command was predicted for each run of the wrist flex: under one count
+  for the two steps, and for the track only if the forearm is released
+  within about 2 degrees of zero twist.
+- In F4 it was released at +6.5 degrees. Its command reached one count
+  as the hand bent in the home move; it rolled to +81 degrees, at up to
+  1.14 rad/s over 50 ms, stood there for the first 11 s of the motion,
+  and rolled back to -2.5 degrees as the hand swung to the other side.
+  The speed stop (2 rad/s) did not fire and `pd_osc.py` raised no flag:
+  it warns from 1.6 rad/s and does not look at how far another joint
+  travels.
+
+This matters for a run in which this joint floats. With every joint
+under the PD, as in the all-joint run, nothing floats.
+
+**The step's rest rule on the forearm twist.** A step is taken only if
+the joint stayed within a band of 1.5 counts of its anchor for the half
+second before it. In R1 the forearm twist stood one count off and
+flickered to two about three times a second: 46 of 429 half-second
+windows would have passed. In R2 and R3 it stood within the band and
+both steps were taken at the first try. The rule is unchanged.
+
+**Open after the sitting.**
+
+- The feedforward levels of the wrist flex and of the forearm twist
+  against their estimates (above).
+- The floating forearm twist: not commanding its single count, or
+  holding it, is a controller change; neither is made.
+- `pd_osc.py` says nothing about another joint's travel in a track run.
+- The full suite has not been run since `931447a`.
