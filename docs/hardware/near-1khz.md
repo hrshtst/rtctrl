@@ -4453,3 +4453,19 @@ well short of the limit: from within 45 degrees a quarter turn leaves 22
 degrees, and a longer roll uses them up. The rest of the second version
 he verified: the twelve commands on `build/`, the F4 timing (10 to 74
 degrees in 1.32 s), the ENTER guard, and the added pan screens.
+
+**His reading of the third version (2026-12-07): the marks resolve the
+half turn, but the zero mark's tolerance was not in the margins.** A
+mark set within 0.10 rad of zero (5.7 degrees) plus an eighth of a turn
+by eye lets the release reach 50.7 degrees, which leaves 106.3 degrees
+at release and 16.3 after a quarter turn, not the 112 and 22 the sheet
+stated. The fourth version takes his proposal: the signed reading sets
+the two edges of the release range on the fixed part of the forearm,
+where the wrist's mark stands at +0.70 and -0.70 rad (each read within
+0.02 rad, so 41.3 degrees at the most), and the wrist's mark must be
+clearly between them before every first ENTER. That keeps the release
+within 45 degrees with about 4 degrees for the eye, and the stated 112
+and 22 degrees hold. The in-run rule is unchanged. He verified the
+reader (`x7_read`: configuration order, signed radians, no torque
+enable; ID 6 the fifth joint) and supports the sitting with this
+change.
