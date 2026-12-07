@@ -74,6 +74,14 @@ are fixed before the runs; a flag is not a verdict on the controller):
                    TRACK_CAPPED_ROWS within any one of the moving stretch
   near-the-stop    the program's largest 50 ms speed of an arm joint at
                    SPEED_FRACTION of the stop's limit or more
+  passive-travel   an arm joint other than the PD joint more than
+                   PASSIVE_TRAVEL_DEG from its reading on the marker's
+                   row, on any row from the marker to the log's last
+                   (the row that tripped a motion stop included): the
+                   joint, the direction, the largest displacement, and
+                   the time and the span of the first row beyond it. A
+                   reporting threshold: it does not say that less is
+                   safe in a given posture
   motion-stop      the motion stop ended the run
   step-missing     a step run without a step row (refused, not taken, or
                    ended before the step's time)
@@ -116,6 +124,8 @@ OFF_REFERENCE_DEG = 2.0   # off-reference: a quiet window's mean error
 STEP_CAPPED_ROWS = 200    # at-the-cap: a second after the step
 TRACK_CAPPED_ROWS = 500   # at-the-cap: a window while the track moves
 SPEED_FRACTION = 0.8      # near-the-stop: of the stop's speed limit
+PASSIVE_TRAVEL_DEG = 30.0  # passive-travel: from the marker's reading
+ARM_JOINTS = 7            # canonical 0..6; 7 is the gripper
 HOLD_QUIET_FROM_S = 2.0   # after the marker
 HOLD_QUIET_TO_S = 12.0    # after the marker (a hold ends hands-on)
 STEP_QUIET_FROM_S = 2.0   # after the step row (the step stretch before)
@@ -372,6 +382,30 @@ def analyse(path):
             i = j
     result["windows"] = windows
 
+    # the other arm joints' travel from their reading on the marker's row
+    passive = []
+    for j in range(ARM_JOINTS):
+        column = f"q{j}"
+        if j == joint or column not in rows[0]:
+            continue
+        q0 = float(rows[i0][column])
+        largest, largest_row, first = 0.0, i0, None
+        for k in range(i0, len(rows)):
+            d = math.degrees(float(rows[k][column]) - q0)
+            if abs(d) > abs(largest):
+                largest, largest_row = d, k
+            if first is None and abs(d) > PASSIVE_TRAVEL_DEG:
+                first = k
+        entry = {"joint": j, "largest_deg": largest,
+                 "largest_t": t[largest_row], "first_beyond_t": None,
+                 "first_beyond_span": None}
+        if first is not None:
+            entry["first_beyond_t"] = t[first]
+            entry["first_beyond_span"] = next(
+                (name for name, a, b in spans if a <= first < b), None)
+        passive.append(entry)
+    result["passive_travel"] = passive
+
     stop = key_values(records.get("motion_stop", ""))
     stopped = key_values(records.get("motion_stop_summary", ""))
     speeds = None
@@ -436,6 +470,17 @@ def flags_of(r, kind, track_set, step_row):
         if fast:
             out.append(("near-the-stop", ", ".join(
                 f"joint {j}: {v:.2f} rad/s of {limit:g}" for j, v in fast)))
+    far = [p for p in r["passive_travel"] if p["first_beyond_t"] is not None]
+    if far:
+        out.append(("passive-travel", ", ".join(
+            f"joint {p['joint']}: {p['largest_deg']:+.1f} deg from its "
+            f"release reading at t={p['largest_t']:.2f} s, first beyond "
+            f"{PASSIVE_TRAVEL_DEG:g} deg at t={p['first_beyond_t']:.2f} s "
+            f"({p['first_beyond_t'] - r['release_t']:.2f} s after the "
+            "marker"
+            + (f", in {p['first_beyond_span']}"
+               if p["first_beyond_span"] else "") + ")"
+            for p in far)))
     if r["motion_stop"]:
         out.append(("motion-stop", "the motion stop ended the run"))
     if kind == "step" and step_row is None:
@@ -500,6 +545,12 @@ def render(r):
             + (f" (stop at {limit:g})" if limit else ""))
     else:
         lines.append("largest 50 ms speed: not recorded in this log")
+    if r["passive_travel"]:
+        lines.append(
+            "largest travel of the other arm joints from their reading at "
+            "the marker [deg]: "
+            + " ".join(f"j{p['joint']} {p['largest_deg']:+.1f}"
+                       for p in r["passive_travel"]))
     if r["flags"]:
         lines += [f"FLAG {name}: {what}" for name, what in r["flags"]]
     else:

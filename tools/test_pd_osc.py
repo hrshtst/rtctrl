@@ -28,7 +28,16 @@ second and of 1.25 s (none reaching outside the stretch);
 capped rows in a last piece the table leaves out (capped-at-rest); a
 track that ended on a bad sample in state 5 (track-incomplete). Then the
 program's largest speed at 1.7 of 2 rad/s (near-the-stop) and a run the
-motion stop ended (motion-stop); a hold too short for a quiet stretch
+motion stop ended (motion-stop); the reviewer's two cases of 2026-12-07
+for another joint's travel: a hold in which the floating joint 4 rolls
+at 5 degrees per second, every row but the last under 30 degrees and
+the last, the motion stop's, beyond (passive-travel with motion-stop:
+the last row counts), and a completed track in which joint 4 passes 30
+degrees in the home move, reaches 74.6 and comes back to its release
+reading (passive-travel alone, with the time and the span of the first
+row beyond and the largest displacement; neither the last row nor the
+motion's rows alone would show it); joint 4 at 29.9 degrees (no flag)
+and at -31 (the direction); a hold too short for a quiet stretch
 (no-quiet-window); the JSON output with its stretches; a log without a
 marker (exit 3); and the refusals (not an x7_pd log, wrong arguments:
 exit 2).
@@ -56,10 +65,12 @@ def write_log(d, name, *, kind="hold", t_end=20.0,
               marker: float | None = MARKER,
               error=None, capped=None, step_t=None, follow=True,
               states=None, track_set=1, final_state=5, bad_sample=0,
-              speed=0.03, stopped=0, pd_line=True):
+              speed=0.03, stopped=0, pd_line=True, others=None):
     """error(t) -> the joint's error [counts] added to its reference;
     capped(t) -> bool; step_t: the reference steps by STEP on the first
-    row after it; states(t) -> pd_track_state of a track run."""
+    row after it; states(t) -> pd_track_state of a track run; others:
+    {joint: f(t) -> that joint's displacement [deg] from its reading on
+    the marker's row}, each a q column of its own."""
     lines = ["# run_mode: elbow-pd"]
     if pd_line:
         lines.append(f"# pd: joint={JOINT} level=A kp=5 kd=0.25 cap_nm=0.5 "
@@ -70,6 +81,8 @@ def write_log(d, name, *, kind="hold", t_end=20.0,
                "pd_clamped"]
     if kind == "track":
         columns.append("pd_track_state")
+    others = others or {}
+    columns += [f"q{j}" for j in sorted(others)]
     lines.append(",".join(columns))
     n = int(round(t_end / DT)) + 1
     for i in range(n):
@@ -87,6 +100,9 @@ def write_log(d, name, *, kind="hold", t_end=20.0,
                  f"{0.5 if cap else 0.05:.4f}", str(cap)]
         if kind == "track":
             cells.append(str(states(t) if states and released else 0))
+        for j in sorted(others):
+            away = others[j](t) if released else 0.0
+            cells.append(f"{0.1 + math.radians(away):.6f}")
         lines.append(",".join(cells))
     lines.append("# pd_summary: clamped_updates=0 engaged=1")
     if kind == "track":
@@ -339,6 +355,73 @@ def main():
         code, out, _ = run(write_log(d, "stopped.csv", stopped=1))
         check(code == 1 and flags(out) == ["motion-stop"],
               f"motion stop: {code}\n{out}")
+
+        # another joint's travel (the reviewer's cases of 2026-12-07).
+        # A hold: joint 4 rolls at 5 deg/s from 2 s after the marker;
+        # the log's last row, the one the motion stop tripped on, is the
+        # only one beyond 30 degrees.
+        def roll(t):
+            return max(0.0, 5.0 * (t - MARKER - 2.0))
+
+        def away(degrees):
+            return lambda t: degrees if t > MARKER + 1.0 else 0.0
+        t_trip = MARKER + 2.0 + 6.001
+        code, out, _ = run(write_log(
+            d, "roll-stop.csv", t_end=t_trip, stopped=1,
+            others={4: roll, 2: away(3.0)}))
+        check(code == 1
+              and flags(out) == ["passive-travel", "motion-stop"]
+              and "joint 4: +30.0 deg from its release reading at "
+                  "t=11.00 s, first beyond 30 deg at t=11.00 s (8.00 s "
+                  "after the marker, in released)" in out
+              and "j2 +3.0 j4 +30.0" in out,
+              f"the tripping row: {code}\n{out}")
+        code, out, _ = run(write_log(
+            d, "roll-under.csv", t_end=t_trip - 0.002,
+            others={4: roll}))
+        check("passive-travel" not in flags(out),
+              f"every row under 30 degrees: {code}\n{out}")
+
+        # A completed track: joint 4 passes 30 degrees in the home move
+        # (4.5 s after the marker), reaches 74.6 and is back on its
+        # release reading at the end.
+        def excursion(t):
+            s = t - MARKER
+            if s < 3.0:
+                return 0.0
+            if s < 8.0:
+                return min(74.6, 20.0 * (s - 3.0))
+            return max(0.0, 74.6 - 20.0 * (s - 8.0))
+        code, out, _ = run(write_log(d, "roll-back.csv", kind="track",
+                                     states=track_states,
+                                     others={4: excursion}))
+        check(code == 1 and flags(out) == ["passive-travel"]
+              and "joint 4: +74.6 deg from its release reading" in out
+              and "first beyond 30 deg at t=7.50 s (4.50 s after the "
+                  "marker, in home)" in out,
+              f"out and back in a track: {code}\n{out}")
+        code, out, _ = run(write_log(d, "roll-back.csv", kind="track",
+                                     states=track_states,
+                                     others={4: excursion}), "--json")
+        r = json.loads(out)
+        check(r["passive_travel"] == [
+            {"joint": 4, "largest_deg": r["passive_travel"][0]["largest_deg"],
+             "largest_t": r["passive_travel"][0]["largest_t"],
+             "first_beyond_t": r["passive_travel"][0]["first_beyond_t"],
+             "first_beyond_span": "home"}]
+              and abs(r["passive_travel"][0]["largest_deg"] - 74.6) < 0.01
+              and abs(r["passive_travel"][0]["first_beyond_t"] - 7.5) < 0.002,
+              f"json passive travel: {r['passive_travel']}")
+
+        code, out, _ = run(write_log(d, "near.csv",
+                                     others={4: away(29.9)}))
+        check(code == 0 and flags(out) == [] and "j4 +29.9" in out,
+              f"29.9 degrees: {code}\n{out}")
+        code, out, _ = run(write_log(d, "negative.csv",
+                                     others={1: away(-31.0)}))
+        check(code == 1 and flags(out) == ["passive-travel"]
+              and "joint 1: -31.0 deg" in out,
+              f"-31 degrees: {code}\n{out}")
 
         code, out, _ = run(write_log(d, "short.csv", t_end=4.5))
         check(code == 1 and flags(out) == ["no-quiet-window"],

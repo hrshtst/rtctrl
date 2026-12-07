@@ -4081,11 +4081,16 @@ no limiter row. No joint kept swinging after a step.
   `w1-hold-2.csv`.
 - The two steps and the track of the wrist rotation (W2, W3, W4) were
   run back to back, without the check between them that the sheet asks
-  for; the three logs were checked together afterwards and raised no
-  flag. From F1 on every run was checked before the next.
-- The two pauses were held: after F1 and after R1 the owner was given
-  the earlier runs' findings and that joint's hold trace, and started
-  F2 and R2 himself.
+  for: W3 and W4 started before the log before them had been read. The
+  three logs were checked together afterwards and raised no flag. That
+  is a check in retrospect, not a decision taken at the arm. From F1 on
+  every run was checked before the next.
+- The two pauses were held, by the owner's account (no log records
+  them): after F1 and after R1 he was given the earlier runs' findings
+  and that joint's hold trace, and started F2 and R2 himself.
+- F4 completed its motion and then ended on its 35 s window, not on a
+  second ENTER (`operator_end=0`). The other eleven completed runs were
+  ended by the operator.
 
 **The steps** (5 degrees, 8 s after the release marker, Kp 5, Kd 0.25,
 cap 0.5 Nm):
@@ -4099,7 +4104,7 @@ cap 0.5 Nm):
 | Forearm twist, positive (`r2-step-pos.csv`) | 0.12 | 0.19 | 0.02 | 0.44 | 1.17 | 0 |
 | Forearm twist, negative (`r3-step-neg.csv`) | 0.18 | none | 0.17 short | 0.45 | 0.98 | 0 |
 
-The wrist flex covers 4.0 to 4.2 degrees in 0.15 to 0.2 s and stops
+The wrist flex moves 4.1 to 4.4 degrees (4.13 and 4.39) and stops
 there, with the feedback at 0.05 to 0.08 Nm: its friction holds it, and
 the controller has no integral term. The sustained swinging at the cap
 of the flexible model appeared on none of the three joints. That does
@@ -4151,13 +4156,22 @@ its zero; that raised the forearm twist's command to 3.0 mNm, and at
 counts away 54 ms later and rolled at 4 to 5 degrees per second, the
 command growing with the roll, until the 30-degree stop.
 
-Over all the sittings' logs, in stretches of 0.5 s or more at one value
-of the forearm twist's goal current:
+Over the sittings' logs through the end of sitting 13 in which the
+forearm twist floats (its own four PD runs left out), in stretches of
+0.5 s or more at one value of its goal current:
 
 | Goal current | Stretches | Seconds | Rolling faster than 1 degree per second |
 |---|---|---|---|
-| 0 counts | 31 | 740 | 4 |
-| +1 count | 29 | 53 | 28 (median +4.8 degrees per second) |
+| 0 counts | 43 | 900 | 5 |
+| +1 count | 33 | 58 | 30 (median +4.75 degrees per second) |
+
+- This table first stood as a snapshot taken during the sitting, through
+  `w1-hold.csv` (31 stretches and 740 s at zero counts with 4 rolling,
+  29 and 53 s at one count with 28 rolling); the reviewer found that.
+  With the forearm twist's own PD runs counted too, the zero-count row
+  is 52 stretches and 934 s; the one-count row does not change.
+- It shows that a one-count command and a roll go together. It does not
+  measure a breakaway friction.
 
 - The floating wrist flex and upper-arm twist stay put at one to three
   counts; the floating wrist rotation never left zero counts. It is
@@ -4179,6 +4193,9 @@ of the forearm twist's goal current:
   as the hand bent in the home move; it rolled to +81 degrees, at up to
   1.14 rad/s over 50 ms, stood there for the first 11 s of the motion,
   and rolled back to -2.5 degrees as the hand swung to the other side.
+  It passed 30 degrees from its release reading 6.12 s after the
+  marker, in the home move, 1.09 s before the motion started, and was
+  74.6 degrees away at the most.
   The speed stop (2 rad/s) did not fire and `pd_osc.py` raised no flag:
   it warns from 1.6 rad/s and does not look at how far another joint
   travels.
@@ -4311,3 +4328,66 @@ rebuilt for the sitting): the full suite 846 of 847. The one failure is
 an emulator test of another program (`x7_float_log_smoke`: a feedback
 interval too long while the suite ran in parallel); it passed alone
 right after. `ruff` is clean and strict `mkdocs` passes.
+
+### The reviewer's reading of sitting 13, a flag for another joint's travel, and the owner's rule for it (2026-12-07)
+
+The reviewer verified the sixteen checksums, reran the checker and
+`pd_osc.py` on the thirteen powered logs and recomputed the step and
+track figures. His reading: the sitting supports its main result (six
+steps settled without sustained swinging or a capped feedback, three
+taught motions completed), and the largest uncontrolled movement was the
+floating forearm twist's.
+
+**Three corrections, made in the sitting's section above.**
+
+- The table of the forearm twist's goal current was a snapshot through
+  the first hold. It now runs through the end of the sitting and counts
+  only logs in which the joint floats. It shows an association, not a
+  breakaway friction.
+- The wrist flex's steps moved 4.13 and 4.39 degrees (the text said 4.0
+  to 4.2; the table's residuals were right).
+- What was checked in retrospect is told apart from what was decided at
+  the arm: W3 and W4 started before the log before them was read, the
+  two pauses are the owner's account, and F4 ended on its window.
+
+**His decisions on the three proposals.**
+
+1. **Friction levels: supported as candidates, for screening.** At the
+   elbow's threshold (0.1 rad/s) he reads 0.079 Nm on the wrist flex and
+   0.0195 Nm on the forearm twist; 0.08 and 0.02 Nm are reasonable. The
+   wrist flex's figure comes from one posture: most of its rows have the
+   forearm rolled about 81 degrees, so it is an effective setting for
+   that motion. The wrist rotation stays at 0.05 Nm. The per-joint
+   tracking screens are rerun before hardware. **Not made yet:** these
+   joints float in the large joints' sitting; the change and its screens
+   come before the all-joint run.
+2. **A flag for another joint's travel: supported, and made.**
+   `pd_osc.py` raises `passive-travel` when an arm joint other than the
+   PD joint is more than 30 degrees from its reading on the marker's
+   row, on any row from the marker to the log's last, the row that
+   tripped a motion stop included. It reports the joint, the direction,
+   the largest displacement, and the time and the span of the first row
+   beyond. Every report now lists each other joint's largest travel.
+   On the archived originals: `w1-hold.csv` (+30.1 degrees, first beyond
+   at 15.21 s after the marker, with `motion-stop`) and `f4-track.csv`
+   (+74.6 degrees, first beyond 6.12 s after the marker, in the home
+   move); no other log of sittings 10 to 13 changes its flags. The
+   regressions are his two cases: a tripping row that is the only one
+   beyond 30 degrees, and a travel that passes 30 degrees in the home
+   move and comes back.
+3. **The floating forearm twist: no controller change now, but a
+   response during the run before the next sitting.** A flag after the
+   run cannot interrupt a roll while the arm is powered. He asks the
+   next sheet to say how far a floating joint may travel, how the
+   operator or the program notices, and what happens then. 30 degrees
+   is a reporting threshold; the logs do not make it a safe clearance in
+   every posture. The all-joint run gets its own review.
+
+**The owner's decision: the operator's rule, no program stop.** His
+decision of 2026-12-04 stands: a tracking run has no positional stop,
+because a motion that goes on is safer than one that ends suddenly. The
+large joints' sheet fixes what a floating part may do (the forearm's
+roll: a quarter turn; any other floating part: about a hand's width at
+the hand), he watches for it in the home move and in the motion, and
+past it he ends the run with ENTER. In holds and steps the program's own
+30 degree stop is unchanged.
