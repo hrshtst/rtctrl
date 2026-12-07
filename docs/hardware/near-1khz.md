@@ -4435,3 +4435,21 @@ was changed.
   as the rigid screen's, and it names the flexible screen's result for
   the twist's 5 degree step (quiet in 23 of 32 stiffer cases, the speed
   stop in six) where the owner decides on that step.
+
+**His reading of the second version (2026-12-07): the release check
+could not tell untwisted from half a turn.** The second version had the
+operator release the forearm twist within an eighth of a turn of zero by
+the wrist's hinge against the elbow's. A hinge axis has no direction: at
++150 degrees the axes look 30 degrees apart, with 7 degrees left to the
+limit. The third version sets a one-sided mark from the joint's own
+signed reading instead: once, torque off, `x7_read` shows the angle, the
+operator turns the hand to within 0.10 rad of zero, sets two marks in
+one line (next to the elbow and on the wrist) and checks them at an
+eighth of a turn each way. Before every first ENTER the marks are
+checked; without a clear answer the run is left to its marker timeout.
+The slow-roll limit is a quarter turn of the wrist's mark from where it
+stood at release. The sheet no longer says that the release keeps a roll
+well short of the limit: from within 45 degrees a quarter turn leaves 22
+degrees, and a longer roll uses them up. The rest of the second version
+he verified: the twelve commands on `build/`, the F4 timing (10 to 74
+degrees in 1.32 s), the ENTER guard, and the added pan screens.
