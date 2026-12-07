@@ -232,7 +232,9 @@ inline constexpr double kTrackSpeedStopMinRadS = 0.5;
 inline constexpr double kTrackClearanceRad = 0.174532925199432958;  // 10 deg
 inline constexpr double kTrackTailS = 1.0;
 // Low-pass on the host velocity estimate [s]: the default estimate, as on
-// the wrist. The velocity hysteresis is not offered on this joint.
+// the wrist. The velocity hysteresis is not offered at this joint's ladder
+// levels; with candidate A it is offered on every joint
+// (arm_pd::kVelocityHysteresis).
 inline constexpr double kVelocityFilterTau = 0.003;
 // Gain ramp after the engaging sample [s].
 inline constexpr double kRampS = 0.5;
@@ -259,6 +261,15 @@ inline constexpr double kMovePeakSpeed = 0.3;
 // kTrackArrival*, kTrackLoss*, kTrackSpeedStop*, kTrackClearanceRad,
 // kTrackTailS).
 namespace arm_pd {
+// The optional velocity estimate with candidate A, on every arm joint
+// (x7_pd --level A --velocity-hysteresis): the wrist ladder's hysteresis
+// and residual path, unchanged (wrist_pd explains both; every arm joint's
+// encoder has the same count). Not the default. Offered since 2026-12-07:
+// in the shoulder pan's first hold under candidate A the reading moved
+// over three counts, with feedback kicks of 0.1 Nm from one-count flips
+// (docs/hardware/near-1khz.md).
+inline constexpr double kVelocityHysteresis = wrist_pd::kVelocityHysteresis;
+inline constexpr double kVelocityResidualTau = wrist_pd::kVelocityResidualTau;
 struct Joint {
   int joint;  // canonical arm joint, 0..6: the row's own index
   // Candidate A: stiffness [Nm/rad] and damping [Nm s/rad], and its bound on

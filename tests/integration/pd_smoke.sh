@@ -250,9 +250,9 @@
 #     window, without --loop, and on --loop grid with --level 2 or 3 or
 #     --velocity-hysteresis; --joint with another value, without one or
 #     twice; --joint elbow on the grid loop or without a loop, with
-#     --velocity-hysteresis, with --level 4 or with --feel; --level A with
-#     --move (on the wrist and the elbow), with --velocity-hysteresis on the
-#     wrist, with --breakaway, or on the grid loop (the wrist's and the
+#     --velocity-hysteresis at a ladder level, with --level 4 or with
+#     --feel; --level A with --move (on the wrist and the elbow), with
+#     --breakaway, or on the grid loop (the wrist's and the
 #     elbow's), and --level a or AA on the elbow; --step at --level 1, 2,
 #     3 or without a level (on the elbow and at the wrist's level 1), on
 #     the wrist's grid loop, with --move, with --breakaway, with another
@@ -753,6 +753,25 @@ EOF
         "^  H2 answer: .* (no figure on the $name)$"
     fi
     echo "$name: candidate A's hold names $J_TITLE, its log validates as the $name's"
+
+    # J1b: the same hold with --velocity-hysteresis (offered with candidate
+    # A on every joint): the instructions and the headline say so, the
+    # "# pd:" line declares the tuning table's two values, and the checker
+    # reads the estimate as the hysteresis one.
+    start_emu "$OUT/tty_${name}_hyst" "$OUT/emu_${name}_hyst.log"
+    joint_run "${name}_hyst" "$OUT/tty_${name}_hyst" \
+      "sleep 4; echo; sleep 3; echo" --velocity-hysteresis \
+      --evaluation-time 25 35
+    joint_clean "${name}_hyst"
+    joint_said "^From your first ENTER on, $J_TITLE is held where it is at that moment by a PD controller (candidate A: Kp $J_KP2 Nm/rad, Kd 0.25 Nm s/rad, its torque capped at $J_CAP2 Nm, velocity hysteresis on); until then, and on every other joint throughout, the arm floats.$" \
+      "^$name PD candidate A (velocity hysteresis on): the $J_CAP2 Nm cap acted in [0-9]* updates; hold (no reference motion)$"
+    grep -q "^# pd: joint=$J level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP vel_tau_s=0.003 vel_hyst_rad=0.00154932[0-9]* vel_res_tau_s=0.03 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=$J_PEAK move_delay_s=2 anchor=release$" \
+      "$OUT/${name}_hyst.csv" || {
+      echo "${name}_hyst: not the joint's \"# pd:\" line with the hysteresis"; exit 1;
+    }
+    joint_checked "${name}_hyst" \
+      "^$name-PD log ok: .*, $name PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; hold; velocity estimate with hysteresis; "
+    echo "$name: candidate A's hold with the velocity hysteresis validates as the $name's"
 
     # J2: a positive step of the joint's own size, the joint never moved
     # (the emulated servo holds its position in current mode): the feedback
@@ -1716,6 +1735,48 @@ EOF
   a_rows "$OUT/elbow_a.csv" "$CURRENT_LIMIT5" 2048 1024 1
   echo "candidate A: selected by name, engaged at the release, ramped in, capped at 1.0 Nm both ways, unclamped by the limiter on a gravity term over 1 Nm"
 
+  # C1b: candidate A's hold with --velocity-hysteresis (offered with
+  # candidate A on every joint; the six joints without the elbow's ladder
+  # run it in joints mode, J1b), the elbow never moved: the instructions
+  # and the headline say so, the "# pd:" line declares the tuning table's
+  # two values, and the checker reads the estimate as the hysteresis one.
+  start_emu "$OUT/tty_a_hyst" "$OUT/emu_a_hyst.log"
+  place_servo "$OUT/tty_a_hyst" 5 1024
+  set +e
+  RUN=$( (sleep 4; echo; sleep 3; echo) | "$PD" --config "$CONFIG" \
+    --port "$OUT/tty_a_hyst" "${LOOP[@]}" --joint elbow --level A \
+    --velocity-hysteresis --log "$OUT/elbow_a_hyst.csv" \
+    --evaluation-time 25 35 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  [ "$RC" -eq 0 ] || {
+    echo "candidate A's hold with the hysteresis failed (exit $RC)"; exit 1;
+  }
+  echo "$RUN" | grep -q "^From your first ENTER on, the elbow (joint 3, servo ID 5) is held where it is at that moment by a PD controller (candidate A: Kp 8.00 Nm/rad, Kd 0.25 Nm s/rad, its torque capped at 1.00 Nm, velocity hysteresis on); until then, and on every other joint throughout, the arm floats.$" || {
+    echo "candidate A with the hysteresis: missing the PD instructions"; exit 1;
+  }
+  echo "$RUN" | grep -q "^elbow PD candidate A (velocity hysteresis on): the 1.00 Nm cap acted in [0-9]* updates; hold (no reference motion)$" || {
+    echo "candidate A with the hysteresis: missing the PD summary"; exit 1;
+  }
+  echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+    echo "candidate A with the hysteresis: missing the verified shutdown"; exit 1;
+  }
+  if echo "$RUN" | grep -q "MOTION STOP\|DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE"; then
+    echo "candidate A's hold with the hysteresis did not end cleanly"; exit 1
+  fi
+  no_let_go "$RUN"
+  grep -q '^# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 vel_tau_s=0.003 vel_hyst_rad=0.00154932[0-9]* vel_res_tau_s=0.03 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=0.3 move_delay_s=2 anchor=release$' \
+    "$OUT/elbow_a_hyst.csv" || {
+    echo "candidate A with the hysteresis: not its \"# pd:\" line"; exit 1;
+  }
+  python3 "$CHECK" --pd "$OUT/elbow_a_hyst.csv" >"$OUT/elbow_a_hyst.check"
+  cat "$OUT/elbow_a_hyst.check"
+  grep -q '^elbow-PD log ok: .*, elbow PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; hold; velocity estimate with hysteresis; ' \
+    "$OUT/elbow_a_hyst.check"
+  refused_by_float_modes "$OUT/elbow_a_hyst.csv" elbow
+  echo "candidate A: the hold with the velocity hysteresis says so and validates"
+
   # C2: the motion stop at A: the elbow itself moved 0.4 rad in 0.1 s after
   # the release (4 rad/s), as S2 moves joint 2; it stops the run on speed.
   start_emu "$LINK8" "$OUT/emu8.log" --ramp 5:5.5:0.4:0.1
@@ -1804,7 +1865,7 @@ EOF
   stop_summary_of "$OUT/elbow_a_neg.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
   a_rows "$OUT/elbow_a_neg.csv" "$CURRENT_LIMIT5" 3072 1918 -1
   echo "candidate A: capped at 1.0 Nm both ways, unclamped by the limiter on a gravity term below -1 Nm"
-  GOOD="$GOOD elbow_a elbow_a_neg elbow_a_stop"
+  GOOD="$GOOD elbow_a elbow_a_neg elbow_a_stop elbow_a_hyst"
 
   # Phase D: candidate A's reference step (--level A --step positive|
   # negative: elbow_pd::kCandidateAStepRad, 10 degrees, all at once,
@@ -3825,6 +3886,17 @@ if [ "$MODE" = reply ]; then
     's/^\(# pd: .*\) motion=hold amplitude_rad=0 /\1 motion=move amplitude_rad=0.2 /'
   bad_sed bad_a_level4 elbow_a 's/^# pd: joint=3 level=A /# pd: joint=3 level=4 /'
   bad_sed bad_ladder_as_a elbow_hold 's/^# pd: joint=3 level=1 /# pd: joint=3 level=A /'
+  # candidate A's velocity estimate: an unknown hysteresis, half of the
+  # pair either way, and the hysteresis relabelled as the ladder's level 3
+  # (on the elbow the ladder has none)
+  bad_sed bad_a_hyst_unknown elbow_a \
+    's/^\(# pd: .*\) vel_hyst_rad=0 /\1 vel_hyst_rad=0.002 /'
+  bad_sed bad_a_res_only elbow_a \
+    's/^\(# pd: .*\) vel_res_tau_s=0 /\1 vel_res_tau_s=0.03 /'
+  bad_sed bad_a_hyst_only elbow_a_hyst \
+    's/^\(# pd: .*\) vel_res_tau_s=0.03 /\1 vel_res_tau_s=0 /'
+  bad_sed bad_a_hyst_as_level3 elbow_a_hyst \
+    's/^# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 /# pd: joint=3 level=3 kp=1.5 kd=0.25 cap_nm=0.5 /'
   # candidate A's step (motion=step: level=A on the elbow only, 10 degrees
   # unsigned, 8 s after the marker): relabelled with level 3's values, or as
   # the wrist's level 1, another amplitude or delay, the stepped rows one
@@ -3866,6 +3938,10 @@ expected_reason() {
   case "$1" in
     bad_a_cap) echo "--pd: candidate A declares cap_nm=0.5, the tuning table says 1" ;;
     bad_a_kp) echo "--pd: candidate A declares kp=1.5, the tuning table says 8" ;;
+    bad_a_hyst_unknown) echo "--pd: velocity estimate vel_hyst_rad=0.002 vel_res_tau_s=0: neither the default (both" ;;
+    bad_a_res_only) echo "--pd: velocity estimate vel_hyst_rad=0 vel_res_tau_s=0.03: neither the default (both" ;;
+    bad_a_hyst_only) echo "vel_res_tau_s=0: neither the default (both" ;;
+    bad_a_hyst_as_level3) echo "at level 3 on the elbow, which has the velocity hysteresis with candidate A only (both must be 0)" ;;
     bad_a_joint6) echo "--pd: the PD is on joint 6, not the elbow joint 3" ;;
     bad_a_wrist) echo "--pd: candidate A declares kp=8, the tuning table says 5" ;;
     bad_a_move) echo "--pd: a candidate-A log with motion=move (candidate A runs as a hold, or a hold with its reference step: never a move)" ;;
@@ -4008,8 +4084,28 @@ if [ "$MODE" = grid ]; then
     --loop grid --level 1
   refuse "x7_pd --joint elbow requires --loop reply" "$PD" --joint elbow \
     --level 1
-  refuse "x7_pd --joint elbow refuses --velocity-hysteresis" "$PD" \
+  refuse "x7_pd --joint elbow refuses --velocity-hysteresis at a ladder level: on the elbow the hysteresis is offered with --level A only" "$PD" \
     --joint elbow --loop reply --level 1 --velocity-hysteresis
+  # With --level A the hysteresis is offered on every joint: on the elbow
+  # and the wrist (the other joints run it, joints mode, J1b) the command
+  # passes every check before the bus and fails only at the port.
+  reaches_port() {
+    local log="$OUT/reaches.csv" why
+    rm -f "$log"
+    if why=$("$@" --config "$CONFIG" --port /nonexistent-rtctrl-port \
+        --log "$log" 2>&1); then
+      echo "ran without a port: $*"; exit 1
+    fi
+    echo "$why" | grep -q "cannot open /nonexistent-rtctrl-port" || {
+      echo "refused before the port: $*"; echo "$why"; exit 1;
+    }
+  }
+  reaches_port "$PD" --joint elbow --loop reply --level A \
+    --velocity-hysteresis
+  reaches_port "$PD" --joint elbow --loop reply --level A --step positive \
+    --velocity-hysteresis
+  reaches_port "$PD" --joint wrist --loop reply --level A \
+    --velocity-hysteresis
   refuse "--level must be one of the elbow PD's gain levels 1..3, not 4" \
     "$PD" --joint elbow --loop reply --level 4
   refuse "x7_pd requires --level N, one of the elbow PD's gain levels" \
@@ -4018,12 +4114,10 @@ if [ "$MODE" = grid ]; then
     "$PD" --joint elbow --loop reply --level 1 --feel
   # --level A (candidate A): the capital letter only, as a hold, never with
   # --breakaway, on the reply-paced loop only; on the wrist (named or by
-  # default) never with --move or --velocity-hysteresis, nor on the grid
-  # loop.
+  # default) never with --move, nor on the grid loop (with
+  # --velocity-hysteresis it runs: the joints' J1b holds).
   refuse "x7_pd --level A refuses --move: candidate A's first trial is a hold, with no reference motion" \
     "$PD" --loop reply --level A --move
-  refuse "x7_pd --level A refuses --velocity-hysteresis: candidate A runs with the default velocity estimate" \
-    "$PD" --joint wrist --loop reply --level A --velocity-hysteresis
   refuse "x7_pd --level A requires --loop reply: candidate A runs on the reply-paced loop only" \
     "$PD" --loop grid --level A
   refuse "--level must be one of the elbow PD's gain levels 1..3, not a (candidate A is --level A, the capital letter only)" \

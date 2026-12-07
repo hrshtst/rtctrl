@@ -127,14 +127,15 @@ anchor is depends on the header's generation:
     and the summary line says the motion stop ended it.
 An elbow-PD log (x7_pd --joint elbow: "# run_mode: elbow-pd") is read the
 same way against the elbow's table (rtctrl::arm::tuning::elbow_pd: joint 3,
-its own ladder, amplitude and peak speed, no velocity hysteresis); it
+its own ladder, amplitude and peak speed, no velocity hysteresis at a
+ladder level); it
 exists only on the reply-paced loop and in the newest generation, and every
 mode but --pd refuses it as the wrist's is refused. Every PD check above
 reads the selected joint's columns (q3, clamped3 and gated3 on the elbow).
 x7_pd runs on every arm joint (--joint pan, tilt, twist, elbow, forearm,
 flex or wrist: joints 0 to 6, "# run_mode: <name>-pd"). The five joints
-other than the wrist and the elbow have no gain ladder, no --move, no
-velocity hysteresis and no probe: their logs say level=A only, exist only
+other than the wrist and the elbow have no gain ladder, no --move and no
+probe: their logs say level=A only, exist only
 on the reply-paced loop and in the newest generation, and every mode but
 --pd refuses them as the wrist's is refused. Every log is read against its
 run mode's joint (the "# pd:" line's joint must be that joint) and that
@@ -921,7 +922,9 @@ WRIST_PD_MIN_LEG_S = 0.2  # JointPd::kMinMoveLegS
 # x7_pd --joint elbow (--pd, run_mode elbow-pd): mirroring
 # rtctrl::arm::tuning::elbow_pd. The move delay and the shortest leg are the
 # app's and JointPd's, shared with the wrist; the velocity hysteresis is not
-# offered.
+# offered at a ladder level (with candidate A it is, on every joint, with
+# the wrist's two values: arm_pd::kVelocityHysteresis and
+# kVelocityResidualTau).
 ELBOW_PD_JOINT = 3
 ELBOW_PD_LEVELS = ((0.6, 0.15), (1.0, 0.20), (1.5, 0.25))
 ELBOW_PD_CAP_NM = 0.5
@@ -1023,8 +1026,8 @@ PD_TABLES = {
         "candidate_a_step": candidate_a_step_of(ELBOW_PD_JOINT)},
 }
 # The joints without a ladder (x7_pd's candidateAOnlySpec): candidate A
-# only, the velocity filter and the gain ramp elbow_pd's, no velocity
-# hysteresis, and no --move (amplitude and peak speed 0, as the "# pd:"
+# only, the velocity filter and the gain ramp elbow_pd's, the velocity
+# hysteresis with candidate A only (there is no ladder), and no --move (amplitude and peak speed 0, as the "# pd:"
 # line declares them).
 for _joint, _title in ((0, "the shoulder pan joint"),
                        (1, "the shoulder tilt joint"),
@@ -1455,11 +1458,14 @@ if pd:
         if hyst == 0.0 and res_tau == 0.0:
             pd_hysteresis = False
         else:
-            assert pd_table["hysteresis"], (
+            # at a ladder level the hysteresis is the wrist's; with
+            # candidate A it is offered on every joint (the same values)
+            assert pd_table["hysteresis"] or pd_level == "A", (
                 f"--pd: velocity estimate vel_hyst_rad="
                 f"{pd_params['vel_hyst_rad']} vel_res_tau_s="
-                f"{pd_params['vel_res_tau_s']} on the {pd_table['name']}, "
-                "which has no velocity hysteresis (both must be 0)")
+                f"{pd_params['vel_res_tau_s']} at level {pd_level} on the "
+                f"{pd_table['name']}, which has the velocity hysteresis "
+                "with candidate A only (both must be 0)")
             assert (abs(hyst - WRIST_PD_VEL_HYST_RAD) <= 1e-11
                     and abs(res_tau - WRIST_PD_VEL_RES_TAU_S) <= 1e-12), (
                 f"--pd: velocity estimate vel_hyst_rad="

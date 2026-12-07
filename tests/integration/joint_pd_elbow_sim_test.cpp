@@ -97,6 +97,24 @@ namespace tuning = rtctrl::arm::tuning;
 namespace {
 
 constexpr double kVelTau = 0.12;  // LaggedArm's servo-style dq lag [s]
+
+// Candidate A's optional velocity estimate (x7_pd --level A
+// --velocity-hysteresis: arm_pd::kVelocityHysteresis and
+// kVelocityResidualTau) in the candidates' runners (runCandidate, runFlex,
+// runFlexStep): a case's `hysteresis` field. Its default is the
+// environment's RTCTRL_VEL_HYST=1, for exploration only: to repeat the
+// hidden checks with the option and to read which of the regular cases'
+// assertions it keeps. The suite runs without it, so every regular case
+// asserts the default estimate unless it sets the field itself.
+bool exploreHysteresis() {
+  const char* e = std::getenv("RTCTRL_VEL_HYST");
+  return e != nullptr && std::atof(e) > 0.5;
+}
+void applyEstimator(JointPd& pd, bool hysteresis) {
+  if (!hysteresis) return;
+  pd.setVelocityHysteresis(tuning::arm_pd::kVelocityHysteresis);
+  pd.setVelocityResidualTau(tuning::arm_pd::kVelocityResidualTau);
+}
 constexpr double kPosLsb = x7::LaggedArm::kPosLsb;
 constexpr const char* kModelPath = "models/crane_x7/crane_x7.ztk";
 // The model's link-side inertia about the elbow axis (0.028 to 0.031
@@ -124,6 +142,7 @@ struct Case {
   int delay_cycles = 1;
   bool gaps = true;
   double flicker = 0.0;
+  bool hysteresis = exploreHysteresis();  // runCandidate only
   // a constant torque on `load_joint` from kLoadStartS to load_end
   double load = 0.0;
   int load_joint = elbow::kJoint;
@@ -415,6 +434,7 @@ struct FlexCase {
   double b_l = 0.0;       // link-side viscous damping [Nm s/rad]
   int delay_cycles = 1;
   bool quantize = true;
+  bool hysteresis = exploreHysteresis();  // runFlex only
   double deflect = 0.05;  // initial gear deflection [rad]
   // the transmission mode's amplitude is compared between two windows
   double w1 = 0.3, w2 = 2.3, window = 0.5;
@@ -534,6 +554,7 @@ FlexResult runFlex(const FlexCase& c, HoldMeter* hold = nullptr) {
   JointPd pd{model, map};
   pd.setJoint(c.joint, c.kp, c.kd, c.cap);
   pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  applyEstimator(pd, c.hysteresis);
   pd.setRampTime(0.0);
 
   FlexResult r;
@@ -2379,6 +2400,7 @@ Result runCandidate(const Case& c, double cap, const ElbowFriction& f,
   JointPd pd{model, map};
   pd.setJoint(elbow::kJoint, c.kp, c.kd, cap);
   pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  applyEstimator(pd, c.hysteresis);
   pd.setRampTime(elbow::kRampS);
   pd.setDeferredEngage(true);
 
@@ -3577,6 +3599,77 @@ TEST_CASE("elbow PD candidate A: the hands-off hold with dry friction and "
   }
 }
 
+// The same hold with candidate A's optional velocity estimate (x7_pd
+// --level A --velocity-hysteresis), on the two settings where the default
+// estimate leaves a ripple: the flicker and the 13 Hz flexible joint
+// (sections (b) and (c) above; (a) has no feedback at all). Measured
+// 2026-12-07.
+TEST_CASE("elbow PD candidate A with the velocity hysteresis: the hands-off "
+          "hold with encoder flicker and on the 13 Hz flexible joint",
+          "[joint_pd][elbow][sim][1khz][flex][elbow_pd_a]") {
+  SECTION("(b) the rigid joint without friction and with encoder flicker") {
+    Case c;
+    c.kp = kA.kp;
+    c.kd = kA.kd;
+    c.rotor = 0.02;
+    c.flicker = 0.5;
+    c.damping = 0.0;
+    c.duration = kAHoldStartS + kAHoldS;
+    c.hysteresis = true;
+    HoldMeter h;
+    h.t0 = kAHoldStartS;
+    h.span = kAHoldS;
+    const Result r = runCandidate(c, kA.cap, {}, nullptr, &h);
+    print("A hold flick hyst", c, r);
+    printHold("(b) rigid, flicker 0.5, hysteresis", h);
+    REQUIRE(r.end == RunEnd::kCompleted);
+    REQUIRE(h.n > 0);
+    // H1: three counts again (-856, -855, -854).
+    CHECK(h.max_off <= kAHoldCounts);
+    // H2, not met with the default estimate (0.200 Nm), is met: 0.030 Nm.
+    // A reading that jumps by two counts moves the differentiated
+    // position by one.
+    CHECK(h.max_tau <= kAHoldTorqueNm);
+    // The ripple: 17.1 mNm RMS in the first and the last 2 s (73.6 and
+    // 72.9 with the default estimate).
+    CHECK(h.rmsLast() <= kAHoldGrowth * h.rmsFirst());
+    CHECK(h.rmsLast() <= 0.025);
+  }
+  SECTION("(c) the 13 Hz flexible joint") {
+    for (double j_m : kRotors) {
+      FlexCase c;
+      c.kp = kA.kp;
+      c.kd = kA.kd;
+      c.cap = kA.cap;
+      c.j_m = j_m;
+      c.duration = kAFlexRunS;
+      c.hysteresis = true;
+      HoldMeter h;
+      h.t0 = kAFlexHoldStartS;
+      h.span = kAHoldS;
+      const FlexResult r = runFlex(c, &h);
+      print("A 13 Hz hyst", c, r);
+      char what[48];
+      std::snprintf(what, sizeof what, "(c) 13 Hz, J_m %.3f, hyst", j_m);
+      printHold(what, h);
+      INFO("J_m " << j_m);
+      REQUIRE(r.ran);
+      REQUIRE(h.n > 0);
+      // H1: the reading still visits both neighbours of the reference's
+      // count, in rare bursts (18, 6 and 22 changes in 6 s; 301, 28 and 14
+      // with the default estimate).
+      CHECK(h.max_off <= kAHoldCounts);
+      // H2: at most 0.025 Nm (0.109 with the default estimate).
+      CHECK(h.max_tau <= kAHoldTorqueNm);
+      // H3's ratio is not asserted: between bursts a 2 s window has no
+      // feedback at all (RMS first and last 2 s: 3.3 and 0.0 mNm, 0.0 and
+      // 4.2, 5.5 and 5.5). The last window's level is: under 10 mNm, where
+      // the default estimate leaves 37.5, 11.8 and 7.4 mNm.
+      CHECK(h.rmsLast() <= 0.010);
+    }
+  }
+}
+
 // Hidden, exploratory, not part of the suite: the flexible joint's hold of
 // the case above ((c)) at other gains, to show which gain keeps its limit
 // cycle alive. Measurements only: the checks are the scenario's
@@ -4060,7 +4153,10 @@ struct FlexStepProbe : CycleObserver {
 // deflection (c.deflect is not used: the joint rests from the start), with
 // the app's engagement and ramp, stepped in the direction `sign` by
 // `step_rad` (the joint's own step in the tuning table when not given).
-FlexStepResult runFlexStep(const FlexCase& c, int sign, double step_rad = 0.0) {
+// `hysteresis` runs the PD with candidate A's optional velocity estimate
+// (arm_pd::kVelocityHysteresis and kVelocityResidualTau).
+FlexStepResult runFlexStep(const FlexCase& c, int sign, double step_rad = 0.0,
+                           bool hysteresis = false) {
   if (step_rad <= 0.0) step_rad = tuning::arm_pd::kJoints[c.joint].step_rad;
   x7::TwoMassArm::Options topt;
   topt.control_dt = 0.001;
@@ -4079,6 +4175,10 @@ FlexStepResult runFlexStep(const FlexCase& c, int sign, double step_rad = 0.0) {
   JointPd pd{model, map};
   pd.setJoint(c.joint, c.kp, c.kd, c.cap);
   pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  if (hysteresis) {
+    pd.setVelocityHysteresis(tuning::arm_pd::kVelocityHysteresis);
+    pd.setVelocityResidualTau(tuning::arm_pd::kVelocityResidualTau);
+  }
   pd.setRampTime(elbow::kRampS);
   pd.setDeferredEngage(true);
 
@@ -4666,7 +4766,8 @@ TEST_CASE("elbow PD candidate A step screen: the step over the screen's grid "
 // dead time. Joints: RTCTRL_FLEX_JOINTS ("3,4,5,6"; default the three small
 // joints 4, 5, 6). Gains: each joint's candidate A, or every triple of
 // RTCTRL_FLEX_GAINS ("kp:kd:cap;kp:kd:cap"). Step: each joint's own, or
-// RTCTRL_STEP_DEG.
+// RTCTRL_STEP_DEG. RTCTRL_VEL_HYST=1: with candidate A's optional velocity
+// hysteresis.
 TEST_CASE("arm PD explore flex step: the reference step over the "
           "transmission's stiffness",
           "[.][arm_flex_step]") {
@@ -4695,6 +4796,8 @@ TEST_CASE("arm PD explore flex step: the reference step over the "
   }
   double step_deg = 0.0;  // 0: the tuning table's
   if (const char* e = std::getenv("RTCTRL_STEP_DEG")) step_deg = std::atof(e);
+  const bool hysteresis = exploreHysteresis();
+  if (hysteresis) std::printf("velocity hysteresis on\n");
   // the link inertia about each joint's axis [kg m^2], the smaller of the
   // flexible hold screen's two ends
   const double link[] = {0.038, 0.059, 0.018, kElbowLinkInertia,
@@ -4728,7 +4831,8 @@ TEST_CASE("arm PD explore flex step: the reference step over the "
             const double k_g =
                 x7::TwoMassArm::plantMode(c.j_l, c.j_m, c.f_hz, c.zeta).k_g;
             const FlexStepResult r =
-                runFlexStep(c, +1, step_deg > 0.0 ? step_deg / kRadToDeg : 0.0);
+                runFlexStep(c, +1, step_deg > 0.0 ? step_deg / kRadToDeg : 0.0,
+                            hysteresis);
             std::printf(
                 "flexstep kp %.2f kd %.3f cap %.2f | j%d J_m %.3f k %6.2f "
                 "Nm/rad (%5.1f Hz) delay %d | %s done %d | peak link speed "

@@ -1197,8 +1197,9 @@ other joint. It takes the float's options except `--feel`, plus:
   and `wrist` the wrist rotation (6, ID 8). The wrist and the elbow each
   have their own gain ladder and reference motion; the other five have
   neither and run candidate A only (`--level A`, below). Every joint but
-  the wrist runs on the reply-paced loop only and without
-  `--velocity-hysteresis`.
+  the wrist runs on the reply-paced loop only. `--velocity-hysteresis` is
+  offered at the wrist's gain levels and, on every joint, with
+  `--level A`.
 - `--loop grid|reply` (required here; there is no default): on the 100 Hz
   loop only the wrist's level 1 runs, without `--velocity-hysteresis`.
 - `--level N` (the wrist and the elbow only; required, 1 to 3): the gain
@@ -1213,7 +1214,8 @@ other joint. It takes the float's options except `--feel`, plus:
   screened only in a rigid tracking simulation, to be replaced joint by
   joint after their own runs. It runs as a hold, as a hold with
   one reference step (`--step`, below) or following a recorded motion
-  (`--track`, below); `--move` and `--velocity-hysteresis` are refused.
+  (`--track`, below), each with or without `--velocity-hysteresis`;
+  `--move` is refused.
   Once the elbow's friction lets go it returns the forearm
   fast, up to about 2 rad/s in simulation, which is where the motion
   stop acts; where friction plus an opposing load reach the cap it does
@@ -1291,10 +1293,12 @@ other joint. It takes the float's options except `--feel`, plus:
   little room, or with the joint outside its limits at the marker, the
   motion is refused and the joint holds. Without `--move`
   the joint holds its position.
-- `--velocity-hysteresis` (the wrist's gain levels only): the velocity
-  estimate that keeps
+- `--velocity-hysteresis` (the wrist's gain levels, and `--level A` on
+  every joint): the velocity estimate that keeps
   encoder flicker out of the damping torque. It costs stability margin in
-  simulation and is not the default (see the near-1 kHz page).
+  simulation and is not the default (see the near-1 kHz page). With it the
+  console's controller line and headline say `velocity hysteresis on`, and
+  the log's `# pd:` line carries its two values.
 
 ```sh
 ./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \

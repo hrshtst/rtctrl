@@ -27,6 +27,17 @@
 //                             (default: a grid of 24)
 //   RTCTRL_TRACK_RELEASES="a,b,..."  release postures [deg] from the first
 //                             frame (default 5,-20,20)
+//   RTCTRL_VEL_HYST=1         every case of this file runs the PD with
+//                             candidate A's optional velocity estimate
+//                             (arm_pd::kVelocityHysteresis and
+//                             kVelocityResidualTau; default: off)
+//   RTCTRL_FLICKER=p          each encoder reading is one count high with
+//                             probability p (LaggedArm's pos_flicker;
+//                             default 0)
+//   RTCTRL_STEP_FS="a,b,..."  the step screen's breakaway frictions [Nm]
+//                             (default 0.02,0.07,0.2,0.5)
+//   RTCTRL_STEP_ONE=1         the step screen runs RTCTRL_STEP_JOINTS's
+//                             joint only (default: from it to joint 6)
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -87,6 +98,21 @@ const std::vector<double> kOtherStatic{1.5, 1.5, 0.6, 0.48,
 const std::vector<double> kOtherKinetic{1.2, 1.2, 0.5, 0.19,
                                         0.04, 0.15, 0.15, 0.0};
 constexpr double kOtherRotor = 0.05;  // [kg m^2]
+
+double envNumber(const char* name, double fallback) {
+  const char* e = std::getenv(name);
+  return e != nullptr && *e != '\0' ? std::atof(e) : fallback;
+}
+
+// RTCTRL_VEL_HYST: candidate A's optional velocity estimate.
+void applyEstimator(JointPd& pd) {
+  if (envNumber("RTCTRL_VEL_HYST", 0.0) > 0.5) {
+    pd.setVelocityHysteresis(
+        rtctrl::arm::tuning::arm_pd::kVelocityHysteresis);
+    pd.setVelocityResidualTau(
+        rtctrl::arm::tuning::arm_pd::kVelocityResidualTau);
+  }
+}
 
 MotionEnvelope::Limits unlimited() {
   MotionEnvelope::Limits l;
@@ -338,12 +364,14 @@ Result runTrack(const Scenario& c) {
   x7::LaggedArmOptions lag;
   lag.delay_cycles = 1;
   lag.first_passthrough = false;
+  lag.pos_flicker = envNumber("RTCTRL_FLICKER", 0.0);
   x7::LaggedArm lagged{sim, kVelTau, lag};
   ChainModel model{opt.model_path};
   JointMap map{model};
   JointPd pd{model, map};
   pd.setJoint(jt, c.set.kp, c.set.kd, c.set.cap);
   pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  applyEstimator(pd);
   pd.setRampTime(elbow::kRampS);
   pd.setDeferredEngage(true);
   JointPd::TrackFeedforward ff;  // the blend speed stays the default
@@ -660,6 +688,39 @@ struct StepResult {
   double stop_after_s = 0.0;
   double others_travel_deg = 0.0;
   int others_joint = -1;
+  // at rest: the second before the step, and 2 to 4 s after it (the
+  // reading's span [counts], its changes per second, and the feedback
+  // torque's ripple and largest magnitude [Nm])
+  double pre_swing = 0.0, pre_changes = 0.0, pre_rms = 0.0, pre_max = 0.0;
+  double post_swing = 0.0, post_changes = 0.0, post_rms = 0.0;
+  double post_max = 0.0;
+};
+
+// A resting joint's reading [counts] and feedback torque [Nm] over a window.
+struct RestMeter {
+  void add(double q_counts, double tau) {
+    if (n == 0) {
+      lo = hi = q_counts;
+    } else {
+      lo = std::min(lo, q_counts);
+      hi = std::max(hi, q_counts);
+      if (q_counts != last) ++changes;
+    }
+    last = q_counts;
+    sum += tau;
+    sum2 += tau * tau;
+    peak = std::max(peak, std::fabs(tau));
+    ++n;
+  }
+  double swing() const { return n > 0 ? hi - lo : 0.0; }
+  double perSecond(double seconds) const { return changes / seconds; }
+  double rms() const {
+    if (n == 0) return 0.0;
+    const double mean = sum / n;
+    return std::sqrt(std::max(0.0, sum2 / n - mean * mean));
+  }
+  int n = 0, changes = 0;
+  double lo = 0.0, hi = 0.0, last = 0.0, sum = 0.0, sum2 = 0.0, peak = 0.0;
 };
 
 struct StepProbe : CycleObserver {
@@ -694,6 +755,11 @@ struct StepProbe : CycleObserver {
     }
     const JointPd::Telemetry& tel = pd_.telemetry(j_);
     const JointPd::StepState st = pd_.stepState(j_);
+    const double since_engage = t - pd_.engageTime();
+    if (st != JointPd::StepState::kTaken && since_engage >= 1.0 &&
+        since_engage < kStepDelayS) {
+      pre_.add(std::round(state.q[j_] / kStepLsb), tel.tau_pd);
+    }
     if (st == JointPd::StepState::kNotAtRest) {
       r_.done = true;
       return false;
@@ -715,7 +781,18 @@ struct StepProbe : CycleObserver {
         r_.overshoot_deg, kRadToDeg * c_.sign * (state.q[j_] - tel.q_ref));
     r_.peak_pd = std::max(r_.peak_pd, std::fabs(tel.tau_pd));
     history_.emplace_back(since, state.q[j_]);
+    if (since >= 2.0) {
+      post_.add(std::round(state.q[j_] / kStepLsb), tel.tau_pd);
+    }
     if (since < kStepWatchS) return true;
+    r_.pre_swing = pre_.swing();
+    r_.pre_changes = pre_.perSecond(kStepDelayS - 1.0);
+    r_.pre_rms = pre_.rms();
+    r_.pre_max = pre_.peak;
+    r_.post_swing = post_.swing();
+    r_.post_changes = post_.perSecond(kStepWatchS - 2.0);
+    r_.post_rms = post_.rms();
+    r_.post_max = post_.peak;
 
     const double final_q = state.q[j_];
     for (const auto& h : history_) {
@@ -749,6 +826,7 @@ struct StepProbe : CycleObserver {
   MotionEnvelope app_;
   MotionEnvelope wide_{unlimited()};
   bool engage_asked_ = false, step_asked_ = false;
+  RestMeter pre_, post_;
   double t_step_ = 0.0, q_step_ = 0.0, stop_t_ = 0.0;
   std::vector<std::pair<double, double>> history_;
 };
@@ -773,12 +851,14 @@ StepResult runStep(const StepScenario& c) {
   lag.delay_cycles = 1;
   lag.first_passthrough = false;
   lag.quantize_pos = true;
+  lag.pos_flicker = envNumber("RTCTRL_FLICKER", 0.0);
   x7::LaggedArm lagged{sim, kVelTau, lag};
   ChainModel model{opt.model_path};
   JointMap map{model};
   JointPd pd{model, map};
   pd.setJoint(jt, c.set.kp, c.set.kd, c.set.cap);
   pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  applyEstimator(pd);
   pd.setRampTime(elbow::kRampS);
   pd.setDeferredEngage(true);
 
@@ -809,7 +889,7 @@ TEST_CASE("joint step explore: candidate A's reference step on every arm "
   }
   // RTCTRL_STEP_DEG: another step size [deg] for every joint (default: each
   // joint's own, arm_pd::kJoints); RTCTRL_STEP_JOINTS: only the joints from
-  // this one on.
+  // this one on, or with RTCTRL_STEP_ONE=1 only this one.
   double step_rad = 0.0;
   const char* step_text = std::getenv("RTCTRL_STEP_DEG");
   if (step_text != nullptr && *step_text != '\0') {
@@ -824,16 +904,23 @@ TEST_CASE("joint step explore: candidate A's reference step on every arm "
   if (from_text != nullptr && *from_text != '\0') {
     first_joint = std::atoi(from_text);
   }
+  const int last_joint =
+      envNumber("RTCTRL_STEP_ONE", 0.0) > 0.5 ? first_joint : kArmJoints - 1;
   if (step_rad > 0.0) {
-    std::printf("reference step of %.1f degrees, joints %d to 6\n",
-                kRadToDeg * step_rad, first_joint);
+    std::printf("reference step of %.1f degrees, joints %d to %d\n",
+                kRadToDeg * step_rad, first_joint, last_joint);
   } else {
-    std::printf("reference step of each joint's own size, joints %d to 6\n",
-                first_joint);
+    std::printf("reference step of each joint's own size, joints %d to %d\n",
+                first_joint, last_joint);
   }
   for (const auto& figures : rtctrl::arm::tuning::arm_pd::kJoints) {
-    if (figures.joint < first_joint) continue;
-    for (double fs : {0.02, 0.07, 0.2, 0.5}) {
+    if (figures.joint < first_joint || figures.joint > last_joint) continue;
+    std::vector<double> fs_list{0.02, 0.07, 0.2, 0.5};
+    if (const char* e = std::getenv("RTCTRL_STEP_FS")) {
+      fs_list.clear();
+      REQUIRE(parseNumbers(e, ',', fs_list));
+    }
+    for (double fs : fs_list) {
       for (double ratio : {0.5, 1.0}) {
         for (double rotor : {0.005, 0.02, 0.05}) {
           for (int sign : {1, -1}) {
@@ -864,6 +951,13 @@ TEST_CASE("joint step explore: candidate A's reference step on every arm "
                           x7::gravity::motionStopKindName(r.stop.kind),
                           r.stop.joint, r.stop_after_s);
             }
+            std::printf(
+                " | rest before: swing %.0f cnt, %.0f changes/s, pd rms "
+                "%.1f max %.1f mNm | rest after: swing %.0f cnt, %.0f "
+                "changes/s, pd rms %.1f max %.1f mNm",
+                r.pre_swing, r.pre_changes, 1e3 * r.pre_rms, 1e3 * r.pre_max,
+                r.post_swing, r.post_changes, 1e3 * r.post_rms,
+                1e3 * r.post_max);
             std::printf("%s\n", r.done ? "" : "  NOT DONE");
             CHECK(r.done);
           }
@@ -1012,6 +1106,7 @@ FlexTrackResult runFlexTrack(const SplineTrajectory& motion,
   lag.delay_cycles = c.delay_cycles;
   lag.first_passthrough = false;
   lag.quantize_pos = true;
+  lag.pos_flicker = envNumber("RTCTRL_FLICKER", 0.0);
   x7::LaggedArm lagged{plant, kVelTau, lag};
   ChainModel model{kModelPath};
   model.scaleMassProperties(1e-9);  // no gravity in this fixture
@@ -1020,6 +1115,7 @@ FlexTrackResult runFlexTrack(const SplineTrajectory& motion,
   pd.setJoint(c.joint, row.candidate_a.kp, row.candidate_a.kd,
               row.candidate_a_cap_nm);
   pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
+  applyEstimator(pd);
   pd.setRampTime(elbow::kRampS);
   pd.setDeferredEngage(true);
   JointPd::TrackFeedforward ff;

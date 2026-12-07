@@ -230,8 +230,7 @@
 //      ladder, with its own cap, candidate_a_cap_nm; PdJointSpec::figures)
 //      instead of a ladder level. Refused before the log is created and
 //      before any bus contact: with --move (the reference motion is not
-//      part of A's first trial), with --velocity-hysteresis (A runs with the
-//      default velocity estimate), on --loop grid (the wrist's grid loop
+//      part of A's first trial), on --loop grid (the wrist's grid loop
 //      runs its level 1 only), and, as every level, with
 //      --breakaway; any other token (a lower-case a too) is refused as an
 //      unknown level. Everything below holds for A unchanged, with the
@@ -354,10 +353,10 @@
 //      --velocity-hysteresis: levels 2 and 3 and the hysteresis are
 //      qualified in simulation on the reply-paced loop only (at 100 Hz,
 //      level 3 oscillates against the cap in simulation). Every other joint
-//      requires --loop reply and refuses --velocity-hysteresis (offered on
-//      the wrist only), and candidate A requires --loop reply on the wrist
-//      too. Each refusal comes before the log is created and before any bus
-//      contact.
+//      requires --loop reply and refuses --velocity-hysteresis at a ladder
+//      level (there it is the wrist's only), and candidate A requires
+//      --loop reply on the wrist too. Each refusal comes before the log is
+//      created and before any bus contact.
 //    * PD runs are demonstrations, never acceptance evidence: the default
 //      evaluation window is 30 s (default duration 45 s), the window keeps
 //      the reviewed 5..50 s range and the duration rules, and the 10 s
@@ -393,10 +392,12 @@
 //      watchdog, not to the verified shutdown. A run the motion stop ended
 //      is unsuccessful (exit status 1, as every other unsuccessful end).
 //      The instructions before the switch say so.
-//    * --velocity-hysteresis (wrist only) switches the PD's velocity
-//      estimate to the hysteresis variant (wrist_pd::kVelocityHysteresis
-//      and kVelocityResidualTau; JointPd explains it). The default is the
-//      estimate that ran on the arm on 2026-11-30.
+//    * --velocity-hysteresis (at a ladder level on the wrist only; with
+//      --level A on every joint, with a hold, --step or --track) switches
+//      the PD's velocity estimate to the hysteresis variant
+//      (wrist_pd::kVelocityHysteresis and kVelocityResidualTau, which
+//      arm_pd names for candidate A; JointPd explains it). The default is
+//      the estimate that ran on the arm on 2026-11-30.
 //    * --move: the observer of the engaging sample chooses the direction
 //      from the ANCHOR and the joint's soft limits
 //      (gravity/wrist_pd_support.hpp), so the whole planned excursion is
@@ -676,8 +677,8 @@ struct PdJointSpec {
   int level_count;
   double torque_cap_nm;
   double velocity_filter_tau;  // [s]
-  // --velocity-hysteresis: offered or not, and its two values (0 when not
-  // offered).
+  // --velocity-hysteresis: offered at the joint's ladder levels or not
+  // (with --level A it is offered on every joint), and its two values.
   bool velocity_hysteresis_offered;
   double velocity_hysteresis_rad;
   double velocity_residual_tau;  // [s]
@@ -746,8 +747,8 @@ constexpr PdJointSpec candidateAOnlySpec(
       0.0,                                    // torque_cap_nm
       elbow_pd::kVelocityFilterTau,           // velocity_filter_tau
       false,                                  // velocity_hysteresis_offered
-      0.0,                                    // velocity_hysteresis_rad
-      0.0,                                    // velocity_residual_tau
+      arm_pd::kVelocityHysteresis,            // velocity_hysteresis_rad
+      arm_pd::kVelocityResidualTau,           // velocity_residual_tau
       elbow_pd::kRampS,                       // ramp_s
       0.0,                                    // move_amplitude
       0.0,                                    // move_peak_speed
@@ -849,8 +850,8 @@ constexpr PdJointSpec kElbowPdSpec{
     elbow_pd::kTorqueCapNm,        // torque_cap_nm
     elbow_pd::kVelocityFilterTau,  // velocity_filter_tau
     false,                         // velocity_hysteresis_offered
-    0.0,                           // velocity_hysteresis_rad
-    0.0,                           // velocity_residual_tau
+    arm_pd::kVelocityHysteresis,   // velocity_hysteresis_rad
+    arm_pd::kVelocityResidualTau,  // velocity_residual_tau
     elbow_pd::kRampS,              // ramp_s
     elbow_pd::kMoveAmplitude,      // move_amplitude
     elbow_pd::kMovePeakSpeed,      // move_peak_speed
@@ -966,7 +967,7 @@ struct PdRun {
   // motion once loaded (track_info.motion: null until then).
   bool track = false;
   PdTrack track_info;
-  bool velocity_hysteresis = false;  // --velocity-hysteresis (wrist only)
+  bool velocity_hysteresis = false;  // --velocity-hysteresis
   // --breakaway: the bias direction on the joint, +1 or -1 (the first
   // leg's, with two legs); 0 for a PD run. A probe run has no level and zero
   // gains (level, kp and kd stay 0).
@@ -3494,10 +3495,11 @@ void printInstructions(bool reply, bool feel, bool demonstration,
     const PdJointSpec& spec = *pd->spec;
     std::printf("From your first ENTER on, %s is held where it is at that "
                 "moment by a PD controller (%s: Kp %.2f Nm/rad, Kd %.2f Nm "
-                "s/rad, its torque capped at %.2f Nm); until then, and on "
+                "s/rad, its torque capped at %.2f Nm%s); until then, and on "
                 "every other joint throughout, the arm floats.\n",
                 pdJointTitle(spec).c_str(), pdSettingName(*pd).c_str(),
-                pd->kp, pd->kd, pd->capNm());
+                pd->kp, pd->kd, pd->capNm(),
+                pd->velocity_hysteresis ? ", velocity hysteresis on" : "");
     // Candidate A against the ladder where its cap is larger than the
     // ladder's (the elbow: "Unlike the gain levels, candidate A's"), or
     // alone ("Candidate A's": a joint with no ladder, or the wrist, whose
@@ -4290,15 +4292,16 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "grid|reply [--rt-priority N --rt-cpu C] "
                              "[seconds] (--loop grid: the wrist at --level 1 "
                              "only, no --velocity-hysteresis; every other "
-                             "joint: --loop reply only, no "
-                             "--velocity-hysteresis; --level N: the wrist "
+                             "joint: --loop reply only; --level N: the wrist "
                              "and the elbow only; --level A: candidate A, "
-                             "every joint, --loop reply only, no --move or "
-                             "--velocity-hysteresis; --step "
+                             "every joint, --loop reply only, no --move; "
+                             "--velocity-hysteresis: with --level A on every "
+                             "joint, at a level N on the wrist only; --step "
                              "positive|negative: with --level A only)\n"
                              "       x7_pd [--config path] [--port dev] "
                              "[--log out.csv] [--joint NAME] --level A "
                              "--track motion.zvs [--speed-stop rad/s] "
+                             "[--velocity-hysteresis] "
                              "[--evaluation-time seconds] --loop reply "
                              "[--rt-priority N --rt-cpu C] [seconds] "
                              "(candidate A following a recorded motion: no "
@@ -4548,7 +4551,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   // the capital letter only, selects candidate A (level 0, the joint's own
   // gains and cap, arm_pd::kJoints): on every arm joint, as a hold (the
   // reference motion is not part of its first trial), on the reply-paced
-  // loop and with the default velocity estimate (both checked below).
+  // loop (checked below), with the default velocity estimate or, with
+  // --velocity-hysteresis, the hysteresis variant.
   if (wrist_pd_app && !pd_run.breakaway() && pd_level_token == "A") {
     if (pd_run.move) {
       std::fprintf(stderr,
@@ -4584,8 +4588,10 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     pd_run.kd = pd_spec.levels[value - 1].kd;
   }
   // x7_pd: every joint but the wrist runs on the reply-paced loop only (the
-  // 100 Hz grid loop is not offered there), and the velocity hysteresis is
-  // the wrist's.
+  // 100 Hz grid loop is not offered there), and at a ladder level the
+  // velocity hysteresis is the wrist's. With candidate A it is offered on
+  // every joint (the owner's direction of 2026-12-07, after the shoulder
+  // pan's first hold): the same estimate, arm_pd::kVelocityHysteresis.
   if (wrist_pd_app && !pd_spec.grid_loop_offered && !reply) {
     std::fprintf(stderr,
                  "x7_pd --joint %s requires --loop reply: the 100 Hz grid "
@@ -4594,20 +4600,13 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                  pd_spec.name, pd_spec.name);
     return 1;
   }
-  if (wrist_pd_app && pd_run.velocity_hysteresis &&
+  if (wrist_pd_app && pd_run.velocity_hysteresis && !pd_run.candidate_a &&
       !pd_spec.velocity_hysteresis_offered) {
     std::fprintf(stderr,
-                 "x7_pd --joint %s refuses --velocity-hysteresis: the "
-                 "hysteresis is offered on the wrist only\n",
-                 pd_spec.name);
-    return 1;
-  }
-  // x7_pd --level A runs with the default velocity estimate on every joint
-  // (on the wrist, the hysteresis stays with the ladder's levels).
-  if (wrist_pd_app && pd_run.candidate_a && pd_run.velocity_hysteresis) {
-    std::fprintf(stderr,
-                 "x7_pd --level A refuses --velocity-hysteresis: candidate A "
-                 "runs with the default velocity estimate\n");
+                 "x7_pd --joint %s refuses --velocity-hysteresis at a ladder "
+                 "level: on the %s the hysteresis is offered with --level A "
+                 "only\n",
+                 pd_spec.name, pd_spec.name);
     return 1;
   }
   // x7_pd: the loop is always named, and the 100 Hz grid loop runs only

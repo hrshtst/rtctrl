@@ -4469,3 +4469,206 @@ and 22 degrees hold. The in-run rule is unchanged. He verified the
 reader (`x7_read`: configuration order, signed radians, no torque
 enable; ID 6 the fifth joint) and supports the sitting with this
 change.
+
+### The pan's first hold flickers, and the velocity hysteresis with candidate A on every joint (2026-12-07)
+
+**Sitting 14 started and is paused after its first powered run.** The
+probe was clean (1000.03 Hz, no read or write failure). P1, the shoulder
+pan's hold under candidate A (`p1-hold.csv`), validates with
+`check_float_log.py --pd`: no capped update, no limiter row, largest
+feedback interval 1.14 ms, the other joints within 0.2 degrees, the
+forearm twist released at +3.3 degrees, between its edge marks. The arm
+was released with the upper arm leaning back 48 degrees and the elbow
+bent 115 degrees. `pd_osc.py` raised `swinging-at-rest`, and the owner
+saw the joint flicker and paused the sitting. The logs are not archived:
+the sitting is not over.
+
+**What the log shows,** over the 10 s from 2 s after the marker:
+
+| Figure | The pan's hold (P1) | The wrist rotation's hold of sitting 13 |
+|---|---|---|
+| Reading, counts from the reference | -2 to +1 (4 percent, 35, 53 and 8 percent of the rows) | two values |
+| Reading changes per second | 189 | 268 |
+| Swing in each second, peak to peak | 3 counts, steady over the 24 s of the hold | 1 count |
+| Feedback torque, ripple (RMS about its mean) | 37 mNm | 40 mNm |
+| Feedback torque, largest | 0.12 Nm | |
+| Of that, the damping term (Kd times the estimate) | 33 mNm RMS, 99 mNm at the most | |
+| Of that, the proportional term | 8 mNm RMS, 25 mNm at the most | |
+| Error power | 61 percent between 2 and 5 Hz, peak at 4.4 Hz | |
+
+- **The ripple is the known one.** One count that flips within a
+  millisecond reads as 0.4 rad/s behind the 3 ms low-pass, and the
+  damping gain answers with 0.1 Nm. The wrist rotation's hold had the
+  same ripple and stayed on two values.
+- **The pan moves on it.** One count of error is 12 mNm of proportional
+  torque. The pan's friction is of that order or below (0.01 Nm in
+  September's log), so the joint creeps over a count boundary and the
+  kicks carry it back: a slow swing of three counts, about 0.26 degrees.
+  This is my reading of the log. It is not shown by a controlled
+  experiment.
+
+**The estimators replayed on P1's readings** (open loop: what each would
+have output on the same readings, not what the joint would then have
+done; the default's replay reproduces the logged estimate within
+0.01 rad/s):
+
+| Velocity estimate | Damping torque, RMS | Largest |
+|---|---|---|
+| As run: 3 ms low-pass, Kd 0.25 | 32.6 mNm | 98.6 mNm |
+| 5 ms low-pass | 22.0 mNm | 69.5 mNm |
+| 10 ms low-pass | 13.0 mNm | 44.3 mNm |
+| 3 ms low-pass with half the damping gain | 16.3 mNm | 49.3 mNm |
+| The option (hysteresis of one count and the 30 ms path) | 10.2 mNm | 103.4 mNm |
+| Hysteresis alone | 8.6 mNm | 94.0 mNm |
+
+The option's largest value is not smaller: these readings really move
+over three counts, and a move of more than one count passes the
+hysteresis as before. Whether the joint still creeps when the kicks are
+gone is not answered by a replay.
+
+**The owner's direction:** the hysteresis option for every joint with
+candidate A.
+
+**The change.** `x7_pd --level A --velocity-hysteresis` runs on every arm
+joint, as a hold, with `--step` or with `--track`.
+
+- **The estimate is the wrist ladder's, unchanged:** a hysteresis of
+  1.01 counts in front of the difference and the 30 ms path for what it
+  holds back (`arm_pd::kVelocityHysteresis`, `kVelocityResidualTau`,
+  equal to `wrist_pd`'s). Every arm joint's encoder has the same count.
+  The proportional term uses the raw reading, as before.
+- **It is not the default.** Without the flag every run is as before.
+- **Still refused before any bus contact:** the flag at a ladder level on
+  the elbow, on the 100 Hz loop, and with `--breakaway`.
+- **The run says so:** the controller line of the instructions ends
+  `, velocity hysteresis on)`, the headline says
+  `(velocity hysteresis on)`, and the log's `# pd:` line carries
+  `vel_hyst_rad=0.0015493206 vel_res_tau_s=0.03`.
+- **The checker** accepts that pair at `level=A` on any joint, and at a
+  ladder level on the wrist only; an unknown value and half of the pair
+  are refused as before. It does not replay the estimator: the header
+  decides which estimate its verdict names (as on the wrist since
+  2026-11-30).
+
+**Simulation, with and without the option.** Every screen ran twice,
+each case in its own process. Outputs and scripts are in
+`~/rtctrl-dev-scratch/s14-20261207/hyst/`.
+
+*The loose arm with a flickering encoder* (the scratch copy of the step
+and track screens of the large joints' section, the floating joints near
+the arm's friction; each reading one count high with probability 0.1,
+which gives about 190 changes per second as in P1, or 0.5). The joint's
+own step, friction 0.01 to 0.3 Nm, rotor 0.0075 and 0.02, both
+directions: 16 runs on a large joint, 12 on a small one.
+
+| Joint | Ripple at rest before the step, default [mNm RMS] | With the option | Largest feedback there, default [mNm] | With the option |
+|---|---|---|---|---|
+| Pan | 36 | 7.6 | 108 | 24 |
+| Tilt | 34 to 45 | 7.4 to 9.1 | 167 | 109 |
+| Twist | 34 to 41 | 7.4 | 158 | 24 |
+| Elbow | 35 to 41 | 7.6 | 166 | 24 |
+| Forearm twist | 34 to 44 | 6.2 | 197 | 20 |
+| Wrist flex | 31 to 40 | 5.7 to 6.5 | 162 | 22 |
+| Wrist rotation | 34 to 45 | 6.2 | 170 | 20 |
+
+- With flicker on every second reading the ripple is 55 to 77 mNm with
+  the default estimate and 10 to 18 with the option.
+- **The step itself changes little:** case by case the fastest 50 ms
+  mean agrees within 0.04 rad/s and the overshoot within one count, and
+  the motion stop fires in the same cases (two of the elbow's sixteen,
+  at 0.01 and 0.03 Nm of friction, with either estimate).
+- **With the default estimate two of the wrist flex's twelve steps were
+  not taken:** the flicker moved the joint, and the step's rest rule
+  dropped the step. With the option all twelve were taken.
+- The taught motion, 8 runs per joint, flicker 0.1:
+
+| | Default estimate | With the option |
+|---|---|---|
+| Runs that arrive on the first frame and follow the motion | 47 of 56 | 56 of 56 |
+| Tracking error in the runs both completed, pan, tilt, twist, elbow | | within 0.06 degrees of the default's |
+| The same, forearm twist, wrist flex, wrist rotation | | up to 0.26 degrees more (0.37 to 0.63 on the forearm twist; the wrist rotation's RMS 0.32 to 0.54) |
+
+  The nine runs that do not arrive break the arrival watch (0.5 rad/s):
+  two one-count changes in consecutive readings read as 0.77 rad/s. On
+  the arm every track run so far arrived, so the simulated flicker is
+  harsher than the arm's in this respect: it is independent from one
+  reading to the next, and the arm's sits on a count boundary.
+- The small joints' larger error fits the missing dither: a flicker that
+  shakes the joint helps it over its friction.
+
+*The regular screens, no flicker.*
+
+| Screen | Cases | With the option |
+|---|---|---|
+| The step on the rigid arm (`[joint_step]`) | 48 a joint, 336 | case by case the 50 ms mean within 0.03 rad/s and the overshoot within one count of the default's; no motion stop with either; 3 cases come to rest elsewhere (below) |
+| The taught column on the rigid arm (`[joint_track]`) | 72 a joint, 504 | the same runs complete (60 of 72 on a large joint, 42 on a small one; the rest never arrive, friction at or over the cap); largest error within -0.26 to +0.08 degrees of the default's, the RMS within 0.05 but for one elbow case (0.21 more) |
+| The step on the flexible joint (`[arm_flex_step]`) | 80 a joint, 560 | 15 cases that kept swinging are quiet; none gets worse; the motion stop fires in the same cases |
+| The taught column on the flexible joint (`[joint_flex_track]`) | 48 a joint, 336 | 4 cases that ended on the speed stop complete; 1 that completed ends on the speed stop |
+
+**Three of the 336 rigid steps come to rest where the overshoot ended.**
+Friction holds the joint there, where with the default estimate it came
+part of the way back: the twist 1.24 degrees from its new reference
+instead of 0.45 (both directions, breakaway 0.2 Nm, sliding 0.1), the
+elbow 3.10 degrees instead of 0.99 (breakaway 0.5 Nm). The feedback
+there is under the breakaway friction in both, and there is no integral
+term with either estimate; the default's ripple is what carried the
+joint back.
+
+The one flexible case that gets worse is the elbow with a rotor of 0.02 kg m^2,
+30 Nm/rad (7.9 Hz) and one cycle of dead time. With the default estimate
+it completes while still ringing 1.85 degrees peak to peak in the last
+second; with the option the ringing grows to the stop (8.7 degrees).
+This is the option's known cost, phase lag in the damping, at a mode
+that is marginal already.
+
+*The elbow's candidate checks* (`[elbow_pd_candidate]`, checks 1 to 7 of
+2026-12-02, candidate A's column):
+
+| Check | Default estimate | With the option |
+|---|---|---|
+| 1, 2: hold and release, without and with friction | rests within two counts in every run | the same (check 1: the overshoot 0.34 to 0.60 of the deflection against 0.36 to 0.61, at rest after up to 0.95 s against 0.96) |
+| 3: flicker on every second reading, no friction: torque standard deviation (under 68 mNm) | 73.5 mNm, not met | 17.1 mNm, met |
+| 3: the same, peak to peak | 357 mNm | 56 mNm |
+| 3: with the elbow's friction | 56 mNm, 194 peak to peak | 12 mNm, 28 peak to peak |
+| 4: twice the gains with 5 ms more dead time | settles in 3 of 3; 0.2 to 1.1 mrad peak to peak at the end | settles in 3 of 3; 1.5 to 1.9 mrad (one count) |
+| 4: the gains themselves, 1 to 3 cycles of dead time | settles | settles |
+| 5: 13 Hz gear mode | decays in 6 of 6 | decays in 6 of 6; in one cell a one-count toggle stays (link speed 0.022 rad/s against 0.02) |
+| 5: 4.5 Hz mode | grows, ended by the motion stop after 0.42 s | the same |
+| 6: motion stop under a 2 Nm load | acts | the same |
+| 7: out and back | largest error 0.2 to 0.6 degrees | the same |
+
+- **The margin corner is kept at candidate A.** On the wrist's ladder
+  the option lost it (twice the top gain with 5 ms more dead time
+  oscillated at 7 mrad); at candidate A the same stress settles, with one
+  count of motion left.
+- The regular cases of candidate A, run once with the option
+  (`RTCTRL_VEL_HYST=1`, for exploration only): 1985 of 1986 assertions
+  hold. The one that does not is the hold's growth ratio on the 13 Hz
+  joint (last 2 s against the first 2 s): with the option the limit
+  cycle comes in rare bursts, the first window has no feedback at all
+  and the last has 4.2 mNm, where the default has 10.5 and 11.8.
+- **A new regular case** asserts the hold with the option: with flicker
+  on every second reading the largest feedback is 0.030 Nm, so the
+  owner's figure of 0.12 Nm, not met with the default estimate
+  (0.200 Nm), is met, and the ripple is 17.1 mNm (73 with the default);
+  on the 13 Hz joint at most 0.025 Nm and under 10 mNm RMS at every
+  rotor.
+
+**On the emulator.** A hold with the option on each of the seven joints
+(`pd_smoke.sh`: the six joints without the elbow's ladder in its joints
+mode, the elbow in its reply mode): the console's two phrases, the
+header's two values, the checker's verdict `velocity estimate with
+hysteresis`, and four tampered copies refused for their own reasons.
+
+**What this does not show.**
+
+- Whether the pan stops creeping on the arm. The simulated loose joint
+  with flicker stays within two counts with either estimate, so it does
+  not reproduce P1's three-count swing; it reproduces the ripple.
+- The option on a moving large joint on the arm. On the arm it ran on
+  the wrist rotation only (2026-11-30, levels 1 to 3).
+- Friction and elasticity together, as before.
+
+**Not changed:** the default estimate, the gains, the caps, the steps,
+the stops, the ladders. No run sheet uses the flag until the reviewer
+has read this.
