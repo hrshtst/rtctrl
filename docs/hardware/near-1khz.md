@@ -4391,3 +4391,47 @@ roll: a quarter turn; any other floating part: about a hand's width at
 the hand), he watches for it in the home move and in the motion, and
 past it he ends the run with ENTER. In holds and steps the program's own
 30 degree stop is unchanged.
+
+### The reviewer's reading of the large joints' sheet (2026-12-07)
+
+He supports the 5 degree step on the pan and the twist, the 10 degrees
+on the tilt and the pause before each joint's first moving run, and
+found four things in the sheet. Each was reproduced before the sheet
+was changed.
+
+- **The pan's track command was refused as printed.**
+  `--evaluation-time 45` sets the window after the release marker; the
+  run's length (45 s by default) has to hold the marker deadline (8 s),
+  the window and a margin (2 s). The command needs `55` as its last
+  argument. With it the program validates the motion and goes on to open
+  the port. The twist's and the tilt's commands (35 s windows) fit the
+  default. The lesson for every later sheet: each printed command is
+  started once against a port that does not exist before the sheet goes
+  out.
+- **The floating forearm twist's roll in F4 was fast.** The sheet gave
+  the median of the one-count stretches (4.75 degrees per second). In
+  F4 the joint stood for 4.1 s after the marker, crept 10 degrees in the
+  next 1.6 s, and went from 10 to 74 degrees in 1.3 s, 65 degrees per
+  second at its fastest over 50 ms (1.14 rad/s, as this record already
+  said). A roll like that is over before an operator can end it. The
+  sheet now says so: a slow roll is ended with ENTER past a quarter
+  turn, a fast or quickening one with the power cutoff at once, and what
+  protects the arm in the fast case is the release (wrist straight,
+  forearm untwisted within about an eighth of a turn, so that a quarter
+  turn stays 22 degrees short of the joint's limit). The roll is judged
+  against the forearm, since the pan and the tilt carry the gripper
+  round.
+- **An ENTER within one second of the one before is ignored,** and the
+  ignored press restarts that second (`ENTER ignored`). The sheet tells
+  the operator to wait a full second and tap once again, and that only
+  `RUN OVER` confirms the torque is off.
+- **The loose-neighbour screen of the pan's track had releases only 5
+  degrees past and 30 before the first posture** (home moves up to
+  3.9 s), while the sheet allows a release at the arm's front. The same
+  scratch screen from 60 and 96 degrees before the first posture (home
+  moves of 7.9 and 12.6 s, four plants each): all eight runs completed,
+  error up to 1.51 degrees, the floating twist gave way by up to 2.55
+  degrees at up to 0.33 rad/s. The sheet's step figures are now marked
+  as the rigid screen's, and it names the flexible screen's result for
+  the twist's 5 degree step (quiet in 23 of 32 stiffer cases, the speed
+  stop in six) where the owner decides on that step.
