@@ -4205,3 +4205,109 @@ both steps were taken at the first try. The rule is unchanged.
 The owner closed the sitting. It is archived as `near1k-s13-20261207/`
 (sixteen files and their inventory); the manifest in
 `docs/records/data-archive.md` carries every checksum.
+
+### The three large joints before their sitting: two screens, and a 5 degree step on the pan and the twist (2026-12-07)
+
+The shoulder pan, the shoulder tilt and the upper-arm twist come next,
+under sitting 13's pattern: a hold, a step each way and the joint's own
+taught column, each joint alone while the other six float. Their figures
+are candidate A's first ones (Kp 8 Nm/rad, Kd 0.25 Nm s/rad, the
+feedback capped at 1.0 Nm); none has run on the arm under this
+controller. Two screens were run for them first. Both are simulations.
+
+**The flexible joint without friction** (the small joints' screen,
+`[arm_flex_step]` and `[joint_flex_track]`): each joint alone as a
+two-mass joint, rotor 0.005 to 0.05 kg m^2, one or three cycles of dead
+time, a 13 Hz mode planted or a transmission of 1.5 to 81 Nm/rad. The
+step is 10 degrees (80 cases per joint), the track the joint's taught
+column (48 cases).
+
+| Joint | Step: 13 Hz or 30 Nm/rad and stiffer | Step: softer | Track: 13 Hz or 30 Nm/rad and stiffer | Track: softer |
+|---|---|---|---|---|
+| Shoulder pan | 32 of 32 quiet; up to 1.92 rad/s over 50 ms, overshoot up to 6.8 degrees | speed stop in 44 of 48 | 24 of 24 completed; error up to 2.9 degrees, RMS 0.95 | speed stop in 21 of 24 |
+| Shoulder tilt | 32 of 32 quiet; up to 1.62 rad/s, overshoot up to 7.1 degrees, at rest within 3.8 s | speed stop in 33 of 48 | 24 of 24 completed; error up to 3.7 degrees, RMS 1.37 | speed stop in 14 of 24 |
+| Upper-arm twist | speed stop in 18 of 32: all 16 with a rotor of 0.005 or 0.01, 2 of 8 with 0.02 | speed stop in 46 of 48 | speed stop in 9 of 24 (rotor 0.02 and lighter) | speed stop in 23 of 24 |
+
+- "Quiet" is no stop and less than 1 degree of swing in the last second.
+- The pan and the tilt behave as the elbow did in this screen: the stiff
+  cases decay, the soft ones swing at the cap until the stop.
+- **The twist is the light one.** Its link inertia (0.018 kg m^2 at the
+  smaller end) is under the elbow's (0.031). With a light rotor the 10
+  degree step reaches 2 rad/s at every stiffness, and the stiff cases
+  between about 9 and 14 Hz keep swinging at the cap, as on the small
+  joints. The arm's small joints showed no such swinging in sitting 13.
+- With a 5 degree step on the twist 23 of the 32 stiffer cases are
+  quiet (up to 1.26 rad/s); the other nine keep swinging, six of them
+  up to the stop.
+- With a 5 degree step on the pan all 32 stiffer cases stay quiet (up to
+  1.11 rad/s).
+
+**The rigid arm with loose neighbours.** In the earlier rigid screens
+the floating joints never moved: they carried 0.6 to 1.5 Nm of friction
+and a rotor of 0.05 kg m^2. Sitting 13 read far less on the arm's small
+joints (0.02 to 0.08 Nm), September's log 0.01 Nm on the pan and 0.03 on
+the twist, and a rigid fit of sitting 13's six steps reads 0.006 to
+0.008 kg m^2 for the rotor (rough: inertia, friction and delay fitted
+over 0.4 s). A scratch copy of the screen gives the floating joints
+those figures (breakaway 0.05 Nm on the pan, 0.3 on the tilt, 0.04 on
+the twist, 0.3 on the elbow, 0.03, 0.1 and 0.06 on the three small
+joints; rotor 0.0075) and prints every joint's travel. The stepped
+joint: friction 0.03, 0.1 and 0.3 Nm, rotor 0.0075 and 0.02, both
+directions (12 runs per joint and size), the arm on the taught motion's
+first frame.
+
+| Step | Fastest 50 ms mean [rad/s] | Overshoot [deg] | At rest within [s] | The neighbour | Motion stop |
+|---|---|---|---|---|---|
+| Pan, 10 degrees | 1.41 to 1.87 | up to 3.1 | 0.6 | the floating twist thrown 7.8 to 9.4 degrees, at up to 1.69 rad/s | none |
+| Pan, 5 degrees | 0.58 to 0.92 | up to 1.4 | 0.6 | the twist 2.9 to 4.3 degrees, up to 0.83 rad/s | none |
+| Tilt, 10 degrees | 0.98 to 1.17 | 3.9 to 6.3 | 0.7 to 2.5 | twist and elbow about 1 degree | none |
+| Tilt, 5 degrees | 0.43 to 0.61 | up to 3.2 | 0.3 to 1.9 | under 0.3 degrees | none |
+| Twist, 10 degrees | 1.72 to 2.49 | up to 3.5 | 0.5 | the floating pan recoils 5.8 to 7.4 degrees, at up to 1.50 rad/s | 8 of 12 |
+| Twist, 5 degrees | 0.74 to 1.23 | up to 1.6 | 0.3 | the pan 2.3 to 3.4 degrees, up to 0.74 rad/s | none |
+
+- **The pan's and the twist's axes are close to parallel** on the taught
+  posture (the upper arm stands 16 degrees from the vertical). When one
+  of the two is stepped, the other, floating, gives way: the forearm
+  stays behind when the pan turns, and the pan recoils when the twist
+  turns. The stepped joint then sees less inertia than the rigid screen
+  gave it, and is faster: the twist's 10 degree step read 1.90 rad/s
+  there with the pan held by 1.5 Nm of friction.
+- The tilt hardly moves its neighbours. Its step overshoots most and
+  takes longest to rest: the light damping noted before.
+
+The taught column in the same arm (8 runs per joint: four of those
+plants, released 5 degrees to one side of the first frame and 30 to the
+other):
+
+| Joint | Completed | Tracking error [deg] | RMS [deg] | Fastest 50 ms mean [rad/s] | Feedback [Nm] | The neighbour |
+|---|---|---|---|---|---|---|
+| Shoulder pan | 8 of 8 | 1.6 | 0.83 | 0.67 | 0.29 | the twist up to 2.5 degrees |
+| Shoulder tilt | 8 of 8 | 2.9 | 1.21 | 0.39 | 0.49 | under 0.1 degrees |
+| Upper-arm twist | 8 of 8 | 1.3 | 0.87 | 0.48 | 0.24 | the pan up to 3.3 degrees |
+
+**The step is now 5 degrees on the pan and on the twist** (`step_rad` in
+`arm_pd::kJoints`); the tilt and the elbow keep 10. The reasons are the
+small joints' of 2026-12-04: a 10 degree step of the twist is sized at
+the motion stop, and the pan's comes within 0.13 rad/s of it while it
+throws the floating twist at 1.7 rad/s, where the stop watches every arm
+joint. With 5 degrees the request is 0.70 Nm, under the 1.0 Nm cap, so
+both answer as a linear loop. The room a step needs follows (15 degrees
+on these two). The checker's table, the unit test of the table and the
+emulator test of the six joints follow the change; no step log of either
+joint exists.
+
+**What the screens do not show.**
+
+- The floating forearm twist's roll at one count of current (sitting
+  13): it floats in all of these runs.
+- The floating tilt's sinking (2.8 degrees while the elbow moved in
+  sitting 12): in the pan's and the twist's runs it carries the arm on
+  the gravity term alone.
+- The flexible screen has no friction and the loose one no elasticity.
+
+**Tests with the change** (the development build; `build/` stays the
+build of `931447a`, with 10 degree steps on all three, until it is
+rebuilt for the sitting): the full suite 846 of 847. The one failure is
+an emulator test of another program (`x7_float_log_smoke`: a feedback
+interval too long while the suite ran in parallel); it passed alone
+right after. `ruff` is clean and strict `mkdocs` passes.

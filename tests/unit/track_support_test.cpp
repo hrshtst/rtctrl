@@ -419,12 +419,14 @@ TEST_CASE("arm_pd's table has one sane row per arm joint and the elbow's "
     CHECK(j.track_ff_rotor >= 0.0);
     CHECK(j.track_ff_limit_nm > 0.0);
     CHECK(j.track_effort_limit_nm >= j.candidate_a_cap_nm);
-    // the reference step: the elbow's 10 degrees, or 5 on the three small
-    // joints (forearm twist, wrist flex, wrist rotation)
-    CHECK(j.step_rad == (i >= 4 ? arm_pd::kSmallJointStepRad
-                                : elbow::kCandidateAStepRad));
+    // the reference step: the elbow's 10 degrees on the shoulder tilt and
+    // the elbow, 5 on the other five joints (shoulder pan, upper-arm twist,
+    // forearm twist, wrist flex, wrist rotation)
+    CHECK(j.step_rad == (i == 1 || i == elbow::kJoint
+                             ? elbow::kCandidateAStepRad
+                             : arm_pd::kSmallStepRad));
   }
-  CHECK(arm_pd::kSmallJointStepRad == 0.5 * elbow::kCandidateAStepRad);
+  CHECK(arm_pd::kSmallStepRad == 0.5 * elbow::kCandidateAStepRad);
   for (int i = 0; i < arm_pd::kJointCount; ++i) {
     INFO("joint " << i);
     CHECK(seen[i] == 1);

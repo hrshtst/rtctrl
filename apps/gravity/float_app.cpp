@@ -249,8 +249,9 @@
 //      the words and the sign convention of --breakaway on the elbow, on
 //      the joint's own sign) adds candidate A's reference step to the hold:
 //      the trial of its return without a hand (owner's choice 2026-12-03;
-//      the joint's own size, arm_pd::kJoints' step_rad: 10 degrees, 5 on
-//      the three small joints; elbow_pd::kCandidateAStepDelayS and
+//      the joint's own size, arm_pd::kJoints' step_rad: 10 degrees on the
+//      shoulder tilt and the elbow, 5 on the other five joints;
+//      elbow_pd::kCandidateAStepDelayS and
 //      kCandidateAStepClearanceRad, shared by every joint;
 //      PdJointSpec::candidate_a_step_*).
 //      Refused before the log is created and before any bus contact,

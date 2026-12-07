@@ -958,16 +958,16 @@ PD_STEP_NOT_AT_REST = 2
 # (crane_x7_tuning.hpp) field by field and row by row: the joint, candidate
 # A's (kp, kd) and its cap [Nm], the track's friction level [Nm], rotor
 # inertia [kg m^2], feedforward bound [Nm] and effort limit [Nm], and the
-# reference step's size [rad] (the elbow's 10 degrees; 5 on the three small
-# joints, arm_pd::kSmallJointStepRad). The elbow's row is elbow_pd's, as
-# there.
-SMALL_JOINT_STEP_RAD = math.radians(5.0)
+# reference step's size [rad] (the elbow's 10 degrees on the shoulder tilt
+# and the elbow; 5 on the other five joints, arm_pd::kSmallStepRad). The
+# elbow's row is elbow_pd's, as there.
+SMALL_STEP_RAD = math.radians(5.0)
 _STEP_10 = ELBOW_PD_CANDIDATE_A_STEP_RAD
-_STEP_5 = SMALL_JOINT_STEP_RAD
+_STEP_5 = SMALL_STEP_RAD
 ARM_PD_JOINTS = (
-    (0, (8.0, 0.25), 1.0, 0.1, 0.02, 1.0, 1.5, _STEP_10),   # shoulder pan
+    (0, (8.0, 0.25), 1.0, 0.1, 0.02, 1.0, 1.5, _STEP_5),    # shoulder pan
     (1, (8.0, 0.25), 1.0, 0.2, 0.02, 1.0, 1.5, _STEP_10),   # shoulder tilt
-    (2, (8.0, 0.25), 1.0, 0.1, 0.02, 1.0, 1.5, _STEP_10),   # upper-arm twist
+    (2, (8.0, 0.25), 1.0, 0.1, 0.02, 1.0, 1.5, _STEP_5),    # upper-arm twist
     (ELBOW_PD_JOINT, ELBOW_PD_CANDIDATE_A, ELBOW_PD_CANDIDATE_A_CAP_NM,
      0.2, 0.02, 1.0, 1.5, _STEP_10),                        # the elbow
     (4, (5.0, 0.25), 0.5, 0.05, 0.01, 0.5, 1.0, _STEP_5),   # forearm twist

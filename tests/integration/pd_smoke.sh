@@ -278,8 +278,8 @@
 #     reply-paced loop, each run on a fresh emulator whose servos do not
 #     move under current. Per joint:
 #     J1. a hold ended by the operator 8 s after the first ENTER;
-#     J2. a positive --step of the joint's own size (10 degrees, 5 on the
-#         forearm, the flex and the wrist), the joint never moved: the
+#     J2. a positive --step of the joint's own size (10 degrees on the
+#         tilt, 5 on the other five), the joint never moved: the
 #         feedback at Kp times the step, bounded by the cap, from the step
 #         to the operator's end 13 s after the first ENTER;
 #     J3. a --track of a small recorded motion of the joint's own column
@@ -596,17 +596,21 @@ if [ "$MODE" = joints ]; then
              J_STEP_DOES="the hand rotates in the joint's positive direction" ;;
       *) echo "joint_spec: no joint $1"; exit 1 ;;
     esac
-    # (the reference step: 10 degrees on the large joints, 5 on the small
-    # ones, as "# pd:" prints it, as the checker's verdict prints it, the
-    # room it needs with its 10 degree clearance, and the feedback while the
-    # emulated joint stays put: the cap on the large joints, Kp x 5 degrees
-    # under the cap on the small ones)
+    # (the reference step: 10 degrees on the tilt, 5 on the other five,
+    # as "# pd:" prints it, as the checker's verdict prints it, the room it
+    # needs with its 10 degree clearance, and the feedback while the
+    # emulated joint stays put: the cap on the tilt, Kp x 5 degrees under
+    # the cap on the others)
     case "$J" in
-      0|1|2) J_KP=8; J_CAP=1; J_ROTOR=0.02; J_FFL=1; J_EFF=1.5
-             J_STEP_DEG=10; J_STEP9=0.174532925; J_STEP6=0.174533
-             J_STEP_ROOM=20; J_STEP_TAU4=1.0000 ;;
-      *) J_KP=5; J_CAP=0.5; J_ROTOR=0.01; J_FFL=0.5; J_EFF=1
-         J_STEP_DEG=5; J_STEP9=0.0872664626; J_STEP6=0.0872665
+      0|1|2) J_KP=8; J_CAP=1; J_ROTOR=0.02; J_FFL=1; J_EFF=1.5 ;;
+      *) J_KP=5; J_CAP=0.5; J_ROTOR=0.01; J_FFL=0.5; J_EFF=1 ;;
+    esac
+    case "$J" in
+      1) J_STEP_DEG=10; J_STEP9=0.174532925; J_STEP6=0.174533
+         J_STEP_ROOM=20; J_STEP_TAU4=1.0000 ;;
+      0|2) J_STEP_DEG=5; J_STEP9=0.0872664626; J_STEP6=0.0872665
+           J_STEP_ROOM=15; J_STEP_TAU4=0.6981 ;;
+      *) J_STEP_DEG=5; J_STEP9=0.0872664626; J_STEP6=0.0872665
          J_STEP_ROOM=15; J_STEP_TAU4=0.4363 ;;
     esac
     case "$J" in

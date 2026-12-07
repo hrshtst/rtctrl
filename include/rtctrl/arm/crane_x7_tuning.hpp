@@ -274,37 +274,44 @@ struct Joint {
   double track_ff_limit_nm;
   double track_effort_limit_nm;
   // Candidate A's reference step [rad] (x7_pd --step). The elbow's 10
-  // degrees on the four large joints. 5 degrees on the three small ones:
-  // with their inertia (a rotor of 0.005 kg m^2 and next to no link) and
-  // little friction, the simulated 10 degree step reaches 2.0 to 2.2 rad/s
-  // averaged over 50 ms, above the motion stop's 2 rad/s; the 5 degree
-  // step stays at 1.1 rad/s or below (joint_track_sim_test.cpp,
-  // [joint_step], 2026-12-04).
+  // degrees on the elbow and the shoulder tilt. 5 degrees on the three
+  // small joints: with their inertia (a rotor of 0.005 kg m^2 and next to
+  // no link) and little friction, the simulated 10 degree step reaches 2.0
+  // to 2.2 rad/s averaged over 50 ms, above the motion stop's 2 rad/s; the
+  // 5 degree step stays at 1.1 rad/s or below (joint_track_sim_test.cpp,
+  // [joint_step], 2026-12-04). 5 degrees on the shoulder pan and the
+  // upper-arm twist too (2026-12-07): their axes are close to parallel on
+  // the taught posture, and with the floating one of the two as loose as
+  // the arm's small joints read in sitting 13, the 10 degree step of the
+  // twist reaches 2.0 to 2.5 rad/s (the pan recoils), and the pan's 1.4
+  // to 1.9 rad/s with the floating twist thrown 9 degrees at up to 1.7
+  // rad/s; with 5 degrees both stay at 1.2 rad/s or below.
   double step_rad;
 };
-// 5 degrees [rad]: the small joints' reference step.
-inline constexpr double kSmallJointStepRad = 0.0872664625997164788;
+// 5 degrees [rad]: the reference step of every joint but the shoulder tilt
+// and the elbow.
+inline constexpr double kSmallStepRad = 0.0872664625997164788;
 inline constexpr int kJointCount = 7;
 inline constexpr Joint kJoints[kJointCount] = {
     // 0: shoulder pan (DXL id 2)
-    {0, {8.0, 0.25}, 1.0, 0.1, 0.02, 1.0, 1.5, elbow_pd::kCandidateAStepRad},
+    {0, {8.0, 0.25}, 1.0, 0.1, 0.02, 1.0, 1.5, kSmallStepRad},
     // 1: shoulder tilt (DXL id 3). The friction level is the elbow's: at
     // 0.4 Nm the simulated joint with little friction is pushed up to 7.6
     // degrees off, its feedback at the cap.
     {1, {8.0, 0.25}, 1.0, 0.2, 0.02, 1.0, 1.5, elbow_pd::kCandidateAStepRad},
     // 2: upper-arm twist (DXL id 4)
-    {2, {8.0, 0.25}, 1.0, 0.1, 0.02, 1.0, 1.5, elbow_pd::kCandidateAStepRad},
+    {2, {8.0, 0.25}, 1.0, 0.1, 0.02, 1.0, 1.5, kSmallStepRad},
     // 3: the elbow (DXL id 5): elbow_pd's
     {elbow_pd::kJoint, elbow_pd::kCandidateA, elbow_pd::kCandidateATorqueCapNm,
      elbow_pd::kTrackFfFrictionNm, elbow_pd::kTrackFfRotor,
      elbow_pd::kTrackFfLimitNm, elbow_pd::kTrackEffortLimitNm,
      elbow_pd::kCandidateAStepRad},
     // 4: forearm twist (DXL id 6)
-    {4, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallJointStepRad},
+    {4, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallStepRad},
     // 5: wrist flex (DXL id 7)
-    {5, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallJointStepRad},
+    {5, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallStepRad},
     // 6: wrist rotation (DXL id 8)
-    {6, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallJointStepRad},
+    {6, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallStepRad},
 };
 }  // namespace arm_pd
 
