@@ -862,8 +862,10 @@ set_tests_properties(x7_pd_reply_smoke PROPERTIES
 # --pd and read by pd_phases.py and pd_hold.py, pd_step.py or pd_track.py
 # (through uv), and tampered copies of the forearm's refused, each for its
 # own reason; on the pan also a hold and a track with x7_pd --gains (the
-# joint's own gains, gains=own) and tampered copies of those. RUN_SERIAL
-# as the reply smoke.
+# joint's own gains, gains=own) and tampered copies of those; on the tilt
+# the step with x7_pd --lift-only from two recorded release postures
+# (forward: taken; backward: refused, the reading and the gravity term
+# printed) and tampered copies of those. RUN_SERIAL as the reply smoke.
 add_test(NAME x7_pd_joints_smoke
   COMMAND ${CMAKE_COMMAND} -E env
     UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache

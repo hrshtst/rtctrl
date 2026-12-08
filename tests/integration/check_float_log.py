@@ -151,8 +151,9 @@ when it acted). A log of a joint without a ladder at any other level is
 refused. The summary line names the setting: "elbow PD candidate A
 verified" where a ladder log says "elbow PD level N verified".
 With x7_pd --gains (candidate A's figures set for one run) the "# pd:" line
-ends with gains=own (its last key, after ref_grid_rad when both are there;
-absent without the option, and such logs are checked exactly as before):
+ends with gains=own (its last key, after ref_grid_rad and lift_only when
+they are there; absent without the option, and such logs are checked
+exactly as before):
 accepted at level=A only. The joint ran with its own gains: kp, kd and
 cap_nm, and in a track log the "# track:" line's ff_friction_nm and
 effort_limit_nm, need not be the row's but must lie within the option's
@@ -176,9 +177,27 @@ With x7_pd --rest-on-grid the "# pd:" line also carries ref_grid_rad (one
 encoder count, 2 pi / 4096; the key is absent without the option): at
 level=A only, in a hold or a step. The stepped reference is then the
 anchor plus the step rounded to a whole number of counts.
-The summary records it in the move's keys. Refused at the engagement:
-move_refused=1 (no room on the step's side at the anchor, or the anchor
-outside the soft limits), move_t0=-1 and move_amplitude=0. Otherwise, once
+With x7_pd --lift-only the "# pd:" line also carries lift_only=1 (the
+line's last key, or the last but one before gains=own, so after
+ref_grid_rad; 1 its only value; the key is absent without the option, and
+such logs are checked exactly as before): on a step log (motion=step) of
+the shoulder tilt (joint 1) only, refused on any other joint and with any
+other motion. The step is then refused at the engagement unless it lifts
+the arm against gravity (apps/gravity/wrist_pd_support.hpp's stepIsLift,
+lift_holds here): a step the summary says was set (taken, dropped as not at
+rest, or pending when the run ended: every outcome but move_refused=1)
+must be a lift at the engaging row by the log's own values, q1 the reading
+and tau_request1 - pd_tau the gravity term (pd_tau is 0 there, and the
+app's request is then the gravity term exactly; both print %.4f, so the
+term is the app's within 5e-5 Nm and its sign never flips): a positive step
+needs q1 < 0 and a gravity term > 0, a negative step q1 > 0 and a gravity
+term < 0 (both strictly; the step's sign is move_amplitude's). The summary
+line then adds "lift only: a lift at the engaging row (q1 ... degrees,
+gravity term ... Nm)", or "lift only" with the step refused.
+The summary records the step in the move's keys. Refused at the
+engagement: move_refused=1 (no room on the step's side at the anchor, the
+anchor outside the soft limits, or with lift_only=1 not a lift),
+move_t0=-1 and move_amplitude=0. Otherwise, once
 the PD engaged on a logged row, the step is set: move_t0 8 s after the
 marker and |move_amplitude| = the joint's step (the sign is the operator's
 choice), and JointPd's rest check decides it at the first update after
@@ -188,8 +207,9 @@ anchor's (elbow_pd::kCandidateAStepRestCounts, kCandidateAStepRestS),
 otherwise dropped as not at rest (move_refused=2); move_started=0 and
 move_refused=0 with the step set when the run ended before that update.
 move_refused=2 is refused on a log that is not a step log and together
-with move_started=1. The soft limits are not in the log, so a refusal at
-the engagement (move_refused=1) is not recomputed against the room. The
+with move_started=1. A refusal at the engagement (move_refused=1) is not
+recomputed: the soft limits are not in the log, and the log does not say
+whether the room or (with lift_only=1) the lift refused the step. The
 rest check is recomputed from the rows as JointPd makes it: the deciding
 row is the first whose run time is after move_t0, the window every row
 whose run time is within 0.5 s before it, its own included (one row per
@@ -1042,6 +1062,17 @@ assert all(
     for row, lim in zip(ARM_PD_JOINTS, PD_GAIN_LIMITS))
 
 
+def lift_holds(q_rad, tau_gravity_nm, sign):
+    """apps/gravity/wrist_pd_support.hpp's stepIsLift: a step of sign (+1 or
+    -1) from the reading q_rad lifts against the gravity term tau_gravity_nm
+    when sign * q_rad < 0 and sign * tau_gravity_nm > 0, both strictly; a
+    zero, a value that is not finite or another sign is not a lift."""
+    if not (math.isfinite(q_rad) and math.isfinite(tau_gravity_nm)) \
+            or sign not in (1, -1):
+        return False
+    return sign * q_rad < 0.0 and sign * tau_gravity_nm > 0.0
+
+
 def candidate_a_step_of(joint):
     """Candidate A's step on the joint: its own size (ARM_PD_JOINTS) and
     the delay, rest counts and rest time shared by every joint
@@ -1241,6 +1272,12 @@ PD_REFERENCE_GRID_RAD = 2.0 * math.pi / 4096.0
 # are then the line's kp, kd and cap_nm (and a track's friction level and
 # effort limit), within PD_GAIN_LIMITS.
 PD_GAINS_KEY = "gains"
+# x7_pd --lift-only: lift_only=1 on the "# pd:" line only with the option
+# (after ref_grid_rad, before gains=own), on a step log of the shoulder
+# tilt only; a step set in such a run must have been a lift at the engaging
+# row (apps/gravity/wrist_pd_support.hpp's stepIsLift, lift_holds below).
+PD_LIFT_KEY = "lift_only"
+PD_LIFT_JOINT = 1
 # The "# pd:" and "# track:" figures --gains sets, in that order.
 PD_OWN_KEYS = ("kp", "kd", "cap_nm")
 PD_OWN_TRACK_KEYS = ("ff_friction_nm", "effort_limit_nm")
@@ -1417,14 +1454,27 @@ if pd:
         k in pd_params for k in PD_ESTIMATOR_KEYS)
     pd_has_grid = PD_GRID_KEY in pd_params
     pd_own_gains = PD_GAINS_KEY in pd_params
+    pd_lift_only = PD_LIFT_KEY in pd_params
     pd_expected_keys = (PD_KEYS
                         + (PD_ESTIMATOR_KEYS if pd_has_estimator else ())
                         + (("anchor",) if pd_anchor_release else ())
                         + ((PD_GRID_KEY,) if pd_has_grid else ())
+                        + ((PD_LIFT_KEY,) if pd_lift_only else ())
                         + ((PD_GAINS_KEY,) if pd_own_gains else ()))
     assert tuple(sorted(pd_params)) == tuple(sorted(pd_expected_keys)), (
         f"--pd: '# pd:' keys {sorted(pd_params)}, expected "
         f"{sorted(pd_expected_keys)}")
+    if pd_lift_only:
+        # x7_pd --lift-only: lift_only=1, the line's last key, or the last
+        # but one before gains=own (so after ref_grid_rad when both are
+        # there).
+        assert list(pd_params)[-2 if pd_own_gains else -1] == PD_LIFT_KEY, (
+            f"--pd: {PD_LIFT_KEY}={pd_params[PD_LIFT_KEY]} is not where "
+            "x7_pd writes it (the '# pd:' line's last key, or the last but "
+            f"one before {PD_GAINS_KEY}=own)")
+        assert pd_params[PD_LIFT_KEY] == "1", (
+            f"--pd: {PD_LIFT_KEY}={pd_params[PD_LIFT_KEY]} (1 is the only "
+            "value; without --lift-only the key is absent)")
     if pd_own_gains:
         # x7_pd --gains: gains=own, the line's last key (after ref_grid_rad
         # when both are there).
@@ -1525,7 +1575,7 @@ if pd:
                   else f"level {pd_level}")
     declared = {k: float(pd_params[k]) for k in pd_expected_keys
                 if k not in ("joint", "level", "motion", "anchor",
-                             PD_GAINS_KEY)}
+                             PD_GAINS_KEY, PD_LIFT_KEY)}
     for key, value in declared.items():
         assert math.isfinite(value), f"--pd: {key} is not finite"
     # x7_pd --gains (gains=own): the joint ran with its own gains, candidate
@@ -1589,6 +1639,18 @@ if pd:
         assert pd_motion in ("hold", "step"), (
             f"--pd: {PD_GRID_KEY} with motion={pd_motion}: the option is "
             "offered in a hold and a step only")
+    # x7_pd --lift-only: the shoulder tilt's step only (the step itself
+    # brings level=A, anchor=release and the reply-paced loop, checked
+    # above for every step log); a step set must have been a lift at the
+    # engaging row (below, with the rows).
+    if pd_lift_only:
+        assert pd_joint == PD_LIFT_JOINT, (
+            f"--pd: {PD_LIFT_KEY}=1 on {pd_table['title']} {pd_joint}: "
+            "--lift-only is offered on the shoulder tilt joint "
+            f"{PD_LIFT_JOINT} only")
+        assert pd_motion == "step", (
+            f"--pd: {PD_LIFT_KEY}=1 with motion={pd_motion}: --lift-only is "
+            "a step's option (motion=step)")
     # The delay after the marker: the motion's (shared by both joints), or
     # candidate A's step's (move_delay_s carries it in a step log), or the
     # track's home move's.
@@ -4633,6 +4695,8 @@ if pd:
     # yet decided when the run ended: move_t0 and move_amplitude recorded).
     step_dropped = False
     step_set = False
+    # x7_pd --lift-only: the verdict's words (empty without the key)
+    lift_words = ""
     if not pd_anchor_release:
         # Anchor at start: the first update anchors the reference at that
         # sample and adds no torque (JointPd).
@@ -4773,6 +4837,38 @@ if pd:
             assert move_t0 == -1.0 and amplitude == 0.0, (
                 f"pd_summary: no motion started, but move_t0={move_t0} and "
                 f"move_amplitude={amplitude}")
+        if pd_lift_only and step_set:
+            # x7_pd --lift-only: a step set (taken, dropped as not at rest,
+            # or pending when the run ended) was a lift at the engaging row,
+            # recomputed from the values the app decided on: that row's
+            # reading (the anchor) and its gravity term, the request less
+            # the feedback (tau_request less pd_tau, which is 0 there; in
+            # the app the request is the gravity term exactly then). Both
+            # columns print %.4f: the term is the app's within 5e-5 Nm, and
+            # rounding never flips its sign (a term within 5e-5 Nm of zero
+            # reads 0 here and is not a lift). The step's direction is the
+            # summary's move_amplitude's sign.
+            r = rows[k_engage]
+            lift_q = float(r[q_col])
+            lift_g = (float(r[f"tau_request{pd_joint}"])
+                      - float(r["pd_tau"]))
+            lift_sign = 1 if amplitude > 0.0 else -1
+            lift_way = "positive" if lift_sign > 0 else "negative"
+            assert lift_holds(lift_q, lift_g, lift_sign), (
+                f"--pd: {PD_LIFT_KEY}=1 and the step was set, but at the "
+                f"engaging row {k_engage} (t={r['t']}) {q_col} reads "
+                f"{r[q_col]} rad ({math.degrees(lift_q):+.1f} degrees) with "
+                f"a gravity term (tau_request{pd_joint} - pd_tau) of "
+                f"{lift_g:+.4f} Nm: not a lift for a {lift_way} step (it "
+                f"needs a {'negative' if lift_sign > 0 else 'positive'} "
+                f"reading and a {lift_way} gravity term)")
+            lift_words = (f"lift only: a lift at the engaging row ({q_col} "
+                          f"{math.degrees(lift_q):+.1f} degrees, gravity term "
+                          f"{lift_g:+.4f} Nm); ")
+        elif pd_lift_only:
+            # refused at the engagement (move_refused=1): for the room or
+            # for the lift, which the log does not say
+            lift_words = "lift only; "
         # Every row up to and including the engaging one (every row, when
         # the PD never engaged on a logged row): no feedback, and the
         # reference is the row's own position. One row is held instead, the
@@ -5133,6 +5229,7 @@ if pd:
             f"{motion}; velocity estimate "
             f"{'with hysteresis' if pd_hysteresis else 'default'}; "
             f"{'references at rest on the encoder grid; ' if pd_grid > 0.0 else ''}"
+            f"{lift_words}"
             f"max |pd_tau| "
             f"{max_tau:.4f} Nm, cap {cap:g} Nm acted on {clamped_rows} rows"
             f"{limiter}{motion_stop}); NEVER acceptance evidence")

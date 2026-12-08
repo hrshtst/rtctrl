@@ -188,3 +188,98 @@ TEST_CASE("x7_pd's reference step is refused from an anchor outside the "
   CHECK_FALSE(gravity::stepHasRoom(0.0, -2.9, 2.9, 0.25, -0.125));
   CHECK_FALSE(gravity::stepHasRoom(0.0, -2.9, 2.9, -0.25, -1e-12));
 }
+
+// x7_pd --lift-only: the shoulder tilt's release postures recorded on
+// 2026-12-08 (the tilt's reading in degrees, its gravity term in Nm).
+namespace {
+constexpr double kDeg = M_PI / 180.0;
+struct RecordedRelease {
+  double q_deg;
+  double tau_g_nm;
+};
+// Released leaning back: the positive step went with gravity (the arm
+// dropped 13.8 degrees).
+constexpr RecordedRelease kBackwardRelease{+43.68, -0.512};
+// Released leaning forward: a positive step lifts.
+constexpr RecordedRelease kForwardReleases[] = {
+    {-28.83, +2.251}, {-38.06, +2.51}, {-21.6, +1.82}, {-23.9, +1.95}};
+}  // namespace
+
+TEST_CASE("x7_pd's lifting step is refused from the recorded backward "
+          "release and taken from the forward ones",
+          "[gravity][wrist_pd][lift_only]") {
+  // positive step: the backward lean is not a lift (reading positive,
+  // gravity term negative: both conditions fail)
+  CHECK_FALSE(gravity::stepIsLift(kBackwardRelease.q_deg * kDeg,
+                                  kBackwardRelease.tau_g_nm, 1));
+  for (const RecordedRelease& r : kForwardReleases) {
+    CAPTURE(r.q_deg, r.tau_g_nm);
+    CHECK(gravity::stepIsLift(r.q_deg * kDeg, r.tau_g_nm, 1));
+    // the same postures with a negative step: that step goes with gravity
+    CHECK_FALSE(gravity::stepIsLift(r.q_deg * kDeg, r.tau_g_nm, -1));
+  }
+}
+
+TEST_CASE("x7_pd's lifting step mirrored: a negative step lifts from the "
+          "mirrored postures",
+          "[gravity][wrist_pd][lift_only]") {
+  // The recorded postures mirrored (reading and gravity term negated): a
+  // negative step lifts from the mirrored forward releases, not from the
+  // mirrored backward one, and a positive step lifts from none of them.
+  CHECK_FALSE(gravity::stepIsLift(-kBackwardRelease.q_deg * kDeg,
+                                  -kBackwardRelease.tau_g_nm, -1));
+  for (const RecordedRelease& r : kForwardReleases) {
+    CAPTURE(r.q_deg, r.tau_g_nm);
+    CHECK(gravity::stepIsLift(-r.q_deg * kDeg, -r.tau_g_nm, -1));
+    CHECK_FALSE(gravity::stepIsLift(-r.q_deg * kDeg, -r.tau_g_nm, 1));
+  }
+  // The backward release itself with a negative step: the reading is on
+  // the negative step's side (positive) and the gravity term has its sign
+  // (negative): a lift.
+  CHECK(gravity::stepIsLift(kBackwardRelease.q_deg * kDeg,
+                            kBackwardRelease.tau_g_nm, -1));
+}
+
+TEST_CASE("x7_pd's lifting step needs both conditions: each failing alone "
+          "refuses it",
+          "[gravity][wrist_pd][lift_only]") {
+  const RecordedRelease& f = kForwardReleases[0];
+  // positive step: the reading on the wrong side, the gravity term right
+  CHECK_FALSE(gravity::stepIsLift(-f.q_deg * kDeg, f.tau_g_nm, 1));
+  // the reading right, the gravity term against the step
+  CHECK_FALSE(gravity::stepIsLift(f.q_deg * kDeg, -f.tau_g_nm, 1));
+  // negative step: the same two, mirrored
+  CHECK_FALSE(gravity::stepIsLift(f.q_deg * kDeg, -f.tau_g_nm, -1));
+  CHECK_FALSE(gravity::stepIsLift(-f.q_deg * kDeg, f.tau_g_nm, -1));
+  // the smallest values on the right sides are enough
+  const double tiny = std::numeric_limits<double>::denorm_min();
+  CHECK(gravity::stepIsLift(-tiny, tiny, 1));
+  CHECK(gravity::stepIsLift(tiny, -tiny, -1));
+}
+
+TEST_CASE("x7_pd's lifting step: zeros and invalid input are not a lift",
+          "[gravity][wrist_pd][lift_only]") {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  const double q = -0.5, g = 2.0;  // a lift for a positive step
+  REQUIRE(gravity::stepIsLift(q, g, 1));
+  // zero in either (strict inequalities), either sign of zero
+  for (const int sign : {1, -1}) {
+    CHECK_FALSE(gravity::stepIsLift(0.0, sign * g, sign));
+    CHECK_FALSE(gravity::stepIsLift(-0.0, sign * g, sign));
+    CHECK_FALSE(gravity::stepIsLift(-sign * 0.5, 0.0, sign));
+    CHECK_FALSE(gravity::stepIsLift(-sign * 0.5, -0.0, sign));
+    CHECK_FALSE(gravity::stepIsLift(0.0, 0.0, sign));
+  }
+  // not a number, or infinite, in either
+  CHECK_FALSE(gravity::stepIsLift(nan, g, 1));
+  CHECK_FALSE(gravity::stepIsLift(q, nan, 1));
+  CHECK_FALSE(gravity::stepIsLift(-inf, g, 1));
+  CHECK_FALSE(gravity::stepIsLift(q, inf, 1));
+  CHECK_FALSE(gravity::stepIsLift(inf, -g, -1));
+  CHECK_FALSE(gravity::stepIsLift(-q, -inf, -1));
+  // no direction, or not one of the two
+  CHECK_FALSE(gravity::stepIsLift(q, g, 0));
+  CHECK_FALSE(gravity::stepIsLift(q, g, 2));
+  CHECK_FALSE(gravity::stepIsLift(-q, -g, -2));
+}

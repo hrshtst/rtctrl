@@ -1503,6 +1503,30 @@ with tempfile.TemporaryDirectory() as d:
     assert f"  the measures lack: {reason}" in text.splitlines(), text
     assert res["not_taken"]["rest"]["largest_counts"] == 2, res
 
+    # x7_pd --lift-only (the "# pd:" line ends with lift_only=1): a tilt
+    # step refused at the engagement (move_refused=1) names both reasons,
+    # the room or the lift (the log does not say which); the same log
+    # without the key keeps the room's words
+    path = write_log(d, "tilt_refused.csv", joint=1, run_mode="tilt-pd",
+                     refused=True)
+    res, text = no_figures(path)
+    room = ("the step was refused (move_refused=1: no room to the joint's "
+            "limit): pd_q_ref stays at the anchor; the run is a plain hold "
+            "(pd_hold.py scores it)")
+    assert res["indeterminate"] == [room], res
+    lift_path = pathlib.Path(d) / "tilt_refused_lift.csv"
+    lift_path.write_text("".join(
+        line[:-1] + " lift_only=1\n" if line.startswith("# pd: ") else line
+        for line in pathlib.Path(path).read_text().splitlines(True)))
+    res, text = no_figures(str(lift_path))
+    assert res["criteria"] is None and res["step"] is None, res
+    reason = ("the step was refused (move_refused=1: no room to the joint's "
+              "limit, or with --lift-only not a lift against gravity): "
+              "pd_q_ref stays at the anchor; the run is a plain hold "
+              "(pd_hold.py scores it)")
+    assert res["indeterminate"] == [reason], res
+    assert f"  the measures lack: {reason}" in text.splitlines(), text
+
     # the forearm (joint 4, kp=5 cap 0.5), the motion stop inside the window
     # (the elbow's MISS on C3): the stop in C3's line, the run's end listed
     # as what the measures lack

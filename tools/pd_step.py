@@ -23,7 +23,10 @@ in the updates of the 0.5 s up to and including that update lay within
 1 encoder count of the anchor's count; otherwise it drops the step for
 good, the reference stays at the anchor, and the summary says
 move_started=0 move_refused=2 (move_refused=1 is a step refused at the
-release marker for want of room to the joint's limit).
+release marker for want of room to the joint's limit or, in a log of
+x7_pd --lift-only, whose "# pd:" line carries lift_only=1, because the
+step would not have lifted the arm against gravity; the log does not say
+which, and the text then names both).
 
 The step row is taken from the column: the first row whose pd_q_ref
 differs from the anchor's (pd_q_ref on the engaging row, the row after the
@@ -514,7 +517,14 @@ def measure(path):
         source = "the marker row's time plus move_delay_s"
     if not changes:
         refused = summary.get("move_refused")
-        if refused == "1":
+        if refused == "1" and pd.get("lift_only") == "1":
+            # x7_pd --lift-only: the room or the lift refused it (the log
+            # does not say which)
+            why.append("the step was refused (move_refused=1: no room to "
+                       "the joint's limit, or with --lift-only not a lift "
+                       "against gravity): pd_q_ref stays at the anchor; "
+                       "the run is a plain hold (pd_hold.py scores it)")
+        elif refused == "1":
             why.append("the step was refused (move_refused=1: no room to "
                        "the joint's limit): pd_q_ref stays at the anchor; "
                        "the run is a plain hold (pd_hold.py scores it)")

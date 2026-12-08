@@ -1,6 +1,7 @@
 // Pure logic of x7_pd (a joint PD on the float's skeleton: the wrist or the
 // elbow), kept out of the app so that it is unit tested: the reference
-// motion's direction (--move) and the reference step's room (--step).
+// motion's direction (--move), the reference step's room (--step) and
+// whether the step lifts against gravity (--lift-only).
 #pragma once
 
 #include <cmath>
@@ -71,6 +72,26 @@ inline bool stepHasRoom(double q, double lo, double hi,
                          ? q + signed_amplitude + clearance
                          : q + signed_amplitude - clearance;
   return far >= lo && far <= hi;
+}
+
+// x7_pd --lift-only (the shoulder tilt's step; reviewer, 2026-12-08, after
+// a positive step taken from a backward lean went WITH gravity and the arm
+// dropped): whether a step in the direction `sign` (+1 or -1) from the
+// reading q_rad [rad] lifts the arm against gravity, given the joint's
+// gravity term tau_gravity_nm [Nm] at that posture. True only when BOTH
+// hold, strictly: sign * q_rad < 0 (the reading is on the side of zero the
+// step moves toward upright from: a positive step needs a negative reading,
+// on the tilt a forward lean) and sign * tau_gravity_nm > 0 (the gravity
+// term has the step's sign: the step works against gravity). A zero in
+// either, any non-finite input, or a sign other than +1 or -1 is not a lift.
+// The caller passes the anchor's reading and the gravity term of the same
+// update (the engaging sample's).
+inline bool stepIsLift(double q_rad, double tau_gravity_nm, int sign) {
+  if (!std::isfinite(q_rad) || !std::isfinite(tau_gravity_nm) ||
+      (sign != 1 && sign != -1)) {
+    return false;
+  }
+  return sign * q_rad < 0.0 && sign * tau_gravity_nm > 0.0;
 }
 
 // moveDirection under the name it had when the wrist was the only PD joint.

@@ -1334,6 +1334,24 @@ other joint. It takes the float's options except `--feel`, plus:
   `check_float_log.py --pd` checks such a log against the bounds instead
   of the table, and `pd_step.py` measures its step with no verdict (exit
   status 4).
+- `--lift-only` (`--joint tilt` with `--step` only; refused before any
+  bus contact without `--step`, on any other joint, with `--track`, with
+  `--breakaway`, at a gain level, or given twice): the step is taken only
+  when it lifts the arm against gravity. At the release marker the
+  program reads the tilt and its gravity term; a positive step needs a
+  negative reading (the tilt leaning forward) and a positive gravity term,
+  a negative step a positive reading and a negative gravity term, both
+  strictly. Otherwise the step is refused as it is without room: the tilt
+  holds, one console line gives the reading and the gravity term, and the
+  summary says `reference step REFUSED (with --lift-only: ...)`. The room
+  check still comes first. It was added after a positive step taken with
+  the tilt leaning back (+43.7 degrees, gravity term -0.51 Nm) went with
+  gravity and the arm dropped. Not the default. With it the instructions
+  say so, and the log's `# pd:` line carries `lift_only=1` (after
+  `ref_grid_rad`, before `gains=own`). `check_float_log.py --pd` accepts
+  the key on the tilt's step logs only, and for a step that was set it
+  recomputes the lift from the engaging row (`q1`, and `tau_request1`
+  less `pd_tau` as the gravity term).
 
 ```sh
 ./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \
