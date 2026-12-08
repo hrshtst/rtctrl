@@ -239,10 +239,11 @@ class JointPd : public Controller {
   // moving reference is never changed.
   //
   // Why: a reference between two readings leaves no reading with zero
-  // error, so the proportional term always pushes (up to half a count of
-  // error after the move, up to one before it), and a joint with less
-  // friction than that push hunts across the count boundary. With the
-  // reference on a reading the joint can rest at zero error. The move is
+  // error, so the proportional term cannot reach zero; with the reference
+  // on a reading the joint can rest at zero error. Whether that residual
+  // is what made the shoulder pan swing after its steps is not shown (on
+  // the nearest reading it is below one count of goal current): the
+  // option is there to test it (docs/hardware/near-1khz.md). The move is
   // at most half a grid step; it comes and goes as the reference stops
   // and starts, a change of at most kp * grid / 2 in the feedback.
   // Telemetry reports the reference in force. Before the first update()

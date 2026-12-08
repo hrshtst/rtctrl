@@ -1306,9 +1306,10 @@ other joint. It takes the float's options except `--feel`, plus:
   is not changed (its reference is that reading). A step lands on the
   nearest count: 57 counts (5.01 degrees) where the table says 5 degrees,
   114 counts (10.02 degrees) where it says 10. Without it a 5 degree step
-  ends 0.11 count from a reading, and a joint with little friction can
-  hunt between the readings on either side (see the near-1 kHz page). Not
-  the default. With it the console's controller line and headline say
+  ends 0.11 count from a reading, where the proportional term cannot
+  reach zero; whether that is what made the shoulder pan swing after its
+  steps is what the option is there to test (see the near-1 kHz page).
+  Not the default. With it the console's controller line and headline say
   `references at rest on the encoder grid`, and the log's `# pd:` line
   ends with `ref_grid_rad=0.00153398079`.
 

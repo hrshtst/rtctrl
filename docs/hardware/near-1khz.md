@@ -4887,3 +4887,85 @@ none. Each run tolerates three in a row and went on.
   servo errors, N recoveries, N guard waits`. The log's footer is not
   changed. The next run that loses a read says whether the reply was
   late or damaged.
+
+### The reviewer's reading of the grid change, and what it corrected (2026-12-08)
+
+The reviewer supports going on at the pan's positive step with the grid
+after a clean probe, the negative step after that log is read. He found
+no controller blocker, agrees with anchoring the grid on the release
+reading and with leaving tracks out, and reran the three unit cases and
+`pd_step.py`'s regressions. He corrected the explanation above in one
+point and the sheet in three. Each was checked before it was taken over.
+
+**The proportional residual is below one count of current.** The section
+above says that with the reference between two counts "the feedback is
+never zero" and the joint "is pushed across a count boundary again and
+again". On the nearest reading that is wrong as a statement about the
+command:
+
+- the residual there is 0.111 count, 1.36 mNm at 8 Nm/rad;
+- one count of goal current is 5.92 mNm on the pan's command scale
+  (2.69 mA x 1.783 Nm/A / 0.810455);
+- so the residual alone rounds to no current. In the 13.1 s after P2h's
+  step, 831 of the 1066 rows on the nearest reading with an estimated
+  speed under 0.01 rad/s carry a goal current of zero counts.
+
+What holds is the weaker statement: the proportional term cannot reach
+zero. The readings one count away and the damping term are what produce
+current there.
+
+**The simulation's support does not survive this.** The screens above
+apply the commanded torque as it is. With the stepped joint's command
+rounded to multiples of 5.918 mNm, as the register rounds it (the
+scratch copy `screens/hyst_track_test_r4.cpp`, `RTCTRL_CMD_COUNT_NM`),
+the pan's 5 degree step with the option, friction 0.001 to 0.02 Nm, 20
+cases each:
+
+| Reference after the step | Reading flicker | Cases that hunt | Ripple (RMS) |
+|---|---|---|---|
+| Between counts | none | 0 | 0.0 mNm |
+| On the grid | none | 0 | 0.0 mNm |
+| Between counts | 0.1 | 20 | 7.5 to 11.4 mNm |
+| On the grid | 0.1 | 20 | 7.5 to 11.1 mNm |
+
+The hunting in the earlier table needed a torque the arm's command
+cannot express. So the simulation now gives no reason to expect a
+difference, and what remains is the arm's own record: three quiet
+stretches with the reference on a reading, two swinging ones with it
+between two, and a step before both of the latter. The two steps with
+the grid are still the cheapest way to tell these apart: they move the
+endpoint by 0.0098 degree and change nothing else. A pan that swings
+again would point at the step itself, or at where the joint comes to
+rest after a motion. Outputs: `~/rtctrl-dev-scratch/s14-20261207/grid/`
+(the files ending in `-cmdcount.txt`).
+
+**The taught motion's two rests are not alike.** In counts of the
+encoder:
+
+| Joint | First posture | Last posture |
+|---|---|---|
+| Shoulder pan | +1092.0000 | -166.0535 |
+| Upper-arm twist | -158.0000 | +89.0000 |
+| Shoulder tilt | -182.0000 | -293.9465 |
+
+The first posture is a reading on all three joints (the file was taught
+from readings). Only the pan's and the tilt's last posture lie off a
+reading, by 0.05 count. So the sheet's sentence that both rests of a
+track lie between two counts was wrong for the first.
+
+**`pd_osc.py` does not judge the rest on the first posture.** It counts
+the phase `rest` with the moving phases, so a swing confined to that
+second raises no `swinging-at-rest`. Those rows are read on their own
+after a track run, and the operator's observation stays part of the
+check.
+
+**Failed reads, two wordings.** The loop ends on the third failed read
+in a row (it tolerates two); and a timeout in the port's counters means
+that no complete reply was accepted within the budget, which does not
+establish that the servo answered late.
+
+**The comparison of the new steps with the old.** Each direction against
+its own baseline over a common elapsed window from 2 s after the step
+(the baselines have 13.09 s after the positive step and 8.15 s after the
+negative one): reversals per second, the reading's travel peak to peak
+in counts, the feedback's ripple, and what the owner saw.
