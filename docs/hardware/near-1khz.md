@@ -5097,3 +5097,97 @@ the motion), and after the motion as well.
   figures above are not touched by it. Why the forearm rolls under the
   float is not known; it is a joint that only floats in these
   single-joint runs.
+
+### Sitting 14, block T and the pan's track: the tilt steps well and follows badly under load, the pan follows within a degree and swings in both rests (2026-12-08)
+
+The owner went on with the shoulder tilt (`t1h-hold.csv`,
+`t3g-step-neg.csv`, `t2g-step-pos.csv`, `probe5.csv`, `t4h-track.csv`)
+and then ran the pan's taught column (`p4h-track.csv`). The checker
+accepts every log; no read failed.
+
+**The release posture differs from the sheet's.** In all of this
+sitting's runs the owner released with the upper arm leaning back by 47
+to 58 degrees and the elbow bent about 107 degrees (he confirmed the
+direction: a positive tilt is leaning back, as the model has it). From
+there the tilt's negative step is the lifting one, so it was run first.
+The second step and the track were released near upright.
+
+**The tilt's hold (T1h, released 58 degrees back)** raises no flag. The
+reading alternates between the reference and one count below it (a
+third of the rows), with +4 mNm of feedback on average, 0.023 Nm at the
+most: the pan's signature at the lower boundary, but it stays within
+one count for the whole run.
+
+**Both steps of 10 degrees are taken and come to rest without a swing:**
+
+| Figure | T3g, -10 degrees (39 to 29 back) | T2g, +10 degrees (5 to 15 back) |
+|---|---|---|
+| At rest after | 1.01 s | 0.89 s |
+| Overshoot | 3.16 degrees | 2.37 degrees |
+| Fastest 50 ms mean (the program's) | 0.92 rad/s | 0.64 rad/s |
+| Feedback at the 1.0 Nm cap | 101 rows (0.11 s) | 207 rows (0.22 s) |
+| Rests | on the reference | 2 to 3 counts past it |
+| The floating twist | 3.7 degrees | 1.6 degrees |
+
+The cap at the start is expected: 10 degrees ask for 1.4 Nm.
+
+**The tilt's track completes and follows badly (T4h, released near
+upright):**
+
+| Figure | T4h |
+|---|---|
+| Home move | 15.8 degrees in 2.07 s, up to 4.8 degrees behind |
+| On the first posture when the motion starts | 0.62 degree off (7 counts) |
+| Error in the motion: largest, RMS | 8.20 degrees (1.8 s in, the lift of 9 degrees), 3.70 degrees |
+| Feedback at the 1.0 Nm cap | 641 rows, all in the lift |
+| Largest applied torque (feedback and feedforward) | 1.21 Nm; neither the feedforward's bound nor the effort limit acted |
+| At rest after the motion | 4.13 degrees above the reference, the feedback steady at 0.60 Nm |
+| The other joints | within 0.4 degree; no roll of the forearm |
+
+- **The tilt resists in both directions here.** In the lift it stays
+  behind with the feedback at its cap; when the reference lowers, it
+  stays above it, and at the end 0.60 Nm of push does not move it
+  (0.6 Nm over 8 Nm/rad is the 4.1 degrees).
+- **Its steps showed none of this** (at rest within a quarter of a
+  degree), with the arm upright or leaning back and the forearm folded
+  over the shoulder. In the track the upper arm leans 16 to 26 degrees
+  forward with the forearm reaching out.
+- **A reading, not shown:** a resistance that grows with the gravity
+  load the joint carries (the gear's losses), so that a gravity term
+  calibrated at rest leaves a band of several tenths of a Nm on either
+  side. A gravity term that is simply off would leave an error of one
+  sign at neighbouring postures, not both.
+- **What it means for the all-joint run:** candidate A (8 Nm/rad, 1 Nm)
+  does not carry the tilt along this motion. It needs a stiffer gain, a
+  higher cap, a friction term that fits the load, or several of them.
+
+**The pan's track completes and follows within about a degree (P4h,
+released 13 degrees left of the front):**
+
+| Figure | P4h |
+|---|---|
+| Home move | 83.1 degrees in 10.9 s, a steady 0.6 degree behind |
+| On the first posture when the motion starts | 0.18 degree off (2 counts) |
+| Error in the motion: largest, RMS | 1.08 degrees (1.3 s in), 0.53 degree |
+| The pan's fastest 50 ms mean | 0.71 rad/s |
+| Feedback torque, largest | 0.288 Nm; no bound acted |
+| At rest after the motion | on the reference on average |
+| The other joints | the twist 0.6 degree, the rest 0.1; no roll of the forearm |
+
+- **The pan swings in both rests,** as after its steps: on the first
+  posture (a reference on a count) over three counts with 11 reversals
+  in the second and 0.130 Nm at the most; after the motion (0.05 count
+  off a count) over three to four counts, 12 reversals a second, a
+  ripple of 27 mNm, 0.145 Nm at the most. `pd_osc.py` raises
+  `swinging-at-rest` and `rings`. In the 3 s before the home move, on
+  its release reading, it is quiet.
+- **During the motion the owner saw the pan flicker** and judged it
+  harmless. The rows have 3 to 9 reversals of the reading's error in
+  each second of the motion and a ripple of 35 to 95 mNm.
+
+**Timing.** The probe before T4h is clean (largest interval 1.22 ms).
+Three powered runs have long feedback intervals without a failed read:
+T2g three of them 1.5 s after its step (1.54, 1.64 and 3.03 ms, the
+last at the read's 3 ms budget), T4h two (the larger 2.00 ms), P4h one
+(1.70 ms). The host's journal is empty at T2g's. None of the sitting's
+five probes has a feedback interval over 1.22 ms.
