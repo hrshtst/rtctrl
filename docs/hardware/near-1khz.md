@@ -5445,7 +5445,7 @@ port. The tools' regressions cover such logs.
 
 ### Sitting 15: the pan with half the damping, and the tilt's lift under load with a 1.5 Nm cap (2026-12-08)
 
-Thirteen powered runs with `x7_pd --level A --gains` on the operator's
+Eleven powered runs with `x7_pd --level A --gains` on the operator's
 build of `9c2631e`, holds and steps only, after two torque-off probes.
 Logs in `~/rtctrl-hw/near1k-s15-20261208/`. The run sheet named six
 commands; the reviewer read it in four versions and cleared the pan's
@@ -5492,8 +5492,9 @@ upper arm 46 to 56 degrees back and the elbow at 98 to 113 degrees.
   with `twist_with_pan.py` and `hold_cmp.py`, in
   `~/rtctrl-dev-scratch/s15-20261208/`).
 
-**The tilt: with a 1.5 Nm cap the lift starts once the cap is about two
-thirds of the gravity term.** All runs with `--gains kp=10,cap=1.5
+**The tilt with a 1.5 Nm cap: the step lifted with the cap at 0.67,
+0.77 and 0.82 of the gravity term; at 0.60 the tilt moved five counts
+and stood.** All runs with `--gains kp=10,cap=1.5
 --velocity-hysteresis --rest-on-grid --step positive`, a 10 degree step
 toward upright from a forward lean. The gravity term is the request
 minus the feedback over the last second before the step.
@@ -5513,11 +5514,15 @@ minus the feedback over the last second before the step.
   half of what held it (0.9 to 1.0).
 - **A tilt that has stopped short does not start again** with 0.54 Nm
   (0.27 of the gravity term there) nor with 0.10 to 0.12 Nm.
-- **What the table is and is not.** Five runs at five loads, the push
-  applied slowly in one and at once in four. It supports a starting
-  resistance that grows with the load, of about two thirds of the
-  gravity term; it does not separate friction from an error of the
-  model's gravity term, and no load was repeated.
+- **What the table is and is not.** Five runs at five loads. The three
+  steps with the cap at 0.67, 0.77 and 0.82 of the gravity term passed
+  the sheet's five degree criterion for a lift. At 0.60 the tilt moved
+  five counts and then stood with the goal and the present current both
+  at 413 counts; the check leaves that run `AMBIGUOUS`, rightly.
+  `t4h-track.csv` is a different command: a track whose push grew
+  slowly to 1.21 Nm, not a step at the cap. The runs give no general
+  breakaway ratio: no load was repeated, and they do not separate
+  friction from an error of the model's gravity term.
 - **The sitting's first T5 was released leaning back** (`t5-lift-cap15.csv`:
   43.7 degrees back, gravity term -0.51 Nm), so its positive step went
   with gravity: 13.8 degrees at 1.29 rad/s, at rest 3.34 degrees past
@@ -5535,7 +5540,10 @@ gap could not have allowed a stronger run (a step with gravity cannot
 give `STALL`). The test was added after the sitting (a gravity term at
 the step that is not positive is `AMBIGUOUS`), with two self-tests; its
 23 self-tests pass, and it now answers `AMBIGUOUS`, `LIFT`, `AMBIGUOUS`,
-`LIFT`, `LIFT` for the five tilt logs in the order they were run.
+`LIFT`, `LIFT` for the five tilt logs in the order they were run. The
+reviewer then found that a gravity term of exactly zero made the script
+fail while printing the cap's share of it; it now prints that the share
+is not available and keeps its answer (25 self-tests pass).
 
 **Events.**
 
@@ -5566,3 +5574,78 @@ The owner closed the sitting. It is archived as `near1k-s15-20261208/`
 with its inventory (see the [data archive](../records/data-archive.md)).
 He wants to go on to the two stronger rungs; the sheet allows them only
 after a tilt that stood, so that question goes to the reviewer first.
+
+**Corrected after the reviewer's reading (2026-12-08).** He verified the
+archive's 15 checksums and its inventory hash, ran the checker again on
+the 11 powered logs and reproduced the five tilt answers. Two passages
+of this section were changed in place:
+
+- **The count.** The section said thirteen powered runs. There were
+  eleven; the two probes are torque-off runs of `x7_bus_timing`. The
+  [data archive](../records/data-archive.md)'s section had the same
+  error.
+- **The tilt's heading and the reading of its table.** They said that
+  the lift starts once the cap is about two thirds of the gravity term.
+  That is more than five runs at five loads can carry; the text now
+  gives the observations only.
+
+**The twist at the swing's frequency** (measured after the sitting,
+`runs/pan-twist-phase.txt`): in five swinging stretches of this sitting
+and sitting 14 the floating upper-arm twist's reading has a line at the
+pan's swing frequency of 0.14 to 0.23 count against the pan's 0.40 to
+1.01, 5 to 26 degrees behind the pan. The tilt, the elbow and the
+forearm twist have none (0.02 count or less).
+
+### `x7_pd --lift-only`: the tilt's step is taken only against gravity (2026-12-08)
+
+The reviewer read sitting 15 and supports the two stronger tilt settings
+as a new experiment (how well the tilt completes a loaded step), on
+three conditions: the program verifies the load's direction before the
+step, the sheet checks the forearm's marks again, and what the second
+run is for is fixed in advance. This section records the first.
+
+**The reason.** Sitting 15's first tilt run was released leaning back
+(+43.7 degrees, gravity term -0.51 Nm), so its positive step went with
+gravity and the arm dropped 13.8 degrees at 1.29 rad/s. For the two
+stronger settings the simulation gives up to 1.75 and 1.72 rad/s for
+that case. A check by feel was all that prevented it.
+
+**The option.** `x7_pd --joint tilt --step positive|negative
+--lift-only` takes the step only when it lifts the arm against gravity:
+a positive step needs a negative reading of the tilt and a positive
+gravity term on it, a negative step the mirror image, both strictly.
+Otherwise the step is refused as it is for want of room (`move_refused=1`,
+no step, the tilt holds), and one console line gives the reading, the
+gravity term and the reason. Offered on the tilt's step only; every
+other use is refused before any bus contact. The log's `# pd:` line
+carries `lift_only=1`, and `check_float_log.py --pd` recomputes the
+condition at the engaging row for a step that was set.
+
+**When it decides.** At the engagement (the operator's first ENTER),
+with the anchor's reading and the gravity term of that update, where
+the room check decides; the step follows 8 s later. The step's own rest
+check keeps the tilt within one count of the anchor until then. The
+gravity term can change if a floating joint moves in those 8 s; in
+sitting 15's five tilt logs it changed by at most 0.006 Nm
+(`~/rtctrl-dev-scratch/s15-20261208/runs/engage-vs-step.txt`). The
+program does not check it again at the step.
+
+**Verified offline with sitting 15's release postures.**
+
+| Posture | On the arm | Result |
+|---|---|---|
+| First tilt run, leaning back | +43.68 deg, -0.512 Nm | unit test: not a lift. Emulator, the whole arm placed there: refused, the console prints `+43.7 degrees` and `-0.51 Nm` |
+| Second, forward | -28.83 deg, +2.251 Nm | unit test: a lift. Emulator: step set and taken, the checker finds +2.2511 Nm at the engaging row |
+| Third to fifth, forward | -38.06, -21.6, -23.9 deg; +2.51, +1.82, +1.95 Nm | unit test: lifts |
+
+The emulated arm does not move under gravity: these runs test the
+decision and its texts, not the motion. The negative step's texts are
+covered by the unit test of the condition only.
+
+**The second run's purpose** (the owner, 2026-12-08): the lowest of the
+two settings that completes the step. A step counts as complete when,
+over the rows from 2 s to 4 s after it, the tilt is at rest (its
+reading within 2 counts) and the mean of reading minus reference is
+within 1 degree of zero. The 2.5 Nm setting is run only if the 2.0 Nm
+setting falls short (`~/rtctrl-dev-scratch/s16/tilt_complete.py`).
+Nothing has run on the arm.

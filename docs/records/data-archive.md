@@ -847,7 +847,7 @@ same volume as the control-rate sections; checksums taken 2026-12-08.
 
 ## `near1k-s15-20261208/` (near-1 kHz sitting 15, the shoulder pan with half the damping and the shoulder tilt's lift with a 1.5 Nm cap, 2026-12-08)
 
-Thirteen launches of `x7_pd --loop reply --level A --gains` on the
+Eleven launches of `x7_pd --loop reply --level A --gains` on the
 operator's build of `9c2631e`, after two torque-off probes: the pan's
 hold and `--step positive` with `kd=0.125` and `--velocity-hysteresis`
 (three holds, three steps), and the tilt's `--step positive` of 10
