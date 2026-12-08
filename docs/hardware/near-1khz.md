@@ -5627,8 +5627,9 @@ the room check decides; the step follows 8 s later. The step's own rest
 check keeps the tilt within one count of the anchor until then. The
 gravity term can change if a floating joint moves in those 8 s; in
 sitting 15's five tilt logs it changed by at most 0.006 Nm
-(`~/rtctrl-dev-scratch/s15-20261208/runs/engage-vs-step.txt`). The
-program does not check it again at the step.
+(`~/rtctrl-dev-scratch/s15-20261208/runs/engage-vs-step.txt`). As first
+committed (`a0ff6bb`) the program did not check it again at the step;
+it does since `26d7a95` (below).
 
 **Verified offline with sitting 15's release postures.**
 
@@ -5649,3 +5650,35 @@ reading within 2 counts) and the mean of reading minus reference is
 within 1 degree of zero. The 2.5 Nm setting is run only if the 2.0 Nm
 setting falls short (`~/rtctrl-dev-scratch/s16/tilt_complete.py`).
 Nothing has run on the arm.
+
+**The lift decided again at the step's time (the reviewer's reading of
+the option, 2026-12-08).** He held the two runs for one more change:
+the check at the engagement is 8 s too early to guarantee the step's
+direction. A floating joint can change the tilt's gravity term in
+between, and the tilt itself can move one count (from one count forward
+of zero to zero) inside the rest band. Since `26d7a95`:
+
+- **`JointPd` decides the lift again** in the update that would take the
+  step, after the rest check, on that update's reading and gravity term.
+  A step that would not lift is dropped for good, the reference stays at
+  the anchor (`move_refused=3`), and one console line gives both values.
+  The early refusal stays. There is one implementation of the predicate
+  (`rtctrl::arm::stepIsLift`).
+- **The log records what both decisions were made on,** at full
+  precision, in a `# pd_lift:` line after `# pd_summary:`. The checker
+  recomputes both decisions from it and ties each value to its row
+  within the row's print rounding. Before, the checker rebuilt the
+  gravity term from four-decimal columns and could disagree with the
+  program within 5e-5 Nm of zero.
+- **Two emulator runs pass the engagement and fail at the step's time:**
+  the tilt moved by one count to zero (reading 0, gravity term +1.27
+  Nm), and the floating upper-arm twist turned 20 degrees with the tilt
+  at rest (the gravity term from +0.23 to -0.21 Nm). In both the
+  reference never leaves the anchor.
+
+**The speed veto on the second run** was also corrected at his finding.
+`tilt_complete.py` had measured speed over 50 rows (60 ms at 1.2 ms a
+row: 1.67 rad/s read as 1.41) and only after the step. It now uses the
+program's own largest speed of every arm joint from the engagement on
+(the log's `max_speed_rad_s`) and computes its own over a window of 50
+ms by the rows' times.
