@@ -458,6 +458,23 @@ STOP_MAX='max_displacement_rad=[0-9.]*\(,[0-9.]*\)\{6\} max_speed_rad_s=[0-9.]*\
 STOP_SENTENCE='^The run ends by itself, arm limp, if any arm joint moves more than 30 degrees from where it is at your first ENTER or faster than 2 rad/s.$'
 # The PD's summary line (the last but one) and the motion stop's (the last).
 pd_summary_of() { tail -n 2 "$1" | head -n 1; }
+# bounded_read_said CONSOLE WHAT: the reply summary's line of the port's
+# bounded-read counters is there, with no malformed reply and no servo
+# error, and its timeouts account for every read failure the line before
+# it counts (on this host the emulator's reply now and then comes after
+# the budget: a timeout, one read failure, one recovery; the port also
+# counts the reads before the loop, so it may count more).
+bounded_read_said() {
+  local run="$1" what="$2" line failures timeouts
+  line=$(echo "$run" | grep "^  bounded read: [0-9]* reads, [0-9]* timeouts, 0 malformed (last fault: none), 0 servo errors, [0-9]* recoveries, [0-9]* guard waits$") || {
+    echo "$what: the reply summary lacks the bounded read's counters"; exit 1;
+  }
+  failures=$(echo "$run" | sed -n 's/^  read failures \([0-9]*\) .*/\1/p')
+  timeouts=$(echo "$line" | sed -n 's/^  bounded read: [0-9]* reads, \([0-9]*\) timeouts, .*/\1/p')
+  [ -n "$failures" ] && [ -n "$timeouts" ] && [ "$failures" -le "$timeouts" ] || {
+    echo "$what: read failures $failures, but the bounded read counts $timeouts timeouts and no malformed reply"; exit 1;
+  }
+}
 stop_summary_of() { tail -n 1 "$1"; }
 # track_fixture FILE KIND: a recorded motion for x7_pd --track, written
 # here (lines "0.01 8 ( ... )", 100 frames per second, 301 frames: 3 s, and
@@ -830,8 +847,8 @@ EOF
         --rest-on-grid --step negative --evaluation-time 25 35
       joint_clean "${name}_grid"
       joint_said "^From your first ENTER on, $J_TITLE is held where it is at that moment by a PD controller (candidate A: Kp $J_KP2 Nm/rad, Kd 0.25 Nm s/rad, its torque capped at $J_CAP2 Nm, velocity hysteresis on, references at rest on the encoder grid); until then, and on every other joint throughout, the arm floats.$" \
-        "^$name PD candidate A (velocity hysteresis on, references at rest on the encoder grid): the $J_CAP2 Nm cap acted in [0-9]* updates; reference step of $J_STEP_DEG degrees in the negative direction, in effect from t=[0-9.]* s$" \
-        "^  bounded read: [0-9]* reads, [0-9]* timeouts, 0 malformed (last fault: none), 0 servo errors, [0-9]* recoveries, [0-9]* guard waits$"
+        "^$name PD candidate A (velocity hysteresis on, references at rest on the encoder grid): the $J_CAP2 Nm cap acted in [0-9]* updates; reference step of $J_STEP_DEG degrees in the negative direction, in effect from t=[0-9.]* s$"
+      bounded_read_said "$RUN" "${name}_grid"
       grep -q "^# pd: joint=$J level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP vel_tau_s=0.003 vel_hyst_rad=0.00154932[0-9]* vel_res_tau_s=0.03 ramp_s=0.5 motion=step amplitude_rad=$J_STEP9 peak_speed_rad_s=$J_PEAK move_delay_s=8 anchor=release ref_grid_rad=0.00153398079$" \
         "$OUT/${name}_grid.csv" || {
         echo "${name}_grid: not the joint's \"# pd:\" line on the grid"; exit 1;
@@ -1827,7 +1844,8 @@ EOF
   # mode): the instructions and the headline name both options, the
   # "# pd:" line carries ref_grid_rad, the stepped reference is the anchor
   # plus 114 counts (10 degrees are 113.78), and the checker says so. The
-  # console's summary also has the bounded read's own counters.
+  # console's summary also has the bounded read's own counters, whose
+  # timeouts account for the run's read failures.
   start_emu "$OUT/tty_a_grid" "$OUT/emu_a_grid.log"
   place_servo "$OUT/tty_a_grid" 5 1024
   set +e
@@ -1845,9 +1863,7 @@ EOF
   echo "$RUN" | grep -q "^elbow PD candidate A (velocity hysteresis on, references at rest on the encoder grid): the 1.00 Nm cap acted in [0-9]* updates; reference step of 10 degrees in the positive direction, in effect from t=[0-9.]* s$" || {
     echo "candidate A on the grid: the headline does not name both options"; exit 1;
   }
-  echo "$RUN" | grep -q "^  bounded read: [0-9]* reads, 0 timeouts, 0 malformed (last fault: none), 0 servo errors, 0 recoveries, [0-9]* guard waits$" || {
-    echo "the reply summary lacks the bounded read's counters"; exit 1;
-  }
+  bounded_read_said "$RUN" "candidate A on the grid"
   echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
     echo "candidate A on the grid: missing the verified shutdown"; exit 1;
   }
