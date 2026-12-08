@@ -5255,8 +5255,16 @@ direction, at three postures:
 | 0.2 degree forward (the release) | 1.29 Nm | -0.68 Nm | 0.53 |
 | 8.8 degrees forward | 1.63 Nm | -0.84 Nm | 0.51 |
 | 15.4 degrees forward | 1.87 Nm | -0.94 Nm | 0.50 |
-| 21.7 degrees forward | 2.07 Nm | -0.93 Nm at the most: it stood | under 0.45 |
+| 21.7 degrees forward | 2.07 Nm | none: it held through -0.93 Nm | 0.45 was not enough |
 
+- **The last row is a lower bound** (the reviewer's wording): at 21.7
+  degrees forward the joint held through a downward command of 0.93 Nm
+  beyond the gravity term, so starting it down there takes more than
+  0.45 of the gravity term. The three rows above it are onsets.
+- **While it slid down, the resistance was 0.28 to 0.29 of the gravity
+  term** (the mean push beyond the gravity term over each of the three
+  slips, which start and end at rest: -0.41, -0.51 and -0.56 Nm at 1.48,
+  1.75 and 1.98 Nm): a little over half of what started it.
 - **Lifting was asked once,** at 15.4 degrees forward: 1.21 Nm, 0.65 of
   the gravity term there, did not move the joint. What does is not
   known.
@@ -5389,7 +5397,12 @@ sheet of sitting 14 had to say so beside the console).
 **The bounds** (inclusive) are bounds of the option, a safety gate on
 what a run may be given; they are not recommendations. Every row of the
 table lies inside them. They live in `arm_pd::kGainLimits` beside the
-table, and the checker carries a copy.
+table, and the checker carries a copy. **They do not make a
+combination safe to run:** in the reviewer's simulation the tilt's 10
+degree step with `kp=40,kd=0.05,cap=3` from the loaded posture reaches
+the speed stop 95 ms after the step (2.6 rad/s over 50 ms when I ran
+it). A powered run uses only the combinations a reviewed run sheet
+names.
 
 | Joints | `kp` [Nm/rad] | `kd` [Nm s/rad] | `cap` [Nm] | `ff_friction` [Nm] | `effort` [Nm] |
 |---|---|---|---|---|---|
