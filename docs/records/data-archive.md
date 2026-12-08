@@ -844,3 +844,37 @@ same volume as the control-rate sections; checksums taken 2026-12-08.
 | `probe5.summary.toml` | Probe summary of the above | `a16e562e016d9ac98c6934d39808e2140b59ba4afc902b4811dbc51121968ebc` |
 | `t4h-track.csv` | Shoulder tilt's column of the taught motion after a home move of 15.8 deg: the program completed, but the tilt stood still for nearly all of it (15.3 deg forward for 11.3 s with -0.93 to +1.21 Nm applied beyond the gravity term and the 1.0 Nm cap on 641 rows, one slip of 6.3 deg, then 21.6 deg forward for 12.8 s); the reference left it by at most 8.20 deg (RMS 3.70 deg) and ended 4.13 deg away (description corrected after the archive, 2026-12-08) | `00cc7798cce784b09db3bab192206f055e67f419b6d799c404a0a61b84ba8691` |
 | `p4h-track.csv` | Shoulder pan follows its column of the taught motion after a home move of 83.1 deg: completed (tracking error at most 1.08 deg, RMS 0.53 deg, no bound acting); swings over three to four counts in both rests (0.145 Nm at the most) | `233894f9c78d43e5c825d78631ea03fec1ac290d91d97cde9fe0b897459e7a1d` |
+
+## `near1k-s15-20261208/` (near-1 kHz sitting 15, the shoulder pan with half the damping and the shoulder tilt's lift with a 1.5 Nm cap, 2026-12-08)
+
+Thirteen launches of `x7_pd --loop reply --level A --gains` on the
+operator's build of `9c2631e`, after two torque-off probes: the pan's
+hold and `--step positive` with `kd=0.125` and `--velocity-hysteresis`
+(three holds, three steps), and the tilt's `--step positive` of 10
+degrees with `kp=10,cap=1.5`, `--velocity-hysteresis` and
+`--rest-on-grid` (five runs, the first released leaning back). One
+joint under the PD in each run; the other six float. One run was ended
+by the arm's feedback-gap stop and one by the motion stop; no run has a
+failed bus read or a write failure. Reply-paced loop, SCHED_FIFO 80 on
+CPU 3, 4 Mbps, vendor calibration. In the order the files were made.
+Kept on the same volume as the control-rate sections; checksums taken
+2026-12-08.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 15 files (144 MiB); taken from the originals and verified on the copies | `66e58b011931fbba581446847eb55bfb1b1007ca1b28c0250630cf6fc3da7210` |
+| `probe1.csv` | Torque-off probe at 18:57, reply-paced, 60 s: 59,981 cycles, two failed reads (timeouts 15.5 s and 19.7 s into the run), largest period 5.021 ms, no write failures; the developer's self-tests ran on the host in those seconds | `370214b5af99ca6a307bc8d6f5851e8b4432dcdd49918a38cfac5c67e07c48a9` |
+| `probe1.summary.toml` | Probe summary of the above | `1cd7f0eef7e88dae17673b403ebce2e841e7bde6d5e10f24fe651bd86a87a85c` |
+| `probe2.csv` | Torque-off probe at 19:06, on a host left alone, 60 s: 60,000 cycles, largest period 2.016 ms, no read or write failures | `11750c4cc8673becbb418498fcb6fc4263a62613b1aab7c00c505833de535f57` |
+| `probe2.summary.toml` | Probe summary of the above | `1b2acc23608569b48edbf79c3c936bfd3549976d60a96b99fea58f175f7b8a3d` |
+| `p5k-hold.csv` | Shoulder pan (servo ID 2), hold with `kd=0.125` and the hysteresis: swings over three to four counts for seconds 1 to 5 after the release (ripple 16 to 18 mNm), then quiet for 18 s; ended by the operator | `6bf859418d031ba4b59a6352dd2a9dcc8bb7611dcb4dec4605914df1c65e08b2` |
+| `p6k-step-pos.csv` | Shoulder pan, +5 deg step with `kd=0.125`: the step is not taken (the pan was not within one count of its anchor before it); the pan swings for the whole 30 s (ripple about 20 mNm); ended by its window | `4a86de758b5a096d09bfa8fb182cae586c9330967a0ea4d59264ee487177b48a` |
+| `t5-lift-cap15.csv` | Shoulder tilt (servo ID 3), +10 deg step with `kp=10,cap=1.5` and both options, released 43.7 deg BACK (gravity term -0.51 Nm): the step goes with gravity, 13.8 deg at the peak, 1.29 rad/s, the cap on 28 rows, at rest 3.34 deg past its reference against 0.58 Nm for 9.5 s. Not a lift | `6e188107f3c7c3613333c58869320d8f036976379a1865a24b0d4fccb2b470d2` |
+| `t5-lift-cap15-2.csv` | Shoulder tilt, the same step from 28.8 deg forward (gravity term 2.25 Nm, the cap 0.67 of it): lifts 6.94 deg in 0.46 s, 0.46 rad/s, the cap on 126 rows, then stands 3.12 deg short against 0.54 Nm for 7.7 s; the floating upper-arm twist travels 5.7 deg afterwards | `3f1bd877cab8e4a692ee7d9138323a515e1d77c545e800a962526a9726d4351d` |
+| `t5-lift-cap15-3.csv` | Shoulder tilt, the same step from 38.1 deg forward (gravity term 2.51 Nm, the cap 0.60 of it): creeps 5 counts in 0.1 s, then stands 9.9 s with the feedback at the cap (9,970 rows) | `97aaa3546112701a2ed5ef18aa970e7f64fb4afa601b8d1090efcc01e60b1608` |
+| `p5k-hold-2.csv` | Shoulder pan, hold with `kd=0.125`: quiet for 16.6 s, then ended by the arm's feedback-gap stop (19.6 ms from a write to the next read's start; no bus read timed out) | `80e520eea5cefa5a7a18111ecb931ae7f24d9156965cd5b92661f8f77575ab1b` |
+| `p5k-hold-3.csv` | Shoulder pan, hold with `kd=0.125`: quiet for 16 s; ended by the operator | `abf67e2d4775d65f6f70a0d80bd1c16b8e0d2d023ee4e16a01b0484862338f39` |
+| `p6k-step-pos-2.csv` | Shoulder pan, +5 deg step with `kd=0.125`: taken, 1.86 deg too far, 1.20 rad/s; swings for about 7 s after it, then a one-count flicker to the run's end | `d32277b522ea4df5495a11709c43689be4b0eccb942d27a6dd281ef2d6d75eb0` |
+| `p6k-step-pos-3.csv` | Shoulder pan, +5 deg step with `kd=0.125`: taken, 2.03 deg too far, 1.14 rad/s; swings for about 6 s after it, then quiet | `d06d532260af133b8138fc553c56080433fe66ba4b82561b13f4e25fb85d3786` |
+| `t5-lift-cap15-4.csv` | Shoulder tilt, the same step from 21.6 deg forward (gravity term 1.82 Nm, the cap 0.82 of it): lifts 9.49 deg, 0.68 rad/s, the cap on 77 rows, 0.55 deg short at rest; ended by the motion stop 7.05 s after the step, when the floating forearm twist (servo ID 6) was 30.1 deg from its release reading (the upper-arm twist 18.7 deg) | `543720c454a5bc7b01ba63ca9efd8633e90afaf0be7551d91d1c80903fb7d10e` |
+| `t5-lift-cap15-5.csv` | Shoulder tilt, the same step from 23.9 deg forward (gravity term 1.95 Nm, the cap 0.77 of it): lifts 9.40 deg, 0.74 rad/s, the cap on 94 rows, 0.71 deg short at rest; the other joints stand | `e9d76a3aebf745da31368d9c746a24ab05b01d724d01dc9981c26cbb9d8319cb` |

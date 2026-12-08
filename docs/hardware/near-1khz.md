@@ -5442,3 +5442,127 @@ value beyond the bounds, a track's effort limit below its cap, the key
 not last, the key on a gain level's log), and every command-line
 refusal is checked before the bus, with two valid commands reaching the
 port. The tools' regressions cover such logs.
+
+### Sitting 15: the pan with half the damping, and the tilt's lift under load with a 1.5 Nm cap (2026-12-08)
+
+Thirteen powered runs with `x7_pd --level A --gains` on the operator's
+build of `9c2631e`, holds and steps only, after two torque-off probes.
+Logs in `~/rtctrl-hw/near1k-s15-20261208/`. The run sheet named six
+commands; the reviewer read it in four versions and cleared the pan's
+three and the tilt's first (T5), with the two stronger tilt rungs (T6,
+T7) only after a tilt that stood through the rung before. Three of the
+six commands were run (the pan's hold and positive step with `kd=0.125`,
+the tilt's lifting step with `kp=10,cap=1.5`), several times each; the
+pan's negative step, T6 and T7 were not run.
+
+**The pan: half the damping is no remedy for the swing at rest.** All
+runs with `--gains kd=0.125 --velocity-hysteresis`, released with the
+upper arm 46 to 56 degrees back and the elbow at 98 to 113 degrees.
+
+| Log | The hold before any step | The step | After the step |
+|---|---|---|---|
+| `p5k-hold.csv` | swings over 3 to 4 counts for seconds 1 to 5 (ripple 16 to 18 mNm), then quiet for 18 s | none | |
+| `p6k-step-pos.csv` | swings for the whole 30 s (ripple about 20 mNm) | not taken (the pan was not within one count for the 0.5 s before) | |
+| `p5k-hold-2.csv` | quiet, 16.6 s | none | |
+| `p5k-hold-3.csv` | quiet, 16 s | none | |
+| `p6k-step-pos-2.csv` | quiet after the first second | 1.86 deg too far, 1.20 rad/s over 50 ms | swings about 7 s, then a one-count flicker |
+| `p6k-step-pos-3.csv` | quiet | 2.03 deg too far, 1.14 rad/s | swings about 6 s, then quiet |
+
+- **The swing is intermittent with either damping.** With the full
+  damping (sitting 14) the holds before a step were quiet in three runs
+  and swung in one, and the swing after both steps lasted to the run's
+  end (13 s and 8 s). With half the damping it appeared in two of six
+  holds and after both steps, where it stopped by itself.
+- **Where it swings it is a little larger:** the reading's deviation
+  about its mean is 0.9 to 1.0 count RMS against 0.8 in sitting 14's
+  two steps, at 4.5 to 5.7 Hz against 5.8 to 6.2 Hz. The damping part
+  of the feedback is halved (7 to 10 mNm RMS against 16 to 19), the
+  proportional part is 10 to 15 mNm against 11 to 12.
+- **The step's transient** is about twice the full damping's (0.89 deg
+  and 0.92 rad/s in `p2h-step-pos.csv`) and less than the simulation's
+  2.7 to 3.3 degrees and 1.1 to 1.4 rad/s for those postures.
+- **The floating upper-arm twist moves with the swing.** Over the ten
+  pan logs with the hysteresis of this sitting and sitting 14, second
+  by second and without the steps' transients: in the 90 seconds in
+  which the pan swings the twist's reading travels over 2 counts or
+  more in every one and over 3 or more in 68 (2 to 8 counts); in the 95
+  quiet seconds it travels over 1 count in 65, over 2 in 29 and over 3
+  in one. This is an association: the logs do not say whether the twist
+  drives the swing or is shaken by it (`runs/twist-association.txt`,
+  with `twist_with_pan.py` and `hold_cmp.py`, in
+  `~/rtctrl-dev-scratch/s15-20261208/`).
+
+**The tilt: with a 1.5 Nm cap the lift starts once the cap is about two
+thirds of the gravity term.** All runs with `--gains kp=10,cap=1.5
+--velocity-hysteresis --rest-on-grid --step positive`, a 10 degree step
+toward upright from a forward lean. The gravity term is the request
+minus the feedback over the last second before the step.
+
+| Log | Forward lean, elbow | Gravity term | Cap as a share of it | What the tilt did |
+|---|---|---|---|---|
+| `t5-lift-cap15-3.csv` | 38.1 deg, 84 deg | 2.51 Nm | 0.60 | crept 5 counts in 0.1 s, then stood 9.9 s with the feedback at the cap |
+| `t4h-track.csv` (sitting 14) | 15.4 deg, 88 deg | 1.87 Nm | 0.65 (1.21 Nm asked) | stood |
+| `t5-lift-cap15-2.csv` | 28.8 deg, 89 deg | 2.25 Nm | 0.67 | lifted 6.94 deg in 0.46 s (0.46 rad/s), stood 3.12 deg short against 0.54 Nm for 7.7 s |
+| `t5-lift-cap15-5.csv` | 23.9 deg, 104 deg | 1.95 Nm | 0.77 | lifted 9.40 deg (0.74 rad/s), stood 0.71 deg short against 0.12 Nm |
+| `t5-lift-cap15-4.csv` | 21.6 deg, 108 deg | 1.82 Nm | 0.82 | lifted 9.49 deg (0.68 rad/s), stood 0.55 deg short against 0.10 Nm |
+
+- **The tilt started within about 20 ms** of the step in each lift and
+  never passed its reference. Its fastest 50 ms mean, 0.46 to 0.74
+  rad/s, is half of what the simulation gave for a joint that lets go
+  (1.3 to 1.4 rad/s) and below its case of a joint that slides with
+  half of what held it (0.9 to 1.0).
+- **A tilt that has stopped short does not start again** with 0.54 Nm
+  (0.27 of the gravity term there) nor with 0.10 to 0.12 Nm.
+- **What the table is and is not.** Five runs at five loads, the push
+  applied slowly in one and at once in four. It supports a starting
+  resistance that grows with the load, of about two thirds of the
+  gravity term; it does not separate friction from an error of the
+  model's gravity term, and no load was repeated.
+- **The sitting's first T5 was released leaning back** (`t5-lift-cap15.csv`:
+  43.7 degrees back, gravity term -0.51 Nm), so its positive step went
+  with gravity: 13.8 degrees at 1.29 rad/s, at rest 3.34 degrees past
+  its reference against 0.58 Nm of feedback pulling it back up (0.53 of
+  the 1.09 Nm gravity term there) for 9.5 s. It is no lift; it is one
+  more stand against a lifting push.
+
+**The check of a tilt run, and its gap.** The run sheet's three answers
+(`STALL`, `LIFT`, `AMBIGUOUS`) are computed by `tilt_rung.py` in
+`~/rtctrl-dev-scratch/s15-20261208/`, which the reviewer read twice
+before the sitting. It answered `LIFT` for the run released leaning
+back, because it did not test that the step works against gravity. It
+printed the gravity term, the run was read as no lift at once, and the
+gap could not have allowed a stronger run (a step with gravity cannot
+give `STALL`). The test was added after the sitting (a gravity term at
+the step that is not positive is `AMBIGUOUS`), with two self-tests; its
+23 self-tests pass, and it now answers `AMBIGUOUS`, `LIFT`, `AMBIGUOUS`,
+`LIFT`, `LIFT` for the five tilt logs in the order they were run.
+
+**Events.**
+
+- **`probe1` lost two reads** (timeouts 15.5 s and 19.7 s into the run,
+  largest period 5.0 ms). The developer's self-tests of `tilt_rung.py`
+  were running on the host in those seconds, started without knowing
+  that the probe had begun. `probe2`, on a host left alone, is clean
+  (60,000 cycles, largest period 2.0 ms), and the powered runs followed
+  it.
+- **`p5k-hold-2.csv` was ended by the arm's feedback-gap stop** 16.6 s
+  after the release: the loop did not start its next read for 19.6 ms
+  after a write. No bus read timed out, nothing else was running on the
+  host on the developer's side, and the cause is not known. The sheet
+  asks for a clean probe after a failed read; none was run, and the
+  five runs after it have no failed read and no feedback interval over
+  1.6 ms.
+- **`t5-lift-cap15-4.csv` was ended by the motion stop** 7.05 s after
+  the step: after the lift the floating upper-arm twist rolled 18.7
+  degrees within 2 s and the floating forearm twist (servo ID 6) went
+  on at about 4.6 degrees a second until it was 30.1 degrees from its
+  release reading. The stop is armed on every joint in holds and steps
+  and acted as designed.
+- **The runs after the first six** (`p5k-hold-2.csv` on) were repeats
+  at the owner's wish, at the same gains under new log names, and were
+  made in a row; their logs were read together afterwards.
+
+The owner closed the sitting. It is archived as `near1k-s15-20261208/`
+with its inventory (see the [data archive](../records/data-archive.md)).
+He wants to go on to the two stronger rungs; the sheet allows them only
+after a tilt that stood, so that question goes to the reviewer first.
