@@ -27,6 +27,9 @@
 //                             (default: a grid of 24)
 //   RTCTRL_TRACK_RELEASES="a,b,..."  release postures [deg] from the first
 //                             frame (default 5,-20,20)
+//   RTCTRL_REF_GRID=1         every case of this file runs the PD with
+//                             references at rest on the encoder grid
+//                             (JointPd::setReferenceGrid)
 //   RTCTRL_VEL_HYST=1         every case of this file runs the PD with
 //                             candidate A's optional velocity estimate
 //                             (arm_pd::kVelocityHysteresis and
@@ -112,6 +115,10 @@ void applyEstimator(JointPd& pd) {
         rtctrl::arm::tuning::arm_pd::kVelocityHysteresis);
     pd.setVelocityResidualTau(
         rtctrl::arm::tuning::arm_pd::kVelocityResidualTau);
+  }
+  // RTCTRL_REF_GRID=1: references at rest on the encoder grid
+  if (envNumber("RTCTRL_REF_GRID", 0.0) > 0.5) {
+    pd.setReferenceGrid(rtctrl::arm::tuning::arm_pd::kReferenceGrid);
   }
 }
 

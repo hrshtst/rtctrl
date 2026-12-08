@@ -282,6 +282,10 @@
 #         tilt, 5 on the other five), the joint never moved: the
 #         feedback at Kp times the step, bounded by the cap, from the step
 #         to the operator's end 13 s after the first ENTER;
+#     J2b. on the pan only, the negative --step with
+#         --velocity-hysteresis --rest-on-grid: the stepped reference 57
+#         encoder counts from the anchor, the log read by the checker,
+#         pd_phases.py and pd_step.py;
 #     J3. a --track of a small recorded motion of the joint's own column
 #         (joint_track_fixture: from -22.5 degrees, 8 degrees up and back,
 #         at least 67 degrees from every joint's limits), the servo placed
@@ -813,6 +817,47 @@ EOF
       echo "pd_step.py scored the $name's step"; exit 1
     fi
     echo "$name: candidate A's step moves the $name's reference, its log validates as the $name's"
+
+    # J2b (the pan only: the joint the option was made for): the negative
+    # step with --velocity-hysteresis --rest-on-grid. The console names
+    # both options, the "# pd:" line ends with ref_grid_rad, the stepped
+    # reference is the anchor minus 57 counts (5 degrees are 56.89), the
+    # checker says so, and pd_phases.py and pd_step.py read the log.
+    if [ "$name" = pan ]; then
+      start_emu "$OUT/tty_${name}_grid" "$OUT/emu_${name}_grid.log"
+      joint_run "${name}_grid" "$OUT/tty_${name}_grid" \
+        "sleep 4; echo; sleep 13; echo" --velocity-hysteresis \
+        --rest-on-grid --step negative --evaluation-time 25 35
+      joint_clean "${name}_grid"
+      joint_said "^From your first ENTER on, $J_TITLE is held where it is at that moment by a PD controller (candidate A: Kp $J_KP2 Nm/rad, Kd 0.25 Nm s/rad, its torque capped at $J_CAP2 Nm, velocity hysteresis on, references at rest on the encoder grid); until then, and on every other joint throughout, the arm floats.$" \
+        "^$name PD candidate A (velocity hysteresis on, references at rest on the encoder grid): the $J_CAP2 Nm cap acted in [0-9]* updates; reference step of $J_STEP_DEG degrees in the negative direction, in effect from t=[0-9.]* s$" \
+        "^  bounded read: [0-9]* reads, [0-9]* timeouts, 0 malformed (last fault: none), 0 servo errors, [0-9]* recoveries, [0-9]* guard waits$"
+      grep -q "^# pd: joint=$J level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP vel_tau_s=0.003 vel_hyst_rad=0.00154932[0-9]* vel_res_tau_s=0.03 ramp_s=0.5 motion=step amplitude_rad=$J_STEP9 peak_speed_rad_s=$J_PEAK move_delay_s=8 anchor=release ref_grid_rad=0.00153398079$" \
+        "$OUT/${name}_grid.csv" || {
+        echo "${name}_grid: not the joint's \"# pd:\" line on the grid"; exit 1;
+      }
+      python3 - "$OUT/${name}_grid.csv" <<'GRIDEOF'
+import csv, math, sys
+grid = 2.0 * math.pi / 4096.0
+with open(sys.argv[1]) as f:
+    rows = list(csv.DictReader(ln for ln in f if not ln.startswith("#")))
+refs = [float(r["pd_q_ref"]) for r in rows if r["released"] == "1"]
+anchor, last = refs[0], refs[-1]
+assert len(set(refs)) == 2, f"references in the released rows: {sorted(set(refs))}"
+counts = (last - anchor) / grid
+assert abs(counts + 57.0) <= 2e-3, f"the step is {counts:.4f} counts, not -57"
+print(f"the stepped reference is the anchor {counts:+.3f} counts ({last - anchor:+.9f} rad; 5 degrees are {0.0872664626 / grid:.3f} counts)")
+GRIDEOF
+      joint_checked "${name}_grid" \
+        "^$name-PD log ok: .*, $name PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step of -$J_STEP6 rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate with hysteresis; references at rest on the encoder grid; "
+      tool_status pd_phases "${name}_grid" 0 \
+        ": PD on $J_PHASES; peak / final displacement per phase \[deg\]$" \
+        "^  step  "
+      tool_status pd_step "${name}_grid" 4 \
+        "step -5.0098 deg to pd_q_ref " \
+        "^verdict: NONE (no pass figures are set for the $name (joint $J): C1 to C4's figures were chosen for the elbow's candidate A"
+      echo "$name: candidate A's step on the encoder grid lands 57 counts from the anchor, its log validates and is read by the tools"
+    fi
 
     # J3: the small motion on the joint's own column, the servo placed on
     # its first frame (1792 pulses): followed to its end, the operator's
@@ -1777,6 +1822,63 @@ EOF
   refused_by_float_modes "$OUT/elbow_a_hyst.csv" elbow
   echo "candidate A: the hold with the velocity hysteresis says so and validates"
 
+  # C1c: candidate A's step with --velocity-hysteresis --rest-on-grid, the
+  # elbow never moved (the emulated servo holds its position in current
+  # mode): the instructions and the headline name both options, the
+  # "# pd:" line carries ref_grid_rad, the stepped reference is the anchor
+  # plus 114 counts (10 degrees are 113.78), and the checker says so. The
+  # console's summary also has the bounded read's own counters.
+  start_emu "$OUT/tty_a_grid" "$OUT/emu_a_grid.log"
+  place_servo "$OUT/tty_a_grid" 5 1024
+  set +e
+  RUN=$( (sleep 4; echo; sleep 11; echo) | "$PD" --config "$CONFIG" \
+    --port "$OUT/tty_a_grid" "${LOOP[@]}" --joint elbow --level A \
+    --velocity-hysteresis --rest-on-grid --step positive \
+    --log "$OUT/elbow_a_grid.csv" --evaluation-time 25 35 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  [ "$RC" -eq 0 ] || { echo "candidate A's step on the grid failed (exit $RC)"; exit 1; }
+  echo "$RUN" | grep -q "^From your first ENTER on, the elbow (joint 3, servo ID 5) is held where it is at that moment by a PD controller (candidate A: Kp 8.00 Nm/rad, Kd 0.25 Nm s/rad, its torque capped at 1.00 Nm, velocity hysteresis on, references at rest on the encoder grid); until then, and on every other joint throughout, the arm floats.$" || {
+    echo "candidate A on the grid: the instructions do not name both options"; exit 1;
+  }
+  echo "$RUN" | grep -q "^elbow PD candidate A (velocity hysteresis on, references at rest on the encoder grid): the 1.00 Nm cap acted in [0-9]* updates; reference step of 10 degrees in the positive direction, in effect from t=[0-9.]* s$" || {
+    echo "candidate A on the grid: the headline does not name both options"; exit 1;
+  }
+  echo "$RUN" | grep -q "^  bounded read: [0-9]* reads, 0 timeouts, 0 malformed (last fault: none), 0 servo errors, 0 recoveries, [0-9]* guard waits$" || {
+    echo "the reply summary lacks the bounded read's counters"; exit 1;
+  }
+  echo "$RUN" | grep -q "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$" || {
+    echo "candidate A on the grid: missing the verified shutdown"; exit 1;
+  }
+  if echo "$RUN" | grep -q "MOTION STOP\|DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE\|step refused\|NOT taken"; then
+    echo "candidate A's step on the grid did not end cleanly"; exit 1
+  fi
+  grep -q '^# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 vel_tau_s=0.003 vel_hyst_rad=0.00154932[0-9]* vel_res_tau_s=0.03 ramp_s=0.5 motion=step amplitude_rad=0.174532925 peak_speed_rad_s=0.3 move_delay_s=8 anchor=release ref_grid_rad=0.00153398079$' \
+    "$OUT/elbow_a_grid.csv" || {
+    echo "candidate A on the grid: not its \"# pd:\" line"; exit 1;
+  }
+  python3 - "$OUT/elbow_a_grid.csv" <<'GRIDEOF'
+import csv, math, sys
+grid = 2.0 * math.pi / 4096.0
+with open(sys.argv[1]) as f:
+    rows = list(csv.DictReader(ln for ln in f if not ln.startswith("#")))
+refs = [float(r["pd_q_ref"]) for r in rows if r["released"] == "1"]
+anchor, last = refs[0], refs[-1]
+values = sorted(set(round(x, 6) for x in refs))
+assert len(values) == 2, f"references in the released rows: {values}"
+counts = (last - anchor) / grid
+assert abs(counts - 114.0) <= 2e-3, f"the step is {counts:.4f} counts, not 114"
+assert abs((last - anchor) - 0.174532925) <= 0.5 * grid, "more than half a count from 10 degrees"
+print(f"the stepped reference is the anchor + {counts:.3f} counts ({last - anchor:.9f} rad; 10 degrees are {0.174532925 / grid:.3f} counts)")
+GRIDEOF
+  python3 "$CHECK" --pd "$OUT/elbow_a_grid.csv" >"$OUT/elbow_a_grid.check"
+  cat "$OUT/elbow_a_grid.check"
+  grep -q '^elbow-PD log ok: .*, elbow PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step of +0.174533 rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate with hysteresis; references at rest on the encoder grid; ' \
+    "$OUT/elbow_a_grid.check"
+  refused_by_float_modes "$OUT/elbow_a_grid.csv" elbow
+  echo "candidate A: the step on the encoder grid says so, lands 114 counts from the anchor and validates"
+
   # C2: the motion stop at A: the elbow itself moved 0.4 rad in 0.1 s after
   # the release (4 rad/s), as S2 moves joint 2; it stops the run on speed.
   start_emu "$LINK8" "$OUT/emu8.log" --ramp 5:5.5:0.4:0.1
@@ -1865,7 +1967,7 @@ EOF
   stop_summary_of "$OUT/elbow_a_neg.csv" | grep -q "^# motion_stop_summary: $STOP_NONE armed=1 $STOP_MAX"
   a_rows "$OUT/elbow_a_neg.csv" "$CURRENT_LIMIT5" 3072 1918 -1
   echo "candidate A: capped at 1.0 Nm both ways, unclamped by the limiter on a gravity term below -1 Nm"
-  GOOD="$GOOD elbow_a elbow_a_neg elbow_a_stop elbow_a_hyst"
+  GOOD="$GOOD elbow_a elbow_a_neg elbow_a_stop elbow_a_hyst elbow_a_grid"
 
   # Phase D: candidate A's reference step (--level A --step positive|
   # negative: elbow_pd::kCandidateAStepRad, 10 degrees, all at once,
@@ -3897,6 +3999,15 @@ if [ "$MODE" = reply ]; then
     's/^\(# pd: .*\) vel_res_tau_s=0.03 /\1 vel_res_tau_s=0 /'
   bad_sed bad_a_hyst_as_level3 elbow_a_hyst \
     's/^# pd: joint=3 level=A kp=8 kd=0.25 cap_nm=1 /# pd: joint=3 level=3 kp=1.5 kd=0.25 cap_nm=0.5 /'
+  # references at rest on the encoder grid: another grid, the key taken
+  # off a step that was on the grid, and the key put on a step that was
+  # not
+  bad_sed bad_grid_value elbow_a_grid \
+    's/^\(# pd: .*\) ref_grid_rad=0.00153398079$/\1 ref_grid_rad=0.002/'
+  bad_sed bad_grid_removed elbow_a_grid \
+    's/^\(# pd: .*\) ref_grid_rad=0.00153398079$/\1/'
+  bad_sed bad_grid_added elbow_a_step \
+    's/^\(# pd: .* anchor=release\)$/\1 ref_grid_rad=0.00153398079/'
   # candidate A's step (motion=step: level=A on the elbow only, 10 degrees
   # unsigned, 8 s after the marker): relabelled with level 3's values, or as
   # the wrist's level 1, another amplitude or delay, the stepped rows one
@@ -3942,6 +4053,9 @@ expected_reason() {
     bad_a_res_only) echo "--pd: velocity estimate vel_hyst_rad=0 vel_res_tau_s=0.03: neither the default (both" ;;
     bad_a_hyst_only) echo "vel_res_tau_s=0: neither the default (both" ;;
     bad_a_hyst_as_level3) echo "at level 3 on the elbow, which has the velocity hysteresis with candidate A only (both must be 0)" ;;
+    bad_grid_value) echo "--pd: ref_grid_rad=0.002 is not the tuning table's grid (0.00153398079 rad, one encoder count; without the option the key is absent)" ;;
+    bad_grid_removed) echo "is not the anchor + the summary's step +0.174532925 = " ;;
+    bad_grid_added) echo "is not the anchor + the summary's step +0.174532925 on the encoder grid = " ;;
     bad_a_joint6) echo "--pd: the PD is on joint 6, not the elbow joint 3" ;;
     bad_a_wrist) echo "--pd: candidate A declares kp=8, the tuning table says 5" ;;
     bad_a_move) echo "--pd: a candidate-A log with motion=move (candidate A runs as a hold, or a hold with its reference step: never a move)" ;;
@@ -4106,6 +4220,21 @@ if [ "$MODE" = grid ]; then
     --velocity-hysteresis
   reaches_port "$PD" --joint wrist --loop reply --level A \
     --velocity-hysteresis
+  # --rest-on-grid: candidate A's, in a hold or with --step
+  refuse "x7_pd --rest-on-grid requires --level A: references at rest on the encoder grid are offered with candidate A only" \
+    "$PD" --loop reply --level 1 --rest-on-grid
+  refuse "x7_pd --rest-on-grid requires --level A: references at rest on the encoder grid are offered with candidate A only" \
+    "$PD" --joint elbow --loop reply --level 2 --rest-on-grid
+  refuse "x7_pd --rest-on-grid requires --level A" \
+    "$PD" --loop grid --level 1 --rest-on-grid
+  refuse "x7_pd --track refuses --rest-on-grid: the option is offered in a hold and with --step only" \
+    "$PD" --joint elbow --loop reply --level A --track /nonexistent-motion.zvs \
+    --speed-stop 2 --rest-on-grid
+  refuse "x7_pd --breakaway refuses --rest-on-grid: the breakaway probe has no reference" \
+    "$PD" --joint elbow --loop reply --breakaway positive --rest-on-grid
+  reaches_port "$PD" --joint pan --loop reply --level A --rest-on-grid
+  reaches_port "$PD" --joint pan --loop reply --level A \
+    --velocity-hysteresis --rest-on-grid --step negative
   refuse "--level must be one of the elbow PD's gain levels 1..3, not 4" \
     "$PD" --joint elbow --loop reply --level 4
   refuse "x7_pd requires --level N, one of the elbow PD's gain levels" \

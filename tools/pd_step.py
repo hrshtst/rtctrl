@@ -146,9 +146,17 @@ what the measures lack ("indeterminate" in the JSON). The first line names
 such a joint by its --joint name too ("joint 0 (pan)"); the elbow's logs
 keep their words.
 
+A log of x7_pd --rest-on-grid (its "# pd:" line ends with ref_grid_rad)
+has its stepped reference on the encoder's grid: the nearest whole number
+of ref_grid_rad from the anchor. The header's amplitude_rad and the
+summary's move_amplitude are then the step asked for, and the column's
+step is compared with each rounded onto that grid. Every measure is taken
+against the reference in force, as ever.
+
 Refused (nothing scored, exit status 3): wrong arguments, a log without
 rows, not an x7_pd log, a log whose motion is not step (a hold or a move
-log), a breakaway probe log (level=0), a step in pd_q_ref that disagrees
+log), a breakaway probe log (level=0), a ref_grid_rad that is not a
+positive number, a step in pd_q_ref that disagrees
 with the header's amplitude_rad or the summary's signed move_amplitude by
 more than 1e-6 rad (or with a summary that says the step was not taken:
 move_started other than 1 or move_refused other than 0), and a pd_q_ref
@@ -415,6 +423,20 @@ def measure(path):
         raise Refused(f"{path}: a \"# pd:\" line without joint, level, kp, "
                       "kd, cap_nm, ramp_s, amplitude_rad or move_delay_s") \
             from None
+    grid = None
+    if "ref_grid_rad" in pd:
+        try:
+            grid = float(pd["ref_grid_rad"])
+        except ValueError:
+            grid = float("nan")
+        if not (math.isfinite(grid) and grid > 0.0):
+            raise Refused(f"{path}: ref_grid_rad={pd['ref_grid_rad']} is "
+                          "not a positive number")
+
+    def in_force(amplitude):
+        """The step asked for as the reference takes it: on the grid."""
+        return amplitude if grid is None else grid * round(amplitude / grid)
+
     c = columns_of(path, header, rows, joint)
     t, tn = c["t"], [ns(x) for x in c["t"]]
     # the row gap rule's interval lengths only (see the docstring)
@@ -495,11 +517,12 @@ def measure(path):
     step = changes[0]
     ref = q_ref[step]
     d = ref - anchor
-    if abs(abs(d) - setting["amplitude_rad"]) > AMPLITUDE_MATCH_RAD:
+    on_grid = "" if grid is None else f" on the grid of {pd['ref_grid_rad']}"
+    if abs(abs(d) - in_force(setting["amplitude_rad"])) > AMPLITUDE_MATCH_RAD:
         raise Refused(f"{path}: the step in pd_q_ref, {d:+.9f} rad at "
                       f"t={t[step]:.4f} s, disagrees with the header's "
-                      f"amplitude_rad={pd['amplitude_rad']} (by more than "
-                      f"{AMPLITUDE_MATCH_RAD:g} rad)")
+                      f"amplitude_rad={pd['amplitude_rad']}{on_grid} (by "
+                      f"more than {AMPLITUDE_MATCH_RAD:g} rad)")
     if summary.get("move_started") != "1":
         raise Refused(f"{path}: pd_q_ref steps at t={t[step]:.4f} s but the "
                       f"summary says move_started="
@@ -512,11 +535,11 @@ def measure(path):
     except (KeyError, ValueError):
         raise Refused(f"{path}: a \"# pd_summary:\" line without "
                       "move_amplitude") from None
-    if abs(d - summary_amplitude) > AMPLITUDE_MATCH_RAD:
+    if abs(d - in_force(summary_amplitude)) > AMPLITUDE_MATCH_RAD:
         raise Refused(f"{path}: the step in pd_q_ref, {d:+.9f} rad at "
                       f"t={t[step]:.4f} s, disagrees with the summary's "
-                      f"move_amplitude={summary['move_amplitude']} (by more "
-                      f"than {AMPLITUDE_MATCH_RAD:g} rad)")
+                      f"move_amplitude={summary['move_amplitude']}{on_grid} "
+                      f"(by more than {AMPLITUDE_MATCH_RAD:g} rad)")
     sign = 1 if d > 0 else -1
     before = step - 1
     s0 = tn[step]

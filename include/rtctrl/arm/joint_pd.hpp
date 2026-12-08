@@ -231,6 +231,33 @@ class JointPd : public Controller {
     res_tau_ = tau_s;
   }
 
+  // The encoder's resolution [rad] for references at rest; 0 (the
+  // default) leaves every reference as it is. With a grid, a reference
+  // whose speed is zero is moved to the nearest reading the encoder can
+  // give: the joint's first reading plus a whole number of grid steps (a
+  // reading is on the grid, so that first reading is its origin). A
+  // moving reference is never changed.
+  //
+  // Why: a reference between two readings leaves no reading with zero
+  // error, so the proportional term always pushes (up to half a count of
+  // error after the move, up to one before it), and a joint with less
+  // friction than that push hunts across the count boundary. With the
+  // reference on a reading the joint can rest at zero error. The move is
+  // at most half a grid step; it comes and goes as the reference stops
+  // and starts, a change of at most kp * grid / 2 in the feedback.
+  // Telemetry reports the reference in force. Before the first update()
+  // only.
+  void setReferenceGrid(double grid_rad) {
+    if (started()) {
+      throw std::logic_error("JointPd: setReferenceGrid after start");
+    }
+    if (!(grid_rad >= 0.0) || !std::isfinite(grid_rad)) {
+      throw std::invalid_argument("JointPd: invalid reference grid");
+    }
+    ref_grid_ = grid_rad;
+  }
+  double referenceGrid() const { return ref_grid_; }
+
   // Time over which the gains rise from zero after the first sample [s];
   // 0 applies them at once.
   void setRampTime(double ramp_s) {
@@ -735,6 +762,11 @@ class JointPd : public Controller {
         } else {
           reference(j, t, &q_ref, &dq_ref);
         }
+        if (ref_grid_ > 0.0 && dq_ref == 0.0) {
+          // a reference at rest: onto the encoder's grid (setReferenceGrid)
+          q_ref = j.anchor +
+                  ref_grid_ * std::round((q_ref - j.anchor) / ref_grid_);
+        }
         const double pd =
             ramp * (j.kp * (q_ref - q) + j.kd * (dq_ref - j.v));
         const double capped = std::clamp(pd, -j.cap, j.cap);
@@ -1039,6 +1071,7 @@ class JointPd : public Controller {
   const model::JointMap& map_;
   double vel_tau_ = 0.003;  // [s]
   double vel_hyst_ = 0.0;   // [rad]
+  double ref_grid_ = 0.0;   // [rad]; 0: references are left as they are
   double res_tau_ = 0.0;    // [s]
   double ramp_s_ = 0.5;     // [s]
   bool deferred_ = false;

@@ -1299,6 +1299,18 @@ other joint. It takes the float's options except `--feel`, plus:
   simulation and is not the default (see the near-1 kHz page). With it the
   console's controller line and headline say `velocity hysteresis on`, and
   the log's `# pd:` line carries its two values.
+- `--rest-on-grid` (`--level A` on every joint, in a hold or with
+  `--step`; refused with `--track`, `--breakaway` and at a gain level):
+  a reference at rest is placed on the encoder's grid, a whole number of
+  counts (0.088 degrees) from the reading at the release marker. A hold
+  is not changed (its reference is that reading). A step lands on the
+  nearest count: 57 counts (5.01 degrees) where the table says 5 degrees,
+  114 counts (10.02 degrees) where it says 10. Without it a 5 degree step
+  ends 0.11 count from a reading, and a joint with little friction can
+  hunt between the readings on either side (see the near-1 kHz page). Not
+  the default. With it the console's controller line and headline say
+  `references at rest on the encoder grid`, and the log's `# pd:` line
+  ends with `ref_grid_rad=0.00153398079`.
 
 ```sh
 ./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \

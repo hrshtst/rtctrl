@@ -270,6 +270,15 @@ namespace arm_pd {
 // (docs/hardware/near-1khz.md).
 inline constexpr double kVelocityHysteresis = wrist_pd::kVelocityHysteresis;
 inline constexpr double kVelocityResidualTau = wrist_pd::kVelocityResidualTau;
+
+// x7_pd --level A --rest-on-grid: the encoder's resolution [rad], one
+// count of 2 pi / 4096, as the grid for references at rest
+// (JointPd::setReferenceGrid). Offered since 2026-12-08, after the
+// shoulder pan's two steps of sitting 14: with the hysteresis the pan held
+// quietly while its reference was the release reading, and swung over
+// three counts at 6 Hz after each 5 degree step, whose reference lies
+// between two readings (5 degrees are 56.889 counts).
+inline constexpr double kReferenceGrid = 2.0 * M_PI / 4096.0;
 struct Joint {
   int joint;  // canonical arm joint, 0..6: the row's own index
   // Candidate A: stiffness [Nm/rad] and damping [Nm s/rad], and its bound on

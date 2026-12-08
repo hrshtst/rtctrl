@@ -77,7 +77,8 @@
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
 //                 [--joint pan|tilt|twist|elbow|forearm|flex|wrist]
 //                 --level N|A [--move] [--step positive|negative]
-//                 [--velocity-hysteresis] [--evaluation-time seconds]
+//                 [--velocity-hysteresis] [--rest-on-grid]
+//                 [--evaluation-time seconds]
 //                 --loop grid|reply [--rt-priority N --rt-cpu C]
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
@@ -398,6 +399,12 @@
 //      (wrist_pd::kVelocityHysteresis and kVelocityResidualTau, which
 //      arm_pd names for candidate A; JointPd explains it). The default is
 //      the estimate that ran on the arm on 2026-11-30.
+//    * --rest-on-grid (with --level A on every joint, in a hold or with
+//      --step; refused with --track, with --breakaway and at a ladder
+//      level) moves a reference at rest to the nearest encoder reading
+//      (JointPd::setReferenceGrid with arm_pd::kReferenceGrid): a step's
+//      new reference is then a whole number of counts from the release
+//      reading. The "# pd:" line carries ref_grid_rad only with it.
 //    * --move: the observer of the engaging sample chooses the direction
 //      from the ANCHOR and the joint's soft limits
 //      (gravity/wrist_pd_support.hpp), so the whole planned excursion is
@@ -968,6 +975,7 @@ struct PdRun {
   bool track = false;
   PdTrack track_info;
   bool velocity_hysteresis = false;  // --velocity-hysteresis
+  bool rest_on_grid = false;         // --rest-on-grid (candidate A only)
   // --breakaway: the bias direction on the joint, +1 or -1 (the first
   // leg's, with two legs); 0 for a PD run. A probe run has no level and zero
   // gains (level, kp and kd stay 0).
@@ -1016,6 +1024,7 @@ void configurePd(arm::JointPd& pd, const PdRun& run) {
     pd.setVelocityHysteresis(spec.velocity_hysteresis_rad);
     pd.setVelocityResidualTau(spec.velocity_residual_tau);
   }
+  if (run.rest_on_grid) pd.setReferenceGrid(arm_pd::kReferenceGrid);
   pd.setRampTime(spec.ramp_s);
   if (run.breakaway()) {
     pd.setBiasLimit(spec.joint, run.breakaway_ceiling_nm);
@@ -2552,14 +2561,34 @@ bool appendMotionStopSummary(rtctrl::util::AsyncWriter& log,
   return log.commitRow();
 }
 
+// x7_pd --rest-on-grid: the "# pd:" line's key, with its leading space.
+std::string pdGridKey() {
+  char buf[64];
+  std::snprintf(buf, sizeof buf, " ref_grid_rad=%.9g", arm_pd::kReferenceGrid);
+  return buf;
+}
+
+// x7_pd: the options in force, in words: "" with none, else the list
+// ("velocity hysteresis on", "references at rest on the encoder grid").
+std::string pdOptionWords(const PdRun& run) {
+  std::string words;
+  if (run.velocity_hysteresis) words = "velocity hysteresis on";
+  if (run.rest_on_grid) {
+    if (!words.empty()) words += ", ";
+    words += "references at rest on the encoder grid";
+  }
+  return words;
+}
+
 // x7_pd: the console's account of the PD after the run (the run's setting
 // and cap: a ladder level's, or candidate A's). The limiter's counts are the
 // joint's clamped/gated columns, not the PD's cap.
 void printPdSummary(const PdOutcome& pd, const PdRun& run) {
   const PdJointSpec& spec = *run.spec;
+  const std::string options = pdOptionWords(run);
   std::printf("%s PD %s%s: the %.2f Nm cap acted in %llu updates",
               spec.name, pdSettingName(run).c_str(),
-              run.velocity_hysteresis ? " (velocity hysteresis on)" : "",
+              options.empty() ? "" : (" (" + options + ")").c_str(),
               run.capNm(),
               static_cast<unsigned long long>(pd.clamped_updates));
   if (run.track) {
@@ -3367,11 +3396,34 @@ bool appendReplyFooter(rtctrl::util::AsyncWriter& log,
   return log.commitRow();
 }
 
-// The end-of-run loop summary on the console (reply mode).
+// The parser's reason for the last malformed reply, for the console.
+const char* readFaultToken(rtctrl::dxl::StatusReplyParser::Fault f) {
+  using Fault = rtctrl::dxl::StatusReplyParser::Fault;
+  switch (f) {
+    case Fault::kNone: return "none";
+    case Fault::kHeader: return "header";
+    case Fault::kReserved: return "reserved byte";
+    case Fault::kId: return "id";
+    case Fault::kLength: return "length";
+    case Fault::kInstruction: return "instruction";
+    case Fault::kStuffing: return "stuffing";
+    case Fault::kParamCount: return "parameter count";
+    case Fault::kCrc: return "crc";
+    case Fault::kExtraBytes: return "extra bytes";
+  }
+  return "unknown";
+}
+
+// The end-of-run loop summary on the console (reply mode). `bounded`: the
+// port's own counters of the bounded read (null without a port), which
+// say what kind a failed read was: no complete reply within the budget, a
+// reply that could not be valid, or a servo's error byte. Console only;
+// the log's footer is unchanged.
 void printReplySummary(const arm::ReplyPacedArm::Stats& s,
                        arm::ReplyPacedArm::Stop stop,
                        const arm::RunReport& report,
-                       const arm::SamplePolicy& policy) {
+                       const arm::SamplePolicy& policy,
+                       const rtctrl::dxl::BoundedReadStats* bounded) {
   const auto u = [](std::uint64_t v) {
     return static_cast<unsigned long long>(v);
   };
@@ -3393,6 +3445,15 @@ void printReplySummary(const arm::ReplyPacedArm::Stats& s,
               u(s.read_failures), u(s.max_consecutive_read_failures),
               u(s.write_failures), u(s.stale_feedback_refusals),
               u(s.floor_waits));
+  if (bounded != nullptr) {
+    std::printf("  bounded read: %llu reads, %llu timeouts, %llu malformed "
+                "(last fault: %s), %llu servo errors, %llu recoveries, "
+                "%llu guard waits\n",
+                u(bounded->reads), u(bounded->timeouts),
+                u(bounded->malformed), readFaultToken(bounded->last_fault),
+                u(bounded->servo_errors), u(bounded->recoveries),
+                u(bounded->guard_waits));
+  }
   std::printf("  reply to write: mean %.3f ms, max %.3f ms; write to next "
               "read: max %.3f ms\n",
               1e3 * s.meanReplyToWriteS(), 1e3 * s.max_reply_to_write_s,
@@ -3493,13 +3554,14 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 x7::gravity::kStopSpeedRadS);
   } else if (pd != nullptr) {
     const PdJointSpec& spec = *pd->spec;
+    const std::string options = pdOptionWords(*pd);
     std::printf("From your first ENTER on, %s is held where it is at that "
                 "moment by a PD controller (%s: Kp %.2f Nm/rad, Kd %.2f Nm "
                 "s/rad, its torque capped at %.2f Nm%s); until then, and on "
                 "every other joint throughout, the arm floats.\n",
                 pdJointTitle(spec).c_str(), pdSettingName(*pd).c_str(),
                 pd->kp, pd->kd, pd->capNm(),
-                pd->velocity_hysteresis ? ", velocity hysteresis on" : "");
+                options.empty() ? "" : (", " + options).c_str());
     // Candidate A against the ladder where its cap is larger than the
     // ladder's (the elbow: "Unlike the gain levels, candidate A's"), or
     // alone ("Candidate A's": a joint with no ladder, or the wrist, whose
@@ -3802,12 +3864,15 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
         "# pd: joint=%d level=%s kp=%.9g kd=%.9g cap_nm=%.9g "
         "vel_tau_s=%.9g vel_hyst_rad=%.9g vel_res_tau_s=%.9g ramp_s=%.9g "
         "motion=%s amplitude_rad=%.9g "
-        "peak_speed_rad_s=%.9g move_delay_s=%.9g anchor=release\n",
+        "peak_speed_rad_s=%.9g move_delay_s=%.9g anchor=release%s\n",
         spec.joint, pdLevelToken(*pd).c_str(), pd->kp, pd->kd, pd->capNm(),
         spec.velocity_filter_tau,
         pd->velocity_hysteresis ? spec.velocity_hysteresis_rad : 0.0,
         pd->velocity_hysteresis ? spec.velocity_residual_tau : 0.0,
-        spec.ramp_s, motion, amplitude, peak_speed, delay);
+        spec.ramp_s, motion, amplitude, peak_speed, delay,
+        // --rest-on-grid: the key appears only with the option (logs
+        // without it are as they always were)
+        pd->rest_on_grid ? pdGridKey().c_str() : "");
     if (pd->track) {
       // x7_pd --track: the motion as loaded (the file's SHA-256, never its
       // path or name; its frames and their spacing; the spline's duration,
@@ -4218,6 +4283,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     } else if (wrist_pd_app &&
                std::strcmp(rest[i], "--velocity-hysteresis") == 0) {
       pd_run.velocity_hysteresis = true;
+    } else if (wrist_pd_app && std::strcmp(rest[i], "--rest-on-grid") == 0) {
+      pd_run.rest_on_grid = true;
     } else if (std::strcmp(rest[i], "--loop") == 0) {
       // As --log: a flag-looking next token is a missing value.
       if (i + 1 >= rest.size() ||
@@ -4287,7 +4354,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "forearm|flex|wrist] "
                              "--level N|A [--move] "
                              "[--step positive|negative] "
-                             "[--velocity-hysteresis] "
+                             "[--velocity-hysteresis] [--rest-on-grid] "
                              "[--evaluation-time seconds] --loop "
                              "grid|reply [--rt-priority N --rt-cpu C] "
                              "[seconds] (--loop grid: the wrist at --level 1 "
@@ -4296,7 +4363,9 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "and the elbow only; --level A: candidate A, "
                              "every joint, --loop reply only, no --move; "
                              "--velocity-hysteresis: with --level A on every "
-                             "joint, at a level N on the wrist only; --step "
+                             "joint, at a level N on the wrist only; "
+                             "--rest-on-grid: with --level A only, in a hold "
+                             "or with --step; --step "
                              "positive|negative: with --level A only)\n"
                              "       x7_pd [--config path] [--port dev] "
                              "[--log out.csv] [--joint NAME] --level A "
@@ -4461,6 +4530,12 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                    "x7_pd --breakaway refuses --velocity-hysteresis: the "
                    "breakaway probe has no feedback to estimate a velocity "
                    "for\n");
+      return 1;
+    }
+    if (pd_run.rest_on_grid) {
+      std::fprintf(stderr,
+                   "x7_pd --breakaway refuses --rest-on-grid: the breakaway "
+                   "probe has no reference\n");
       return 1;
     }
     if (pd_feel_given) {
@@ -4633,6 +4708,22 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                  "reply-paced loop only (at 100 Hz, level 3 oscillates "
                  "against the cap in simulation)\n",
                  pd_run.level);
+    return 1;
+  }
+  // x7_pd --rest-on-grid: candidate A's, in a hold or with --step. Not yet
+  // with --track: the log checker does not replay a track's reference on
+  // the grid.
+  if (wrist_pd_app && pd_run.rest_on_grid && !pd_run.candidate_a) {
+    std::fprintf(stderr,
+                 "x7_pd --rest-on-grid requires --level A: references at "
+                 "rest on the encoder grid are offered with candidate A "
+                 "only\n");
+    return 1;
+  }
+  if (wrist_pd_app && pd_run.rest_on_grid && pd_run.track) {
+    std::fprintf(stderr,
+                 "x7_pd --track refuses --rest-on-grid: the option is "
+                 "offered in a hold and with --step only\n");
     return 1;
   }
   if (wrist_pd_app && !reply && pd_run.velocity_hysteresis) {
@@ -5225,7 +5316,9 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     }
     if (reply) {
       // Ordinary stdio output again, now that the arm has been released.
-      printReplySummary(loop_stats, loop_stop, report, loop.policy);
+      printReplySummary(loop_stats, loop_stop, report, loop.policy,
+                        session.port ? &session.port->boundedReadStats()
+                                     : nullptr);
     }
     if (pd_run.breakaway()) {
       printProbeSummary(probe_outcome, pd_outcome, pd_run);

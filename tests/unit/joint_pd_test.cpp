@@ -3785,3 +3785,112 @@ TEST_CASE("JointPd's track: with a loss time of zero the first update "
     }
   }
 }
+
+// --- references at rest on the encoder grid (setReferenceGrid) ------------
+
+namespace arm_pd = rtctrl::arm::tuning::arm_pd;
+
+TEST_CASE("JointPd's reference grid: a hold stays on the anchor and a step "
+          "lands a whole number of counts from it",
+          "[joint_pd][grid]") {
+  const double grid = arm_pd::kReferenceGrid;
+  const double kp = arm_pd::kJoints[0].candidate_a.kp;
+  const double kd = arm_pd::kJoints[0].candidate_a.kd;
+  const double cap = arm_pd::kJoints[0].candidate_a_cap_nm;
+  const double step = arm_pd::kSmallStepRad;
+  // 5 degrees are 56.889 counts: between two readings without the grid
+  REQUIRE_THAT(step / grid, WithinAbs(56.889, 1e-3));
+  REQUIRE(kp * (step + grid) < cap);  // the law, never the cap
+  const int joint = 0;
+  for (const double sign : {1.0, -1.0}) {
+    INFO("sign " << sign);
+    Fixture f;
+    f.pd.setJoint(joint, kp, kd, cap);
+    f.pd.setRampTime(0.0);
+    f.pd.setReferenceGrid(grid);
+    CHECK(f.pd.referenceGrid() == grid);
+    f.step(0.0);
+    const double anchor = f.state.q[joint];
+    const double t_start = 1.0;
+    REQUIRE(f.pd.startStep(joint, t_start, sign * step, kRestBand, kRestS));
+    const double target = anchor + sign * 57.0 * grid;
+    for (int k = 1; k <= 3000; ++k) {
+      const double t = k * kDt;
+      f.step(t);
+      const auto& tm = f.pd.telemetry(joint);
+      INFO("t " << t);
+      REQUIRE(tm.dq_ref == 0.0);
+      if (t <= t_start) {
+        // the hold: the anchor itself, to the bit, and no feedback
+        REQUIRE(tm.q_ref == anchor);
+        REQUIRE(tm.tau_pd == 0.0);
+        continue;
+      }
+      REQUIRE(f.pd.stepState(joint) == StepState::kTaken);
+      // 57 counts from the anchor, within half a count of the step asked
+      REQUIRE_THAT(tm.q_ref, WithinAbs(target, 1e-12));
+      REQUIRE(std::fabs(tm.q_ref - (anchor + sign * step)) <= 0.5 * grid);
+      const double counts = (tm.q_ref - anchor) / grid;
+      REQUIRE(std::fabs(counts - std::round(counts)) <= 1e-9);
+      // the law on the reference in force
+      REQUIRE_THAT(tm.tau_pd, WithinAbs(kp * (tm.q_ref - anchor), 1e-12));
+      REQUIRE_FALSE(tm.clamped);
+    }
+  }
+}
+
+TEST_CASE("JointPd's reference grid leaves a moving reference alone and is "
+          "off by default",
+          "[joint_pd][grid]") {
+  const double grid = arm_pd::kReferenceGrid;
+  const double amp = 0.3;  // 195.6 counts: the turn-round is off the grid
+  Fixture with, without;
+  for (Fixture* f : {&with, &without}) {
+    f->pd.setJoint(kWrist, 1.0, 0.0, 10.0);
+    f->pd.setRampTime(0.0);
+  }
+  with.pd.setReferenceGrid(grid);
+  CHECK(without.pd.referenceGrid() == 0.0);
+  with.step(0.0);
+  without.step(0.0);
+  const double anchor = with.state.q[kWrist];
+  REQUIRE(with.pd.startMove(kWrist, 1.0, amp, 0.5));
+  REQUIRE(without.pd.startMove(kWrist, 1.0, amp, 0.5));
+  int moving = 0;
+  for (int k = 1; k <= 6000; ++k) {
+    const double t = k * kDt;
+    with.step(t);
+    without.step(t);
+    const auto& a = with.pd.telemetry(kWrist);
+    const auto& b = without.pd.telemetry(kWrist);
+    INFO("t " << t);
+    REQUIRE(a.dq_ref == b.dq_ref);
+    if (b.dq_ref != 0.0) {
+      // moving: the same reference, to the bit
+      REQUIRE(a.q_ref == b.q_ref);
+      ++moving;
+    } else {
+      // at rest: on the grid, within half a count of the other
+      REQUIRE(std::fabs(a.q_ref - b.q_ref) <= 0.5 * grid + 1e-15);
+      const double counts = (a.q_ref - anchor) / grid;
+      REQUIRE(std::fabs(counts - std::round(counts)) <= 1e-9);
+    }
+  }
+  CHECK(moving > 1000);
+}
+
+TEST_CASE("JointPd's reference grid is set before the start only and "
+          "refuses a value that is no resolution",
+          "[joint_pd][grid]") {
+  Fixture f;
+  f.pd.setJoint(kWrist, 1.0, 0.0, 1.0);
+  CHECK_THROWS_AS(f.pd.setReferenceGrid(-1e-3), std::invalid_argument);
+  CHECK_THROWS_AS(f.pd.setReferenceGrid(std::nan("")), std::invalid_argument);
+  CHECK_THROWS_AS(
+      f.pd.setReferenceGrid(std::numeric_limits<double>::infinity()),
+      std::invalid_argument);
+  f.pd.setReferenceGrid(0.0);  // off, as by default
+  f.step(0.0);
+  CHECK_THROWS_AS(f.pd.setReferenceGrid(arm_pd::kReferenceGrid),
+                  std::logic_error);
+}

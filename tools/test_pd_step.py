@@ -218,7 +218,8 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
               summary_started=None, summary_refused=None, move_t0=None,
               motion="step", setting="level=A kp=8 kd=0.25 cap_nm=1",
               pd_line=True, probe=False, rows=True, drop=(), stop=None,
-              override=None, stamps=None, run_mode=None):
+              override=None, stamps=None, run_mode=None, grid=None,
+              target_step=None):
     """path: (pos, vel) of the PD joint as functions of su, the time after
     the step row in 0.1 ms units (negative before it; pos returns rad or
     the cell's text; at rest on the anchor when not given); ref(su):
@@ -232,7 +233,9 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
     None; stamps(su): the feedback_time cell (the column, right after t as
     in x7_pd's logs, is there only when stamps is given); run_mode: the
     "# run_mode:" line's value (by default the elbow's or the wrist's, by
-    the joint)."""
+    the joint); grid: the text of a ref_grid_rad key ending the "# pd:"
+    line (x7_pd --rest-on-grid); target_step: the stepped reference's
+    distance from the anchor [rad] instead of STEP."""
     pos, vel = path if path is not None else (
         lambda su: float(anchor), lambda su: 0.0)
     times = list(range(0, end_u + 1, 10)) if times is None else times
@@ -242,7 +245,7 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
     if stop is not None:
         times = [u for u in times if u - u_step <= stop[3]]
     stepped = marker and not refused and not not_taken
-    target = float(f"{float(anchor) + sign * STEP:.6f}")
+    target = float(f"{float(anchor) + sign * (STEP if target_step is None else target_step):.6f}")
     mode = run_mode or ("elbow-breakaway" if probe else (
         "elbow-pd" if joint == 3 else "wrist-pd"))
     lines = [f"# run_mode: {mode}", "# loop: reply"]
@@ -253,7 +256,8 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
                      "vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 "
                      f"motion={motion} amplitude_rad={amplitude} "
                      f"peak_speed_rad_s=0.3 move_delay_s={delay} "
-                     "anchor=release")
+                     "anchor=release"
+                     + ("" if grid is None else f" ref_grid_rad={grid}"))
         lines.append("# motion_stop: displacement_rad=0.523599 speed_rad_s=2 "
                      "speed_window_s=0.05 joints=0-6 from=release")
     if probe:
@@ -1374,6 +1378,38 @@ with tempfile.TemporaryDirectory() as d:
         r = run(write_log(d, name, path=on_grid(swing()), **kwargs))
         assert r.returncode == 3 and word in r.stderr, (name, r)
         assert r.stdout == "", r.stdout
+    # x7_pd --rest-on-grid: the stepped reference is 114 counts from the
+    # anchor where the header asks 10 degrees (113.78 counts). Measured and
+    # scored against the reference in force; the same log without the key,
+    # the plain step with the key, and a key that is no grid are refused.
+    grid_text = "0.00153398079"
+    grid_step = 114 * LSB
+    r = run(write_log(d, "grid.csv", path=on_grid(swing()), grid=grid_text,
+                      target_step=grid_step), "--json")
+    assert r.returncode in (0, 1), (r.returncode, r.stderr)
+    res = json.loads(r.stdout)
+    assert abs(res["step"]["signed_rad"] - grid_step) <= 1e-6, res["step"]
+    assert abs(res["step"]["signed_rad"] - STEP) > 1e-4, res["step"]
+    r = run(write_log(d, "grid_neg.csv", sign=-1,
+                      path=on_grid(swing(), sign=-1), grid=grid_text,
+                      target_step=grid_step), "--json")
+    assert r.returncode in (0, 1), (r.returncode, r.stderr)
+    assert abs(json.loads(r.stdout)["step"]["signed_rad"] + grid_step) \
+        <= 1e-6, r.stdout
+    for name, kwargs, word in (
+            ("grid_key_removed.csv", {"target_step": grid_step},
+             "disagrees with the header's amplitude_rad=0.174532925 (by"),
+            ("grid_key_added.csv", {"grid": grid_text},
+             "disagrees with the header's amplitude_rad=0.174532925 on the "
+             "grid of 0.00153398079 (by"),
+            ("grid_zero.csv", {"grid": "0", "target_step": grid_step},
+             "ref_grid_rad=0 is not a positive number"),
+            ("grid_text.csv", {"grid": "one", "target_step": grid_step},
+             "ref_grid_rad=one is not a positive number")):
+        r = run(write_log(d, name, path=on_grid(swing()), **kwargs))
+        assert r.returncode == 3 and word in r.stderr, (name, r)
+        assert r.stdout == "", r.stdout
+
     r = run()
     assert r.returncode == 3 and "usage" in r.stderr, r
     assert "3 refused" in r.stderr, r.stderr

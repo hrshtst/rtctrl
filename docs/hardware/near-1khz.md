@@ -4735,3 +4735,155 @@ group; the case-by-case comparisons above do not depend on the grouping.
 
 The elbow's flexible track case that the option loses (rotor 0.02,
 30 Nm/rad, one cycle of dead time) stays open for the elbow's own work.
+
+### Sitting 14 resumed: the pan is quiet on its release reading and swings after a step, and references at rest on the encoder grid (2026-12-08)
+
+Sitting 14 went on with the sheet's sixth version, every run with
+`--velocity-hysteresis`. Three powered runs on the shoulder pan, then a
+pause. Logs in `~/rtctrl-hw/near1k-s14-20261207/` (`p1h-hold.csv`,
+`p2h-step-pos.csv`, `p3h-step-neg.csv`, `probe2.csv`, `probe3.csv`); the
+sitting is not over and nothing is archived.
+
+**The hold (P1h) against the first hold (P1),** the same 10 s from 2 s
+after the marker. The release posture was close to P1's (the upper arm
+leaning back 47 degrees, the elbow bent 102):
+
+| Figure | P1, default estimate | P1h, with the option |
+|---|---|---|
+| Reading, counts from the reference | -2 to +1 | -1 to +1 |
+| Rows off the reference | 47 % | 0.7 % (66 single rows) |
+| Reading changes per second | 189 | 13 |
+| Feedback torque, ripple (RMS) | 37.0 mNm | 2.0 mNm |
+| Feedback torque, largest | 0.123 Nm | 0.025 Nm |
+
+The owner saw no flicker and heard nothing unusual. The checker accepts
+the log, `pd_osc.py` raises no flag, the other joints stay within 0.3
+degrees.
+
+**The two steps (P2h positive, P3h negative).** Both are taken and both
+arrive:
+
+| Figure | P2h, +5 degrees | P3h, -5 degrees |
+|---|---|---|
+| 90 % of the step after | 0.107 s | 0.100 s |
+| Overshoot | 0.89 degrees | 0.98 degrees |
+| Fastest 50 ms mean | 0.92 rad/s | 0.92 rad/s |
+| Largest feedback torque | 0.698 Nm, no capped update | 0.698 Nm, no capped update |
+| The floating twist | within 1.0 degree | within 0.5 degree |
+| Before the step: ripple (RMS) | 1.5 mNm | 1.1 mNm |
+| After the step: ripple (RMS), largest | 24 mNm, 0.127 Nm | 24.1 mNm, 0.131 Nm |
+| After the step: reading changes per second | 193 | 239 |
+| After the step: the readings, counts from the reference | -1.89, -0.89, +0.11, +1.11 | -2.11, -1.11, -0.11, +0.89 |
+
+- **After either step the pan swings again,** over three to four counts
+  at about 6 Hz, for as long as the run lasts. The owner saw it both
+  times ("it held silently until enter and flickering after the negative
+  step") and judged it harmless; `pd_osc.py` raises `swinging-at-rest`
+  and `rings` on both logs.
+- **The owner let P3h finish knowing the swing was expected.** The
+  sheet's exception covered the pan's hold only, so this run went beyond
+  the sheet. It is recorded here as it happened.
+
+**What the five stretches have in common.** In the three quiet ones (the
+hold, and each step run before its step) the reference is the release
+reading, a point of the encoder's grid. In the two swinging ones it lies
+between two counts: 5 degrees are 56.889 counts, so the stepped
+reference is 0.11 count from the nearest reading and 0.89 from the next.
+The reading can never equal such a reference. With 12 mNm of
+proportional torque per count, the feedback is never zero, and a joint
+whose friction is smaller than that is pushed across a count boundary
+again and again. Five of five stretches fit this. It is not a controlled
+comparison: a step also precedes both swinging stretches, and nothing
+separates the two.
+
+**In simulation the effect is there, and milder than on the arm.** The
+pan's 5 degree step with the option, friction on the pan of 0.001 to
+0.005 Nm (with 0.01 Nm and more nothing hunts). The figures are the
+window from 2 s after the step:
+
+| Screen | Reference after the step | Cases that hunt | Swing | Changes per second | Ripple (RMS), largest |
+|---|---|---|---|---|---|
+| Loose arm, no flicker (12 cases) | between counts | 5 | 1 count | 18 to 25 | 4.7 to 7.5 mNm, 23 mNm |
+| The same | on the grid | 0 | none | 0 | 0.0 mNm |
+| Loose arm, flicker 0.1 (12 cases) | between counts | 12 | 1 to 2 counts | 183 to 210 | 7.5 to 12.4 mNm, 31 mNm |
+| The same | on the grid | 12 | 1 to 2 counts | 183 to 201 | 7.5 to 10.7 mNm, 28 mNm |
+| In-tree rigid screen, rotor 0.005 (8 cases) | between counts | 2 | 1 count | 17 to 18 | 6.1 to 6.4 mNm, 23 mNm |
+| The same | on the grid | 0 | none | 0 | 0.0 mNm |
+
+- **Without reading flicker the grid removes the hunting** in every case
+  that shows it.
+- **With a reading that flickers on its own the grid changes nothing:**
+  the flicker moves the reading whatever the reference is.
+- **The simulation does not reproduce the arm's figures** (one count and
+  7 mNm against three to four counts and 24 mNm). So it supports the
+  direction of the reading above and not its size; the arm decides.
+- The in-tree screen's cases with a rotor of 0.02 or 0.05 kg m^2 and
+  this little friction are still ringing from the step inside the window
+  (they settle after 1.6 to 2.6 s) with either reference, and say
+  nothing about the rest.
+- Outputs: `~/rtctrl-dev-scratch/s14-20261207/grid/`. The hidden screens
+  take the grid from `RTCTRL_REF_GRID=1`.
+
+**The change: `x7_pd --level A --rest-on-grid`.**
+
+- **What it does:** `JointPd::setReferenceGrid` places every reference
+  that is at rest (reference velocity zero) on the nearest point of a
+  grid through the anchor: `anchor + grid * round((q_ref - anchor) /
+  grid)`, with the grid one encoder count (`arm_pd::kReferenceGrid`,
+  2 pi / 4096 rad). A hold is not changed, to the bit. A step lands 57
+  counts from the anchor (5.01 degrees) where the table says 5 degrees
+  and 114 (10.02 degrees) where it says 10. A moving reference is not
+  touched.
+- **Where it is offered:** with candidate A on every joint, in a hold or
+  with `--step`. Refused before any bus contact at a gain level, with
+  `--track` and with `--breakaway`. A track's hold phases would need the
+  checker to replay the reference on the grid; that is left until the
+  steps have been seen on the arm.
+- **Not the default:** without the flag every run is as before, and the
+  setter defaults to no grid.
+- **The run says so:** the controller line and the headline carry
+  `references at rest on the encoder grid`, the log's `# pd:` line ends
+  with `ref_grid_rad=0.00153398079`.
+- **The checker** accepts that key at `level=A`, with the release
+  anchor, in a hold or a step, with the table's value only, and then
+  requires the stepped reference to be the anchor plus the rounded step.
+  A log without the key is checked as before, so a key removed from a
+  grid run, or added to a run without the grid, is refused on its step
+  rows.
+- **`pd_step.py`** refused such a log at first: it compares the
+  column's step with the header's amplitude within 1e-6 rad, and 57
+  counts are 0.01 degree more than 5 degrees. With `ref_grid_rad` in the
+  header it now compares with the amplitude rounded onto that grid;
+  every measure is taken against the reference in force, as before.
+  `pd_osc.py` and `pd_phases.py` read the log unchanged.
+- **Tests:** three unit cases (the hold and both steps, a moving
+  reference to the bit against a controller without the grid, the
+  setter's refusals); on the emulator the elbow's step and the pan's
+  step with both options (the console's words, the header, 114 and 57
+  counts in the log, the checker's verdict, the tools on the pan's log),
+  three tampered copies and the refusals; `pd_step.py`'s regressions
+  (a grid log either way, the key removed, the key added, a key that is
+  no grid).
+
+**Two failed reads, cause not known.** P1h and P2h each lost one read
+(a feedback interval of 6.03 ms, 8.35 s after the marker, and one of
+7.00 ms, 15.73 s after it); P3h and the probes before and after lost
+none. Each run tolerates three in a row and went on.
+
+- The 14 powered logs of sittings 11 to 13 from the day before (313 s)
+  have no interval over 1.25 ms, and none of the 75 earlier reply-paced
+  logs has a failed read.
+- Nothing found so far marks the two moments. One falls in a quiet hold,
+  the other 7.7 s after the step, in the swinging stretch; the rows
+  before and after are ordinary; neither cycle is one of the full reads
+  (every hundredth); the host's journal has no entry within 10 s of
+  either. Both intervals are what one lost read costs by design (the
+  3 ms budget, the 2 ms guard, then the recovery read), so their length
+  does not tell a late reply from a damaged one.
+- `x7_pd` did not record what kind of failure a lost read was. The
+  port's own counters have it (`dxl::Port::boundedReadStats()`), so the
+  console's reply summary now ends with a line of them:
+  `bounded read: N reads, N timeouts, N malformed (last fault: ...), N
+  servo errors, N recoveries, N guard waits`. The log's footer is not
+  changed. The next run that loses a read says whether the reply was
+  late or damaged.

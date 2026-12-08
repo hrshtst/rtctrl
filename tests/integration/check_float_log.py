@@ -157,6 +157,10 @@ accepted at level=A only (refused at a ladder level), with exactly the
 joint's amplitude_rad (0.174532925, 10 degrees, on the four large joints;
 0.0872664626, 5 degrees, on the forearm twist, the wrist flex and the
 wrist rotation; unsigned) and move_delay_s=8.
+With x7_pd --rest-on-grid the "# pd:" line also carries ref_grid_rad (one
+encoder count, 2 pi / 4096; the key is absent without the option): at
+level=A only, in a hold or a step. The stepped reference is then the
+anchor plus the step rounded to a whole number of counts.
 The summary records it in the move's keys. Refused at the engagement:
 move_refused=1 (no room on the step's side at the anchor, or the anchor
 outside the soft limits), move_t0=-1 and move_amplitude=0. Otherwise, once
@@ -1180,6 +1184,10 @@ STOP_SUMMARY_V_TOL = 5e-5  # the summary's %.4f speeds
 PD_KEYS = ("joint", "level", "kp", "kd", "cap_nm", "vel_tau_s", "ramp_s",
            "motion", "amplitude_rad", "peak_speed_rad_s", "move_delay_s")
 PD_ESTIMATOR_KEYS = ("vel_hyst_rad", "vel_res_tau_s")
+# x7_pd --rest-on-grid: the key is on the "# pd:" line only with the
+# option, and then carries the tuning table's grid (one encoder count).
+PD_GRID_KEY = "ref_grid_rad"
+PD_REFERENCE_GRID_RAD = 2.0 * math.pi / 4096.0
 PD_SUMMARY_KEYS = ("clamped_updates", "move_started", "move_t0")
 # anchor=release logs (the PD engages at the sample after the release
 # marker): the "# pd:" line adds the anchor key (and always carries the
@@ -1351,9 +1359,11 @@ if pd:
             "only value; logs anchored at the first cycle carry no key)")
     pd_has_estimator = pd_anchor_release or any(
         k in pd_params for k in PD_ESTIMATOR_KEYS)
+    pd_has_grid = PD_GRID_KEY in pd_params
     pd_expected_keys = (PD_KEYS
                         + (PD_ESTIMATOR_KEYS if pd_has_estimator else ())
-                        + (("anchor",) if pd_anchor_release else ()))
+                        + (("anchor",) if pd_anchor_release else ())
+                        + ((PD_GRID_KEY,) if pd_has_grid else ()))
     assert tuple(sorted(pd_params)) == tuple(sorted(pd_expected_keys)), (
         f"--pd: '# pd:' keys {sorted(pd_params)}, expected "
         f"{sorted(pd_expected_keys)}")
@@ -1477,6 +1487,23 @@ if pd:
     pd_motion = pd_params["motion"]
     assert pd_motion in ("hold", "move", "step", "track"), (
         f"--pd: unknown motion {pd_motion}")
+    # References at rest on the encoder grid: candidate A's, in a hold or
+    # a step (x7_pd refuses the option anywhere else). 0 without the key.
+    pd_grid = 0.0
+    if pd_has_grid:
+        pd_grid = declared[PD_GRID_KEY]
+        assert abs(pd_grid - PD_REFERENCE_GRID_RAD) <= 1e-11, (
+            f"--pd: {PD_GRID_KEY}={pd_params[PD_GRID_KEY]} is not the "
+            f"tuning table's grid ({PD_REFERENCE_GRID_RAD:.9g} rad, one "
+            "encoder count; without the option the key is absent)")
+        assert pd_level == "A", (
+            f"--pd: {PD_GRID_KEY} at level {pd_level}: references at rest "
+            "on the encoder grid are candidate A's only (level=A)")
+        assert pd_anchor_release, (
+            f"--pd: {PD_GRID_KEY} without anchor=release")
+        assert pd_motion in ("hold", "step"), (
+            f"--pd: {PD_GRID_KEY} with motion={pd_motion}: the option is "
+            "offered in a hold and a step only")
     # The delay after the marker: the motion's (shared by both joints), or
     # candidate A's step's (move_delay_s carries it in a step log), or the
     # track's home move's.
@@ -4766,6 +4793,11 @@ if pd:
     if pd_motion == "step" and move_started:
         ft_marker = float(rows[k_marker]["feedback_time"])
         step_target = anchor + amplitude
+        if pd_grid > 0.0:
+            # --rest-on-grid: the stepped reference is at rest, so it is
+            # the anchor plus a whole number of counts (JointPd rounds the
+            # distance from the anchor, a reading, to the grid)
+            step_target = anchor + pd_grid * round(amplitude / pd_grid)
     clamped_rows = 0
     max_tau = 0.0
     excursion = 0.0
@@ -4836,8 +4868,9 @@ if pd:
                     assert stepped, (
                         f"row {k} (t={t}): the reference {q_ref} is not "
                         f"the anchor + the summary's step "
-                        f"{amplitude:+.9g} = {step_target:.6f} after the "
-                        "step")
+                        f"{amplitude:+.9g}"
+                        f"{' on the encoder grid' if pd_grid > 0.0 else ''}"
+                        f" = {step_target:.6f} after the step")
                 else:
                     assert at_anchor or stepped, (
                         f"row {k} (t={t}): the reference {q_ref} is "
@@ -4970,6 +5003,7 @@ if pd:
             f"({engagement}; "
             f"{motion}; velocity estimate "
             f"{'with hysteresis' if pd_hysteresis else 'default'}; "
+            f"{'references at rest on the encoder grid; ' if pd_grid > 0.0 else ''}"
             f"max |pd_tau| "
             f"{max_tau:.4f} Nm, cap {cap:g} Nm acted on {clamped_rows} rows"
             f"{limiter}{motion_stop}); NEVER acceptance evidence")
