@@ -4969,3 +4969,61 @@ its own baseline over a common elapsed window from 2 s after the step
 (the baselines have 13.09 s after the positive step and 8.15 s after the
 negative one): reversals per second, the reading's travel peak to peak
 in counts, the feedback's ripple, and what the owner saw.
+
+### The pan's step with the grid is not taken: a hold on a reading swings too (2026-12-08)
+
+After a clean probe (`probe4.csv`: 60 s, no failed read) the owner ran
+the pan's positive step with both options (`p2g-step-pos.csv`). He saw
+the flicker from his first ENTER on. The step was not taken: the pan was
+not within one count of its anchor for the half second before the step's
+time. The run ended on its 30 s window, the owner caught the arm, and
+nothing looked or sounded dangerous to him. The checker accepts the log;
+`pd_osc.py` raises `swinging-at-rest` and `step-missing`; no read
+failed; the other joints stay within 0.4 degree.
+
+**So the whole run is a 30 s hold with the reference on a reading, and
+it swings** as the pan did after its two steps: over three to four
+counts, 217 to 232 reading changes per second, a ripple of 22 to
+24 mNm, 0.141 Nm at the most. In a hold `--rest-on-grid` changes
+nothing, so this is the same controller as in P1h, which was quiet.
+**The reading that the swing comes from a reference between two counts
+is refuted:** a reference exactly on a count swings as well.
+
+**What the seven stretches of the pan have in common instead.** Each
+from 2 s after its start (the marker, or the step):
+
+| Stretch | Velocity estimate | Reference | Rows on the reading nearest the reference | Mean error [counts] | Mean feedback [mNm] | Ripple (RMS) [mNm] |
+|---|---|---|---|---|---|---|
+| P1, hold | default | on a count | 53 % | -0.35 | +4.4 | 37.0 |
+| P1h, hold | hysteresis | on a count | 99 % | 0.00 | 0.0 | 2.0 |
+| P2h, before the step | hysteresis | on a count | 100 % | 0.00 | 0.0 | 1.5 |
+| P2h, after the step | hysteresis | 0.11 count off | 38 % | -0.44 | +5.4 | 24.0 |
+| P3h, before the step | hysteresis | on a count | 100 % | 0.00 | 0.0 | 1.1 |
+| P3h, after the step | hysteresis | 0.11 count off | 41 % | -0.41 | +5.0 | 24.1 |
+| P2g, hold | hysteresis | on a count | 44 % | -0.43 | +5.3 | 21.9 |
+
+- **In all four swinging stretches the reading straddles the count
+  boundary just below the reference,** and the feedback supplies about
+  +5 mNm on average: close to one count of goal current (5.9 mNm). In
+  the three quiet ones the reading stays on the reference and the mean
+  feedback is zero.
+- **A reading of this, not shown:** something pulls the pan in its
+  negative direction with about 5 mNm (a base that is not level, the
+  cables; not known). A PD on counted positions can answer with nothing
+  while the reading is the reference and with about 12 mNm one count
+  below it, so it alternates between the two at the boundary. Where
+  friction happens to hold the joint inside a count, it is quiet. In
+  P2g the reading already flickered between two counts in the second
+  before the marker, and the anchor took the upper one.
+- The positive step's rest after an overshoot from above lies on the
+  lower boundary too (P2h), which a joint simply parking where the
+  command vanishes would not do. That is the one observation that
+  speaks for a pull and against mere parking.
+- The swing over three to four counts grows out of the one-count
+  flicker within about 2 s in P2g. Presumably the damping term's kicks
+  (up to 0.14 Nm) set in once a reading jumps by two counts, past the
+  hysteresis; this was not separated out.
+
+**What follows for the option.** `--rest-on-grid` did what it says and
+is not a remedy for this. It stays in the tree as an option that is off
+by default; no run so far gives a reason to use it.
