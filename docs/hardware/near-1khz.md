@@ -5195,3 +5195,145 @@ five probes has a feedback interval over 1.22 ms.
 **The owner closed sitting 14 on 2026-12-08.** Its 25 files are archived
 with their inventory (`near1k-s14-20261207/` in the
 [data archive](../records/data-archive.md)).
+
+### Sitting 14 read again: the tilt stood still in its track, and the reviewer's reading (2026-12-08)
+
+After the sitting the tilt's track log was read row by row for the next
+proposal, and the reviewer read the sitting's report. He supports moving
+on to the design review of the all-joint run and keeps the powered
+all-joint run pending. He verified the 25 checksums and reran the
+checker on the ten powered logs from P2g on. Each of his figures was
+reproduced from the logs before it was taken over. The section above
+stays as it was written; what was wrong or missing in it is said here.
+
+**The tilt did not lag in T4h: it stood still.** The section above says
+that the tilt "follows badly", "stays behind" and "resists in both
+directions". The rows show a joint that stands through nearly all of
+the run:
+
+| Stretch | Length | Where the tilt is | Torque applied beyond the gravity term |
+|---|---|---|---|
+| From the home move's end through the first 10.0 s of the motion | 11.3 s | stands 15.4 degrees forward | between -0.96 and +1.21 Nm |
+| One slip | 0.4 s | 6.3 degrees further forward | -0.94 Nm when it starts |
+| From there to the end of the run | 12.8 s | stands 21.7 degrees forward | between -0.93 and -0.21 Nm |
+
+("Beyond the gravity term" is the request minus the gravity term, the
+feedback and the feedforward together. The gravity term is fitted on the
+rows whose reference rests, where the feedforward is zero; the fit leaves
+no residual. Script and output:
+`~/rtctrl-dev-scratch/s14-20261207/tilt/`, `stands.py` and
+`t4h-stands.txt`.)
+
+- **It never lifted.** The lift of 9 degrees at the motion's start did
+  not happen. During the 641 rows with the feedback at its cap the
+  reading stays within two counts, and the servo draws the current it is
+  told (median goal and present current: 290 and 291 counts).
+- **The errors in the table above are a standing joint's:** the 8.20
+  degrees are the reference leaving it, and the 4.13 degrees at the end
+  are 0.58 to 0.60 Nm of feedback that does not move it.
+- **Why the run still says completed:** both errors are inside the
+  track's 20 degree loss threshold.
+- **What the 1.21 Nm are, and are not** (the reviewer): the command
+  beyond the modelled gravity. They are not a measured breakaway torque.
+  The run cannot tell a friction that grows with the load from a gravity
+  term that is off in this posture, or both together. The argument of
+  the section above against a gravity error (one sign at neighbouring
+  postures) assumed a joint that moves; for a standing joint it does not
+  hold, and it is withdrawn.
+- **The criterion for the tilt's next test** (the reviewer): the lift
+  in the loaded posture, reproduced. A stiffer gain alone adds nothing
+  on rows that are already at the cap; the cap has to rise with it.
+
+**Each time the tilt broke away downward, the push was half the gravity
+term.** The home move was not a smooth motion either: the tilt went
+down in two slips with a stand between them. With the stand before the
+slip in the motion that makes three breakaways in the lowering
+direction, at three postures:
+
+| Stand at | Gravity term there | Push beyond it when the tilt broke away | Ratio |
+|---|---|---|---|
+| 0.2 degree forward (the release) | 1.29 Nm | -0.68 Nm | 0.53 |
+| 8.8 degrees forward | 1.63 Nm | -0.84 Nm | 0.51 |
+| 15.4 degrees forward | 1.87 Nm | -0.94 Nm | 0.50 |
+| 21.7 degrees forward | 2.07 Nm | -0.93 Nm at the most: it stood | under 0.45 |
+
+- **Lifting was asked once,** at 15.4 degrees forward: 1.21 Nm, 0.65 of
+  the gravity term there, did not move the joint. What does is not
+  known.
+- **The steps fit the same picture with a light load.** Over the swings
+  of T3g (gravity term between -0.34 and +0.22 Nm) the mean feedback
+  balances a resistance of about 0.2 Nm in either direction. Over T2g's
+  lifting swing (gravity term 1.02 falling to 0.43 Nm) it is 0.42 Nm
+  (`swing_balance.py` and `steps-balance.txt` in the same directory).
+- **A reading, with its limit:** the tilt resists in both directions,
+  and by an amount that grows with the gravity term it carries: about
+  0.2 Nm unloaded, about half the gravity term against lowering, more
+  than 0.65 of it against lifting. A gravity term that is merely too
+  large or too small would make one direction easier, which the rows do
+  not show; it can still shift the band, and by how much these logs
+  cannot say. Candidate A's 1 Nm cap and its friction feedforward of
+  0.2 Nm are sized for the unloaded joint.
+
+**T2g raised `at-the-cap`, and the section above does not name it.**
+207 capped rows in one second after the step are over the sheet's 200,
+which stops the sitting for a look. The log was read as the step's
+expected saturation (10 degrees ask for 1.4 Nm) and the sitting went on.
+
+**The pan: three limits on what the sitting shows** (the reviewer):
+
+- **No step with the grid was ever taken on the pan.** P2g's step was
+  refused and P3g was not run. P2g and P4h's first rest show that a
+  reference on a count can swing; what rounding the endpoint of a step
+  does is still unmeasured. `--rest-on-grid` stays off by default.
+- **The mean error and the mean feedback are one observation.** In the
+  swinging stretches the reading sits 0.43 count below the reference on
+  average; at 8 Nm/rad that is +5.3 mNm, which is the mean feedback
+  found. The agreement says what the controller did. It does not show a
+  pull from a cable, a tilted base or friction, and the "pull" reading
+  has no support of its own.
+- **A simulation of a pull counts only if it gives both runs:** the
+  quiet hold (P1h) and P2g's onset, size and reversal rate, with the
+  same settings. The one made so far (a pull of 5 mNm, the command in
+  the servo's steps of current) gives a hunt over one count with a
+  ripple of 10 to 12 mNm, not the arm's three to four counts. It fails
+  that test.
+
+**Three departures from the run sheet, as they happened:**
+
+1. **P4h was finished while the pan flickered during the motion.** The
+   sheet's exception covers the known swing while the pan rests. The
+   owner saw the flicker and judged it harmless. For later sheets he
+   decided (2026-12-08): with the pan's known flicker during a motion
+   the run may go on, and the power cutoff is not needed.
+2. **U4h went on past the sheet's rule for a rolling forearm.** The
+   floating forearm twist (servo ID 6) passed 30 degrees 7.39 s after
+   the release and 90 degrees at 8.66 s, and the run went on for 17.2 s
+   to its planned end, with the forearm standing at +91.5 degrees. Its
+   fastest 50 ms mean was 1.04 rad/s, under the program's 2 rad/s stop.
+   The sheet asks for ENTER on a slow roll past the quarter turn and
+   for the power cutoff on a fast one; neither was used. The owner saw
+   the roll, saw it stop soon, and let the run continue. The reviewer
+   asks to revisit the response before another track with a floating
+   forearm; the owner's standing decision (2026-12-04) is that a track
+   has no stop on position. This is not decided, and no single-joint
+   track is planned next. In the all-joint run the forearm twist has its
+   own PD, and U4h says nothing about how that holds the roll.
+3. **U4h and P4h started outside the sheet's posture.** The upper arm
+   leaned back 52 and 47 degrees with the elbow bent 107 degrees, where
+   the sheet's tables and the screens behind them assume an upper arm
+   near upright and the elbow at a right angle.
+
+**The long feedback intervals, read more closely** (the reviewer). Six
+in all (T2g three, T4h two, P4h one), each with the feedback sequence
+advancing by one and no failed read.
+
+- **T2g's 3.026 ms** is the time between two feedback stamps. The
+  command was submitted 0.019 ms after the first, so 3.007 ms pass
+  between the submission and the next stamp. The section above set this
+  beside the read's 3 ms budget, which bounds another interval; the
+  comparison says nothing by itself.
+- **T4h's two** fall before the home move, so neither coincides with
+  the lift that did not happen.
+- **What would narrow it:** the powered loop recording, as the probe
+  does, when a read starts, when the instruction returns and when the
+  reply is complete.
