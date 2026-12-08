@@ -13,6 +13,27 @@
 
 namespace rtctrl::arm {
 
+// x7_pd --lift-only (the shoulder tilt's step; reviewer, 2026-12-08, after
+// a positive step taken from a backward lean went WITH gravity and the arm
+// dropped): whether a step in the direction `sign` (+1 or -1) from the
+// reading q_rad [rad] lifts the arm against gravity, given the joint's
+// gravity term tau_gravity_nm [Nm] at that posture. True only when BOTH
+// hold, strictly: sign * q_rad < 0 (the reading is on the side of zero the
+// step moves toward upright from: a positive step needs a negative reading,
+// on the tilt a forward lean) and sign * tau_gravity_nm > 0 (the gravity
+// term has the step's sign: the step works against gravity). A zero in
+// either, any non-finite input, or a sign other than +1 or -1 is not a lift.
+// Each caller passes a reading and the gravity term of the same update: x7_pd
+// the anchor's at the engagement (the engaging sample's), and JointPd the
+// joint's in the update that would take a lift_only step (startStep).
+inline bool stepIsLift(double q_rad, double tau_gravity_nm, int sign) {
+  if (!std::isfinite(q_rad) || !std::isfinite(tau_gravity_nm) ||
+      (sign != 1 && sign != -1)) {
+    return false;
+  }
+  return sign * q_rad < 0.0 && sign * tau_gravity_nm > 0.0;
+}
+
 // Joint PD with gravity feedforward in current (torque) mode, for the
 // reply-paced 1 kHz loop (docs/hardware/near-1khz.md):
 //
@@ -72,7 +93,9 @@ namespace rtctrl::arm {
 //    100 Hz, docs/theory/computed-torque.md).
 //  * One optional reference motion per joint: a minimum-jerk displacement
 //    out and back (startMove), or a step that stays (startStep), taken
-//    only from rest on the anchor. Until then the reference is the anchor.
+//    only from rest on the anchor and, when asked (lift_only), only when it
+//    lifts against gravity in the update that would take it (stepIsLift).
+//    Until then the reference is the anchor.
 //  * Or one motion for every enabled joint together (startTrack): a
 //    minimum-jerk home move from the anchors to the motion's first frame,
 //    within a peak speed and a peak acceleration, a rest there, and the
@@ -303,6 +326,9 @@ class JointPd : public Controller {
     kTaken,      // the reference has stepped and stays
     kNotAtRest,  // its time came with the joint not at rest on its anchor:
                  // dropped for good, the reference stays at the anchor
+    kNotALift,   // its time came with the joint at rest, but the step would
+                 // not lift against gravity (lift_only, stepIsLift): dropped
+                 // for good, the reference stays at the anchor
   };
 
   // Asks for a step of joint i's reference at run time t_start. The update
@@ -325,6 +351,20 @@ class JointPd : public Controller {
   // for before the controller's first update, the watch begins with that
   // update, and those rest_s seconds must begin after it.)
   //
+  // With lift_only (x7_pd --lift-only; reviewer, 2026-12-08: a lift decided
+  // at the engagement alone is eight seconds too early, since the floating
+  // joints can change the gravity term in between, and even the reading can
+  // move by one count within the rest band) the deciding update decides the
+  // lift too, after the rest check and only when it passed: the step is
+  // taken only when stepIsLift holds on THIS update's reading of the joint
+  // and its gravity term (the command's element before any feedback is
+  // added, Telemetry::tau_g), with the step's sign; otherwise it is dropped
+  // for good and the reference stays at the anchor (kNotALift), as for a
+  // joint not at rest. A step not at rest is kNotAtRest and its lift is not
+  // evaluated. What the lift was decided on is kept (stepLiftChecked,
+  // stepLiftQ, stepLiftTauG). Without lift_only (the default) nothing of
+  // this applies.
+  //
   // One step per joint and never together with a motion: refused (returns
   // false) when a step or a motion has been set on the joint, when the
   // joint is not enabled, on a non-finite or zero amplitude, a non-finite
@@ -332,7 +372,7 @@ class JointPd : public Controller {
   // controller has engaged (the step is relative to the anchor, which does
   // not exist yet), and after a track was started (startTrack).
   bool startStep(int i, double t_start, double amplitude, double rest_band,
-                 double rest_s) {
+                 double rest_s, bool lift_only = false) {
     checkJoint(i);
     Joint& j = joints_[i];
     if (!j.enabled || !std::isfinite(amplitude) || amplitude == 0.0 ||
@@ -353,12 +393,34 @@ class JointPd : public Controller {
     j.step_watch_set = started();
     j.step_out_seen = false;
     j.step_out_t = 0.0;
+    j.step_lift_only = lift_only;
+    j.step_lift_checked = false;
+    j.step_lift_q = 0.0;
+    j.step_lift_tau_g = 0.0;
     return true;
   }
 
   StepState stepState(int i) const {
     checkJoint(i);
     return joints_[i].step_state;
+  }
+  // A lift_only step (startStep) on joint i whose time came with the joint
+  // at rest: its lift was evaluated in the deciding update (kTaken when it
+  // held, kNotALift when not). False before that, without a lift_only step,
+  // and for a step not at rest (kNotAtRest: the lift is not evaluated).
+  bool stepLiftChecked(int i) const {
+    checkJoint(i);
+    return joints_[i].step_lift_checked;
+  }
+  // What that evaluation was made on: the joint's reading [rad] and its
+  // gravity term [Nm] of the deciding update; 0 until stepLiftChecked.
+  double stepLiftQ(int i) const {
+    checkJoint(i);
+    return joints_[i].step_lift_q;
+  }
+  double stepLiftTauG(int i) const {
+    checkJoint(i);
+    return joints_[i].step_lift_tau_g;
   }
 
   // Run time at which joint i's motion ends (reference back at the
@@ -749,8 +811,21 @@ class JointPd : public Controller {
             const double from = t - j.step_rest_s;
             const bool at_rest = j.step_watch_from < from &&
                                  !(j.step_out_seen && j.step_out_t >= from);
-            j.step_state =
-                at_rest ? StepState::kTaken : StepState::kNotAtRest;
+            if (!at_rest) {
+              j.step_state = StepState::kNotAtRest;
+            } else if (j.step_lift_only) {
+              // lift_only: the lift again, on this update's reading and
+              // gravity term (the command's element, no feedback added yet)
+              j.step_lift_checked = true;
+              j.step_lift_q = q;
+              j.step_lift_tau_g = tau_g;
+              j.step_state =
+                  stepIsLift(q, tau_g, j.step_amp > 0.0 ? 1 : -1)
+                      ? StepState::kTaken
+                      : StepState::kNotALift;
+            } else {
+              j.step_state = StepState::kTaken;
+            }
           }
         }
         double q_ref = j.anchor;
@@ -848,6 +923,10 @@ class JointPd : public Controller {
     bool step_watch_set = false;   // ... known (else: the first sample's)
     bool step_out_seen = false;    // a watched reading left the band ...
     double step_out_t = 0.0;       // ... last at this time
+    bool step_lift_only = false;     // taken only when it lifts (stepIsLift)
+    bool step_lift_checked = false;  // ... the lift evaluated when deciding,
+    double step_lift_q = 0.0;        // ... on this reading [rad]
+    double step_lift_tau_g = 0.0;    // ... and this gravity term [Nm]
     std::uint64_t clamped_updates = 0;
     TrackFeedforward ff;  // while a track is followed (setTrackFeedforward)
     std::uint64_t ff_clamped_updates = 0;

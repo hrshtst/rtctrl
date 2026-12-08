@@ -546,6 +546,7 @@ struct StringMaker<StepState> {
       case StepState::kPending: return "kPending";
       case StepState::kTaken: return "kTaken";
       case StepState::kNotAtRest: return "kNotAtRest";
+      case StepState::kNotALift: return "kNotALift";
     }
     return "?";
   }
@@ -3893,4 +3894,291 @@ TEST_CASE("JointPd's reference grid is set before the start only and "
   f.step(0.0);
   CHECK_THROWS_AS(f.pd.setReferenceGrid(arm_pd::kReferenceGrid),
                   std::logic_error);
+}
+
+// --- the lift_only step (startStep's lift_only, x7_pd --lift-only) ---------
+//
+// Reviewer, 2026-12-08: a lift decided at the engagement alone is eight
+// seconds too early, so JointPd decides it again in the update that would
+// take the step, on that update's reading of the joint and its gravity
+// term. The shoulder tilt with candidate A's figures (arm_pd::kJoints[1]),
+// deferred engagement as x7_pd runs it, on the binary grid (1/1024 s): the
+// engaging update is k = 2, the step asked for right after it for
+// t_start = 3.0 s, decided by k = 3073, whose rest window (0.5 s) starts at
+// k = 2561. Whole-arm postures in encoder pulses (canonical joints 0..7,
+// 2048 is 0 rad); the arm takes the `decide` posture from k = 1024 on (long
+// before the window), the `engage` one before.
+namespace {
+constexpr int kTilt = 1;
+using Pulses = int[kCanonicalDof];
+// Sitting 15's release postures: forward (tilt -28.8 degrees: a positive
+// step lifts the arm) and backward (tilt +43.7 degrees, gravity term
+// -0.51 Nm: a positive step went with gravity on the arm).
+constexpr Pulses kForward = {1990, 1720, 2126, 1040, 2024, 2021, 2130, 2027};
+constexpr Pulses kBackward = {2007, 2545, 2058, 892, 2035, 2044, 2193, 2029};
+constexpr int kLiftDecide = 3073;
+constexpr int kLiftMoved = 1024;
+constexpr int kLiftWindowFirst = 2561;
+
+void place(JointState& s, const Pulses& p) {
+  for (int i = 0; i < kCanonicalDof; ++i) {
+    s.q[i] = rtctrl::dxl::pulseToRad(p[i]);
+  }
+}
+
+// GravityComp's gravity term on the tilt at the posture.
+double tiltGravity(const Pulses& p) {
+  Fixture g;
+  place(g.state, p);
+  g.gravity.update(g.state, g.ref, 0.0);
+  return g.ref.tau[kTilt];
+}
+
+struct LiftResult {
+  StepState state = StepState::kNone;
+  double anchor = 0.0;
+  double tau_g_engage = 0.0;  // the engaging update's gravity term
+  double q_decide = 0.0;      // the deciding update's reading ...
+  double tau_g_decide = 0.0;  // ... and gravity term (Telemetry::tau_g)
+  bool checked = false;       // stepLiftChecked after the run, and what
+  double lift_q = 0.0;        // stepLiftQ and stepLiftTauG say
+  double lift_tau_g = 0.0;
+};
+
+// One run: the step of `sign` x the tilt's step size, lift_only or not;
+// with out_k > 0 the tilt reads 2 counts off its anchor on that update (in
+// the rest window: not at rest). Checks every update: kPending, the anchor
+// and nothing recorded through k = 3072; from the deciding update on the
+// state stays, the reference is the anchor (not taken) or the anchor plus
+// the step (taken) at rest, and a step not taken adds no feedback beyond
+// the hold's law on the tilt's reading.
+LiftResult liftRun(const Pulses& engage, const Pulses& decide, int sign,
+                   bool lift_only, int out_k = -1) {
+  const auto& a = arm_pd::kJoints[kTilt];
+  const double step = a.step_rad;
+  Fixture f;
+  f.pd.setJoint(kTilt, a.candidate_a.kp, a.candidate_a.kd,
+                a.candidate_a_cap_nm);
+  f.pd.setDeferredEngage(true);
+  place(f.state, engage);
+  f.step(0.0);
+  f.step(kBinDt);
+  REQUIRE(f.pd.engage());
+  f.step(2 * kBinDt);  // the engaging update
+  REQUIRE(f.pd.engaged());
+  LiftResult r;
+  r.anchor = f.pd.anchor(kTilt);
+  r.tau_g_engage = f.pd.telemetry(kTilt).tau_g;
+  REQUIRE(f.pd.startStep(kTilt, 3.0, sign * step, kRestBand, kRestS,
+                         lift_only));
+  for (int k = 3; k <= 4096; ++k) {
+    const double t = k * kBinDt;
+    place(f.state, k >= kLiftMoved ? decide : engage);
+    if (k == out_k) {
+      f.state.q[kTilt] = r.anchor + 2.0 * kCountRad;
+    }
+    f.step(t);
+    INFO("k " << k);
+    const auto& tm = f.pd.telemetry(kTilt);
+    REQUIRE(tm.dq_ref == 0.0);
+    if (k < kLiftDecide) {
+      REQUIRE(f.pd.stepState(kTilt) == StepState::kPending);
+      REQUIRE_FALSE(f.pd.stepLiftChecked(kTilt));
+      REQUIRE(f.pd.stepLiftQ(kTilt) == 0.0);
+      REQUIRE(f.pd.stepLiftTauG(kTilt) == 0.0);
+      REQUIRE(tm.q_ref == r.anchor);
+      continue;
+    }
+    if (k == kLiftDecide) {
+      r.state = f.pd.stepState(kTilt);
+      r.q_decide = f.state.q[kTilt];
+      r.tau_g_decide = tm.tau_g;
+      // the gravity term JointPd used is the command's, GravityComp's
+      REQUIRE(tm.tau_g == f.ref.tau[kTilt]);
+    }
+    REQUIRE(f.pd.stepState(kTilt) == r.state);
+    if (r.state == StepState::kTaken) {
+      REQUIRE(tm.q_ref == r.anchor + sign * step);
+    } else {
+      // dropped: the hold at the anchor, for good, and no step in the
+      // feedback (the hold's law on the reading; the estimate has settled)
+      REQUIRE(tm.q_ref == r.anchor);
+      REQUIRE_THAT(tm.tau_pd, WithinAbs(a.candidate_a.kp *
+                                            (r.anchor - f.state.q[kTilt]) -
+                                            a.candidate_a.kd * tm.v,
+                                        1e-12));
+      REQUIRE_FALSE(tm.clamped);
+      REQUIRE(f.cmd.tau[kTilt] == f.ref.tau[kTilt] + tm.tau_pd);
+    }
+  }
+  r.checked = f.pd.stepLiftChecked(kTilt);
+  r.lift_q = f.pd.stepLiftQ(kTilt);
+  r.lift_tau_g = f.pd.stepLiftTauG(kTilt);
+  // a dropped step uses up the joint's reference change
+  CHECK_FALSE(f.pd.startStep(kTilt, 5.0, sign * step, kRestBand, kRestS,
+                             lift_only));
+  CHECK_FALSE(f.pd.startMove(kTilt, 5.0, 0.2, 0.3));
+  return r;
+}
+
+// The reviewer's first case: the gravity term changes sign between the
+// engagement and the step's time with the tilt at rest. The tilt 6 counts
+// forward (-0.53 degrees), the elbow bent 88.6 degrees forward, and the
+// upper-arm twist swinging the forearm from 80.4 degrees (in front of the
+// tilt's axis: +0.23 Nm) to 100.4 degrees (behind it: -0.21 Nm); and the
+// mirror for a negative step, the tilt 6 counts back, the twist from
+// 100.4 to 80.4 degrees.
+constexpr Pulses kTwistFront = {1990, 2042, 2963, 1040, 2024, 2021, 2130, 2027};
+constexpr Pulses kTwistBehind = {1990, 2042, 3191, 1040, 2024, 2021, 2130, 2027};
+constexpr Pulses kBackTwistBehind = {1990, 2054, 3191, 1040,
+                                     2024, 2021, 2130, 2027};
+constexpr Pulses kBackTwistFront = {1990, 2054, 2963, 1040,
+                                    2024, 2021, 2130, 2027};
+// The reviewer's second case: the tilt anchored one count below zero (the
+// forward posture's arm, its gravity term +1.28 Nm) and reading zero at the
+// step's time, one count off: in the rest band (1 count), the lift's strict
+// reading test fails. Mirrored: one count above zero with the forearm
+// behind (the twist at 120 degrees, its gravity term -0.55 Nm).
+constexpr Pulses kMinusOne = {1990, 2047, 2126, 1040, 2024, 2021, 2130, 2027};
+constexpr Pulses kZero = {1990, 2048, 2126, 1040, 2024, 2021, 2130, 2027};
+constexpr Pulses kPlusOneBehind = {1990, 2049, 3413, 1040,
+                                   2024, 2021, 2130, 2027};
+constexpr Pulses kZeroBehind = {1990, 2048, 3413, 1040, 2024, 2021, 2130, 2027};
+}  // namespace
+
+TEST_CASE("JointPd's lift_only step: a lift in the update that takes it is "
+          "taken and what it was decided on is recorded",
+          "[joint_pd][lift]") {
+  const double g = tiltGravity(kForward);
+  REQUIRE(g > 0.0);
+  REQUIRE(rtctrl::arm::stepIsLift(rtctrl::dxl::pulseToRad(1720), g, 1));
+  const LiftResult r = liftRun(kForward, kForward, 1, true);
+  CHECK(r.state == StepState::kTaken);
+  CHECK(r.checked);
+  CHECK(r.lift_q == r.q_decide);
+  CHECK(r.lift_q == rtctrl::dxl::pulseToRad(1720));
+  CHECK(r.lift_tau_g == r.tau_g_decide);
+  CHECK(r.lift_tau_g == g);
+}
+
+TEST_CASE("JointPd's lift_only step: a gravity term that changed sign "
+          "before the step's time drops the step and the tilt holds",
+          "[joint_pd][lift]") {
+  const double g_engage = tiltGravity(kTwistFront);
+  const double g_decide = tiltGravity(kTwistBehind);
+  INFO("gravity term " << g_engage << " Nm at the engagement, " << g_decide
+                       << " Nm at the step's time");
+  REQUIRE(g_engage > 0.0);
+  REQUIRE(g_decide < 0.0);
+  const LiftResult r = liftRun(kTwistFront, kTwistBehind, 1, true);
+  // the engagement's test passed: x7_pd sets the step
+  CHECK(rtctrl::arm::stepIsLift(r.anchor, r.tau_g_engage, 1));
+  CHECK(r.tau_g_engage == g_engage);
+  // the tilt at rest on its anchor at the step's time, the gravity term
+  // negative: not a lift
+  CHECK(r.q_decide == r.anchor);
+  CHECK(r.state == StepState::kNotALift);
+  CHECK(r.checked);
+  CHECK(r.lift_q == r.anchor);
+  CHECK(r.lift_tau_g == g_decide);
+  CHECK(r.tau_g_decide == g_decide);
+}
+
+TEST_CASE("JointPd's lift_only step: anchored one count below zero and "
+          "reading zero at its time is at rest but not a lift",
+          "[joint_pd][lift]") {
+  REQUIRE(rtctrl::dxl::pulseToRad(2048) == 0.0);
+  REQUIRE(rtctrl::dxl::pulseToRad(2047) == -kCountRad);
+  REQUIRE(kCountRad < kRestBand);  // one count is inside the rest band
+  const double g_engage = tiltGravity(kMinusOne);
+  const double g_decide = tiltGravity(kZero);
+  REQUIRE(g_engage > 0.0);
+  REQUIRE(g_decide > 0.0);  // positive throughout
+  const LiftResult r = liftRun(kMinusOne, kZero, 1, true);
+  CHECK(r.anchor == -kCountRad);
+  CHECK(rtctrl::arm::stepIsLift(r.anchor, r.tau_g_engage, 1));
+  CHECK(r.state == StepState::kNotALift);
+  CHECK(r.checked);
+  CHECK(r.lift_q == 0.0);
+  CHECK(r.lift_tau_g == g_decide);
+}
+
+TEST_CASE("JointPd's lift_only step: not at rest takes precedence and the "
+          "lift is not evaluated",
+          "[joint_pd][lift]") {
+  // the first case's postures (not a lift at the step's time), and the
+  // tilt 2 counts off its anchor on one update inside the rest window
+  for (const int out_k : {kLiftWindowFirst, 2900, kLiftDecide}) {
+    INFO("off on update " << out_k);
+    const LiftResult r = liftRun(kTwistFront, kTwistBehind, 1, true, out_k);
+    CHECK(r.state == StepState::kNotAtRest);
+    CHECK_FALSE(r.checked);
+    CHECK(r.lift_q == 0.0);
+    CHECK(r.lift_tau_g == 0.0);
+  }
+  // and a lift at the step's time, not at rest: the same
+  const LiftResult r = liftRun(kForward, kForward, 1, true, 2900);
+  CHECK(r.state == StepState::kNotAtRest);
+  CHECK_FALSE(r.checked);
+}
+
+TEST_CASE("JointPd's step without lift_only is taken from the same inputs "
+          "as before",
+          "[joint_pd][lift]") {
+  for (const bool sign_change : {true, false}) {
+    INFO((sign_change ? "the gravity term changing sign"
+                      : "one count below zero, then zero"));
+    const LiftResult r = sign_change
+                             ? liftRun(kTwistFront, kTwistBehind, 1, false)
+                             : liftRun(kMinusOne, kZero, 1, false);
+    CHECK(r.state == StepState::kTaken);
+    CHECK_FALSE(r.checked);
+    CHECK(r.lift_q == 0.0);
+    CHECK(r.lift_tau_g == 0.0);
+  }
+}
+
+TEST_CASE("JointPd's lift_only step mirrored for a negative step",
+          "[joint_pd][lift]") {
+  // taken: the backward posture, a negative step lifts it
+  {
+    const double g = tiltGravity(kBackward);
+    REQUIRE(g < 0.0);
+    const LiftResult r = liftRun(kBackward, kBackward, -1, true);
+    CHECK(r.state == StepState::kTaken);
+    CHECK(r.checked);
+    CHECK(r.lift_q == rtctrl::dxl::pulseToRad(2545));
+    CHECK(r.lift_tau_g == g);
+  }
+  // the gravity term changing sign (negative, then positive)
+  {
+    const double g_engage = tiltGravity(kBackTwistBehind);
+    const double g_decide = tiltGravity(kBackTwistFront);
+    INFO("gravity term " << g_engage << " Nm, then " << g_decide << " Nm");
+    REQUIRE(g_engage < 0.0);
+    REQUIRE(g_decide > 0.0);
+    const LiftResult r = liftRun(kBackTwistBehind, kBackTwistFront, -1, true);
+    CHECK(rtctrl::arm::stepIsLift(r.anchor, r.tau_g_engage, -1));
+    CHECK(r.state == StepState::kNotALift);
+    CHECK(r.checked);
+    CHECK(r.lift_q == r.anchor);
+    CHECK(r.lift_tau_g == g_decide);
+  }
+  // one count above zero, then zero, the gravity term negative throughout
+  {
+    REQUIRE(tiltGravity(kPlusOneBehind) < 0.0);
+    REQUIRE(tiltGravity(kZeroBehind) < 0.0);
+    const LiftResult r = liftRun(kPlusOneBehind, kZeroBehind, -1, true);
+    CHECK(r.anchor == kCountRad);
+    CHECK(rtctrl::arm::stepIsLift(r.anchor, r.tau_g_engage, -1));
+    CHECK(r.state == StepState::kNotALift);
+    CHECK(r.checked);
+    CHECK(r.lift_q == 0.0);
+    CHECK(r.lift_tau_g == tiltGravity(kZeroBehind));
+  }
+  // without lift_only both are taken
+  CHECK(liftRun(kBackTwistBehind, kBackTwistFront, -1, false).state ==
+        StepState::kTaken);
+  CHECK(liftRun(kPlusOneBehind, kZeroBehind, -1, false).state ==
+        StepState::kTaken);
 }

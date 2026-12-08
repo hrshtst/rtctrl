@@ -1527,6 +1527,36 @@ with tempfile.TemporaryDirectory() as d:
     assert res["indeterminate"] == [reason], res
     assert f"  the measures lack: {reason}" in text.splitlines(), text
 
+    # ... and a tilt step dropped when its time came as not a lift
+    # (move_refused=3, x7_pd --lift-only: set, the joint at rest, the
+    # reference at the anchor), a "# pd_lift:" line after the summary: not
+    # taken, in words that say why (not "not at rest")
+    path = write_log(d, "tilt_not_lift.csv", joint=1, run_mode="tilt-pd",
+                     not_taken=True, summary_refused=3,
+                     move_t0=f"{(MARKER_U + DELAY_U) / 10000:.6f}",
+                     summary_amplitude=f"{STEP:.9g}")
+    lift_path = pathlib.Path(d) / "tilt_not_lift_lift.csv"
+    lift_lines = []
+    for line in pathlib.Path(path).read_text().splitlines(True):
+        if line.startswith("# pd: "):
+            line = line[:-1] + " lift_only=1\n"
+        lift_lines.append(line)
+        if line.startswith("# pd_summary: "):
+            lift_lines.append(
+                "# pd_lift: engage_checked=1 engage_q_rad=-0.5 "
+                "engage_tau_g_nm=0.25 engage_lift=1 step_checked=1 "
+                "step_q_rad=-0.5 step_tau_g_nm=-0.25 step_lift=0 sign=+1\n")
+    lift_path.write_text("".join(lift_lines))
+    res, text = no_figures(str(lift_path))
+    assert res["criteria"] is None and res["step"] is None, res
+    reason = ("the step was not taken: with --lift-only it would not have "
+              "lifted the arm against gravity when its time came, the tilt "
+              "at rest on its anchor (move_refused=3); the run is a plain "
+              "hold (pd_hold.py scores it)")
+    assert res["indeterminate"] == [reason], res
+    assert f"  the measures lack: {reason}" in text.splitlines(), text
+    assert "not at rest" not in text, text
+
     # the forearm (joint 4, kp=5 cap 0.5), the motion stop inside the window
     # (the elbow's MISS on C3): the stop in C3's line, the run's end listed
     # as what the measures lack

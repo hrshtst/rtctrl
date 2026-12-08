@@ -339,14 +339,28 @@
 #         tilt held, through the checker, pd_phases.py and pd_track.py;
 #     J6. the tilt's --step positive --lift-only, the whole arm placed at
 #         two recorded release postures: forward (the step lifts against
-#         gravity: set and taken, "# pd:" ending with lift_only=1, the
-#         checker recomputing the lift at the engaging row) and backward
-#         (one refusal line with the reading, +43.7 degrees, and the
-#         gravity term, -0.51 Nm, both the engaging row's; move_refused=1,
-#         no step), each read by the checker, pd_hold.py, pd_phases.py,
-#         pd_step.py and pd_osc.py; and forward again with --gains, the
-#         hysteresis and the grid (the three optional "# pd:" keys in
-#         their order, the checker's lift on a log with its own gains);
+#         gravity at the engagement and at its time: set and taken, "# pd:"
+#         ending with lift_only=1, "# pd_lift:" with both decisions a lift,
+#         the checker tying them to the engaging and the deciding row) and
+#         backward (one refusal line with the reading, +43.7 degrees, and
+#         the gravity term, -0.51 Nm, both the engaging row's;
+#         move_refused=1, no step, the step's time not evaluated), each
+#         read by the checker, pd_hold.py, pd_phases.py, pd_step.py and
+#         pd_osc.py; forward again with --gains, the hysteresis and the
+#         grid (the three optional "# pd:" keys in their order, the
+#         checker's lift on a log with its own gains); and two steps set as
+#         lifts at the engagement but dropped at their time as not a lift
+#         (the reviewer's re-evaluation, 2026-12-08: move_refused=3, one
+#         "NOT taken" line with both values, no step row), each through the
+#         checker and the four tools: the tilt one count below zero
+#         (forward arm, gravity term about +1.28 Nm) carried one count up
+#         to zero by dxl_emu --ramp before the rest window (at rest: one
+#         count is inside the band), and the tilt 6 counts forward with the
+#         forearm swung from in front of the tilt's axis to behind it by a
+#         ramp of the upper-arm twist (80.4 to 100.4 degrees: its gravity
+#         term from about +0.23 to -0.21 Nm). Every J6 instruction text
+#         has the sentence that the lift is checked again at the step's
+#         time;
 #     J5. tampered copies of the forearm's logs, each refused by --pd with
 #         its own whole message: kp=6, ff_friction_nm=0.06, the elbow's
 #         earlier ff_friction_nm=0.5 (accepted on the elbow only), the pan's
@@ -357,8 +371,17 @@
 #         (beyond the bounds), J3b's with effort_limit_nm=1.5 (below its
 #         cap), and J2c's with gains=own not the line's last key; and with
 #         lift_only: on J2's pan step, on J1's tilt hold, after gains=own
-#         and with another value on J6's forward log, and that log's
-#         engaging row moved to the other side of zero (not a lift).
+#         and with another value on J6's forward log; J6's forward log with
+#         the engaging row and its recorded reading moved to the other side
+#         of zero (a set step whose engagement was not a lift), without its
+#         "# pd_lift:" line, with step_lift flipped, and with step_tau_g_nm
+#         changed; J6's one-count log with lift_only removed (move_refused=3
+#         without the option, its pd_lift line removed too) and J2's tilt
+#         step with a "# pd_lift:" line added (without the option); and the
+#         boundary, on edited copies of J6's forward log: both recorded
+#         gravity terms 4e-05 Nm with the rows printing 0.0000 is accepted
+#         (the logged doubles decide), the same with -4e-05 is refused as
+#         not a lift.
 # The reply-paced phases run alone (RUN_SERIAL in ctest), as the float's do.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
@@ -507,8 +530,11 @@ STOP_HEADER='^# motion_stop: displacement_rad=0.523599 speed_rad_s=2 speed_windo
 STOP_NONE='stopped=0 kind=none joint=-1 value=0.000000 limit=0.000000 t=-1'
 STOP_MAX='max_displacement_rad=[0-9.]*\(,[0-9.]*\)\{6\} max_speed_rad_s=[0-9.]*\(,[0-9.]*\)\{6\}$'
 STOP_SENTENCE='^The run ends by itself, arm limp, if any arm joint moves more than 30 degrees from where it is at your first ENTER or faster than 2 rad/s.$'
-# The PD's summary line (the last but one) and the motion stop's (the last).
-pd_summary_of() { tail -n 2 "$1" | head -n 1; }
+# The PD's summary line (the last but one, x7_pd --lift-only's
+# "# pd_lift:" line aside) and the motion stop's (the last); pd_lift_of: the
+# lift's line (the last but one in a --lift-only log).
+pd_summary_of() { grep -v "^# pd_lift:" "$1" | tail -n 2 | head -n 1; }
+pd_lift_of() { tail -n 2 "$1" | head -n 1; }
 # bounded_read_said CONSOLE WHAT: the reply summary's line of the port's
 # bounded-read counters is there, with no malformed reply and no servo
 # error, and its timeouts account for every read failure the line before
@@ -1095,17 +1121,31 @@ GRIDEOF
   # sitting 15 (degrees, joints 0 to 7, as encoder counts from 2048; ids 2
   # to 9). Forward, (-5.098,-28.828,6.855,-88.594,-2.109,-2.373,7.207,
   # -1.846): the step lifts the upper arm against gravity, so it is set and
-  # taken; "# pd:" ends with lift_only=1, and the checker recomputes the
-  # lift at the engaging row. Backward, (-3.604,43.682,0.879,-101.602,
-  # -1.143,-0.352,12.744,-1.670), the posture whose positive step went
-  # with gravity on the arm: one refusal line with the reading (+43.7
-  # degrees) and the gravity term (negative; -0.51 Nm, as on the arm), the
-  # summary's REFUSED with both, move_refused=1, no step; the checker,
+  # taken; "# pd:" ends with lift_only=1, "# pd_lift:" records both
+  # decisions as lifts (the engagement's and JointPd's at the step's time,
+  # on the same reading and gravity term: the emulated arm does not move),
+  # and the checker ties them to the engaging and the deciding row.
+  # Backward, (-3.604,43.682,0.879,-101.602,-1.143,-0.352,12.744,-1.670),
+  # the posture whose positive step went with gravity on the arm: one
+  # refusal line with the reading (+43.7 degrees) and the gravity term
+  # (negative; -0.51 Nm, as on the arm), the summary's REFUSED with both,
+  # move_refused=1, no step, the step's time not evaluated; the checker,
   # pd_hold.py, pd_phases.py and pd_step.py read it as a refused step. Both
-  # runs' figures are the engaging row's (q1, and tau_request1 - pd_tau,
-  # pd_tau being 0 there).
+  # runs' console figures are the engaging row's (q1, and tau_request1 -
+  # pd_tau, pd_tau being 0 there).
   joint_spec tilt
   J_LIFT_SAID="^With --lift-only the step is also refused unless at your first ENTER the tilt leans forward (a negative reading) and its gravity term is positive: the step must lift the arm against gravity; otherwise the tilt just holds.$"
+  J_LIFT_AGAIN="^The same is checked again when the step's time comes, and a step that would no longer lift the arm is not taken: the tilt keeps holding.$"
+  # lift_line LOG PATTERN: the log's "# pd_lift:" line (the last but one),
+  # printed, matches PATTERN.
+  lift_line() {
+    local line
+    line=$(pd_lift_of "$OUT/$1.csv")
+    echo "$1: $line"
+    echo "$line" | grep -q -- "$2" || {
+      echo "$1: not the \"# pd_lift:\" line expected: $2"; exit 1;
+    }
+  }
   # lift_place LINK PULSES...: servo IDs 2, 3, ... placed at PULSES.
   lift_place() {
     local link="$1" id=2 pulses
@@ -1148,7 +1188,7 @@ LIFTEOF
   joint_named
   joint_said "^8 s after your first ENTER the program moves the tilt's reference by 10 degrees in the positive direction of joint 1 (the upper arm tilts in the joint's positive direction), all at once.$" \
     "^With less than 20 degrees of room to the joint's limit on that side at your first ENTER, the step is refused and the tilt just holds.$" \
-    "$J_LIFT_SAID" \
+    "$J_LIFT_SAID" "$J_LIFT_AGAIN" \
     "^tilt PD candidate A: the 1.00 Nm cap acted in [0-9]* updates; reference step of 10 degrees in the positive direction, in effect from t=[0-9.]* s$"
   [ "$(echo "$RUN" | grep -c "^tilt reference step at t=[0-9.]* s: 10 degrees in the positive direction of joint 1, all at once; the upper arm tilts and the whole arm with it$")" -eq 1 ] || {
     echo "tilt_lift: not one step line"; exit 1;
@@ -1161,9 +1201,13 @@ LIFTEOF
     echo "tilt_lift: not the tilt's \"# pd:\" line with lift_only=1"; exit 1;
   }
   pd_summary_of "$OUT/tilt_lift.csv" | grep -q "^# pd_summary: clamped_updates=[0-9]* move_started=1 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=0.174532925 move_refused=0 limiter_clamped_rows=0 limiter_gated_rows=0$"
+  # both decisions a lift, on the forward posture's reading (1720 pulses)
+  # and its gravity term (+2.25 Nm), the step's time's the engagement's
+  J_FWD_LIFT="^# pd_lift: engage_checked=1 engage_q_rad=-0\\.50314569842649026 engage_tau_g_nm=2\\.251[0-9]* engage_lift=1 step_checked=1 step_q_rad=-0\\.50314569842649026 step_tau_g_nm=2\\.251[0-9]* step_lift=1 sign=+1$"
+  lift_line tilt_lift "$J_FWD_LIFT"
   lift_row tilt_lift
   joint_checked tilt_lift \
-    "^tilt-PD log ok: .*, ended by the operator [0-9.]* s later, .*, tilt PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step of +0.174533 rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate default; lift only: a lift at the engaging row (q1 -28.8 degrees, gravity term +[0-9.]* Nm); max |pd_tau| 1.0000 Nm, cap 1 Nm acted on [0-9]* rows; limiter on joint 1: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
+    "^tilt-PD log ok: .*, ended by the operator [0-9.]* s later, .*, tilt PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step of +0.174533 rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate default; lift only: a lift at the engaging row (q1 -28.8 degrees, gravity term +2.251[0-9]* Nm), a lift at the step's time (q1 -28.8 degrees, gravity term +2.251[0-9]* Nm); max |pd_tau| 1.0000 Nm, cap 1 Nm acted on [0-9]* rows; limiter on joint 1: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
   tool_status pd_phases tilt_lift 0 \
     ": PD on joint 1 (tilt); peak / final displacement per phase \[deg\]$" \
     "^  step  "
@@ -1195,7 +1239,7 @@ LIFTEOF
   joint_clean tilt_lift_own
   joint_said "^From your first ENTER on, the shoulder tilt joint (joint 1, servo ID 3) is held where it is at that moment by a PD controller with its OWN gains, not candidate A's (Kp 12 Nm/rad, Kd 0.25 Nm s/rad, its torque capped at 2 Nm, velocity hysteresis on, references at rest on the encoder grid); until then, and on every other joint throughout, the arm floats.$" \
     "^These gains were set for this run with --gains: Kp 12 Nm/rad, cap 2 Nm in place of candidate A's Kp 8 Nm/rad, cap 1 Nm.$" \
-    "$J_LIFT_SAID" \
+    "$J_LIFT_SAID" "$J_LIFT_AGAIN" \
     "^tilt reference step at t=[0-9.]* s: 10 degrees in the positive direction of joint 1, all at once; the upper arm tilts and the whole arm with it$"
   if echo "$RUN" | grep -q "^tilt step refused\|REFUSED"; then
     echo "tilt_lift_own: the step was refused"; exit 1
@@ -1204,9 +1248,10 @@ LIFTEOF
     "$OUT/tilt_lift_own.csv" || {
     echo "tilt_lift_own: not the \"# pd:\" line with ref_grid_rad, lift_only=1 and gains=own in that order"; exit 1;
   }
+  lift_line tilt_lift_own "$J_FWD_LIFT"
   lift_row tilt_lift_own
   joint_checked tilt_lift_own \
-    "^tilt-PD log ok: .*, tilt PD with its own gains (kp=12 kd=0.25 cap_nm=2; candidate A: kp=8 kd=0.25 cap_nm=1) verified (anchor at release, engaged at t=[0-9.]* s; step of +0.17[0-9]* rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate with hysteresis; references at rest on the encoder grid; lift only: a lift at the engaging row (q1 -28.8 degrees, gravity term +[0-9.]* Nm); max |pd_tau| 2.0000 Nm, cap 2 Nm acted on [0-9]* rows; limiter on joint 1: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
+    "^tilt-PD log ok: .*, tilt PD with its own gains (kp=12 kd=0.25 cap_nm=2; candidate A: kp=8 kd=0.25 cap_nm=1) verified (anchor at release, engaged at t=[0-9.]* s; step of +0.17[0-9]* rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate with hysteresis; references at rest on the encoder grid; lift only: a lift at the engaging row (q1 -28.8 degrees, gravity term +2.251[0-9]* Nm), a lift at the step's time (q1 -28.8 degrees, gravity term +2.251[0-9]* Nm); max |pd_tau| 2.0000 Nm, cap 2 Nm acted on [0-9]* rows; limiter on joint 1: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
   echo "the tilt's lifting step with its own gains, the hysteresis and the grid: the three optional keys in order, its log validates"
 
   start_emu "$OUT/tty_tilt_lift_refused" "$OUT/emu_tilt_lift_refused.log"
@@ -1216,7 +1261,7 @@ LIFTEOF
     --evaluation-time 25 35
   joint_clean tilt_lift_refused
   joint_named
-  joint_said "$J_LIFT_SAID" \
+  joint_said "$J_LIFT_SAID" "$J_LIFT_AGAIN" \
     "^tilt step refused (t=[0-9.]* s): with --lift-only the step must lift the arm against gravity, and at the release posture joint 1 reads +43.7 degrees (a positive step lifts only from a negative reading) with a gravity term of -[0-9.]* Nm (it must be positive); the tilt is held there, with no step$" \
     "^tilt PD candidate A: the 1.00 Nm cap acted in 0 updates; reference step REFUSED (with --lift-only: at the release posture joint 1 read +43.7 degrees with a gravity term of -[0-9.]* Nm, so the positive step would not have lifted the arm against gravity; the tilt was held there)$"
   [ "$(echo "$RUN" | grep -c "^tilt step refused (t=")" -eq 1 ] || {
@@ -1237,9 +1282,12 @@ LIFTEOF
     echo "tilt_lift_refused: not the tilt's \"# pd:\" line with lift_only=1"; exit 1;
   }
   pd_summary_of "$OUT/tilt_lift_refused.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=-1 engaged=1 engage_t=[0-9.]* move_amplitude=0 move_refused=1 limiter_clamped_rows=0 limiter_gated_rows=0$"
+  # refused at the engagement (not a lift: 497 pulses, +43.7 degrees, with
+  # a negative gravity term), never evaluated at the step's time
+  lift_line tilt_lift_refused "^# pd_lift: engage_checked=1 engage_q_rad=0\\.76238845157916368 engage_tau_g_nm=-0\\.51[0-9]* engage_lift=0 step_checked=0 step_q_rad=0 step_tau_g_nm=0 step_lift=0 sign=+1$"
   lift_row tilt_lift_refused "$LIFT_Q" "$LIFT_G"
   joint_checked tilt_lift_refused \
-    "^tilt-PD log ok: .*, ended by the operator [0-9.]* s later, .*, tilt PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step refused; velocity estimate default; lift only; max |pd_tau| 0.0000 Nm, cap 1 Nm acted on 0 rows; limiter on joint 1: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
+    "^tilt-PD log ok: .*, ended by the operator [0-9.]* s later, .*, tilt PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step refused; velocity estimate default; lift only: NOT a lift at the engaging row (q1 +43.7 degrees, gravity term -0.51[0-9]* Nm), not evaluated at the step's time; max |pd_tau| 0.0000 Nm, cap 1 Nm acted on 0 rows; limiter on joint 1: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
   tool_status pd_hold tilt_lift_refused 4 \
     "^  step run: the step was refused (move_refused=1); scored as a hold$" \
     "^verdict: NONE (no pass figures are set for the tilt (joint 1): "
@@ -1252,6 +1300,115 @@ LIFTEOF
   # (pd_osc.py flags a step run without a step row, refused or not taken)
   tool_status pd_osc tilt_lift_refused 1 "^FLAG step-missing: no step row$"
   echo "the tilt's step from the backward release posture: refused with the reading and the gravity term, held, its log validates as a refused step"
+
+  # The reviewer's re-evaluation (2026-12-08): JointPd decides the lift
+  # again in the update that would take the step, on that update's reading
+  # and gravity term. Two runs whose step is set as a lift at the
+  # engagement and dropped at its time as not a lift (move_refused=3), each
+  # carried there by dxl_emu --ramp (from the switch to current mode: about
+  # 2.5 s after the engagement, 4 s before the rest window). The run must
+  # not refuse at the engagement, must write exactly one "NOT taken" line
+  # with the reading and the gravity term JointPd decided on (those of the
+  # "# pd_lift:" line, as printed), must never step the reference, and its
+  # log must pass the checker and read as a step not taken in every tool.
+  # lift_dropped LOG DEGREES NM LIFT-LINE VERDICT-WORDS: those assertions,
+  # DEGREES and NM the console's figures, LIFT-LINE the "# pd_lift:" line's
+  # pattern, VERDICT-WORDS the checker's lift words.
+  lift_dropped() {
+    local log="$1" deg="$2" nm="$3" lift="$4" words="$5" tool
+    joint_clean "$log"
+    joint_named
+    joint_said "$J_LIFT_SAID" "$J_LIFT_AGAIN" \
+      "^tilt reference step NOT taken (t=[0-9.]* s): with --lift-only the step must lift the arm against gravity, and at the step's time joint 1 reads $deg degrees (a positive step lifts only from a negative reading) with a gravity term of $nm Nm (it must be positive); the tilt stays held where it was at your first ENTER$" \
+      "^tilt PD candidate A: the 1.00 Nm cap acted in 0 updates; reference step of 10 degrees in the positive direction NOT taken at t=[0-9.]* s: with --lift-only it must lift the arm against gravity, and at the step's time joint 1 read $deg degrees with a gravity term of $nm Nm, so the positive step would not have lifted it; the tilt was held where it was at the first ENTER, with no step$"
+    [ "$(echo "$RUN" | grep -c "^tilt reference step NOT taken (t=")" -eq 1 ] || {
+      echo "$log: not one NOT-taken line"; exit 1;
+    }
+    if echo "$RUN" | grep -q "^tilt step refused\|REFUSED"; then
+      echo "$log: the step was refused at the engagement"; exit 1
+    fi
+    if echo "$RUN" | grep -q "^tilt reference step at"; then
+      echo "$log: a step was taken"; exit 1
+    fi
+    grep -q "^# pd: joint=1 level=A kp=8 kd=0.25 cap_nm=1 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=step amplitude_rad=0.174532925 peak_speed_rad_s=0 move_delay_s=8 anchor=release lift_only=1$" \
+      "$OUT/$log.csv" || {
+      echo "$log: not the tilt's \"# pd:\" line with lift_only=1"; exit 1;
+    }
+    pd_summary_of "$OUT/$log.csv" | grep -q "^# pd_summary: clamped_updates=0 move_started=0 move_t0=[0-9.]* engaged=1 engage_t=[0-9.]* move_amplitude=0.174532925 move_refused=3 limiter_clamped_rows=0 limiter_gated_rows=0$" || {
+      echo "$log: not move_refused=3 with the step set"; exit 1;
+    }
+    lift_line "$log" "$lift"
+    # the console's figures are the line's step values, as printed (%+.1f
+    # degrees, %+.2f Nm), and no row steps the reference from the
+    # engaging row on
+    python3 - "$OUT/$log.csv" "$deg" "$nm" <<'DROPEOF'
+import csv, math, sys
+with open(sys.argv[1]) as f:
+    text = f.read().splitlines()
+lift = dict(tok.split("=", 1) for tok in next(
+    ln for ln in text if ln.startswith("# pd_lift:")).split()[2:])
+deg = f"{math.degrees(float(lift['step_q_rad'])):+.1f}"
+nm = f"{float(lift['step_tau_g_nm']):+.2f}"
+assert (deg, nm) == (sys.argv[2], sys.argv[3]), (deg, nm, sys.argv[2:])
+rows = list(csv.DictReader(ln for ln in text if not ln.startswith("#")))
+k = next(i for i, r in enumerate(rows) if r["released"] == "1") + 1
+refs = {r["pd_q_ref"] for r in rows[k:]}
+assert refs == {rows[k]["pd_q_ref"]}, refs
+print(f"step's time: q1 {lift['step_q_rad']} rad ({deg} degrees), gravity "
+      f"term {lift['step_tau_g_nm']} Nm ({nm}), the console's; pd_q_ref "
+      f"{rows[k]['pd_q_ref']} on all {len(rows) - k} rows from the "
+      "engaging row on: no step row")
+DROPEOF
+    joint_checked "$log" \
+      "^tilt-PD log ok: .*, ended by the operator [0-9.]* s later, .*, tilt PD candidate A verified (anchor at release, engaged at t=[0-9.]* s; step not taken (not a lift at its time), decided at the row t=[0-9.]* s, the step of +0.174533 rad set for t=[0-9.]* s; velocity estimate default; $words; max |pd_tau| [0-9.]* Nm, cap 1 Nm acted on 0 rows; limiter on joint 1: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
+    tool_status pd_step "$log" 4 \
+      "^  the measures lack: the step was not taken: with --lift-only it would not have lifted the arm against gravity when its time came, the tilt at rest on its anchor (move_refused=3); the run is a plain hold (pd_hold.py scores it)$"
+    tool_status pd_hold "$log" 4 \
+      "^  step run: the step was not taken (move_refused=3: with --lift-only not a lift against gravity when its time came); scored as a hold$" \
+      "^verdict: NONE (no pass figures are set for the tilt (joint 1): "
+    tool_status pd_phases "$log" 0 "^  supported " "^  released "
+    if grep -q "^  step  " "$OUT/pd_phases_$log.txt"; then
+      echo "pd_phases.py found a step phase in $log's log"; exit 1
+    fi
+    tool_status pd_osc "$log" 1 "^FLAG step-missing: no step row$"
+    for tool in pd_step pd_hold pd_phases pd_osc; do
+      if grep -q "not at rest" "$OUT/${tool}_$log.txt"; then
+        echo "$tool.py calls $log's step not at rest"; exit 1
+      fi
+    done
+  }
+  # (a) the tilt one count below zero (2047 pulses) on the forward arm
+  # (its gravity term about +1.28 Nm): a lift at the engagement; ramped one
+  # count up to zero (2048) at 6 s, inside the rest band (one count): at
+  # rest at the step's time, its reading zero, not a lift.
+  start_emu "$OUT/tty_tilt_lift_count" "$OUT/emu_tilt_lift_count.log" \
+    --ramp 3:6:0.0015339807878856412:0.1
+  lift_place "$OUT/tty_tilt_lift_count" 1990 2047 2126 1040 2024 2021 2130 2027
+  joint_run tilt_lift_count "$OUT/tty_tilt_lift_count" \
+    "sleep 4; echo; sleep 13; echo" --step positive --lift-only \
+    --evaluation-time 25 35
+  lift_dropped tilt_lift_count +0.0 +1.27 \
+    "^# pd_lift: engage_checked=1 engage_q_rad=-0\.0015339807878856412 engage_tau_g_nm=1\.27[0-9]* engage_lift=1 step_checked=1 step_q_rad=0 step_tau_g_nm=1\.27[0-9]* step_lift=0 sign=+1$" \
+    "lift only: a lift at the engaging row (q1 -0.1 degrees, gravity term +1.27[0-9]* Nm), NOT a lift at the step's time (q1 +0.0 degrees, gravity term +1.27[0-9]* Nm)"
+  echo "the tilt one count below zero, carried to zero before the step: a lift at the engagement, dropped at its time as not a lift, held, its log validates"
+  # (b) the tilt 6 counts forward (2042, -0.53 degrees), the elbow bent
+  # 88.6 degrees, the upper-arm twist at 80.4 degrees (2963): the forearm
+  # in front of the tilt's axis, its gravity term about +0.23 Nm, a lift
+  # at the engagement; the floating twist ramped by 228 counts to 100.4
+  # degrees (3191) over 1 s from 6 s (0.35 rad/s, 20 degrees: within the
+  # motion stop's 2 rad/s and 30 degrees): the forearm behind the axis,
+  # the gravity term about -0.21 Nm at the step's time, the tilt at rest
+  # on its anchor: not a lift.
+  start_emu "$OUT/tty_tilt_lift_twist" "$OUT/emu_tilt_lift_twist.log" \
+    --ramp 4:6:0.34974761963792619:1
+  lift_place "$OUT/tty_tilt_lift_twist" 1990 2042 2963 1040 2024 2021 2130 2027
+  joint_run tilt_lift_twist "$OUT/tty_tilt_lift_twist" \
+    "sleep 4; echo; sleep 13; echo" --step positive --lift-only \
+    --evaluation-time 25 35
+  lift_dropped tilt_lift_twist -0.5 -0.21 \
+    "^# pd_lift: engage_checked=1 engage_q_rad=-0\.0092038847273138[0-9]* engage_tau_g_nm=0\.23[0-9]* engage_lift=1 step_checked=1 step_q_rad=-0\.0092038847273138[0-9]* step_tau_g_nm=-0\.21[0-9]* step_lift=0 sign=+1$" \
+    "lift only: a lift at the engaging row (q1 -0.5 degrees, gravity term +0.23[0-9]* Nm), NOT a lift at the step's time (q1 -0.5 degrees, gravity term -0.21[0-9]* Nm)"
+  echo "the tilt held slightly forward while the floating twist swings the forearm behind its axis: a lift at the engagement, dropped at its time as not a lift, held, its log validates"
 
   # J5: tampered copies of the forearm's logs, each refused by --pd with
   # its own message (the whole last line): a wrong gain, a wrong friction,
@@ -1327,7 +1484,7 @@ LIFTEOF
   echo "tampered logs of the pan's runs with their own gains correctly refused, each for its own reason"
   # x7_pd --lift-only, tampered copies: lift_only=1 on another joint's step
   # log (J2's pan step), on the tilt's hold log, after gains=own, with
-  # another value, and a set step whose engaging row is not a lift.
+  # another value; then the "# pd_lift:" line's (below).
   joint_refused joints_lift_pan pan_step \
     "--pd: lift_only=1 on the shoulder pan joint 0: --lift-only is offered on the shoulder tilt joint 1 only" \
     's/^\(# pd: .*\)$/\1 lift_only=1/'
@@ -1340,9 +1497,18 @@ LIFTEOF
   joint_refused joints_lift_value tilt_lift \
     "--pd: lift_only=0 (1 is the only value; without --lift-only the key is absent)" \
     's/^\(# pd: .*\) lift_only=1$/\1 lift_only=0/'
-  # ... the set step: on a copy of J6's forward log, the engaging row's
-  # reading moved to the other side of zero (q1, and pd_q_ref with it: the
-  # row's own position there), its gravity term left positive.
+  # The "# pd_lift:" line (x7_pd --lift-only: each decision's values at
+  # full precision). Its values on J6's forward log, for the messages:
+  FWD_LIFT=$(pd_lift_of "$OUT/tilt_lift.csv")
+  FWD_EQ=$(echo "$FWD_LIFT" | sed 's/.* engage_q_rad=\([^ ]*\) .*/\1/')
+  FWD_EG=$(echo "$FWD_LIFT" | sed 's/.* engage_tau_g_nm=\([^ ]*\) .*/\1/')
+  FWD_SQ=$(echo "$FWD_LIFT" | sed 's/.* step_q_rad=\([^ ]*\) .*/\1/')
+  FWD_SG=$(echo "$FWD_LIFT" | sed 's/.* step_tau_g_nm=\([^ ]*\) .*/\1/')
+  # ... a set step whose engagement was not a lift: on a copy of J6's
+  # forward log, the engaging row's reading moved to the other side of
+  # zero (q1, and pd_q_ref with it: the row's own position there) and the
+  # recorded engage_q_rad with it, engage_lift=0 as stepIsLift says on
+  # them (the gravity term left positive): the step was set all the same.
   python3 - "$OUT/tilt_lift.csv" "$OUT/joints_lift_row.csv" <<'FLIPEOF'
 import sys
 lines = open(sys.argv[1]).read().split("\n")
@@ -1358,14 +1524,121 @@ cells = lines[data[k]].split(",")
 assert cells[iq].startswith("-") and cells[iref] == cells[iq], cells
 cells[iq] = cells[iref] = cells[iq][1:]
 lines[data[k]] = ",".join(cells)
+k_lift = next(i for i, ln in enumerate(lines) if ln.startswith("# pd_lift:"))
+assert " engage_q_rad=-" in lines[k_lift] and " engage_lift=1 " in lines[k_lift]
+lines[k_lift] = (lines[k_lift].replace(" engage_q_rad=-", " engage_q_rad=")
+                 .replace(" engage_lift=1 ", " engage_lift=0 "))
 open(sys.argv[2], "w").write("\n".join(lines))
 FLIPEOF
   if why=$(python3 "$CHECK" --pd "$OUT/joints_lift_row.csv" 2>&1); then
     echo "joints_lift_row.csv validated with --pd"; exit 1
   fi
   echo "joints_lift_row.csv refused: $(echo "$why" | tail -n 1)"
-  echo "$why" | tail -n 1 | grep -q "^AssertionError: --pd: lift_only=1 and the step was set, but at the engaging row [0-9]* (t=[0-9.]*) q1 reads 0\.[0-9]* rad (+[0-9.]* degrees) with a gravity term (tau_request1 - pd_tau) of +[0-9.]* Nm: not a lift for a positive step (it needs a negative reading and a positive gravity term)$" || {
+  [ "$(echo "$why" | tail -n 1)" = "AssertionError: --pd: pd_lift engage_lift=0 (at the engagement engage_q_rad=${FWD_EQ#-} with engage_tau_g_nm=$FWD_EG is not a lift for a positive step), but the step was not refused there (move_refused=0): x7_pd refuses it (move_refused=1)" ] || {
     echo "joints_lift_row.csv refused for another reason than the lift"; exit 1;
+  }
+  # ... J6's forward log without its "# pd_lift:" line, with step_lift
+  # flipped (the logged values a lift), and with step_tau_g_nm changed by
+  # 1e-3 Nm (still a lift, but not the deciding row's gravity term within
+  # the rows' print, 1e-4 Nm)
+  joint_refused joints_lift_no_line tilt_lift \
+    "--pd: lift_only=1 but no '# pd_lift:' line (x7_pd --lift-only writes one, right after the '# pd_summary:' line)" \
+    '/^# pd_lift:/d'
+  joint_refused joints_lift_step_flip tilt_lift \
+    "--pd: pd_lift step_lift=0, but step_q_rad=$FWD_SQ with step_tau_g_nm=$FWD_SG is a lift for a step of sign +1 (it needs a negative reading and a gravity term of the step's sign, both strictly)" \
+    's/^\(# pd_lift: .*\) step_lift=1 /\1 step_lift=0 /'
+  sed 's/^\(# pd_lift: .*\) step_tau_g_nm=2\.251/\1 step_tau_g_nm=2.252/' \
+    "$OUT/tilt_lift.csv" >"$OUT/joints_lift_step_tau.csv"
+  if cmp -s "$OUT/tilt_lift.csv" "$OUT/joints_lift_step_tau.csv"; then
+    echo "joints_lift_step_tau.csv: the tampering changed nothing"; exit 1
+  fi
+  if why=$(python3 "$CHECK" --pd "$OUT/joints_lift_step_tau.csv" 2>&1); then
+    echo "joints_lift_step_tau.csv validated with --pd"; exit 1
+  fi
+  echo "joints_lift_step_tau.csv refused: $(echo "$why" | tail -n 1)"
+  echo "$why" | tail -n 1 | grep -q "^AssertionError: --pd: pd_lift step_tau_g_nm=2\.252[0-9]* is not row [0-9]* (t=[0-9.]*)'s gravity term tau_request1 - pd_tau = [-0-9.]* - [-0-9.]* within their print (0\.0001 Nm) (the deciding row: the step in force from it)$" || {
+    echo "joints_lift_step_tau.csv refused for another reason than the step's gravity term"; exit 1;
+  }
+  # ... a step dropped as not a lift (move_refused=3) in a log without
+  # lift_only=1 (J6's one-count log, the key and its pd_lift line
+  # removed), and a "# pd_lift:" line added to a log without the option
+  # (J2's tilt step)
+  joint_refused joints_lift_dropped_no_option tilt_lift_count \
+    "--pd: pd_summary move_refused=3 (a step dropped as not a lift) in a log without lift_only=1: only x7_pd --lift-only drops a step as not a lift" \
+    -e 's/^\(# pd: .*\) lift_only=1$/\1/' -e '/^# pd_lift:/d'
+  joint_refused joints_lift_line_added tilt_step \
+    "--pd: a '# pd_lift:' line in a log whose '# pd:' line does not carry lift_only=1 (x7_pd writes it with --lift-only only)" \
+    '/^# pd_summary:/a # pd_lift: engage_checked=0 engage_q_rad=0 engage_tau_g_nm=0 engage_lift=0 step_checked=0 step_q_rad=0 step_tau_g_nm=0 step_lift=0 sign=+1'
+  # The boundary, no emulator: edited copies of J6's forward log whose
+  # engaging row prints a gravity term of 0.0000 (tau_request1 0.0000,
+  # pd_tau 0.0000) and whose deciding row's tau_request1 is its pd_tau
+  # (the next rows' applied torque and goal count the scaled request, as
+  # the reply loop pairs them), both recorded gravity terms 4e-05 Nm:
+  # accepted, the logged doubles deciding the lift where the rows print
+  # zero; the same with -4e-05 Nm is refused as not a lift.
+  # lift_boundary DST TAU: the edited copy of tilt_lift.csv as DST.csv.
+  lift_boundary() {
+    python3 - "$OUT/tilt_lift.csv" "$OUT/$1.csv" "$2" <<'BOUNDEOF'
+import sys
+src, dst, tau_g = sys.argv[1], sys.argv[2], sys.argv[3]
+SCALE1, KT1, LSB = 0.669167, 2.409, 0.00269  # the tilt's vendor scale,
+# torque constant [Nm/A] and current LSB [A], as the checker's
+lines = open(src).read().split("\n")
+head = next(i for i, ln in enumerate(lines) if ln and not ln.startswith("#"))
+cols = lines[head].split(",")
+c = {name: cols.index(name) for name in (
+    "released", "tau_request1", "tau_applied1", "goal_cnt1", "pd_q_ref",
+    "pd_tau")}
+data = [i for i in range(head + 1, len(lines))
+        if lines[i] and not lines[i].startswith("#")]
+cells = [lines[i].split(",") for i in data]
+k_e = next(n for n, r in enumerate(cells) if r[c["released"]] == "1") + 1
+k_s = next(n for n in range(k_e + 1, len(cells))
+           if cells[n][c["pd_q_ref"]] != cells[k_e][c["pd_q_ref"]])
+assert cells[k_e][c["pd_tau"]] in ("0.0000", "-0.0000"), cells[k_e]
+
+
+def request(n, text):
+    cells[n][c["tau_request1"]] = text
+    applied = SCALE1 * float(text)
+    cells[n + 1][c["tau_applied1"]] = f"{applied:.4f}"
+    cells[n + 1][c["goal_cnt1"]] = str(round(applied / KT1 / LSB))
+
+
+request(k_e, "0.0000")
+request(k_s, cells[k_s][c["pd_tau"]])
+for n, i in enumerate(data):
+    lines[i] = ",".join(cells[n])
+k_lift = next(i for i, ln in enumerate(lines) if ln.startswith("# pd_lift:"))
+tokens = lines[k_lift].split(" ")
+for n, tok in enumerate(tokens):
+    if tok.startswith(("engage_tau_g_nm=", "step_tau_g_nm=")):
+        tokens[n] = tok.split("=")[0] + "=" + tau_g
+lines[k_lift] = " ".join(tokens)
+open(dst, "w").write("\n".join(lines))
+print(f"{dst}: the engaging row t={cells[k_e][0]} and the deciding row "
+      f"t={cells[k_s][0]} print a gravity term of 0.0000, the pd_lift line "
+      f"records {tau_g}")
+BOUNDEOF
+  }
+  lift_boundary joints_lift_bound_pos 4e-05
+  python3 "$CHECK" --pd "$OUT/joints_lift_bound_pos.csv" \
+    >"$OUT/joints_lift_bound_pos.check" 2>&1 || {
+    cat "$OUT/joints_lift_bound_pos.check"
+    echo "check_float_log.py --pd refused joints_lift_bound_pos.csv"; exit 1;
+  }
+  cat "$OUT/joints_lift_bound_pos.check"
+  grep -q "; lift only: a lift at the engaging row (q1 -28.8 degrees, gravity term +0.0000 Nm), a lift at the step's time (q1 -28.8 degrees, gravity term +0.0000 Nm); " \
+    "$OUT/joints_lift_bound_pos.check" || {
+    echo "joints_lift_bound_pos.csv: not accepted as a lift at 4e-05 Nm"; exit 1;
+  }
+  lift_boundary joints_lift_bound_neg -4e-05
+  if why=$(python3 "$CHECK" --pd "$OUT/joints_lift_bound_neg.csv" 2>&1); then
+    echo "joints_lift_bound_neg.csv validated with --pd"; exit 1
+  fi
+  echo "joints_lift_bound_neg.csv refused: $(echo "$why" | tail -n 1)"
+  [ "$(echo "$why" | tail -n 1)" = "AssertionError: --pd: pd_lift engage_lift=1, but engage_q_rad=$FWD_EQ with engage_tau_g_nm=-4e-05 is not a lift for a step of sign +1 (it needs a negative reading and a gravity term of the step's sign, both strictly)" ] || {
+    echo "joints_lift_bound_neg.csv refused for another reason than not a lift"; exit 1;
   }
   echo "tampered logs of the tilt's lifting step correctly refused, each for its own reason"
   echo "phase J took $(( $(date +%s) - JOINTS_T0 )) s"

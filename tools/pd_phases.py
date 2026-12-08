@@ -22,10 +22,12 @@ stays) has instead
 
 where the step row is the first row whose pd_q_ref differs from the
 anchor's (pd_q_ref on the row after the marker, where the PD engages). A
-refused step (move_refused=1) and a step that was not taken
+refused step (move_refused=1), a step that was not taken
 (move_refused=2: the joint was not at rest on its anchor when the step's
-time came) leave pd_q_ref at the anchor and give the phases of a hold:
-supported and released.
+time came) and, with x7_pd --lift-only, a step not taken as not a lift
+(move_refused=3: at rest, but the step would not have lifted the arm
+against gravity then) leave pd_q_ref at the anchor and give the phases of
+a hold: supported and released.
 
 A track run (motion=track, x7_pd --track: a home move to the recorded
 motion's first frame, a rest, the motion, its last posture held) has its

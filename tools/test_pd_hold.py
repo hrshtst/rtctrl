@@ -729,6 +729,46 @@ with tempfile.TemporaryDirectory() as d:
     assert res["criteria"] == hold["criteria"], (res, hold)
     assert res["encoder"] == hold["encoder"] and res["beside"] == \
         hold["beside"]
+    # x7_pd --lift-only: a step not taken as not a lift (move_refused=3: at
+    # rest when its time came, the step set: move_t0 and move_amplitude
+    # recorded; lift_only=1 and a "# pd_lift:" line after the summary): the
+    # reference never steps, scored as a hold, and said so in its own words
+    # (not "not at rest"); the same figures as the refused step's rows
+    text = pathlib.Path(write_log(
+        d, "step_not_lift_base.csv", motion="step", step=STEP_ROW,
+        refused=True, offset=toggle, tau=toggle_tau)).read_text()
+    lines = []
+    for line in text.splitlines(True):
+        if line.startswith("# pd: "):
+            line = line[:-1] + " lift_only=1\n"
+        if line.startswith("# pd_summary: "):
+            line = (line.replace(" move_t0=-1 ", " move_t0=10.000000 ")
+                    .replace(" move_amplitude=0 ",
+                             f" move_amplitude={STEP} ")
+                    .replace(" move_refused=1 ", " move_refused=3 "))
+            assert "move_refused=3" in line and "move_t0=10." in line, line
+            lines.append(line)
+            line = ("# pd_lift: engage_checked=1 engage_q_rad=-0.5 "
+                    "engage_tau_g_nm=0.25 engage_lift=1 step_checked=1 "
+                    "step_q_rad=-0.5 step_tau_g_nm=-0.25 step_lift=0 "
+                    "sign=+1\n")
+        lines.append(line)
+    path = pathlib.Path(d) / "step_not_lift.csv"
+    path.write_text("".join(lines))
+    status, res = scored(str(path))
+    assert status == 0 and met(res) == [True, True, True], res
+    assert res["step"] == {"t": None, "signed_rad": None,
+                           "window_end_before_step_s": None, "refused": False,
+                           "move_started": "0", "move_refused": "3"}, \
+        res["step"]
+    refused_res = scored(str(pathlib.Path(d) / "step_not_lift_base.csv"))[1]
+    assert res["criteria"] == refused_res["criteria"], (res, refused_res)
+    r = run(str(path))
+    assert r.returncode == 0, r
+    assert ("  step run: the step was not taken (move_refused=3: with "
+            "--lift-only not a lift against gravity when its time came); "
+            "scored as a hold\n") in r.stdout, r.stdout
+    assert "not at rest" not in r.stdout, r.stdout
     # a reference that changes again after the step: said so
     status, res = scored(write_log(
         d, "step_again.csv", motion="step", step=STEP_ROW,

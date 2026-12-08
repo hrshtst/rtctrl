@@ -865,7 +865,10 @@ set_tests_properties(x7_pd_reply_smoke PROPERTIES
 # joint's own gains, gains=own) and tampered copies of those; on the tilt
 # the step with x7_pd --lift-only from two recorded release postures
 # (forward: taken; backward: refused, the reading and the gravity term
-# printed) and tampered copies of those. RUN_SERIAL as the reply smoke.
+# printed), two steps set as lifts but dropped at their time as not a lift
+# (dxl_emu --ramp: the tilt carried one count to zero, and the twist
+# swinging the forearm behind the tilt's axis), tampered copies of those
+# and the "# pd_lift:" line's boundary. RUN_SERIAL as the reply smoke.
 add_test(NAME x7_pd_joints_smoke
   COMMAND ${CMAKE_COMMAND} -E env
     UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache

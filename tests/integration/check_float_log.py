@@ -182,18 +182,41 @@ line's last key, or the last but one before gains=own, so after
 ref_grid_rad; 1 its only value; the key is absent without the option, and
 such logs are checked exactly as before): on a step log (motion=step) of
 the shoulder tilt (joint 1) only, refused on any other joint and with any
-other motion. The step is then refused at the engagement unless it lifts
-the arm against gravity (apps/gravity/wrist_pd_support.hpp's stepIsLift,
-lift_holds here): a step the summary says was set (taken, dropped as not at
-rest, or pending when the run ended: every outcome but move_refused=1)
-must be a lift at the engaging row by the log's own values, q1 the reading
-and tau_request1 - pd_tau the gravity term (pd_tau is 0 there, and the
-app's request is then the gravity term exactly; both print %.4f, so the
-term is the app's within 5e-5 Nm and its sign never flips): a positive step
-needs q1 < 0 and a gravity term > 0, a negative step q1 > 0 and a gravity
-term < 0 (both strictly; the step's sign is move_amplitude's). The summary
-line then adds "lift only: a lift at the engaging row (q1 ... degrees,
-gravity term ... Nm)", or "lift only" with the step refused.
+other motion. The step must then lift the arm against gravity
+(include/rtctrl/arm/joint_pd.hpp's stepIsLift, lift_holds here: a positive
+step needs a reading < 0 and a gravity term > 0, a negative step a reading
+> 0 and a gravity term < 0, both strictly), decided twice: at the
+engagement (x7_pd: refused, move_refused=1, when not a lift) and again at
+the step's time (JointPd, in the update that would take it, once the rest
+check passed: dropped, move_refused=3, when not a lift then). Such a log
+has exactly one "# pd_lift:" line, right after the "# pd_summary:" line
+(refused without lift_only=1, and missing with it), with exactly the keys
+engage_checked engage_q_rad engage_tau_g_nm engage_lift step_checked
+step_q_rad step_tau_g_nm step_lift sign in that order: each decision's
+reading [rad] and gravity term [Nm] at full precision (%.17g), its result,
+and the step's sign (+1 or -1, move_amplitude's once set; the only record
+of it for a step refused at the engagement). A decision not evaluated
+says checked=0 with 0, 0 and 0 (at the engagement: the PD never engaged
+on a row, or the room refused first; at the step's time: refused at the
+engagement, dropped as not at rest, or pending when the run ended), and
+every evaluated result must be lift_holds on its own logged values, which
+decide it (the rows cannot, within their print of zero). The values are
+tied to the row each decision was made on within the rows' print only:
+the reading to that row's q1 (%.6f: 5e-7 rad), the gravity term to its
+tau_request1 - pd_tau (both %.4f: 1e-4 Nm); the engagement's to the
+engaging row, the step's time's to the deciding row (a taken step's first
+stepped row; for move_refused=3 a row that may decide it by the rest
+check's replay below, the check passing there). And: not a lift at the
+engagement is move_refused=1, a lift there never is, and a step set was a
+lift there; a step taken was evaluated at its time and was a lift; one
+dropped as not a lift (move_refused=3, with lift_only=1 only, never with
+move_started=1) was evaluated, was not a lift, its rest check passes on
+its deciding row, and its reference is the anchor on every row;
+move_refused=1 or 2 and a step pending at the end were not evaluated at
+the step's time. The summary line then adds "lift only: a lift at the
+engaging row (q1 ... degrees, gravity term ... Nm), a lift at the step's
+time (q1 ..., ...)" with the logged values (NOT a lift, or not evaluated
+at the engagement or at the step's time, as the line says).
 The summary records the step in the move's keys. Refused at the
 engagement: move_refused=1 (no room on the step's side at the anchor, the
 anchor outside the soft limits, or with lift_only=1 not a lift),
@@ -204,12 +227,14 @@ choice), and JointPd's rest check decides it at the first update after
 move_t0: taken (move_started=1) only when every reading of the elbow in the
 0.5 s up to and including that update lay within 1 encoder count of the
 anchor's (elbow_pd::kCandidateAStepRestCounts, kCandidateAStepRestS),
-otherwise dropped as not at rest (move_refused=2); move_started=0 and
-move_refused=0 with the step set when the run ended before that update.
-move_refused=2 is refused on a log that is not a step log and together
-with move_started=1. A refusal at the engagement (move_refused=1) is not
-recomputed: the soft limits are not in the log, and the log does not say
-whether the room or (with lift_only=1) the lift refused the step. The
+otherwise dropped as not at rest (move_refused=2), and with lift_only=1
+at rest but not a lift then (move_refused=3, move_t0 and move_amplitude
+as for 2); move_started=0 and move_refused=0 with the step set when the
+run ended before that update. move_refused=2 is refused on a log that is
+not a step log and together with move_started=1. A refusal at the
+engagement (move_refused=1) is not recomputed: the soft limits are not in
+the log (with lift_only=1 the "# pd_lift:" line says whether the lift
+refused it, engage_lift=0, or the room did, engage_checked=0). The
 rest check is recomputed from the rows as JointPd makes it: the deciding
 row is the first whose run time is after move_t0, the window every row
 whose run time is within 0.5 s before it, its own included (one row per
@@ -227,7 +252,8 @@ refused, dropped or not yet decided, the anchor on every row; pd_dq_ref 0
 throughout; and the law with A's cap on every row. The summary line says
 "step of +0.174533 rad at t=... s" (or "step refused", "step not taken (not
 at rest: N counts away)" with N the deciding row's distance from the
-anchor in counts, "step never started") where a move says "move of ...".
+anchor in counts, "step not taken (not a lift at its time)", "step never
+started") where a move says "move of ...".
 A candidate-A log may also say motion=track (x7_pd --level A --track: the
 joint follows its column of a recorded motion after a home move,
 JointPd::startTrack, on the reply-paced loop only; refused at a ladder
@@ -605,6 +631,8 @@ probe_legs_key = None
 PROBE_TWIST_KEYS = ("twist_joint", "twist_counts", "twist_range_rad")
 probe_twist = False
 SERVO_TEMPERATURE_TAG = "# servo_temperature_c:"
+# x7_pd --lift-only: the lift's line (PD_LIFT_LINE_KEYS below).
+PD_LIFT_LINE_TAG = "# pd_lift:"
 # x7_pd --track: the "# pd:" line says motion=track (read here for the
 # columns and the footer's shape; the line is checked in full below).
 pd_track = False
@@ -681,8 +709,16 @@ if pd:
             "--pd: the '# track_summary:' line (motion=track) does not come "
             "right before the '# motion_stop_summary:' line")
         track_summary_line = footer.pop()
-    # Its last line (but the motion stop's), after the reply loop's footer
-    # when there is one.
+    # x7_pd --lift-only: the lift's line, right after the PD's summary (taken
+    # off here where it stands; whether it belongs is checked with the
+    # "# pd:" line below, and so is a line elsewhere).
+    pd_lift_lines = [c for c in comments + footer
+                     if c.startswith(PD_LIFT_LINE_TAG)]
+    pd_lift_line = None
+    if footer and footer[-1].startswith(PD_LIFT_LINE_TAG):
+        pd_lift_line = footer.pop()
+    # Its last line (but the motion stop's and the lift's), after the reply
+    # loop's footer when there is one.
     assert footer and footer[-1].startswith("# pd_summary:"), (
         "--pd: the '# pd_summary:' line does not end the log")
     pd_summary_line = footer.pop()
@@ -995,7 +1031,8 @@ PD_STEP_PRINT_TOL = 1e-9
 ELBOW_PD_CANDIDATE_A_STEP_REST_COUNTS = 1
 ELBOW_PD_CANDIDATE_A_STEP_REST_S = 0.5
 # A summary's move_refused=2: the step dropped when its time came, the
-# joint not at rest on its anchor (1: refused at the engagement).
+# joint not at rest on its anchor (1: refused at the engagement; 3, with
+# lift_only=1: at rest, but not a lift then, PD_STEP_NOT_A_LIFT).
 PD_STEP_NOT_AT_REST = 2
 # x7_pd --level A on every arm joint: candidate A and the track's per-joint
 # figures, mirroring rtctrl::arm::tuning::arm_pd::kJoints
@@ -1063,8 +1100,9 @@ assert all(
 
 
 def lift_holds(q_rad, tau_gravity_nm, sign):
-    """apps/gravity/wrist_pd_support.hpp's stepIsLift: a step of sign (+1 or
-    -1) from the reading q_rad lifts against the gravity term tau_gravity_nm
+    """include/rtctrl/arm/joint_pd.hpp's stepIsLift (x7_pd's at the
+    engagement, JointPd's at the step's time): a step of sign (+1 or -1)
+    from the reading q_rad lifts against the gravity term tau_gravity_nm
     when sign * q_rad < 0 and sign * tau_gravity_nm > 0, both strictly; a
     zero, a value that is not finite or another sign is not a lift."""
     if not (math.isfinite(q_rad) and math.isfinite(tau_gravity_nm)) \
@@ -1274,10 +1312,33 @@ PD_REFERENCE_GRID_RAD = 2.0 * math.pi / 4096.0
 PD_GAINS_KEY = "gains"
 # x7_pd --lift-only: lift_only=1 on the "# pd:" line only with the option
 # (after ref_grid_rad, before gains=own), on a step log of the shoulder
-# tilt only; a step set in such a run must have been a lift at the engaging
-# row (apps/gravity/wrist_pd_support.hpp's stepIsLift, lift_holds below).
+# tilt only, and then one "# pd_lift:" line right after the
+# "# pd_summary:" line (none without the option): the lift's two
+# decisions (at the engagement, and JointPd's at the step's time), each
+# with the reading and the gravity term it was made on at full precision
+# (%.17g) and its result, and the step's sign (rtctrl/arm/joint_pd.hpp's
+# stepIsLift, lift_holds above).
 PD_LIFT_KEY = "lift_only"
 PD_LIFT_JOINT = 1
+PD_LIFT_LINE_KEYS = ("engage_checked", "engage_q_rad", "engage_tau_g_nm",
+                     "engage_lift", "step_checked", "step_q_rad",
+                     "step_tau_g_nm", "step_lift", "sign")
+# A summary's move_refused=3 (x7_pd --step --lift-only): the step dropped
+# when its time came, the joint at rest on its anchor but the step not a
+# lift then (JointPd's kNotALift).
+PD_STEP_NOT_A_LIFT = 3
+# The "# pd_lift:" values against the row each decision was made on, within
+# the rows' print only (the full-precision values decide the lift; the
+# rows cannot, near zero): the reading is the row's q1, printed %.6f, so
+# within half a unit of its sixth decimal, 5e-7 rad; the gravity term is
+# the row's tau_request1 less its pd_tau (the request is the gravity term
+# plus the feedback, nothing else in a step run), both printed %.4f, so
+# within two half units of the fourth decimal, 1e-4 Nm (on the engaging
+# row pd_tau prints 0.0000: one bound serves both rows). PD_LIFT_EPS
+# absorbs the parse and the subtraction in binary.
+PD_LIFT_Q_TOL = 5e-7
+PD_LIFT_TAU_TOL = 1e-4
+PD_LIFT_EPS = 1e-12
 # The "# pd:" and "# track:" figures --gains sets, in that order.
 PD_OWN_KEYS = ("kp", "kd", "cap_nm")
 PD_OWN_TRACK_KEYS = ("ff_friction_nm", "effort_limit_nm")
@@ -1651,6 +1712,70 @@ if pd:
         assert pd_motion == "step", (
             f"--pd: {PD_LIFT_KEY}=1 with motion={pd_motion}: --lift-only is "
             "a step's option (motion=step)")
+    # ... and its "# pd_lift:" line: one, right after the "# pd_summary:"
+    # line, with exactly PD_LIFT_LINE_KEYS in that order, only with
+    # lift_only=1. Each decision is either evaluated (checked=1: its
+    # values finite, its result 0 or 1) or not (checked=0: both values 0
+    # and the result 0); the result must be lift_holds on the logged values
+    # with the logged sign, exactly (they are the app's doubles, %.17g).
+    pd_lift = None
+    if not pd_lift_only:
+        assert not pd_lift_lines, (
+            f"--pd: a '{PD_LIFT_LINE_TAG}' line in a log whose '# pd:' line "
+            f"does not carry {PD_LIFT_KEY}=1 (x7_pd writes it with "
+            "--lift-only only)")
+    else:
+        assert pd_lift_lines, (
+            f"--pd: {PD_LIFT_KEY}=1 but no '{PD_LIFT_LINE_TAG}' line (x7_pd "
+            "--lift-only writes one, right after the '# pd_summary:' line)")
+        assert len(pd_lift_lines) == 1, (
+            f"--pd: {len(pd_lift_lines)} '{PD_LIFT_LINE_TAG}' lines, one "
+            "expected")
+        assert pd_lift_line is not None, (
+            f"--pd: the '{PD_LIFT_LINE_TAG}' line does not come right after "
+            "the '# pd_summary:' line")
+        raw_lift = key_values(pd_lift_line)
+        assert tuple(raw_lift) == PD_LIFT_LINE_KEYS, (
+            f"--pd: '{PD_LIFT_LINE_TAG}' keys {list(raw_lift)}, expected "
+            f"{list(PD_LIFT_LINE_KEYS)} in that order")
+        assert raw_lift["sign"] in ("+1", "-1"), (
+            f"--pd: pd_lift sign={raw_lift['sign']} (+1 or -1, the step's "
+            "direction)")
+        pd_lift = {"sign": int(raw_lift["sign"])}
+        pd_lift_text = raw_lift  # the values as logged, for the messages
+        for which in ("engage", "step"):
+            for flag in (f"{which}_checked", f"{which}_lift"):
+                assert raw_lift[flag] in ("0", "1"), (
+                    f"--pd: pd_lift {flag}={raw_lift[flag]} is not 0 or 1")
+                pd_lift[flag] = raw_lift[flag] == "1"
+            for key in (f"{which}_q_rad", f"{which}_tau_g_nm"):
+                try:
+                    pd_lift[key] = float(raw_lift[key])
+                except ValueError:
+                    raise AssertionError(
+                        f"--pd: pd_lift {key}={raw_lift[key]} is not a "
+                        "number") from None
+                assert math.isfinite(pd_lift[key]), (
+                    f"--pd: pd_lift {key}={raw_lift[key]} is not finite")
+            q_key, g_key = f"{which}_q_rad", f"{which}_tau_g_nm"
+            if not pd_lift[f"{which}_checked"]:
+                assert pd_lift[q_key] == 0.0 and pd_lift[g_key] == 0.0 \
+                    and not pd_lift[f"{which}_lift"], (
+                        f"--pd: pd_lift {which}_checked=0 with {q_key}="
+                        f"{raw_lift[q_key]} {g_key}={raw_lift[g_key]} "
+                        f"{which}_lift={raw_lift[f'{which}_lift']} (a decision "
+                        "not evaluated has 0, 0 and 0)")
+                continue
+            holds = lift_holds(pd_lift[q_key], pd_lift[g_key],
+                               pd_lift["sign"])
+            assert pd_lift[f"{which}_lift"] == holds, (
+                f"--pd: pd_lift {which}_lift={raw_lift[f'{which}_lift']}, "
+                f"but {q_key}={raw_lift[q_key]} with {g_key}="
+                f"{raw_lift[g_key]} is {'' if holds else 'not '}a lift for "
+                f"a step of sign {raw_lift['sign']} (it needs "
+                f"{'a negative' if pd_lift['sign'] > 0 else 'a positive'} "
+                f"reading and a gravity term of the step's sign, both "
+                "strictly)")
     # The delay after the marker: the motion's (shared by both joints), or
     # candidate A's step's (move_delay_s carries it in a step log), or the
     # track's home move's.
@@ -1861,6 +1986,18 @@ if pd:
                 "--pd: pd_summary move_refused=2 (the step dropped as not "
                 "at rest) together with move_started=1 (the step taken)")
             pd_fields[key] = PD_STEP_NOT_AT_REST
+            continue
+        if key == "move_refused" and raw_fields[key] == "3":
+            # A step dropped when its time came as not a lift (at rest on the
+            # anchor): x7_pd --lift-only's only, never with the step taken.
+            assert pd_lift_only, (
+                "--pd: pd_summary move_refused=3 (a step dropped as not a "
+                f"lift) in a log without {PD_LIFT_KEY}=1: only x7_pd "
+                "--lift-only drops a step as not a lift")
+            assert raw_fields["move_started"] != "1", (
+                "--pd: pd_summary move_refused=3 (the step dropped as not a "
+                "lift) together with move_started=1 (the step taken)")
+            pd_fields[key] = PD_STEP_NOT_A_LIFT
             continue
         assert raw_fields[key] in ("0", "1"), f"--pd: {key} is not 0 or 1"
         pd_fields[key] = int(raw_fields[key])
@@ -4457,7 +4594,8 @@ if reply:
                     and logged[k_end] == P_ABORTED):
                 probe_written += 1
     # x7_pd --step writes no line when it is set, but one in the cycle that
-    # decided it, taken or dropped as not at rest (the first row after the
+    # decided it, taken or dropped as not at rest or (--lift-only) as not a
+    # lift (the first row after the
     # marker + the step's delay, by the feedback stamps; none when the run
     # ended before it or the motion stop tripped on that row), or its
     # refusal at the engaging row (move_refused=1; a move's refusal too).
@@ -4466,7 +4604,8 @@ if reply:
                        and pd_fields["move_refused"] == 1 else 0)
     if pd and pd_motion == "step" and (
             started_written
-            or pd_fields.get("move_refused") == PD_STEP_NOT_AT_REST):
+            or pd_fields.get("move_refused") in (PD_STEP_NOT_AT_REST,
+                                                 PD_STEP_NOT_A_LIFT)):
         started_written = 0
         k_m = next((k for k, r in enumerate(rows) if r["released"] == "1"),
                    None)
@@ -4691,9 +4830,11 @@ if pd:
     move_started = pd_fields["move_started"] == 1
     move_t0 = pd_fields["move_t0"]
     # x7_pd --step: dropped when its time came, not at rest on the anchor
-    # (move_refused=2), and set at the engagement (taken, dropped, or not
+    # (move_refused=2) or, with --lift-only, as not a lift then
+    # (move_refused=3), and set at the engagement (taken, dropped, or not
     # yet decided when the run ended: move_t0 and move_amplitude recorded).
     step_dropped = False
+    step_not_lift = False
     step_set = False
     # x7_pd --lift-only: the verdict's words (empty without the key)
     lift_words = ""
@@ -4782,15 +4923,18 @@ if pd:
         # after the marker, and recorded in the same keys; once set, its
         # time and signed step are recorded, and JointPd's rest check
         # decides it when its time comes: taken (move_started=1) or dropped
-        # as not at rest (move_refused=2), neither when the run ended before
-        # it (recomputed from the rows below).
+        # as not at rest (move_refused=2) or, with --lift-only, as not a lift
+        # then (move_refused=3), neither when the run ended before it
+        # (recomputed from the rows below).
         what = "step" if pd_motion == "step" else "motion"
         step_dropped = pd_fields["move_refused"] == PD_STEP_NOT_AT_REST
+        step_not_lift = pd_fields["move_refused"] == PD_STEP_NOT_A_LIFT
         assert not (move_started and move_refused), (
             f"pd_summary: the {what} both started (move_started=1) and was "
             "refused (move_refused=1)")
         step_set = pd_motion == "step" and not move_refused and (
-            move_started or step_dropped or move_t0 != -1.0)
+            move_started or step_dropped or step_not_lift
+            or move_t0 != -1.0)
         if pd_motion in ("hold", "track"):
             # (a track's own keys are the "# track_summary:" line's: the
             # move's stay at their no-motion values)
@@ -4837,38 +4981,91 @@ if pd:
             assert move_t0 == -1.0 and amplitude == 0.0, (
                 f"pd_summary: no motion started, but move_t0={move_t0} and "
                 f"move_amplitude={amplitude}")
-        if pd_lift_only and step_set:
-            # x7_pd --lift-only: a step set (taken, dropped as not at rest,
-            # or pending when the run ended) was a lift at the engaging row,
-            # recomputed from the values the app decided on: that row's
-            # reading (the anchor) and its gravity term, the request less
-            # the feedback (tau_request less pd_tau, which is 0 there; in
-            # the app the request is the gravity term exactly then). Both
-            # columns print %.4f: the term is the app's within 5e-5 Nm, and
-            # rounding never flips its sign (a term within 5e-5 Nm of zero
-            # reads 0 here and is not a lift). The step's direction is the
-            # summary's move_amplitude's sign.
-            r = rows[k_engage]
-            lift_q = float(r[q_col])
-            lift_g = (float(r[f"tau_request{pd_joint}"])
-                      - float(r["pd_tau"]))
-            lift_sign = 1 if amplitude > 0.0 else -1
+        if pd_lift_only:
+            # x7_pd --lift-only: the "# pd_lift:" line (well formed, each
+            # result lift_holds on its own values: above) against the
+            # summary and the rows. Its sign is the step's (the summary's
+            # move_amplitude's once set). At the engagement the lift is
+            # evaluated in the engaging cycle, after the room (checked=0
+            # when the room refused first or the PD never engaged on a row),
+            # on the anchor's reading and that update's gravity term: the
+            # engaging row's q1 and tau_request1 - pd_tau, within the rows'
+            # print (PD_LIFT_Q_TOL, PD_LIFT_TAU_TOL: the logged doubles
+            # decide, the rows only bound them). Not a lift there is the
+            # refusal (move_refused=1), and a step set was a lift there. The
+            # step's time is checked with the rest check below.
+            lift_sign = pd_lift["sign"]
             lift_way = "positive" if lift_sign > 0 else "negative"
-            assert lift_holds(lift_q, lift_g, lift_sign), (
-                f"--pd: {PD_LIFT_KEY}=1 and the step was set, but at the "
-                f"engaging row {k_engage} (t={r['t']}) {q_col} reads "
-                f"{r[q_col]} rad ({math.degrees(lift_q):+.1f} degrees) with "
-                f"a gravity term (tau_request{pd_joint} - pd_tau) of "
-                f"{lift_g:+.4f} Nm: not a lift for a {lift_way} step (it "
-                f"needs a {'negative' if lift_sign > 0 else 'positive'} "
-                f"reading and a {lift_way} gravity term)")
-            lift_words = (f"lift only: a lift at the engaging row ({q_col} "
-                          f"{math.degrees(lift_q):+.1f} degrees, gravity term "
-                          f"{lift_g:+.4f} Nm); ")
-        elif pd_lift_only:
-            # refused at the engagement (move_refused=1): for the room or
-            # for the lift, which the log does not say
-            lift_words = "lift only; "
+            if move_started or step_set:
+                assert lift_sign == (1 if amplitude > 0.0 else -1), (
+                    f"--pd: pd_lift sign={lift_sign:+d}, but the step set is "
+                    f"move_amplitude={amplitude:+.9g}")
+            if pd_lift["engage_checked"]:
+                assert k_engage is not None, (
+                    "--pd: pd_lift engage_checked=1, but the PD engaged on no "
+                    "logged row (x7_pd evaluates the lift in the engaging "
+                    "row's cycle)")
+                r = rows[k_engage]
+                row_q = float(r[q_col])
+                row_g = (float(r[f"tau_request{pd_joint}"])
+                         - float(r["pd_tau"]))
+                assert abs(pd_lift["engage_q_rad"] - row_q) \
+                    <= PD_LIFT_Q_TOL + PD_LIFT_EPS, (
+                    f"--pd: pd_lift engage_q_rad={pd_lift_text['engage_q_rad']} "
+                    f"is not the engaging row {k_engage}'s (t={r['t']}) "
+                    f"{q_col} {r[q_col]} within its print ("
+                    f"{PD_LIFT_Q_TOL:g} rad)")
+                assert abs(pd_lift["engage_tau_g_nm"] - row_g) \
+                    <= PD_LIFT_TAU_TOL + PD_LIFT_EPS, (
+                    "--pd: pd_lift engage_tau_g_nm="
+                    f"{pd_lift_text['engage_tau_g_nm']} is not the engaging row "
+                    f"{k_engage}'s (t={r['t']}) gravity term "
+                    f"tau_request{pd_joint} - pd_tau = "
+                    f"{r[f'tau_request{pd_joint}']} - {r['pd_tau']} within "
+                    f"their print ({PD_LIFT_TAU_TOL:g} Nm)")
+                assert not (pd_lift["engage_lift"] and move_refused), (
+                    "--pd: pd_lift engage_lift=1 (a lift at the engagement), "
+                    "but the step was refused there (move_refused=1): x7_pd "
+                    "evaluates the lift after the room, and a lift is not "
+                    "refused")
+                assert pd_lift["engage_lift"] or move_refused, (
+                    "--pd: pd_lift engage_lift=0 (at the engagement "
+                    f"engage_q_rad={pd_lift_text['engage_q_rad']} with "
+                    f"engage_tau_g_nm={pd_lift_text['engage_tau_g_nm']} is not "
+                    f"a lift for a {lift_way} step), but the step was not "
+                    "refused there (move_refused="
+                    f"{pd_fields['move_refused']}): x7_pd refuses it "
+                    "(move_refused=1)")
+            assert not step_set or (pd_lift["engage_checked"]
+                                    and pd_lift["engage_lift"]), (
+                f"--pd: {PD_LIFT_KEY}=1 and the step was set, but pd_lift "
+                "says it was not a lift at the engagement (engage_checked="
+                f"{int(pd_lift['engage_checked'])} engage_lift="
+                f"{int(pd_lift['engage_lift'])}): x7_pd sets a step only "
+                "after its lift there")
+            # Not evaluated at the step's time: refused at the engagement,
+            # or (below) dropped as not at rest or still pending at the end.
+            if move_refused:
+                assert not pd_lift["step_checked"], (
+                    "--pd: pd_lift step_checked=1, but the step was refused "
+                    "at the engagement (move_refused=1): it never had a "
+                    "step's time")
+
+            def lift_said(which, where, unevaluated):
+                """The verdict's words on one decision, with the values it
+                was made on (the logged ones)."""
+                if not pd_lift[f"{which}_checked"]:
+                    return f"not evaluated {unevaluated}"
+                result = "a lift" if pd_lift[f"{which}_lift"] else "NOT a lift"
+                return (f"{result} {where} (q{pd_joint} "
+                        f"{math.degrees(pd_lift[f'{which}_q_rad']):+.1f} "
+                        "degrees, gravity term "
+                        f"{pd_lift[f'{which}_tau_g_nm']:+.4f} Nm)")
+            step_time = "at the step's time"
+            engage_said = lift_said("engage", "at the engaging row",
+                                    "at the engagement")
+            lift_words = (f"lift only: {engage_said}, "
+                          f"{lift_said('step', step_time, step_time)}; ")
         # Every row up to and including the engaging one (every row, when
         # the PD never engaged on a logged row): no feedback, and the
         # reference is the row's own position. One row is held instead, the
@@ -4929,6 +5126,30 @@ if pd:
             band_words = (f"within {rest_counts} "
                           f"count{'' if rest_counts == 1 else 's'} of the "
                           f"anchor's {rows[k_engage][q_col]}")
+
+            def lift_off_row(k):
+                """x7_pd --lift-only: why the "# pd_lift:" step values are
+                not row k's reading and gravity term (q1, and tau_request1 -
+                pd_tau: the deciding update's, JointPd's record) within the
+                rows' print, or None when they are."""
+                row_q = float(rows[k][q_col])
+                row_g = (float(rows[k][f"tau_request{pd_joint}"])
+                         - float(rows[k]["pd_tau"]))
+                if abs(pd_lift["step_q_rad"] - row_q) \
+                        > PD_LIFT_Q_TOL + PD_LIFT_EPS:
+                    return (f"step_q_rad={pd_lift_text['step_q_rad']} is not "
+                            f"{where(k)}'s {q_col} {rows[k][q_col]} within "
+                            f"its print ({PD_LIFT_Q_TOL:g} rad)")
+                if abs(pd_lift["step_tau_g_nm"] - row_g) \
+                        > PD_LIFT_TAU_TOL + PD_LIFT_EPS:
+                    return (f"step_tau_g_nm={pd_lift_text['step_tau_g_nm']} is "
+                            f"not {where(k)}'s gravity term "
+                            f"tau_request{pd_joint} - pd_tau = "
+                            f"{rows[k][f'tau_request{pd_joint}']} - "
+                            f"{rows[k]['pd_tau']} within their print "
+                            f"({PD_LIFT_TAU_TOL:g} Nm)")
+                return None
+
             if move_started:
                 assert deciding, (
                     "pd_summary: the step taken (move_started=1), but no row "
@@ -4958,6 +5179,19 @@ if pd:
                         f"{rest_counts} "
                         f"count{'' if rest_counts == 1 else 's'}; the step "
                         f"in force from {where(k_d)})")
+                if pd_lift_only:
+                    # taken: JointPd evaluated the lift in the deciding
+                    # update (its first stepped row) and it held
+                    assert pd_lift["step_checked"] and pd_lift["step_lift"], (
+                        "--pd: the step was taken (move_started=1) with "
+                        f"{PD_LIFT_KEY}=1, but pd_lift says step_checked="
+                        f"{int(pd_lift['step_checked'])} step_lift="
+                        f"{int(pd_lift['step_lift'])}: JointPd takes such a "
+                        "step only when it lifts at the step's time")
+                    off = lift_off_row(k_step)
+                    assert off is None, (
+                        f"--pd: pd_lift {off} (the deciding row: the step in "
+                        "force from it)")
             elif step_dropped:
                 assert deciding, (
                     "pd_summary: the step dropped as not at rest "
@@ -4974,6 +5208,49 @@ if pd:
                 # it.
                 k_decided = not_at_rest[0][0]
                 dropped_counts = counts_from_anchor(k_decided)
+                if pd_lift_only:
+                    assert not pd_lift["step_checked"], (
+                        "--pd: pd_lift step_checked=1, but the step was "
+                        "dropped as not at rest (move_refused=2): JointPd "
+                        "evaluates no lift then")
+            elif step_not_lift:
+                # x7_pd --lift-only, dropped as not a lift: JointPd's rest
+                # check passed in the deciding update (replayed: it may
+                # pass on a row that may be the deciding one, None counting
+                # as within the stamps' or the print's rounding), the lift
+                # was evaluated there on that row's reading and gravity
+                # term and did not hold; the reference stays at the anchor
+                # (the rows, below).
+                assert deciding, (
+                    "pd_summary: the step dropped as not a lift "
+                    "(move_refused=3), but no row is after its time (marker "
+                    f"at {t_marker} s + {pd_move_delay:g} s)")
+                assert pd_lift["step_checked"] \
+                    and not pd_lift["step_lift"], (
+                        "--pd: the step was dropped as not a lift "
+                        "(move_refused=3), but pd_lift says step_checked="
+                        f"{int(pd_lift['step_checked'])} step_lift="
+                        f"{int(pd_lift['step_lift'])}: such a step was "
+                        "evaluated at its time and was not a lift")
+                resting = [c for c in deciding if c[2] is not False]
+                k_d, _, _, culprit = deciding[-1]
+                assert resting, (
+                    "the step was dropped as not a lift (move_refused=3), "
+                    "but JointPd's rest check, replayed, fails on every row "
+                    f"that may decide it (the last, {where(k_d)}: "
+                    + (f"the {rest_s:g} s before it reach back to the "
+                       "engaging row" if culprit == -1
+                       else f"{where(culprit)} {q_col} "
+                       f"{rows[culprit][q_col]} is "
+                       f"{counts_from_anchor(culprit)} counts from the "
+                       f"anchor's {rows[k_engage][q_col]}")
+                    + "): a step not at rest is dropped as such "
+                    "(move_refused=2), its lift not evaluated")
+                offs = [(c[0], lift_off_row(c[0])) for c in resting]
+                k_decided = next((k for k, off in offs if off is None), None)
+                assert k_decided is not None, (
+                    "--pd: pd_lift " + "; ".join(off for _, off in offs)
+                    + " (the rows that may decide the step, at rest)")
             else:
                 # set, and not yet decided when the run ended
                 k_after = next((k for k, definite, _, _ in deciding
@@ -4983,6 +5260,11 @@ if pd:
                     "taken nor dropped (move_started=0, move_refused=0), "
                     f"but {where(k_after)} is after its time (the update "
                     "that decides it)")
+                if pd_lift_only:
+                    assert not pd_lift["step_checked"], (
+                        "--pd: pd_lift step_checked=1, but the step was not "
+                        "yet decided when the run ended (move_started=0, "
+                        "move_refused=0)")
     # (a joint without --move declares no peak speed: its leg is never used,
     # a move being refused on it above)
     leg = (max(WRIST_PD_MIN_LEG_S,
@@ -5063,6 +5345,7 @@ if pd:
                     f"anchor {anchor} (the step was "
                     + ("refused" if move_refused
                        else "not taken: not at rest" if step_dropped
+                       else "not taken: not a lift" if step_not_lift
                        else "not yet decided" if step_set
                        else "never set") + ")")
             else:
@@ -5182,6 +5465,12 @@ if pd:
                       f"count{'' if dropped_counts == 1 else 's'} away), "
                       f"decided at the row t={rows[k_decided]['t']} s, the "
                       f"step of {amplitude:+g} rad set for t={move_t0:g} s")
+        elif step_not_lift:
+            # dropped as not a lift (--lift-only): the values it was decided
+            # on are lift_words'
+            motion = (f"step not taken (not a lift at its time), decided at "
+                      f"the row t={rows[k_decided]['t']} s, the step of "
+                      f"{amplitude:+g} rad set for t={move_t0:g} s")
         elif step_set:
             motion = (f"step of {amplitude:+g} rad at t={move_t0:g} s, the "
                       "run ended before it")

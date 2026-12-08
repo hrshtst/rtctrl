@@ -6,6 +6,8 @@
 
 #include <cmath>
 
+#include "rtctrl/arm/joint_pd.hpp"
+
 namespace x7::gravity {
 
 // The room x7_pd's reference motion keeps from the joint's soft limits at
@@ -74,25 +76,12 @@ inline bool stepHasRoom(double q, double lo, double hi,
   return far >= lo && far <= hi;
 }
 
-// x7_pd --lift-only (the shoulder tilt's step; reviewer, 2026-12-08, after
-// a positive step taken from a backward lean went WITH gravity and the arm
-// dropped): whether a step in the direction `sign` (+1 or -1) from the
-// reading q_rad [rad] lifts the arm against gravity, given the joint's
-// gravity term tau_gravity_nm [Nm] at that posture. True only when BOTH
-// hold, strictly: sign * q_rad < 0 (the reading is on the side of zero the
-// step moves toward upright from: a positive step needs a negative reading,
-// on the tilt a forward lean) and sign * tau_gravity_nm > 0 (the gravity
-// term has the step's sign: the step works against gravity). A zero in
-// either, any non-finite input, or a sign other than +1 or -1 is not a lift.
-// The caller passes the anchor's reading and the gravity term of the same
-// update (the engaging sample's).
-inline bool stepIsLift(double q_rad, double tau_gravity_nm, int sign) {
-  if (!std::isfinite(q_rad) || !std::isfinite(tau_gravity_nm) ||
-      (sign != 1 && sign != -1)) {
-    return false;
-  }
-  return sign * q_rad < 0.0 && sign * tau_gravity_nm > 0.0;
-}
+// x7_pd --lift-only: whether a step lifts the arm against gravity. The one
+// implementation is the library's (rtctrl/arm/joint_pd.hpp:
+// rtctrl::arm::stepIsLift, whose comment states it), which JointPd also
+// evaluates in the update that would take a lift_only step; this is its
+// name here, where x7_pd decides at the engagement.
+using rtctrl::arm::stepIsLift;
 
 // moveDirection under the name it had when the wrist was the only PD joint.
 inline int wristMoveDirection(double q, double lo, double hi,

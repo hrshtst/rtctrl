@@ -290,7 +290,9 @@
 //      in move_amplitude once the step is set, move_started=1 only once it
 //      was TAKEN, and move_refused=1 for the refusal at the engagement
 //      (move_t0=-1, move_amplitude=0) or move_refused=2 for a step dropped
-//      when its time came (not at rest). A step set but not yet decided
+//      when its time came (not at rest), or with --lift-only
+//      move_refused=3 for one dropped then as not a lift (below). A step
+//      set but not yet decided
 //      when the run ended has move_started=0 and move_refused=0 with its
 //      move_t0 and move_amplitude. The instructions add what the step
 //      does, how the joint's moving part (the forearm on the elbow) may
@@ -441,12 +443,25 @@
 //      little room (move_refused=1, no step, the tilt holds for the whole
 //      run) and one console line gives both measured values and the
 //      reason; the closing summary says it was the lift, not the room.
-//      Refused before the log is created and before any bus contact: on
+//      That early check is the operator's feedback only (reviewer,
+//      2026-12-08: eight seconds too early, as the floating joints can
+//      change the gravity term in between and the reading can move by one
+//      count within the rest band): a step set is taken only when it lifts
+//      in the update that would take it too (JointPd::startStep's
+//      lift_only: after the rest check, on that update's reading and
+//      gravity term). Otherwise it is dropped there (JointPd's kNotALift:
+//      move_refused=3, no step, the tilt keeps holding at the anchor), and
+//      that cycle writes one "<name> reference step NOT taken" line with
+//      both values, as a step not at rest does; the closing summary says
+//      so. Refused before the log is created and before any bus contact: on
 //      another joint, without --step, with --track or --breakaway, and
 //      given twice (a ladder level is the step's own refusal). The
-//      instructions add one sentence, and the "# pd:" line carries
-//      lift_only=1 (after ref_grid_rad, before gains=own); without the
-//      option every text and every log line is as before.
+//      instructions add two sentences, the "# pd:" line carries
+//      lift_only=1 (after ref_grid_rad, before gains=own), and a
+//      "# pd_lift:" line follows the "# pd_summary:" line (appendPdLift):
+//      each decision's values at full precision, so that its result can be
+//      recomputed exactly from the log. Without the option every text and
+//      every log line is as before.
 //    * --move: the observer of the engaging sample chooses the direction
 //      from the ANCHOR and the joint's soft limits
 //      (gravity/wrist_pd_support.hpp), so the whole planned excursion is
@@ -1032,7 +1047,8 @@ struct PdRun {
   bool step() const { return step_sign != 0; }
   // --lift-only (with --step on the tilt only): the step is taken only when
   // it lifts the arm against gravity (gravity/wrist_pd_support.hpp:
-  // stepIsLift), decided at the engagement.
+  // stepIsLift), decided at the engagement and again in the update that
+  // would take it (JointPd::startStep's lift_only).
   bool lift_only = false;
   // --track: candidate A follows a recorded motion on the joint, and the
   // motion once loaded (track_info.motion: null until then).
@@ -1432,6 +1448,30 @@ std::size_t formatPdStepNotLift(char* buf, std::size_t size,
       "degrees (a %s step lifts only from a %s reading) with a gravity term "
       "of %+.2f Nm (it must be %s); the %s is held there, with no step\n",
       spec.name, t, spec.joint, anchor * 180.0 / M_PI, directionName(sign),
+      directionName(-sign), tau_g, directionName(sign), spec.name);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// x7_pd --step --lift-only: the line of the cycle whose update DROPPED the
+// step as not a lift (JointPd's kNotALift: at rest on the anchor when its
+// time came, but the step would not have lifted the arm against gravity),
+// through the non-blocking console; q and tau_g are the joint's reading
+// [rad, printed in degrees] and gravity term [Nm] of that update, which the
+// controller decided on. It begins as the not-at-rest line does ("<name>
+// reference step NOT taken"). A statement only: the run goes on as a hold
+// (no "now" in it: the console's let-go guard in pd_smoke.sh reads any NOW
+// as one).
+std::size_t formatPdStepNotLiftAtStep(char* buf, std::size_t size,
+                                      const PdJointSpec& spec, double t,
+                                      int sign, double q, double tau_g) {
+  const int n = std::snprintf(
+      buf, size,
+      "%s reference step NOT taken (t=%.2f s): with --lift-only the step "
+      "must lift the arm against gravity, and at the step's time joint %d "
+      "reads %+.1f degrees (a %s step lifts only from a %s reading) with a "
+      "gravity term of %+.2f Nm (it must be %s); the %s stays held where it "
+      "was at your first ENTER\n",
+      spec.name, t, spec.joint, q * 180.0 / M_PI, directionName(sign),
       directionName(-sign), tau_g, directionName(sign), spec.name);
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
@@ -2150,8 +2190,8 @@ struct FloatLogObserver : arm::CycleObserver {
   // x7_pd --step: candidate A's reference step on the PD's joint (attachPd
   // first, without a move), in the direction sign (+1 or -1), decided in
   // the engaging cycle against the soft limits given to attachPd and, with
-  // lift_only (--lift-only), against gravity (stepIsLift). Before the run
-  // only.
+  // lift_only (--lift-only), against gravity (stepIsLift), which JointPd
+  // decides again when the step's time comes. Before the run only.
   void attachStep(int sign, bool lift_only = false) {
     pd_step_sign_ = sign;
     pd_step_lift_only_ = lift_only;
@@ -2231,8 +2271,10 @@ struct FloatLogObserver : arm::CycleObserver {
   // --step records its step in the same fields: its time and the signed
   // step once it is set (pd_step_set), started only once it was TAKEN, and
   // refused 1 (no room on its side, or the anchor outside the limits, or
-  // with --lift-only not a lift, at the engagement) or 2 (dropped when its
-  // time came: not at rest on the anchor, JointPd's kNotAtRest).
+  // with --lift-only not a lift, at the engagement), 2 (dropped when its
+  // time came: not at rest on the anchor, JointPd's kNotAtRest) or 3 (with
+  // --lift-only, dropped when its time came: at rest, but not a lift then,
+  // JointPd's kNotALift).
   bool pd_move_started = false;
   double pd_move_t0 = -1.0;
   double pd_move_amplitude = 0.0;
@@ -2244,13 +2286,23 @@ struct FloatLogObserver : arm::CycleObserver {
   bool pd_step_set = false;
   double pd_step_decided_t = -1.0;
   long pd_step_dropped_counts = 0;
-  // x7_pd --step --lift-only: the refusal at the engagement (move_refused 1)
-  // was the lift's (the step would not have lifted the arm against
-  // gravity), not the room's; with the anchor's reading [rad] and the
-  // joint's gravity term of the engaging update [Nm] it was decided on.
-  bool pd_step_refused_lift = false;
-  double pd_step_lift_q = 0.0;
-  double pd_step_lift_tau_g = 0.0;
+  // x7_pd --step --lift-only: the lift's two decisions, each with the
+  // joint's reading [rad] and gravity term [Nm] it was made on and its
+  // result. At the engagement (startPdStep: after the room check, so not
+  // evaluated when the room refused first): the anchor's reading and the
+  // engaging update's gravity term; false is the refusal (move_refused 1).
+  // At the step's time (decidePdStep, as JointPd recorded it in the update
+  // that decided: only once the rest check passed): that update's reading
+  // and gravity term; false is the drop (move_refused 3). Not evaluated:
+  // checked false, both values 0 and the result false.
+  bool pd_lift_engage_checked = false;
+  double pd_lift_engage_q = 0.0;
+  double pd_lift_engage_tau_g = 0.0;
+  bool pd_lift_engage_lift = false;
+  bool pd_lift_step_checked = false;
+  double pd_lift_step_q = 0.0;
+  double pd_lift_step_tau_g = 0.0;
+  bool pd_lift_step_lift = false;
   // x7_pd --track: set (startTrack accepted it at the engagement) with its
   // t_start [s] (-1 when not set), or refused at the engagement (1: the
   // anchor outside the soft limits; 2: the track does not fit in the
@@ -2296,9 +2348,10 @@ struct FloatLogObserver : arm::CycleObserver {
   // from the anchor just taken (and the anchor inside the soft limits) and,
   // with --lift-only, only when it lifts the arm against gravity. It
   // is decided at the first update after kCandidateAStepDelayS past the
-  // marker, by JointPd's rest check (no line now: the instructions said
-  // when; the line comes in that cycle), or is refused now (the joint holds
-  // at the anchor; one line says why).
+  // marker, by JointPd's rest check and, with --lift-only, its lift again
+  // in that update (no line now: the instructions said when; the line
+  // comes in that cycle), or is refused now (the joint holds at the anchor;
+  // one line says why).
   void startPdStep(double t) {
     const PdJointSpec& spec = *pd_spec_;
     const double anchor = pd_->anchor(spec.joint);
@@ -2317,14 +2370,17 @@ struct FloatLogObserver : arm::CycleObserver {
     // cycle's update was the engaging one: its telemetry holds that update's
     // gravity term (JointPd::update: g(q) of this sample, the command before
     // the feedback is added), the row's tau_request less its pd_tau (0
-    // here: the engaging update has no feedback).
+    // here: the engaging update has no feedback). Both values and the
+    // result are kept for the "# pd_lift:" line.
     if (pd_step_lift_only_) {
       const double tau_g = pd_->telemetry(spec.joint).tau_g;
-      if (!x7::gravity::stepIsLift(anchor, tau_g, pd_step_sign_)) {
+      pd_lift_engage_checked = true;
+      pd_lift_engage_q = anchor;
+      pd_lift_engage_tau_g = tau_g;
+      pd_lift_engage_lift =
+          x7::gravity::stepIsLift(anchor, tau_g, pd_step_sign_);
+      if (!pd_lift_engage_lift) {
         pd_move_refused = 1;
-        pd_step_refused_lift = true;
-        pd_step_lift_q = anchor;
-        pd_step_lift_tau_g = tau_g;
         char line[384];
         say(line, formatPdStepNotLift(line, sizeof line, spec, t,
                                       pd_step_sign_, anchor, tau_g));
@@ -2334,9 +2390,10 @@ struct FloatLogObserver : arm::CycleObserver {
     const double t_start =
         marker_->t_released + spec.candidate_a_step_delay_s;
     // Engaged, enabled, finite, nonzero, valid band and rest time, none
-    // set: startStep accepts it.
+    // set: startStep accepts it. With --lift-only JointPd decides the lift
+    // again in the update that would take the step.
     if (pd_->startStep(spec.joint, t_start, amplitude, stepRestBandRad(spec),
-                       spec.candidate_a_step_rest_s)) {
+                       spec.candidate_a_step_rest_s, pd_step_lift_only_)) {
       pd_step_set = true;
       pd_move_t0 = t_start;
       pd_move_amplitude = amplitude;
@@ -2346,22 +2403,40 @@ struct FloatLogObserver : arm::CycleObserver {
 
   // x7_pd --step, in the cycle whose update decided the step (the first
   // after its time; q is this cycle's sample): JointPd took it (the step's
-  // line) or dropped it as not at rest on the anchor (the NOT-taken line
+  // line), dropped it as not at rest on the anchor (the NOT-taken line
   // with the joint's distance from the anchor now, in counts; the run goes
-  // on as a hold). No line when the motion stop tripped on this sample.
-  // Still pending (not expected: the controller decides with the same t)
-  // waits for the next cycle.
+  // on as a hold) or, with --lift-only, dropped it as not a lift (the
+  // NOT-taken line with the reading and the gravity term JointPd decided
+  // on; a hold too). The lift's values JointPd recorded are kept here, in
+  // the cycle the summary's outcome comes from. No line when the motion
+  // stop tripped on this sample. Still pending (not expected: the
+  // controller decides with the same t) waits for the next cycle.
   void decidePdStep(double t, const double* q, bool motion_stop) {
     const PdJointSpec& spec = *pd_spec_;
     const arm::JointPd::StepState state = pd_->stepState(spec.joint);
     if (state == arm::JointPd::StepState::kPending) return;
     pd_step_pending_ = false;
     pd_step_decided_t = t;
-    char line[320];
+    if (pd_->stepLiftChecked(spec.joint)) {
+      pd_lift_step_checked = true;
+      pd_lift_step_q = pd_->stepLiftQ(spec.joint);
+      pd_lift_step_tau_g = pd_->stepLiftTauG(spec.joint);
+      pd_lift_step_lift = state == arm::JointPd::StepState::kTaken;
+    }
+    char line[384];
     if (state == arm::JointPd::StepState::kTaken) {
       pd_move_started = true;
       if (!motion_stop) {
         say(line, formatPdStep(line, sizeof line, spec, t, pd_step_sign_));
+      }
+      return;
+    }
+    if (state == arm::JointPd::StepState::kNotALift) {
+      pd_move_refused = 3;
+      if (!motion_stop) {
+        say(line, formatPdStepNotLiftAtStep(line, sizeof line, spec, t,
+                                            pd_step_sign_, pd_lift_step_q,
+                                            pd_lift_step_tau_g));
       }
       return;
     }
@@ -2525,7 +2600,8 @@ struct PdOutcome {
   // 0, or 1: no room either way at the anchor (--step: on its side, or the
   // anchor outside the limits, or with --lift-only not a lift), or 2
   // (--step only): the step dropped when its time came, the joint not at
-  // rest on its anchor
+  // rest on its anchor, or 3 (--step --lift-only): dropped when its time
+  // came, at rest but not a lift then
   int move_refused = 0;
   // x7_pd --step (recorded in the move's fields above: move_t0 and
   // move_amplitude once set, move_started once taken): set; the time of the
@@ -2534,12 +2610,17 @@ struct PdOutcome {
   bool step_set = false;
   double step_decided_t = -1.0;
   long step_dropped_counts = 0;
-  // x7_pd --step --lift-only: move_refused 1 was the lift's refusal, not
-  // the room's, with the reading [rad] and the gravity term [Nm] it was
-  // decided on (the engaging update's)
-  bool step_refused_lift = false;
-  double step_lift_q = 0.0;
-  double step_lift_tau_g = 0.0;
+  // x7_pd --step --lift-only: the lift's two decisions (the observer's
+  // pd_lift_* fields: at the engagement and at the step's time, each with
+  // the reading [rad] and the gravity term [Nm] it was made on)
+  bool lift_engage_checked = false;
+  double lift_engage_q = 0.0;
+  double lift_engage_tau_g = 0.0;
+  bool lift_engage_lift = false;
+  bool lift_step_checked = false;
+  double lift_step_q = 0.0;
+  double lift_step_tau_g = 0.0;
+  bool lift_step_lift = false;
   bool engaged = false;         // the feedback engaged (after the marker)
   double engage_t = -1.0;       // [s] the engaging sample's, -1 when none
   // Logged rows on which the limiter clamped or gated the joint's command.
@@ -2576,9 +2657,14 @@ PdOutcome pdOutcome(const arm::JointPd& pd, const PdRun& run,
   out.step_set = observer.pd_step_set;
   out.step_decided_t = observer.pd_step_decided_t;
   out.step_dropped_counts = observer.pd_step_dropped_counts;
-  out.step_refused_lift = observer.pd_step_refused_lift;
-  out.step_lift_q = observer.pd_step_lift_q;
-  out.step_lift_tau_g = observer.pd_step_lift_tau_g;
+  out.lift_engage_checked = observer.pd_lift_engage_checked;
+  out.lift_engage_q = observer.pd_lift_engage_q;
+  out.lift_engage_tau_g = observer.pd_lift_engage_tau_g;
+  out.lift_engage_lift = observer.pd_lift_engage_lift;
+  out.lift_step_checked = observer.pd_lift_step_checked;
+  out.lift_step_q = observer.pd_lift_step_q;
+  out.lift_step_tau_g = observer.pd_lift_step_tau_g;
+  out.lift_step_lift = observer.pd_lift_step_lift;
   out.engaged = pd.engaged();
   out.engage_t = pd.engaged() ? pd.engageTime() : -1.0;
   out.limiter_clamped_rows = observer.pd_limiter_clamped_rows;
@@ -2606,8 +2692,8 @@ PdOutcome pdOutcome(const arm::JointPd& pd, const PdRun& run,
 // came with the engagement at the release marker (the header's
 // anchor=release). A --step's time and signed step are recorded once it is
 // set (move_t0, move_amplitude), also when it was dropped as not at rest
-// (move_refused=2) or never decided (the run ended before it); a motion's
-// once started.
+// (move_refused=2) or, with --lift-only, as not a lift (move_refused=3), or
+// never decided (the run ended before it); a motion's once started.
 bool appendPdSummary(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
   const auto u = [](std::uint64_t v) {
     return static_cast<unsigned long long>(v);
@@ -2631,6 +2717,37 @@ bool appendPdSummary(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
       "limiter_gated_rows=%llu\n",
       timed ? pd.move_amplitude : 0.0, pd.move_refused,
       u(pd.limiter_clamped_rows), u(pd.limiter_gated_rows));
+  return log.commitRow();
+}
+
+// x7_pd --step --lift-only: the lift's line, directly after the
+// "# pd_summary:" line and only with the option (written after the run,
+// with it, never on the control thread). Each decision with the reading
+// [rad] and the gravity term [Nm] it was made on at full precision (%.17g
+// gives back the same double), so that stepIsLift can be evaluated again
+// on the logged values and give the logged result (reviewer, 2026-12-08):
+// at the engagement (engage_*: the anchor and the engaging update's
+// gravity term; checked=0 when the PD never engaged or the room refused
+// first) and at the step's time (step_*: the deciding update's, JointPd's
+// record; checked=0 when the step was refused at the engagement, dropped
+// as not at rest, or never decided). An unevaluated decision has its
+// values 0 and its result 0. sign is the step's direction (+1 or -1), the
+// operator's choice, which no other line of a step refused at the
+// engagement carries (its move_amplitude is 0).
+bool appendPdLift(rtctrl::util::AsyncWriter& log, const PdOutcome& pd,
+                  int sign) {
+  log.appendf(
+      "# pd_lift: engage_checked=%d engage_q_rad=%.17g "
+      "engage_tau_g_nm=%.17g engage_lift=%d step_checked=%d "
+      "step_q_rad=%.17g step_tau_g_nm=%.17g step_lift=%d sign=%+d\n",
+      pd.lift_engage_checked ? 1 : 0,
+      pd.lift_engage_checked ? pd.lift_engage_q : 0.0,
+      pd.lift_engage_checked ? pd.lift_engage_tau_g : 0.0,
+      pd.lift_engage_checked && pd.lift_engage_lift ? 1 : 0,
+      pd.lift_step_checked ? 1 : 0,
+      pd.lift_step_checked ? pd.lift_step_q : 0.0,
+      pd.lift_step_checked ? pd.lift_step_tau_g : 0.0,
+      pd.lift_step_checked && pd.lift_step_lift ? 1 : 0, sign);
   return log.commitRow();
 }
 
@@ -2843,18 +2960,31 @@ void printPdSummary(const PdOutcome& pd, const PdRun& run) {
                   spec.name, rest_counts, rest_counts == 1 ? "" : "s",
                   spec.candidate_a_step_rest_s, pd.step_dropped_counts,
                   pd.step_dropped_counts == 1 ? "" : "s");
+    } else if (pd.move_refused == 3) {
+      // x7_pd --lift-only: at rest when its time came, but not a lift then
+      std::printf("; reference step of %.0f degrees in the %s direction NOT "
+                  "taken at t=%.2f s: with --lift-only it must lift the arm "
+                  "against gravity, and at the step's time joint %d read "
+                  "%+.1f degrees with a gravity term of %+.2f Nm, so the %s "
+                  "step would not have lifted it; the %s was held where it "
+                  "was at the first ENTER, with no step\n",
+                  degrees, directionName(run.step_sign), pd.step_decided_t,
+                  spec.joint, pd.lift_step_q * 180.0 / M_PI,
+                  pd.lift_step_tau_g, directionName(run.step_sign),
+                  spec.name);
     } else if (pd.step_set) {
       std::printf("; reference step of %.0f degrees in the %s direction set "
                   "for t=%.2f s; the run ended before it\n",
                   degrees, directionName(run.step_sign), pd.move_t0);
-    } else if (pd.move_refused && pd.step_refused_lift) {
+    } else if (pd.move_refused == 1 && pd.lift_engage_checked &&
+               !pd.lift_engage_lift) {
       // x7_pd --lift-only: refused for the lift, with the room to spare
       std::printf("; reference step REFUSED (with --lift-only: at the "
                   "release posture joint %d read %+.1f degrees with a "
                   "gravity term of %+.2f Nm, so the %s step would not have "
                   "lifted the arm against gravity; the %s was held there)\n",
-                  spec.joint, pd.step_lift_q * 180.0 / M_PI,
-                  pd.step_lift_tau_g, directionName(run.step_sign),
+                  spec.joint, pd.lift_engage_q * 180.0 / M_PI,
+                  pd.lift_engage_tau_g, directionName(run.step_sign),
                   spec.name);
     } else if (pd.move_refused) {
       std::printf("; reference step REFUSED (too little room to the joint's "
@@ -3873,7 +4003,8 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                   spec.name);
       if (pd->lift_only) {
         // --lift-only (the tilt only): the step must lift the arm against
-        // gravity (stepIsLift, decided at the first ENTER).
+        // gravity (stepIsLift, decided at the first ENTER and again by
+        // JointPd in the update that would take the step).
         std::printf("With --lift-only the step is also refused unless at "
                     "your first ENTER the %s leans %s (a %s reading) and its "
                     "gravity term is %s: the step must lift the arm against "
@@ -3881,6 +4012,10 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                     spec.name, pd->step_sign > 0 ? "forward" : "back",
                     directionName(-pd->step_sign),
                     directionName(pd->step_sign), spec.name);
+        std::printf("The same is checked again when the step's time comes, "
+                    "and a step that would no longer lift the arm is not "
+                    "taken: the %s keeps holding.\n",
+                    spec.name);
       }
       // The step's rest check (JointPd::startStep; reviewer, 2026-12-03).
       std::printf("The step is taken only if the %s has stayed within %d "
@@ -5563,6 +5698,9 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                                 *reply_observer);
         if (wrist_pd_app) {
           (void)appendPdSummary(*log, pd_outcome);
+          if (pd_run.lift_only) {
+            (void)appendPdLift(*log, pd_outcome, pd_run.step_sign);
+          }
           if (pd_run.track) (void)appendTrackSummary(*log, pd_outcome);
           if (pd_run.breakaway()) {
             (void)appendProbeSummary(*log, probe_outcome);
@@ -5599,6 +5737,9 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         // After the rows, queued like them: the grid log's last lines.
         if (log != nullptr) {
           (void)appendPdSummary(*log, pd_outcome);
+          if (pd_run.lift_only) {
+            (void)appendPdLift(*log, pd_outcome, pd_run.step_sign);
+          }
           (void)appendMotionStopSummary(*log, observer.motionEnvelope());
         }
       } else {

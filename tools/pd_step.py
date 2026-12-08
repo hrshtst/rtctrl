@@ -25,8 +25,11 @@ good, the reference stays at the anchor, and the summary says
 move_started=0 move_refused=2 (move_refused=1 is a step refused at the
 release marker for want of room to the joint's limit or, in a log of
 x7_pd --lift-only, whose "# pd:" line carries lift_only=1, because the
-step would not have lifted the arm against gravity; the log does not say
-which, and the text then names both).
+step would not have lifted the arm against gravity; the text then names
+both, as this tool does not read the "# pd_lift:" line that says which).
+In a log of x7_pd --lift-only a step whose time came with the joint at
+rest is also dropped when it would not have lifted the arm then:
+move_refused=3, the reference at the anchor as for move_refused=2.
 
 The step row is taken from the column: the first row whose pd_q_ref
 differs from the anchor's (pd_q_ref on the engaging row, the row after the
@@ -79,8 +82,9 @@ INDETERMINATE, which earns nothing: no release marker; the step was
 refused (move_refused=1), not taken (move_refused=2; the output gives the
 largest offset from the anchor's count over the 0.5 s up to the first row
 after the step's time, that row included, the step's time being the
-summary's move_t0, or the marker row's time plus move_delay_s) or never
-happened (no step row); or, the step taken:
+summary's move_t0, or the marker row's time plus move_delay_s), not taken
+as not a lift (move_refused=3, x7_pd --lift-only) or never happened (no
+step row); or, the step taken:
   the last row is before t_step + 4.0 s (how much of the window there is
   is reported);
   more than 2 ms separate two consecutive rows anywhere in
@@ -518,8 +522,8 @@ def measure(path):
     if not changes:
         refused = summary.get("move_refused")
         if refused == "1" and pd.get("lift_only") == "1":
-            # x7_pd --lift-only: the room or the lift refused it (the log
-            # does not say which)
+            # x7_pd --lift-only: the room or the lift refused it (the
+            # "# pd_lift:" line says which; not read here)
             why.append("the step was refused (move_refused=1: no room to "
                        "the joint's limit, or with --lift-only not a lift "
                        "against gravity): pd_q_ref stays at the anchor; "
@@ -538,6 +542,14 @@ def measure(path):
                 "decision_t": None if due is None else t[due],
                 "rest": rest_of(t, tn, q, c_anchor,
                                 ns(expected) if due is None else tn[due])}
+        elif refused == "3":
+            # x7_pd --lift-only: at rest when its time came, but the step
+            # would not have lifted the arm against gravity then
+            why.append(f"the step was not taken: with --lift-only it would "
+                       f"not have lifted the arm against gravity when its "
+                       f"time came, the {name} at rest on its anchor "
+                       "(move_refused=3); the run is a plain hold "
+                       "(pd_hold.py scores it)")
         else:
             why.append(f"no step row: pd_q_ref stays at the anchor to the "
                        f"last row at t={t[-1]:.4f} s (the summary says "

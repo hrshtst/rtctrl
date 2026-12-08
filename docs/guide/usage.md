@@ -1344,14 +1344,28 @@ other joint. It takes the float's options except `--feel`, plus:
   strictly. Otherwise the step is refused as it is without room: the tilt
   holds, one console line gives the reading and the gravity term, and the
   summary says `reference step REFUSED (with --lift-only: ...)`. The room
-  check still comes first. It was added after a positive step taken with
-  the tilt leaning back (+43.7 degrees, gravity term -0.51 Nm) went with
+  check still comes first. The same test runs again when the step's time
+  comes, in the controller's update that would take the step, on that
+  update's reading and gravity term and only once the rest check has
+  passed: the floating joints can change the gravity term in the 8 s
+  between, and the reading can move by one count inside the rest band. A
+  step that no longer lifts the arm then is not taken: the tilt keeps
+  holding at its anchor, one console line (`tilt reference step NOT taken
+  (t=...): with --lift-only ...`) gives both values, and the summary says
+  `NOT taken` with them. It was added after a positive step taken with the
+  tilt leaning back (+43.7 degrees, gravity term -0.51 Nm) went with
   gravity and the arm dropped. Not the default. With it the instructions
-  say so, and the log's `# pd:` line carries `lift_only=1` (after
-  `ref_grid_rad`, before `gains=own`). `check_float_log.py --pd` accepts
-  the key on the tilt's step logs only, and for a step that was set it
-  recomputes the lift from the engaging row (`q1`, and `tau_request1`
-  less `pd_tau` as the gravity term).
+  say so, the log's `# pd:` line carries `lift_only=1` (after
+  `ref_grid_rad`, before `gains=own`), `# pd_summary:` may say
+  `move_refused=3` (the step dropped at its time as not a lift), and a
+  `# pd_lift:` line follows the summary: for the engagement and for the
+  step's time, whether the test ran, the reading and the gravity term it
+  ran on at full precision, and its result, then the step's sign.
+  `check_float_log.py --pd` accepts the key on the tilt's step logs only,
+  requires that line with it (and refuses it without), recomputes each
+  result from the logged values, and ties those values to the engaging
+  row and to the deciding row (`q1`, and `tau_request1` less `pd_tau` as
+  the gravity term) within the rows' print.
 
 ```sh
 ./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \

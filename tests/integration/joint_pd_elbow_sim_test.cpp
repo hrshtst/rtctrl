@@ -3865,6 +3865,7 @@ const char* stepStateName(JointPd::StepState s) {
     case JointPd::StepState::kPending: return "pending";
     case JointPd::StepState::kTaken: return "taken";
     case JointPd::StepState::kNotAtRest: return "not at rest";
+    case JointPd::StepState::kNotALift: return "not a lift";
   }
   return "?";
 }

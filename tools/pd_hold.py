@@ -101,10 +101,12 @@ window ends at or before the step row (the first row whose pd_q_ref
 differs from the anchor's): the output says the log is a step run and by
 how many seconds the window ends before the step. A step row inside the
 window (or before it) makes the run INDETERMINATE. A refused step
-(move_refused=1) and a step that was not taken (move_refused=2: the joint
+(move_refused=1), a step that was not taken (move_refused=2: the joint
 was not at rest on its anchor when the step's time came, and the program
-dropped the step) leave pd_q_ref at the anchor: the run is scored as a
-hold, and the output says which. In a step run the reference is checked
+dropped the step) and, with x7_pd --lift-only, a step not taken as not a
+lift (move_refused=3: at rest, but the step would not have lifted the arm
+against gravity when its time came) leave pd_q_ref at the anchor: the run
+is scored as a hold, and the output says which. In a step run the reference is checked
 to be constant from the engaging row to the step and from the step on.
 
 Refused (nothing scored, exit status 3): wrong arguments (among them a
@@ -545,6 +547,9 @@ def step_text(st):
         why = ("the step was refused (move_refused=1)" if st["refused"]
                else "the step was not taken (move_refused=2: not at rest "
                "when its time came)" if st["move_refused"] == "2"
+               else "the step was not taken (move_refused=3: with "
+               "--lift-only not a lift against gravity when its time came)"
+               if st["move_refused"] == "3"
                else f"pd_q_ref never steps (move_started="
                f"{st['move_started']})")
         return f"step run: {why}; scored as a hold"

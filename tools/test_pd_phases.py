@@ -19,7 +19,8 @@ reference stepping 10 degrees after 11 s and staying): three phases,
 released ending on the row before the step row and step from it to the
 end, the PD joint's 10 degree error at the step row in the step phase,
 the limits counted in released; a refused step and a step that was not
-taken (move_refused=2): the phases of a hold. A track run (motion=track):
+taken (move_refused=2, or 3 with lift_only=1 and a "# pd_lift:" line):
+the phases of a hold. A track run (motion=track):
 the phases from pd_track_state (waiting, home, rest, motion, after; held
 after NOT ARRIVED or TRACK LOST), each its states' rows only, the elbow's
 error and the bounds counted per phase, a joint's swing during the motion
@@ -371,6 +372,28 @@ with tempfile.TemporaryDirectory() as d:
     assert "move_refused=2" in pathlib.Path(path).read_text()
     assert phases(path) == ph, phases(path)
     r = run(path)
+    assert r.returncode == 0, r.stderr
+    assert "\n  released     3.00.. 14.00  " in r.stdout, r.stdout
+    assert "\n  step " not in r.stdout, r.stdout
+    # x7_pd --lift-only, a step not taken as not a lift (move_refused=3,
+    # lift_only=1, a "# pd_lift:" line after the summary): the same phases
+    lines = []
+    for line in pathlib.Path(path).read_text().splitlines(True):
+        if line.startswith("# pd: "):
+            line = line[:-1] + " lift_only=1\n"
+        line = line.replace(" move_refused=2", " move_refused=3")
+        lines.append(line)
+        if line.startswith("# pd_summary: "):
+            lines.append("# pd_lift: engage_checked=1 engage_q_rad=-0.5 "
+                         "engage_tau_g_nm=0.25 engage_lift=1 step_checked=1 "
+                         "step_q_rad=-0.5 step_tau_g_nm=-0.25 step_lift=0 "
+                         "sign=+1\n")
+    lift = pathlib.Path(d) / "step_not_lift.csv"
+    lift.write_text("".join(lines))
+    assert "move_refused=3" in lift.read_text()
+    assert "# pd_lift: " in lift.read_text()
+    assert phases(str(lift)) == ph, phases(str(lift))
+    r = run(str(lift))
     assert r.returncode == 0, r.stderr
     assert "\n  released     3.00.. 14.00  " in r.stdout, r.stdout
     assert "\n  step " not in r.stdout, r.stdout
