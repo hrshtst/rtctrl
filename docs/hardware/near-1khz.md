@@ -5027,3 +5027,73 @@ from 2 s after its start (the marker, or the step):
 **What follows for the option.** `--rest-on-grid` did what it says and
 is not a remedy for this. It stays in the tree as an option that is off
 by default; no run so far gives a reason to use it.
+
+### Sitting 14, block U: the twist holds, steps and follows its column, and the floating forearm rolls a quarter turn (2026-12-08)
+
+The owner set the pan's negative step with the grid aside (the test it
+belonged to was answered) and went on with the upper-arm twist, on the
+sheet's eighth version: a hold, two steps and the taught column
+(`u1h-hold.csv`, `u2g-step-pos.csv`, `u3g-step-neg.csv`,
+`u4h-track.csv`). All four with the velocity hysteresis; the two steps
+also with `--rest-on-grid`, which the sheet's commands still carried.
+The checker accepts all four logs, and no read failed in any.
+
+**The hold is quiet.** In the 10 s from 2 s after the marker 0.7 % of
+the rows are off the reference (single rows, one count), the reading
+changes 14 times a second, the feedback's ripple is 2.1 mNm and its
+largest value 0.025 Nm. `pd_osc.py` raises no flag.
+
+**Both steps are taken, arrive, and rest without flicker:**
+
+| Figure | U2g, +5 degrees | U3g, -5 degrees |
+|---|---|---|
+| At rest after | 0.38 s | 0.35 s |
+| Overshoot | 1.49 degrees | 0.97 degree |
+| Fastest 50 ms mean (the program's) | 0.75 rad/s | 0.80 rad/s |
+| Fastest 10 ms encoder speed | 0.92 rad/s | 1.53 rad/s |
+| Largest feedback torque | 0.687 Nm, never capped | 0.712 Nm, never capped |
+| Rests short of the reference by | 1 count (0.09 degree) | 5 counts (0.44 degree) |
+| The floating pan | 0.35 degree | 0.35 degree |
+
+- The twist rests on one reading after either step, held by friction
+  against a steady push (about 12 mNm after the positive step, about
+  60 mNm after the negative one, where it came back past the reference
+  after the overshoot and stuck). So this joint's friction is at least
+  0.06 Nm in that place, and it shows none of the pan's swing.
+- Neither step came near the motion stop or kept swinging, which the
+  springy screen had allowed for in 7 of 32 cases. The pan recoiled by
+  a tenth of what the rigid screen gave.
+
+**The taught column is followed** (`pd_track.py`: COMPLETED):
+
+| Figure | U4h |
+|---|---|
+| Home move | 13.6 degrees in 1.78 s |
+| On the first posture when the motion starts | 0.53 degree off (6 counts) |
+| Error in the motion: largest, RMS | 1.25 degrees (3.9 s in), 0.57 degree |
+| The twist's fastest 50 ms mean | 0.46 rad/s |
+| Feedback torque, largest | 0.280 Nm; no bound acted |
+| At rest after the motion | 0.35 degree off (4 counts), on one reading |
+
+Both rests are quiet: on the first posture the reading stays on one
+count (read from the rows, since `pd_osc.py` counts that second with
+the motion), and after the motion as well.
+
+**The floating forearm twist (servo ID 6) rolled 91.5 degrees.**
+`pd_osc.py` raises `passive-travel` for it.
+
+- Released at +0.9 degree (between its marks), the wrist bent 9 degrees.
+- It stood for 3 s, crept at 5 degrees per second from the start of the
+  home move, and stood at +17 degrees 7.0 s after the marker.
+- **Then it rolled from 17 to 92 degrees in about 1.6 s** (57 degrees
+  per second at its fastest over 100 ms; the program's 50 ms mean is
+  1.04 rad/s), while the twist's reference went from -14 to -29
+  degrees, 1.2 to 2.8 s into the motion.
+- It stood at +92 degrees for the rest of the run, 65 degrees from the
+  joint's limit, and did not come back when the twist returned.
+- This is the roll of sitting 13's wrist run (75 degrees, 65 degrees
+  per second), now a little past the sheet's quarter turn. The sheet
+  stops the sitting on it until the log is read. The twist's own
+  figures above are not touched by it. Why the forearm rolls under the
+  float is not known; it is a joint that only floats in these
+  single-joint runs.
