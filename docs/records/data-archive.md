@@ -801,3 +801,46 @@ checksums taken 2026-12-07.
 | `r2-step-pos.csv` | Forearm twist, +5 deg step: 90 percent in 0.12 s, overshoot 0.19 deg, on its reference from 0.2 s, feedback at most 0.44 Nm, 1.17 rad/s | `9b65a2edcaad057386867db1eb9286e309b30857907f986b41a1fad95683209e` |
 | `r3-step-neg.csv` | Forearm twist, -5 deg step: 90 percent in 0.18 s, no overshoot, rests 0.17 deg short, feedback at most 0.45 Nm, 0.98 rad/s | `b42dab917d9d4b690147b7fed0fab7b95177bb5e1c0512624af425d2b6c3d944` |
 | `r4-track.csv` | Forearm twist follows its column of the taught motion after a home move of 0.4 deg: completed (tracking error at most 0.80 deg, RMS 0.34 deg, no bound acting), ended by the operator 7.7 s after the motion's end | `1f23f96b1235a2542cfb4632ab86ed4afebf52699096eae9730b924fbc61c053` |
+
+## `near1k-s14-20261207/` (near-1 kHz sitting 14, the three large joints: the shoulder pan, the upper-arm twist and the shoulder tilt, 2026-12-07 and 2026-12-08)
+
+Fourteen launches of `x7_pd --loop reply --level A` with `--joint pan`,
+`twist` and `tilt`: holds, `--step positive` and `--step negative` (5
+degrees on the pan and the twist, 10 on the tilt) and `--track` with
+`--speed-stop 2`. The first hold ran with the default velocity estimate;
+every later run with `--velocity-hysteresis` (the option of `fe2c1ce`);
+the steps from `p2g-step-pos.csv` on also with `--rest-on-grid`, on the
+operator's build of `eef3a69`. The pan's negative step with the grid was
+not run. One joint under the PD in each run; the other six float. Two
+runs have one failed read each; no run has a write failure. Reply-paced
+loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration. Kept on the
+same volume as the control-rate sections; checksums taken 2026-12-08.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 25 files (234 MiB); taken from the originals and verified on the copies | `251b171529b4293cc1cd20b927bb9a52da9a92b1fd1d88ec7b18a7ae10353762` |
+| `motion.zvs` | The recorded motion the three track runs followed: the same file as sitting 11's, copied from sitting 13's directory; each log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `probe1.csv` | Torque-off probe on 2026-12-07 at 14:07, before the first run, reply-paced, 60 s: 60,002 cycles, largest period 1.331 ms, no read or write failures | `d8efcb3edec02eaef96889c5a52023d6109cf36a337bfcc682313207e32101e6` |
+| `probe1.summary.toml` | Probe summary of the above | `267ab4f86f11c61892be7366e7aa845f1c665e6b4ecc8ff791b30d725c5d2a0f` |
+| `p1-hold.csv` | Shoulder pan (servo ID 2), hold with the default velocity estimate (2026-12-07): the reading swings over three to four counts about four times a second (47 percent of the rows off the reference, ripple 37 mNm, 0.123 Nm at the most); ended by the operator. The sitting paused here | `67e6dbf6738238bc911d19fa48563ef8147b3e0c353198e3d9c4335c10fcd685` |
+| `probe2.csv` | Torque-off probe on 2026-12-08 at 11:28, 60 s: 60,002 cycles, largest period 1.321 ms, no read or write failures | `39ecbbd93f5c0e4dd4434cb03bfe745b7577c49b5548bb9c48d8d3383bfeb200` |
+| `probe2.summary.toml` | Probe summary of the above | `01666d57e80ad6ed0c46f2b6aa4f7e81adce871d4b40c59c8f8f79cc08ee3103` |
+| `p1h-hold.csv` | Shoulder pan, hold with `--velocity-hysteresis`: quiet (0.7 percent of the rows off the reference, ripple 2.0 mNm, 0.025 Nm at the most); one failed read 8.35 s after the marker (a feedback interval of 6.03 ms), the run went on | `08f3628b4e52b177e83f90ecc62dd95525839fae7e538aabc5a0ac2c4809ee73` |
+| `probe3.csv` | Torque-off probe at 11:51, after the failed read, 60 s: 60,002 cycles, largest period 1.280 ms, no read or write failures | `b33e68deabb1fba53ff009140c09db862fe942aceba1879f36ac2c6c2107cda3` |
+| `probe3.summary.toml` | Probe summary of the above | `3bee73a77ba3c35198a5db193d8195591c2c1829e0c046a83c4c5b2b25b8930a` |
+| `p2h-step-pos.csv` | Shoulder pan, +5 deg step with the hysteresis: 90 percent in 0.107 s, overshoot 0.89 deg, 0.92 rad/s, feedback at most 0.698 Nm; then swings over three to four counts until the run's end (ripple 24 mNm, 0.127 Nm at the most); one failed read 15.73 s after the marker (7.00 ms) | `98d60d913240f8b99ad26640e7ca01ddd4aa8a8826f47704600302fdedb746b5` |
+| `p3h-step-neg.csv` | Shoulder pan, -5 deg step with the hysteresis: 90 percent in 0.100 s, overshoot 0.98 deg, 0.92 rad/s, 0.698 Nm; then swings as after the positive step (ripple 24.1 mNm, 0.131 Nm at the most) | `da03d85d5644cf18f1fe8151cadbae16af916d3192dd28e2d66b065cd90b0011` |
+| `probe4.csv` | Torque-off probe at 13:50, on the build of `eef3a69`, 60 s: 60,002 cycles, largest period 1.584 ms, one overrun, no read or write failures | `30e44f544a941d303e2079186e9f13644d5039f3aa2847988910de2247740e9f` |
+| `probe4.summary.toml` | Probe summary of the above | `1e07c8b14609d4365fc5544b536a4e8c86872c8fb8265ac713c86fcd4e8fb7d3` |
+| `p2g-step-pos.csv` | Shoulder pan, +5 deg step with the hysteresis and `--rest-on-grid`: the step is not taken (the pan was not within one count of its anchor before it); a 30 s hold with the reference on a reading that swings over three to four counts (ripple 22 to 24 mNm, 0.141 Nm at the most); ended by its window | `7b74aaf100a888b1ef959aa9a3495bb7f31782fb9b613d849d694bf812d67cb5` |
+| `u1h-hold.csv` | Upper-arm twist (servo ID 4), hold with the hysteresis: quiet (0.7 percent of the rows off the reference, ripple 2.1 mNm, 0.025 Nm at the most); ended by the operator | `9627afc2ea157d50fc8e9ef44c97e7c66faf7bde11108f68f4f7461bb1bd1356` |
+| `u2g-step-pos.csv` | Upper-arm twist, +5 deg step with both options: at rest in 0.38 s, overshoot 1.49 deg, 0.75 rad/s, feedback at most 0.687 Nm, rests one count short | `116a4b1e3d3fcb94d9e05d552d6413cc1b80c373f2ef474382ee0b2d0c29f07b` |
+| `u3g-step-neg.csv` | Upper-arm twist, -5 deg step with both options: at rest in 0.35 s, overshoot 0.97 deg, 0.80 rad/s, 0.712 Nm, rests five counts short | `0d5640fec9cde68d616d906bd128c354c427f3ef2f31bc45b8f4e2bd03430c7d` |
+| `u4h-track.csv` | Upper-arm twist follows its column of the taught motion after a home move of 13.6 deg: completed (tracking error at most 1.25 deg, RMS 0.57 deg, no bound acting). The floating forearm twist (servo ID 6) rolled 91.5 deg, from 17 to 92 deg in about 1.6 s (1.04 rad/s over 50 ms), and stayed there | `f6cd376027fa64a6afdac92634defa47f4f66c409c2e8de9fbfd8fccd2f3e53a` |
+| `t1h-hold.csv` | Shoulder tilt (servo ID 3), hold with the hysteresis, released 58 deg back: the reading alternates between the reference and one count below it, 0.023 Nm at the most; ended by the operator | `535ced54e8e0f1130e401ce51f7eb142b87e6daacf024c54218f40b49dd172fe` |
+| `t3g-step-neg.csv` | Shoulder tilt, -10 deg step with both options, from 39 to 29 deg back (lifting): at rest in 1.01 s, overshoot 3.16 deg, 0.92 rad/s, the 1.0 Nm cap on 101 rows, rests on the reference | `b6e0f04a0aed7041b9be34b6ab9a557ae5dcae97b45d27969c92094b3cc27d06` |
+| `t2g-step-pos.csv` | Shoulder tilt, +10 deg step with both options, from 5 to 15 deg back: at rest in 0.89 s, overshoot 2.37 deg, 0.64 rad/s, the cap on 207 rows, rests two to three counts past; three feedback intervals of 1.54, 1.64 and 3.03 ms 1.5 s after the step, no failed read | `d269aaf5a09974df56b2368523640ed36cb58ddb9298ab6abe40c5cc5c33588e` |
+| `probe5.csv` | Torque-off probe at 15:27, before the tilt's track, 60 s: 60,002 cycles, largest period 1.235 ms, no read or write failures | `5e4ff87b42e87791bba3b5a88a5f3a4a95fd2107d0079a4ca7f992fb1fd47d48` |
+| `probe5.summary.toml` | Probe summary of the above | `a16e562e016d9ac98c6934d39808e2140b59ba4afc902b4811dbc51121968ebc` |
+| `t4h-track.csv` | Shoulder tilt follows its column of the taught motion after a home move of 15.8 deg: completed, with the tracking error at most 8.20 deg (RMS 3.70 deg), the 1.0 Nm cap on 641 rows, and 4.13 deg off at rest after the motion against a steady 0.60 Nm of feedback | `00cc7798cce784b09db3bab192206f055e67f419b6d799c404a0a61b84ba8691` |
+| `p4h-track.csv` | Shoulder pan follows its column of the taught motion after a home move of 83.1 deg: completed (tracking error at most 1.08 deg, RMS 0.53 deg, no bound acting); swings over three to four counts in both rests (0.145 Nm at the most) | `233894f9c78d43e5c825d78631ea03fec1ac290d91d97cde9fe0b897459e7a1d` |

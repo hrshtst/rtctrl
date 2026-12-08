@@ -5191,3 +5191,7 @@ T2g three of them 1.5 s after its step (1.54, 1.64 and 3.03 ms, the
 last at the read's 3 ms budget), T4h two (the larger 2.00 ms), P4h one
 (1.70 ms). The host's journal is empty at T2g's. None of the sitting's
 five probes has a feedback interval over 1.22 ms.
+
+**The owner closed sitting 14 on 2026-12-08.** Its 25 files are archived
+with their inventory (`near1k-s14-20261207/` in the
+[data archive](../records/data-archive.md)).
