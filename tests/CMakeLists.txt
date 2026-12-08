@@ -52,6 +52,7 @@ add_executable(unit_tests
   unit/gravity_demo_test.cpp
   unit/gravity_support_test.cpp
   unit/wrist_pd_support_test.cpp
+  unit/pd_gains_option_test.cpp
   unit/track_support_test.cpp
   unit/motion_envelope_test.cpp
   unit/breakaway_probe_test.cpp
@@ -860,7 +861,9 @@ set_tests_properties(x7_pd_reply_smoke PROPERTIES
 # track NOT ARRIVED (the tilt); every log accepted by check_float_log.py
 # --pd and read by pd_phases.py and pd_hold.py, pd_step.py or pd_track.py
 # (through uv), and tampered copies of the forearm's refused, each for its
-# own reason. RUN_SERIAL as the reply smoke.
+# own reason; on the pan also a hold and a track with x7_pd --gains (the
+# joint's own gains, gains=own) and tampered copies of those. RUN_SERIAL
+# as the reply smoke.
 add_test(NAME x7_pd_joints_smoke
   COMMAND ${CMAKE_COMMAND} -E env
     UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache

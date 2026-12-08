@@ -153,10 +153,18 @@ summary's move_amplitude are then the step asked for, and the column's
 step is compared with each rounded onto that grid. Every measure is taken
 against the reference in force, as ever.
 
+A log of x7_pd --gains (its "# pd:" line ends with gains=own: the joint ran
+with its own gains, candidate A's figures set for the run) has no pass
+figures on any joint, the elbow included: C1 to C4's figures were chosen
+for candidate A's gains. It is measured as above and never scored: the
+verdict is NONE (exit status 4), whose reason says that the run used its
+own gains, and the first line ends with gains=own.
+
 Refused (nothing scored, exit status 3): wrong arguments, a log without
 rows, not an x7_pd log, a log whose motion is not step (a hold or a move
 log), a breakaway probe log (level=0), a ref_grid_rad that is not a
-positive number, a step in pd_q_ref that disagrees
+positive number, a gains key other than gains=own, a step in pd_q_ref that
+disagrees
 with the header's amplitude_rad or the summary's signed move_amplitude by
 more than 1e-6 rad (or with a summary that says the step was not taken:
 move_started other than 1 or move_refused other than 0), and a pd_q_ref
@@ -164,7 +172,8 @@ that changes more than once from the engaging row on.
 
 usage: pd_step.py LOG.csv [--json]
 exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused, 4 no pass figures
-(a joint other than the elbow: measured, not scored)
+(a joint other than the elbow, or a run with its own gains: measured, not
+scored)
 """
 
 import csv
@@ -177,8 +186,8 @@ USAGE = ("usage: pd_step.py LOG.csv [--json]\n"
          "exit status: 0 PASS, 1 MISS, 2 INDETERMINATE, 3 refused (nothing "
          "scored: wrong arguments, not an x7_pd step log, a breakaway probe "
          "log, a step in pd_q_ref that disagrees with the header or the "
-         "summary), 4 no pass figures (a joint other than the elbow: "
-         "measured, not scored)")
+         "summary), 4 no pass figures (a joint other than the elbow, or a "
+         "run with its own gains: measured, not scored)")
 LSB = 2.0 * math.pi / 4096.0  # one encoder count [rad]
 STARTED_COUNTS = 2        # C1: more than this many counts toward the ref.
 START_WINDOW_S = 0.5      # C1: within this long after the step
@@ -218,7 +227,13 @@ def joint_name(joint):
     return JOINT_NAMES.get(joint, f"joint {joint}")
 
 
-def no_figures_text(joint):
+def no_figures_text(joint, own_gains=False):
+    if own_gains:
+        return (f"no pass figures are set for a run with its own gains "
+                f"(x7_pd --gains, gains=own) on the {joint_name(joint)} "
+                f"(joint {joint}): C1 to C4's figures were chosen for "
+                "candidate A's gains on the elbow and score its step runs "
+                "only; the measures are printed, not scored")
     return (f"no pass figures are set for the {joint_name(joint)} (joint "
             f"{joint}): C1 to C4's figures were chosen for the elbow's "
             "candidate A and score the elbow's step runs only; the measures "
@@ -390,14 +405,15 @@ def rest_of(t, tn, q, c_anchor, hi):
 
 def analyse(path):
     """The step run measured, and scored on the elbow only
-    (FIGURE_JOINTS); on any other joint every figure, outcome and verdict
+    (FIGURE_JOINTS) with candidate A's gains; on any other joint, and in a
+    run with its own gains (gains=own), every figure, outcome and verdict
     is left out (the verdict NONE, the docstring)."""
     result = measure(path)
     joint = result["joint"]
-    if joint in FIGURE_JOINTS:
+    if joint in FIGURE_JOINTS and not result["own_gains"]:
         return result
     result["verdict"] = "NONE"
-    result["no_figures"] = no_figures_text(joint)
+    result["no_figures"] = no_figures_text(joint, result["own_gains"])
     cr = result["criteria"]
     if cr is not None:
         for k, keys in (("C1", ("figure",)), ("C2", ("figure_s",
@@ -432,6 +448,11 @@ def measure(path):
         if not (math.isfinite(grid) and grid > 0.0):
             raise Refused(f"{path}: ref_grid_rad={pd['ref_grid_rad']} is "
                           "not a positive number")
+    # x7_pd --gains: the joint ran with its own gains (never scored)
+    own_gains = "gains" in pd
+    if own_gains and pd["gains"] != "own":
+        raise Refused(f"{path}: gains={pd['gains']} is not gains=own (the "
+                      "only value x7_pd --gains writes)")
 
     def in_force(amplitude):
         """The step asked for as the reference takes it: on the grid."""
@@ -445,8 +466,9 @@ def measure(path):
     q, q_ref, tau = c[f"q{joint}"], c["pd_q_ref"], c["pd_tau"]
     n = len(rows)
     name = joint_name(joint)
-    figures = joint in FIGURE_JOINTS
+    figures = joint in FIGURE_JOINTS and not own_gains
     result = {"log": path, "joint": joint, "setting": setting,
+              "own_gains": own_gains,
               "t_marker": None, "t_engage": None, "anchor": None,
               "step": None, "not_taken": None, "window": None,
               "verdict": "INDETERMINATE", "scored": False,
@@ -814,7 +836,8 @@ def render(r):
              f"{joint}, level={s['level']} kp={s['kp']:g} "
              f"kd={s['kd']:g} cap_nm={s['cap_nm']:g} ramp_s={s['ramp_s']:g} "
              f"amplitude_rad={s['amplitude_rad']:g} "
-             f"move_delay_s={s['move_delay_s']:g}"]
+             f"move_delay_s={s['move_delay_s']:g}"
+             + (" gains=own" if r["own_gains"] else "")]
     a, st, w, nt = r["anchor"], r["step"], r["window"], r["not_taken"]
     if a is not None:
         lines.append(f"  marker row t={r['t_marker']:.4f} s, engaging row "
@@ -882,7 +905,8 @@ def render(r):
                     "not applicable": "not applicable (did not start)",
                     "not scored": "not scored"}[x["state"]]
         c1, c2, c3, c4, c5 = (cr[k] for k in ("C1", "C2", "C3", "C4", "C5"))
-        none = f"(no figure on the {joint_name(r['joint'])})"
+        none = ("(no figure with its own gains)" if r["own_gains"]
+                else f"(no figure on the {joint_name(r['joint'])})")
         lines.append(f"  C1 started:   largest move toward the reference "
                      f"within {c1['window_s']:g} s of the step "
                      f"{counts(c1['value'])} " + (

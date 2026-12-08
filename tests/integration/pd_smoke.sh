@@ -104,6 +104,15 @@
 #         current limit (config/crane_x7_vendor_scale.toml and the servo's
 #         Current Limit register, as CraneX7::limitCurrents applies them);
 #         the elbow stays inside its position limits (-161 to 0 degrees);
+#     C1d. the step on the encoder grid (--velocity-hysteresis
+#         --rest-on-grid --step positive, the elbow never moved) with
+#         --gains kp=12,kd=0.3,cap=1.5: the console says the elbow runs with
+#         its OWN gains, gives them and names candidate A's they replace,
+#         and never quotes candidate A's figures as the run's; "# pd:"
+#         carries them at level=A and ends with gains=own after
+#         ref_grid_rad; pd_tau reaches the run's 1.5 Nm cap and no more; the
+#         checker names the run's own gains, pd_phases.py reads the step
+#         and pd_step.py measures it with no figure (exit 4, NONE);
 #     C2. the motion stop at A, as S2 does it with the ladder: the elbow
 #         itself moved 0.4 rad in 0.1 s after the release (4 rad/s) stops
 #         the run on speed, with the MOTION STOP line, the closing block,
@@ -241,7 +250,9 @@
 #     off within the 0.5 s before the step, D5's with every reading on the
 #     anchor, D5's relabelled move_refused=1, D1's relabelled
 #     move_refused=2, and candidate A's hold relabelled move_refused=2),
-#     each for its own reason, and copies of a legacy header), and
+#     gains=own on the wrist's level 1 hold (x7_pd --gains is candidate
+#     A's only), each for its own reason, and copies of a legacy header),
+#     and
 #     legacy copies (the three earlier header generations) still
 #     validating: "anchor at start" for the first two, "anchor at release"
 #     without the motion stop for the third;
@@ -263,10 +274,18 @@
 #     spaced, the elbow's column within 10 degrees of a limit, a reference
 #     faster than half the speed stop (the default's and --speed-stop
 #     1.5's), a window too short; --speed-stop without --track, out of
-#     [0.5, 4], not a number, without a value or twice; x7_float with
-#     --level, --move, --joint, --step, --track or --speed-stop (unknown
-#     options). None opens the log (and so never the port, which is opened
-#     after it);
+#     [0.5, 4], not a number, without a value or twice; --gains twice,
+#     without a value, with an empty list, an item without '=' or an empty
+#     one, an unknown key, a key twice, a value that is not a finite number
+#     or outside the joint's bounds (kp, kd and cap on a large and a small
+#     joint, ff_friction and effort in a track), at a gain level (the
+#     elbow's and the wrist's on the grid loop), with --breakaway,
+#     ff_friction or effort without --track, a track's effort limit below
+#     the cap (not given, and given), and a list that changes nothing;
+#     x7_float with --level, --move, --joint, --step, --track, --speed-stop
+#     or --gains (unknown options). None opens the log (and so never the
+#     port, which is opened after it); two valid --gains commands (a hold,
+#     and a step on the grid with the hysteresis) reach the port;
 #  6. (reply only) tools/rate_limits.py reads the reply-paced PD logs (the
 #     elbow's and candidate A's holds too) and calls their ends normal, and
 #     tools/pd_phases.py reads candidate A's C1 and C2 logs (the stopped
@@ -286,10 +305,21 @@
 #         --velocity-hysteresis --rest-on-grid: the stepped reference 57
 #         encoder counts from the anchor, the log read by the checker,
 #         pd_phases.py and pd_step.py;
+#     J2c. on the pan only, the hold with --gains kd=0.125
+#         --velocity-hysteresis: the console says the pan runs with its OWN
+#         gains, gives them and names candidate A's they replace (never
+#         quoting candidate A's as the run's), "# pd:" ends with gains=own,
+#         the checker names the run's own gains, pd_phases.py and
+#         pd_hold.py read the log;
 #     J3. a --track of a small recorded motion of the joint's own column
 #         (joint_track_fixture: from -22.5 degrees, 8 degrees up and back,
 #         at least 67 degrees from every joint's limits), the servo placed
-#         on its first frame: followed to its end (COMPLETED).
+#         on its first frame: followed to its end (COMPLETED);
+#     J3b. on the pan only, J3's track with --gains
+#         kp=16,cap=2,ff_friction=0.4,effort=3: as J2c, the effort limit the
+#         console quotes the run's, "# track:" carrying the friction level
+#         and the effort limit in force, the checker replaying them, and
+#         pd_track.py reading the log (COMPLETED).
 #     Each run's console names the joint (its part, and its servo ID but
 #     on the wrist, whose texts never named it), its candidate A's gains
 #     and cap, and what a step does; "# run_mode:" is <name>-pd, "# pd:"
@@ -307,7 +337,10 @@
 #         earlier ff_friction_nm=0.5 (accepted on the elbow only), the pan's
 #         gains and cap, the pan's four feedforward figures, run_mode
 #         flex-pd, the large joints' 10 degree step, and level=1 (the
-#         forearm has no ladder).
+#         forearm has no ladder); and of the pan's: J2c's log without
+#         gains=own, J1's with it (nothing changed), J2c's with kd=1.5
+#         (beyond the bounds), J3b's with effort_limit_nm=1.5 (below its
+#         cap), and J2c's with gains=own not the line's last key.
 # The reply-paced phases run alone (RUN_SERIAL in ctest), as the float's do.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
@@ -874,6 +907,46 @@ GRIDEOF
         "step -5.0098 deg to pd_q_ref " \
         "^verdict: NONE (no pass figures are set for the $name (joint $J): C1 to C4's figures were chosen for the elbow's candidate A"
       echo "$name: candidate A's step on the encoder grid lands 57 counts from the anchor, its log validates and is read by the tools"
+
+      # J2c (the pan only): the hold with --gains kd=0.125
+      # --velocity-hysteresis (x7_pd --gains: the pan runs with its own
+      # gains, candidate A's damping halved). The console says plainly that
+      # the gains are its own, gives them and names candidate A's they
+      # replace (and never quotes candidate A's figures as the run's); the
+      # "# pd:" line carries them with level=A and ends with gains=own; the
+      # checker names the run's own gains; pd_phases.py and pd_hold.py read
+      # the log.
+      start_emu "$OUT/tty_${name}_gains_hold" "$OUT/emu_${name}_gains_hold.log"
+      joint_run "${name}_gains_hold" "$OUT/tty_${name}_gains_hold" \
+        "sleep 4; echo; sleep 8; echo" --gains kd=0.125 \
+        --velocity-hysteresis --evaluation-time 25 35
+      joint_clean "${name}_gains_hold"
+      joint_said "^$name PD DEMONSTRATION on the reply-paced loop, with its own gains (outer deadline 35 s).$" \
+        "^From your first ENTER on, $J_TITLE is held where it is at that moment by a PD controller with its OWN gains, not candidate A's (Kp $J_KP Nm/rad, Kd 0.125 Nm s/rad, its torque capped at $J_CAP Nm, velocity hysteresis on); until then, and on every other joint throughout, the arm floats.$" \
+        "^These gains were set for this run with --gains: Kd 0.125 Nm s/rad in place of candidate A's Kd 0.25 Nm s/rad.$" \
+        "^With these gains the feedback can reach $J_CAP2 Nm and may return the $J_MOVING quickly once it moves (how fast is not known with these gains).$" \
+        "^A fast return can trip the motion stop (2 rad/s averaged over 50 ms, 30 degrees), which ends the run with the whole arm limp.$" \
+        "$STOP_SENTENCE" \
+        "^$name PD with its own gains (Kd 0.125 Nm s/rad in place of candidate A's Kd 0.25 Nm s/rad; velocity hysteresis on): the $J_CAP2 Nm cap acted in [0-9]* updates; hold (no reference motion)$"
+      if echo "$RUN" | grep -q "(candidate A: Kp\|Candidate A's feedback\|PD candidate A\|A return that fast"; then
+        echo "${name}_gains_hold: candidate A's figures quoted as the run's"; exit 1
+      fi
+      grep -q "^# pd: joint=$J level=A kp=$J_KP kd=0.125 cap_nm=$J_CAP vel_tau_s=0.003 vel_hyst_rad=0.00154932[0-9]* vel_res_tau_s=0.03 ramp_s=0.5 motion=hold amplitude_rad=0 peak_speed_rad_s=$J_PEAK move_delay_s=2 anchor=release gains=own$" \
+        "$OUT/${name}_gains_hold.csv" || {
+        echo "${name}_gains_hold: not the joint's \"# pd:\" line with gains=own"; exit 1;
+      }
+      joint_checked "${name}_gains_hold" \
+        "^$name-PD log ok: .*, ended by the operator [0-9.]* s later, .*, $name PD with its own gains (kp=$J_KP kd=0.125 cap_nm=$J_CAP; candidate A: kp=$J_KP kd=0.25 cap_nm=$J_CAP) verified (anchor at release, engaged at t=[0-9.]* s; hold; velocity estimate with hysteresis; max |pd_tau| [0-9.]* Nm, cap $J_CAP Nm acted on [0-9]* rows; limiter on joint $J: 0 clamped rows, 0 gated rows; motion stop armed, not tripped"
+      if grep -q "candidate A verified" "$OUT/${name}_gains_hold.check"; then
+        echo "${name}_gains_hold: the checker called it candidate A's"; exit 1
+      fi
+      tool_status pd_phases "${name}_gains_hold" 0 \
+        ": PD on $J_PHASES; peak / final displacement per phase \[deg\]$" \
+        "^  supported " "^  released "
+      tool_status pd_hold "${name}_gains_hold" 4 \
+        ": PD hold on joint $J ($name), level=A kp=$J_KP kd=0.125 cap_nm=$J_CAP " \
+        "^verdict: NONE (no pass figures are set for the $name (joint $J): "
+      echo "$name: the hold with its own gains says so, its log validates as its own"
     fi
 
     # J3: the small motion on the joint's own column, the servo placed on
@@ -918,6 +991,56 @@ GRIDEOF
       ": x7_pd --track on the $name (q$J); " \
       "the $name's peak 10 ms encoder speed "
     echo "$name: candidate A follows a recorded motion of the $name's column to its end"
+
+    # J3b (the pan only): J3's track with --gains
+    # kp=16,cap=2,ff_friction=0.4,effort=3 (x7_pd --gains with --track: the
+    # pan's own gains, cap, friction level and effort limit), the same
+    # setup. The console says so and names candidate A's figures they
+    # replace, the effort limit it quotes is the run's; the "# pd:" line
+    # ends with gains=own and the "# track:" line carries the friction
+    # level and the effort limit in force; the checker replays them and
+    # names them; pd_phases.py and pd_track.py read the log.
+    if [ "$name" = pan ]; then
+      start_emu "$OUT/tty_${name}_gains_track" "$OUT/emu_${name}_gains_track.log"
+      place_servo "$OUT/tty_${name}_gains_track" "$J_ID" "$J_FIRST_PULSES"
+      joint_run "${name}_gains_track" "$OUT/tty_${name}_gains_track" \
+        "sleep 4; echo; sleep 10; echo" --track "$OUT/track_$name.zvs" \
+        --gains kp=16,cap=2,ff_friction=0.4,effort=3 --evaluation-time 12 25
+      joint_clean "${name}_gains_track"
+      J_OWN="Kp 16 Nm/rad, cap 2 Nm, friction feedforward 0.4 Nm, effort limit 3 Nm in place of candidate A's Kp $J_KP Nm/rad, cap $J_CAP Nm, friction feedforward $J_FRICTION Nm, effort limit $J_EFF Nm"
+      joint_said "^$name PD DEMONSTRATION on the reply-paced loop, with its own gains, following a recorded motion (outer deadline 25 s).$" \
+        "^From your first ENTER on, $J_TITLE is held where it is at that moment by a PD controller with its OWN gains, not candidate A's (Kp 16 Nm/rad, Kd 0.25 Nm s/rad, its torque capped at 2 Nm); until then, and on every other joint throughout, the arm floats.$" \
+        "^These gains were set for this run with --gains: $J_OWN.$" \
+        "^With these gains the feedback can reach 2.00 Nm and may return the $J_MOVING quickly once it moves (how fast is not known with these gains).$" \
+        "^The motion's feedforward adds up to $J_FFL2 Nm outside the feedback's cap, and the two together are bounded at 3.00 Nm.$" \
+        "^To end the run, do NOT take hold of the arm first. The $name may still be pushing with up to 3.00 Nm (towards a posture it could not reach), and a touch can set the $J_MOVING moving.$" \
+        "^$name motion over at t=[0-9.]* s: the $name holds the motion's last posture$" \
+        "^$name PD with its own gains ($J_OWN): the 2.00 Nm cap acted in [0-9]* updates; recorded motion followed from t=[0-9.]* s to its end, then its last posture held$" \
+        "^  track: home move of [0-9.]* s from t=[0-9.]* s; the feedforward's $J_FFL2 Nm bound acted in [0-9]* updates, the 3.00 Nm effort limit in [0-9]*$"
+      if echo "$RUN" | grep -q "(candidate A: Kp\|Candidate A's feedback\|PD candidate A\|bounded at $J_EFF2 Nm\|up to $J_EFF2 Nm"; then
+        echo "${name}_gains_track: candidate A's figures quoted as the run's"; exit 1
+      fi
+      grep -q "^# pd: joint=$J level=A kp=16 kd=0.25 cap_nm=2 vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=track amplitude_rad=[0-9.e-]* peak_speed_rad_s=[0-9.e-]* move_delay_s=3 anchor=release gains=own$" \
+        "$OUT/${name}_gains_track.csv" || {
+        echo "${name}_gains_track: not the joint's \"# pd:\" line with gains=own"; exit 1;
+      }
+      grep -q "^# track: .* first_rad=-0.392699082 last_rad=-0.392699082 .* ff_model=1 ff_rotor_kgm2=$J_ROTOR ff_friction_nm=0.4 ff_blend_rad_s=0.02 ff_limit_nm=$J_FFL effort_limit_nm=3 speed_stop_rad_s=4 tail_s=1$" \
+        "$OUT/${name}_gains_track.csv" || {
+        echo "${name}_gains_track: not the \"# track:\" line in force"; exit 1;
+      }
+      joint_checked "${name}_gains_track" \
+        "^$name-PD log ok: .*, ended by the operator [0-9.]* s later, .*, $name PD with its own gains (kp=16 kd=0.25 cap_nm=2 ff_friction_nm=0.4 effort_limit_nm=3; candidate A: kp=$J_KP kd=0.25 cap_nm=$J_CAP ff_friction_nm=$J_FRICTION effort_limit_nm=$J_EFF) verified (anchor at release, .*; motion followed from t=[0-9.]* s to its end, its last posture held;"
+      if grep -q "candidate A verified" "$OUT/${name}_gains_track.check"; then
+        echo "${name}_gains_track: the checker called it candidate A's"; exit 1
+      fi
+      tool_status pd_phases "${name}_gains_track" 0 \
+        ": PD on $J_PHASES; peak / final displacement per phase \[deg\]$" \
+        "^  waiting  " "^  home  " "^  rest  " "^  motion  " "^  after  "
+      tool_status pd_track "${name}_gains_track" 0 "^outcome: COMPLETED$" \
+        ": x7_pd --track on the $name (q$J); " \
+        "the $name's peak 10 ms encoder speed "
+      echo "$name: the track with its own gains, friction level and effort limit says so, its log validates as its own"
+    fi
   done
 
   # J4: a track not completed on a new joint: the tilt placed 8 degrees
@@ -1000,6 +1123,27 @@ GRIDEOF
     "--pd: level=1 on the forearm twist joint 4: the forearm PD has no gain levels (candidate A only: level=A)" \
     's/^# pd: joint=4 level=A /# pd: joint=4 level=1 /'
   echo "tampered logs of the forearm correctly refused, each for its own reason"
+  # x7_pd --gains, tampered copies of the pan's logs: the key removed (the
+  # run's own kd then declared as candidate A's), the key added to a table
+  # run (nothing changed), a value beyond the option's bounds, an effort
+  # limit below the cap in a track log, and the key not the line's last.
+  joint_refused joints_gains_removed pan_gains_hold \
+    "--pd: candidate A declares kd=0.125, the tuning table says 0.25" \
+    's/^\(# pd: .*\) gains=own$/\1/'
+  joint_refused joints_gains_added pan_hold \
+    "--pd: gains=own but every figure is candidate A's on the shoulder pan joint 0 (kp=8 kd=0.25 cap_nm=1): --gains must change something" \
+    's/^\(# pd: .*\)$/\1 gains=own/'
+  joint_refused joints_gains_beyond pan_gains_hold \
+    "--pd: gains=own declares kd=1.5, outside the pan's bounds for --gains, 0.05 to 1" \
+    's/^\(# pd: .*\) kd=0\.125 /\1 kd=1.5 /'
+  joint_refused joints_gains_effort pan_gains_track \
+    "--pd: gains=own with track effort_limit_nm=1.5 below cap_nm=2 (the effort limit is at least the cap)" \
+    's/^\(# track: .*\) effort_limit_nm=3 /\1 effort_limit_nm=1.5 /'
+  joint_refused joints_gains_not_last pan_gains_hold \
+    "--pd: gains=own is not the '# pd:' line's last key" \
+    -e 's/^\(# pd: .*\) gains=own$/\1/' \
+    -e 's/^# pd: joint=0 level=A /# pd: joint=0 level=A gains=own /'
+  echo "tampered logs of the pan's runs with their own gains correctly refused, each for its own reason"
   echo "phase J took $(( $(date +%s) - JOINTS_T0 )) s"
   echo "pd smoke OK ($MODE)"
   exit 0
@@ -1894,6 +2038,84 @@ GRIDEOF
     "$OUT/elbow_a_grid.check"
   refused_by_float_modes "$OUT/elbow_a_grid.csv" elbow
   echo "candidate A: the step on the encoder grid says so, lands 114 counts from the anchor and validates"
+
+  # C1d: C1c's step with --gains kp=12,kd=0.3,cap=1.5 (x7_pd --gains: the
+  # elbow runs with its own gains, candidate A's figures set for the run),
+  # the elbow never moved: the console says plainly that the gains are its
+  # own, gives them and names candidate A's they replace (and never quotes
+  # candidate A's figures as the run's), the "# pd:" line carries them with
+  # level=A and ends with gains=own after ref_grid_rad, the feedback is
+  # capped at the run's 1.5 Nm, the checker names the run's own gains,
+  # pd_phases.py reads the step and pd_step.py measures it with no figure
+  # (NONE, exit 4: the figures are candidate A's).
+  start_emu "$OUT/tty_a_gains" "$OUT/emu_a_gains.log"
+  place_servo "$OUT/tty_a_gains" 5 1024
+  set +e
+  RUN=$( (sleep 4; echo; sleep 11; echo) | "$PD" --config "$CONFIG" \
+    --port "$OUT/tty_a_gains" "${LOOP[@]}" --joint elbow --level A \
+    --gains kp=12,kd=0.3,cap=1.5 --velocity-hysteresis --rest-on-grid \
+    --step positive --log "$OUT/elbow_a_gains.csv" \
+    --evaluation-time 25 35 2>&1)
+  RC=$?
+  set -e
+  echo "$RUN"
+  echo "$RUN" >"$OUT/elbow_a_gains.txt"
+  [ "$RC" -eq 0 ] || { echo "the step with its own gains failed (exit $RC)"; exit 1; }
+  for line in \
+      "^elbow PD DEMONSTRATION on the reply-paced loop, with its own gains (outer deadline 35 s).$" \
+      "^From your first ENTER on, the elbow (joint 3, servo ID 5) is held where it is at that moment by a PD controller with its OWN gains, not candidate A's (Kp 12 Nm/rad, Kd 0.3 Nm s/rad, its torque capped at 1.5 Nm, velocity hysteresis on, references at rest on the encoder grid); until then, and on every other joint throughout, the arm floats.$" \
+      "^These gains were set for this run with --gains: Kp 12 Nm/rad, Kd 0.3 Nm s/rad, cap 1.5 Nm in place of candidate A's Kp 8 Nm/rad, Kd 0.25 Nm s/rad, cap 1 Nm.$" \
+      "^With these gains the feedback can reach 1.50 Nm and may return the forearm quickly once it moves (how fast is not known with these gains).$" \
+      "^A fast return can trip the motion stop (2 rad/s averaged over 50 ms, 30 degrees), which ends the run with the whole arm limp.$" \
+      "fast (how fast is not known with these gains), or does not move at all if the joint's friction holds it: the PD then keeps pushing with 1.5 Nm until the run ends" \
+      "^To end the run, do NOT take hold of the arm first. The elbow may still be pushing with up to 1.50 Nm (a step it could not follow, or a step not taken with the elbow off its place), and a touch can set the forearm moving.$" \
+      "^elbow PD with its own gains (Kp 12 Nm/rad, Kd 0.3 Nm s/rad, cap 1.5 Nm in place of candidate A's Kp 8 Nm/rad, Kd 0.25 Nm s/rad, cap 1 Nm; velocity hysteresis on, references at rest on the encoder grid): the 1.50 Nm cap acted in [0-9]* updates; reference step of 10 degrees in the positive direction, in effect from t=[0-9.]* s$" \
+      "^RUN OVER: the verified shutdown completed; torque is off and the arm is limp$"; do
+    echo "$RUN" | grep -q -- "$line" || {
+      echo "the step with its own gains: missing the console line $line"; exit 1;
+    }
+  done
+  if echo "$RUN" | grep -q "(candidate A: Kp\|candidate A's feedback\|PD candidate A\|up to about 2 rad/s in simulation\|MOTION STOP\|DEADMAN\|SHUTDOWN FAULT\|INCOMPLETE\|step refused\|NOT taken"; then
+    echo "the step with its own gains quoted candidate A's figures as its own, or did not end cleanly"; exit 1
+  fi
+  bounded_read_said "$RUN" "the step with its own gains"
+  no_let_go "$RUN"
+  grep -q '^# pd: joint=3 level=A kp=12 kd=0.3 cap_nm=1.5 vel_tau_s=0.003 vel_hyst_rad=0.00154932[0-9]* vel_res_tau_s=0.03 ramp_s=0.5 motion=step amplitude_rad=0.174532925 peak_speed_rad_s=0.3 move_delay_s=8 anchor=release ref_grid_rad=0.00153398079 gains=own$' \
+    "$OUT/elbow_a_gains.csv" || {
+    echo "the step with its own gains: not its \"# pd:\" line"; exit 1;
+  }
+  # the feedback while the elbow stays put: 12 x 114 counts, capped at 1.5
+  python3 - "$OUT/elbow_a_gains.csv" <<'GAINSEOF'
+import csv, sys
+with open(sys.argv[1]) as f:
+    rows = list(csv.DictReader(ln for ln in f if not ln.startswith("#")))
+taus = [float(r["pd_tau"]) for r in rows if r["released"] == "1"]
+assert max(taus) == 1.5, f"the largest pd_tau is {max(taus)}, not the run's cap 1.5"
+assert all(abs(x) <= 1.5 for x in taus), "pd_tau beyond the run's cap"
+print(f"its own gains: pd_tau up to {max(taus):.4f} Nm, the run's cap (candidate A's is 1 Nm)")
+GAINSEOF
+  python3 "$CHECK" --pd "$OUT/elbow_a_gains.csv" >"$OUT/elbow_a_gains.check"
+  cat "$OUT/elbow_a_gains.check"
+  grep -q '^elbow-PD log ok: .*, elbow PD with its own gains (kp=12 kd=0.3 cap_nm=1.5; candidate A: kp=8 kd=0.25 cap_nm=1) verified (anchor at release, engaged at t=[0-9.]* s; step of +0.174533 rad at t=[0-9.]* s, in force from the row at t=[0-9.]* s; velocity estimate with hysteresis; references at rest on the encoder grid; max |pd_tau| 1.5000 Nm, cap 1.5 Nm acted on [0-9]* rows; ' \
+    "$OUT/elbow_a_gains.check" || {
+    echo "the step with its own gains: not the checker's verdict"; exit 1;
+  }
+  if grep -q "candidate A verified" "$OUT/elbow_a_gains.check"; then
+    echo "the checker called the run with its own gains candidate A's"; exit 1
+  fi
+  refused_by_float_modes "$OUT/elbow_a_gains.csv" elbow
+  tool_status pd_phases elbow_a_gains 0 \
+    ": PD on joint 3; peak / final displacement per phase \[deg\]$" "^  step  "
+  tool_status pd_step elbow_a_gains 4 \
+    ": reference-step response of a PD step run on joint 3 (elbow), level=A kp=12 kd=0.3 cap_nm=1.5 ramp_s=0.5 amplitude_rad=0.174533 move_delay_s=8 gains=own$" \
+    "^verdict: NONE (no pass figures are set for a run with its own gains (x7_pd --gains, gains=own) on the elbow (joint 3): C1 to C4's figures were chosen for candidate A's gains on the elbow" \
+    "^  C1 started: .* (no figure with its own gains)$" \
+    "^  C4 overshoot: .* (no figure with its own gains)$"
+  if grep -q "did not start\|PASS\|MISS\|INDETERMINATE" "$OUT/pd_step_elbow_a_gains.txt"; then
+    cat "$OUT/pd_step_elbow_a_gains.txt"
+    echo "pd_step.py scored the step with its own gains"; exit 1
+  fi
+  echo "x7_pd --gains: the elbow's step with its own gains says so, is capped at its own cap, validates as its own and is measured, not scored"
 
   # C2: the motion stop at A: the elbow itself moved 0.4 rad in 0.1 s after
   # the release (4 rad/s), as S2 moves joint 2; it stops the run on speed.
@@ -3900,6 +4122,9 @@ if [ "$MODE" = reply ]; then
     's/^\(# pd: .*\) vel_res_tau_s=0.03 /\1 vel_res_tau_s=0 /'
 fi
 bad_sed bad_one_key pd_hold 's/^\(# pd: .*\) vel_res_tau_s=0 /\1 /'
+# x7_pd --gains: gains=own on a ladder level's log (the option is candidate
+# A's only)
+bad_sed bad_gains_ladder pd_hold 's/^\(# pd: .*\)$/\1 gains=own/'
 # anchor=release: feedback before or at the engagement, a stale or wrong
 # reference, a wrong engagement time, contradictory motion outcomes,
 # limiter counts that disagree with the rows, and broken headers
@@ -4093,6 +4318,7 @@ expected_reason() {
     bad_step_dropped_refused1) echo "pd_summary: the step was refused at the engagement (move_refused=1), but move_t0=" ;;
     bad_step_taken_dropped) echo "--pd: pd_summary move_refused=2 (the step dropped as not at rest) together with move_started=1 (the step taken)" ;;
     bad_step_dropped_on_hold) echo "--pd: pd_summary move_refused=2 (a step dropped as not at rest) in a motion=hold log: only a step log (motion=step) drops its step" ;;
+    bad_gains_ladder) echo "--pd: gains=own at level 1 on the wrist rotation joint 6: --gains sets candidate A's figures for one run (level=A only)" ;;
     *) echo "" ;;
   esac
 }
@@ -4379,6 +4605,69 @@ if [ "$MODE" = grid ]; then
   refuse "unknown argument: --step" "$FLOAT" --step positive
   refuse "unknown argument: --track" "$FLOAT" --track "$TRACK"
   refuse "unknown argument: --speed-stop" "$FLOAT" --speed-stop 2
+  # --gains: candidate A's figures set for one run, with --level A only (a
+  # hold, a step or a track), each refusal with its own message before any
+  # bus contact (the loop named reply, the joint named, so that each is
+  # refused for its own reason); the list's own refusals are
+  # gravity/pd_gains_option.hpp's (unit tested there too).
+  refuse "--gains given more than once" \
+    "$PD" --joint pan --loop reply --level A --gains kp=12 --gains kd=0.3
+  refuse "--gains requires a value (KEY=VALUE\[,KEY=VALUE...\]; the keys are kp, kd, cap, ff_friction and effort)" \
+    "$PD" --joint pan --loop reply --level A --gains
+  refuse "--gains requires a value (KEY=VALUE" \
+    "$PD" --joint pan --loop reply --level A --gains --velocity-hysteresis
+  refuse "x7_pd --gains: the list is empty (give KEY=VALUE\[,KEY=VALUE...\]; the keys are kp, kd, cap, ff_friction and effort)" \
+    "$PD" --joint pan --loop reply --level A --gains ""
+  refuse "x7_pd --gains: the item \"kd0.3\" is not KEY=VALUE (no '=')" \
+    "$PD" --joint pan --loop reply --level A --gains kp=12,kd0.3
+  refuse "x7_pd --gains: the item \"\" is not KEY=VALUE (no '=')" \
+    "$PD" --joint pan --loop reply --level A --gains kp=12,
+  refuse "x7_pd --gains: unknown key \"ki\" (the keys are kp, kd, cap, ff_friction and effort)" \
+    "$PD" --joint pan --loop reply --level A --gains ki=1
+  refuse "x7_pd --gains: the key kd is given more than once" \
+    "$PD" --joint pan --loop reply --level A --gains kd=0.3,kd=0.2
+  refuse "x7_pd --gains: kp=twelve is not a finite number" \
+    "$PD" --joint pan --loop reply --level A --gains kp=twelve
+  refuse "x7_pd --gains: kd=nan is not a finite number" \
+    "$PD" --joint pan --loop reply --level A --gains kd=nan
+  refuse "x7_pd --gains: kp=40.5 is outside the pan's allowed range, 1 to 40 Nm/rad" \
+    "$PD" --joint pan --loop reply --level A --gains kp=40.5
+  refuse "x7_pd --gains: kd=0.04 is outside the elbow's allowed range, 0.05 to 1 Nm s/rad" \
+    "$PD" --joint elbow --loop reply --level A --step positive --gains kd=0.04
+  refuse "x7_pd --gains: cap=1.5 is outside the wrist's allowed range, 0.1 to 1 Nm" \
+    "$PD" --joint wrist --loop reply --level A --gains cap=1.5
+  refuse "x7_pd --gains: ff_friction=0.3 is outside the wrist's allowed range, 0 to 0.2 Nm" \
+    "$PD" --joint wrist --loop reply --level A --track "$TRACK" \
+    --gains ff_friction=0.3
+  refuse "x7_pd --gains: effort=4.5 is outside the pan's allowed range, at most 4 Nm (and at least the cap)" \
+    "$PD" --joint pan --loop reply --level A --track "$TRACK" \
+    --gains effort=4.5
+  refuse "x7_pd --gains requires --level A: the option sets candidate A's figures for one run, not a gain level's (given: --level 2)" \
+    "$PD" --joint elbow --loop reply --level 2 --gains kp=12
+  refuse "x7_pd --gains requires --level A: the option sets candidate A's figures for one run, not a gain level's (given: --level 1)" \
+    "$PD" --loop grid --level 1 --gains kp=2
+  refuse "x7_pd --breakaway refuses --gains: the breakaway probe has no feedback gains" \
+    "$PD" --joint elbow --loop reply --breakaway positive --gains kp=12
+  refuse "x7_pd --gains: ff_friction applies to --track only (the track feedforward's friction level)" \
+    "$PD" --joint pan --loop reply --level A --gains ff_friction=0.4
+  refuse "x7_pd --gains: effort applies to --track only (the track's bound on feedback and feedforward together)" \
+    "$PD" --joint pan --loop reply --level A --step positive \
+    --gains kp=12,effort=3
+  refuse "x7_pd --gains: the track's effort limit 1.5 Nm (candidate A's) is below the cap 2 Nm (given); give effort too, at least the cap and at most 4 Nm" \
+    "$PD" --joint pan --loop reply --level A --track "$TRACK" --gains cap=2
+  refuse "x7_pd --gains: the track's effort limit 1.8 Nm (given) is below the cap 2 Nm (given); give an effort, at least the cap and at most 4 Nm" \
+    "$PD" --joint pan --loop reply --level A --track "$TRACK" \
+    --gains cap=2,effort=1.8
+  refuse "x7_pd --gains: every value given is candidate A's on the pan (kp=8, kd=0.25): the option must change something" \
+    "$PD" --joint pan --loop reply --level A --gains kp=8,kd=0.25
+  refuse "unknown argument: --gains" "$FLOAT" --gains kp=12
+  # ... while a valid list passes every check before the bus, in a hold
+  # and in a step on the grid with both other options
+  reaches_port "$PD" --joint pan --loop reply --level A --gains kd=0.125 \
+    --velocity-hysteresis
+  reaches_port "$PD" --joint elbow --loop reply --level A \
+    --gains kp=12,kd=0.3,cap=1.5 --velocity-hysteresis --rest-on-grid \
+    --step positive
   echo "x7_pd and x7_float option refusals before any bus contact OK"
 else
   # Phase 6: rate_limits.py reads the reply-paced PD logs (five more

@@ -28,7 +28,10 @@ without its pd_track_state column or its track_summary line refused.
 Another joint's track log (the twist, joint 2, with the elbow's motion on
 q2): the same phases, errors and limits, its columns read, the first line
 naming it by number and --joint name ("joint 2 (twist)"; the elbow's by
-number only); a refused track of the pan and of the flex named alike.
+number only); a refused track of the pan and of the flex named alike. Logs
+of x7_pd --gains (gains=own, the run's own gains, friction level and effort
+limit): the twist's track and a refused track of the pan read as the
+table's logs, every phase and figure the same.
 """
 
 import json
@@ -162,7 +165,9 @@ JOINT_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
 
 
 def write_track_log(d, name, *, states, t_end=12.0, set_=1,
-                    state_column=True, track_summary=True, joint=3):
+                    state_column=True, track_summary=True, joint=3,
+                    setting="kp=8 kd=0.25 cap_nm=1", gains=None,
+                    track_figures=""):
     """An x7_pd --track log (elbow, level=A, motion=track): the marker at
     3 s, the engaging row 3.01 s; states: [(from t, pd_track_state)], the
     state of every row from that t on (0 before the first). The elbow (q3)
@@ -170,16 +175,19 @@ def write_track_log(d, name, *, states, t_end=12.0, set_=1,
     elsewhere; joint 4 swings 2 degrees out and back between 8 and 9 s;
     pd_clamped on 4 rows from 6.2 s, pd_effort_clamped on 3 from 8.5 s.
     joint: the PD joint instead of the elbow (its run mode and "# pd:"
-    line, the elbow's motion on its column, q3 then 0; not joint 4)."""
+    line, the elbow's motion on its column, q3 then 0; not joint 4).
+    setting: the "# pd:" line's kp, kd and cap_nm; gains: the text of a
+    gains key ending that line (x7_pd --gains: own); track_figures: keys
+    added to the "# track:" line (its friction level and effort limit)."""
     assert joint != 4, joint
     lines = [f"# run_mode: {JOINT_NAMES[joint]}-pd",
-             f"# pd: joint={joint} level=A kp=8 kd=0.25 cap_nm=1 "
+             f"# pd: joint={joint} level=A {setting} "
              "vel_tau_s=0.003 "
              "vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=track "
              "amplitude_rad=0.1 peak_speed_rad_s=0.2 move_delay_s=3 "
-             "anchor=release",
+             "anchor=release" + ("" if gains is None else f" gains={gains}"),
              "# track: first_rad=-1.5 last_rad=-1.5 min_rad=-1.5 "
-             "max_rad=-1.4"]
+             "max_rad=-1.4" + track_figures]
     columns = list(COLUMNS) + ["pd_effort_clamped"] + (
         ["pd_track_state"] if state_column else [])
     lines.append(",".join(columns))
@@ -456,6 +464,27 @@ with tempfile.TemporaryDirectory() as d:
         first = run(path).stdout.splitlines()[0]
         assert first == (f"{path}: PD on joint {j} ({JOINT_NAMES[j]}); peak "
                          "/ final displacement per phase [deg]"), first
+
+    # x7_pd --gains (gains=own ending the "# pd:" line, the run's own
+    # friction level and effort limit on the "# track:" line): the twist's
+    # track read as the table's log, every phase and figure the same, and a
+    # refused track of the pan (the phases of a hold) with its own kd alike
+    table = write_track_log(d, "track_twist_table.csv", states=full, joint=2,
+                            track_figures=" ff_friction_nm=0.1 "
+                            "effort_limit_nm=1.5")
+    own = write_track_log(d, "track_twist_own.csv", states=full, joint=2,
+                          setting="kp=16 kd=0.25 cap_nm=2", gains="own",
+                          track_figures=" ff_friction_nm=0.4 "
+                          "effort_limit_nm=3")
+    assert phases(own) == phases(table), (phases(own), phases(table))
+    assert run(own).stdout.replace(own, table) == run(table).stdout
+    table = write_track_log(d, "hold_pan_table.csv", states=[(0.0, 0)],
+                            set_=0, t_end=6.0, joint=0)
+    own = write_track_log(d, "hold_pan_own.csv", states=[(0.0, 0)], set_=0,
+                          t_end=6.0, joint=0,
+                          setting="kp=8 kd=0.125 cap_nm=1", gains="own")
+    assert phases(own) == phases(table), (phases(own), phases(table))
+    assert run(own).stdout.replace(own, table) == run(table).stdout
 
     # refusals
     r = run(write_log(d, "empty.csv", rows=False))

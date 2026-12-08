@@ -1312,6 +1312,28 @@ other joint. It takes the float's options except `--feel`, plus:
   Not the default. With it the console's controller line and headline say
   `references at rest on the encoder grid`, and the log's `# pd:` line
   ends with `ref_grid_rad=0.00153398079`.
+- `--gains KEY=VALUE[,KEY=VALUE...]` (`--level A` on every joint, in a
+  hold, with `--step` and with `--track`; refused with `--breakaway` and
+  at a gain level): sets candidate A's figures for this run only. The keys
+  are `kp` [Nm/rad], `kd` [Nm s/rad] and `cap` [Nm] (the bound on the
+  feedback torque), and with `--track` also `ff_friction` [Nm] (the
+  feedforward's friction level) and `effort` [Nm] (the bound on feedback
+  and feedforward together); give any of them, and a key not given keeps
+  the joint's table value. Each value must lie within the option's bounds,
+  a safety gate and not a recommendation: on the pan, the tilt, the twist
+  and the elbow `kp` 1 to 40, `kd` 0.05 to 1, `cap` 0.1 to 3,
+  `ff_friction` 0 to 1 and `effort` at most 4; on the forearm, the flex
+  and the wrist 1 to 20, 0.05 to 0.5, 0.1 to 1, 0 to 0.2 and at most 1.5.
+  In a track run `effort` (given or the table's) must be at least `cap`
+  (given or the table's), and a list must change at least one value.
+  Anything else is refused before any bus contact, with its reason. The
+  console then says that the joint runs with its own gains and names the
+  candidate A figures they replace; the log's `# pd:` line keeps
+  `level=A`, carries the values in force and ends with `gains=own`, and a
+  track's `# track:` line carries its friction level and effort limit.
+  `check_float_log.py --pd` checks such a log against the bounds instead
+  of the table, and `pd_step.py` measures its step with no verdict (exit
+  status 4).
 
 ```sh
 ./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \

@@ -38,9 +38,11 @@ reading (passive-travel alone, with the time and the span of the first
 row beyond and the largest displacement; neither the last row nor the
 motion's rows alone would show it); joint 4 at 29.9 degrees (no flag)
 and at -31 (the direction); a hold too short for a quiet stretch
-(no-quiet-window); the JSON output with its stretches; a log without a
-marker (exit 3); and the refusals (not an x7_pd log, wrong arguments:
-exit 2).
+(no-quiet-window); the JSON output with its stretches; a log of x7_pd
+--gains (gains=own, its own kp, kd and cap_nm): the swinging hold's flags,
+and the quiet hold's JSON equal to the table's but for the header's cap; a
+log without a marker (exit 3); and the refusals (not an x7_pd log, wrong
+arguments: exit 2).
 """
 
 import json
@@ -65,16 +67,20 @@ def write_log(d, name, *, kind="hold", t_end=20.0,
               marker: float | None = MARKER,
               error=None, capped=None, step_t=None, follow=True,
               states=None, track_set=1, final_state=5, bad_sample=0,
-              speed=0.03, stopped=0, pd_line=True, others=None):
+              speed=0.03, stopped=0, pd_line=True, others=None,
+              setting="kp=5 kd=0.25 cap_nm=0.5", gains=None):
     """error(t) -> the joint's error [counts] added to its reference;
     capped(t) -> bool; step_t: the reference steps by STEP on the first
     row after it; states(t) -> pd_track_state of a track run; others:
     {joint: f(t) -> that joint's displacement [deg] from its reading on
-    the marker's row}, each a q column of its own."""
+    the marker's row}, each a q column of its own; setting: the "# pd:"
+    line's kp, kd and cap_nm; gains: the text of a gains key ending that
+    line (x7_pd --gains: own)."""
     lines = ["# run_mode: elbow-pd"]
     if pd_line:
-        lines.append(f"# pd: joint={JOINT} level=A kp=5 kd=0.25 cap_nm=0.5 "
-                     f"motion={kind} amplitude_rad=0 anchor=release")
+        lines.append(f"# pd: joint={JOINT} level=A {setting} "
+                     f"motion={kind} amplitude_rad=0 anchor=release"
+                     + ("" if gains is None else f" gains={gains}"))
     lines.append("# motion_stop: displacement_rad=0.523599 speed_rad_s=2 "
                  "speed_window_s=0.05 joints=0-6 from=release")
     columns = ["t", "released", f"q{JOINT}", "pd_q_ref", "pd_tau",
@@ -435,6 +441,31 @@ def main():
               and "tau_ripple_rms_nm" in r["windows"][0]
               and [s["class"] for s in r["stretches"]] == ["quiet"],
               f"json: {code}")
+
+        # x7_pd --gains (gains=own ending the "# pd:" line): read as any
+        # candidate A log, the cap the header's own (0.8 Nm, not the
+        # table's 0.5); the swinging hold's flags and the quiet hold's
+        # result are the same as without the key
+        swinging = {"error": swing(10.0, 5.0, 7.0),
+                    "capped": lambda t: 7.0 <= t < 9.0
+                    and int(t * 1000) % 10 == 0}
+        own = "kp=12 kd=0.125 cap_nm=0.8"
+        code, out, _ = run(write_log(d, "own-swing.csv", setting=own,
+                                     gains="own", **swinging))
+        check(code == 1 and flags(out) == ["capped-at-rest",
+                                           "swinging-at-rest"],
+              f"own gains, swinging hold: {code}\n{out}")
+        code, out, _ = run(write_log(d, "own-hold.csv", error=flicker,
+                                     setting=own, gains="own"), "--json")
+        r = json.loads(out)
+        code_t, out_t, _ = run(write_log(d, "table-hold.csv", error=flicker),
+                               "--json")
+        rt = json.loads(out_t)
+        check(code == 0 and code_t == 0 and r["cap_nm"] == 0.8
+              and rt["cap_nm"] == 0.5 and r["flags"] == rt["flags"] == []
+              and r["windows"] == rt["windows"]
+              and r["stretches"] == rt["stretches"],
+              f"own gains, quiet hold json: {code} {code_t}")
 
         code, out, _ = run(write_log(d, "nomarker.csv", marker=None))
         check(code == 3 and "no release marker" in out,

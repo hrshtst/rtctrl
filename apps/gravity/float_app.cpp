@@ -78,12 +78,14 @@
 //                 [--joint pan|tilt|twist|elbow|forearm|flex|wrist]
 //                 --level N|A [--move] [--step positive|negative]
 //                 [--velocity-hysteresis] [--rest-on-grid]
+//                 [--gains KEY=VALUE[,KEY=VALUE...]]
 //                 [--evaluation-time seconds]
 //                 --loop grid|reply [--rt-priority N --rt-cpu C]
 //                 [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
 //                 [--joint NAME] --level A --track motion.zvs
-//                 [--speed-stop rad/s] [--evaluation-time seconds]
+//                 [--speed-stop rad/s] [--gains KEY=VALUE[,KEY=VALUE...]]
+//                 [--evaluation-time seconds]
 //                 --loop reply [--rt-priority N --rt-cpu C] [seconds]
 //        x7_pd    [--config path] [--port dev] [--log out.csv]
 //                 --joint elbow --breakaway positive|negative|
@@ -234,7 +236,8 @@
 //      part of A's first trial), on --loop grid (the wrist's grid loop
 //      runs its level 1 only), and, as every level, with
 //      --breakaway; any other token (a lower-case a too) is refused as an
-//      unknown level. Everything below holds for A unchanged, with the
+//      unknown level. --gains sets A's figures for one run (below).
+//      Everything below holds for A unchanged, with the
 //      run's cap (PdRun::capNm) where the ladder's stands: configurePd, the
 //      "# pd:" line (level=A, A's kp, kd and cap_nm), the instructions and
 //      the closing summary ("candidate A" where a ladder run says
@@ -371,7 +374,8 @@
 //      (the engaging sample) anchors the reference where the joint is at
 //      that moment and starts the gain ramp; its own feedback is zero. The
 //      feedback torque is capped at kTorqueCapNm (candidate A: at the
-//      joint's candidate_a_cap_nm); nothing stops or trips
+//      joint's candidate_a_cap_nm, or with --gains the run's own cap);
+//      nothing stops or trips
 //      the run on tracking error or on the PD's saturation (a nudge by hand
 //      saturates it by design).
 //    * the motion stop (gravity/motion_envelope.hpp; gate-2 review, owner
@@ -405,6 +409,23 @@
 //      (JointPd::setReferenceGrid with arm_pd::kReferenceGrid): a step's
 //      new reference is then a whole number of counts from the release
 //      reading. The "# pd:" line carries ref_grid_rad only with it.
+//    * --gains KEY=VALUE[,KEY=VALUE...] (with --level A on every joint, in a
+//      hold, with --step and with --track; refused with --breakaway and at
+//      a ladder level) sets candidate A's figures for one run: kp, kd, cap
+//      (the feedback's cap) and, with --track only, ff_friction (the track
+//      feedforward's friction level) and effort (the track's effort limit);
+//      a key not given keeps the joint's row of arm_pd::kJoints. The
+//      parsing, the option's bounds (arm_pd::kGainLimits: a safety gate,
+//      not recommendations) and the refusals of the list are
+//      gravity/pd_gains_option.hpp's; each refusal comes before the log is
+//      created and before any bus contact. The values in force feed
+//      everything candidate A's figures feed (configurePd, PdRun::capNm,
+//      the track's feedforward and effort limit), the console says that the
+//      joint runs with its own gains and names candidate A's figures they
+//      replace, and the "# pd:" line (level=A, kp, kd and cap_nm in force)
+//      ends with gains=own; the "# track:" line carries the friction level
+//      and the effort limit in force. Without the option every text and
+//      every log line is as before.
 //    * --move: the observer of the engaging sample chooses the direction
 //      from the ANCHOR and the joint's soft limits
 //      (gravity/wrist_pd_support.hpp), so the whole planned excursion is
@@ -592,6 +613,7 @@
 #include "gravity/float_app.hpp"
 #include "gravity/gravity_support.hpp"
 #include "gravity/motion_envelope.hpp"
+#include "gravity/pd_gains_option.hpp"
 #include "gravity/track_support.hpp"
 #include "gravity/wrist_pd_support.hpp"
 
@@ -958,12 +980,29 @@ struct PdRun {
   bool candidate_a = false;
   double kp = 0.0;
   double kd = 0.0;
+  // --gains (with candidate A only): the joint runs with its own gains,
+  // `gains` (the values in force: the given ones, candidate A's for the
+  // keys not given; gravity/pd_gains_option.hpp), and kp and kd above are
+  // gains' too. Without the option own_gains is false and gains unused.
+  bool own_gains = false;
+  x7::gravity::PdGains gains;
   // The bound on the PD's feedback torque in this run [Nm]: candidate A's
-  // own, or the joint's ladder cap (a breakaway probe run keeps the
-  // ladder's, as before).
+  // own (the run's own with --gains), or the joint's ladder cap (a
+  // breakaway probe run keeps the ladder's, as before).
   double capNm() const {
+    if (own_gains) return gains.capNm();
     return candidate_a ? spec->figures->candidate_a_cap_nm
                        : spec->torque_cap_nm;
+  }
+  // --track: the feedforward's friction level and the bound on feedback and
+  // feedforward together [Nm], the joint's row of arm_pd::kJoints or, with
+  // --gains, the run's own.
+  double trackFfFrictionNm() const {
+    return own_gains ? gains.ffFrictionNm()
+                     : spec->figures->track_ff_friction_nm;
+  }
+  double trackEffortLimitNm() const {
+    return own_gains ? gains.effortNm() : spec->figures->track_effort_limit_nm;
   }
   bool move = false;
   // --step: candidate A's reference step, its direction on the joint, +1 or
@@ -993,10 +1032,29 @@ struct PdRun {
   bool breakaway_ceiling_capped = false;
 };
 
-// The console's name of a PD run's gains: "level 2", or "candidate A".
+// The console's name of a PD run's gains: "level 2", "candidate A", or
+// "with its own gains" (--gains).
 std::string pdSettingName(const PdRun& run) {
+  if (run.own_gains) return "with its own gains";
   if (run.candidate_a) return "candidate A";
   return "level " + std::to_string(run.level);
+}
+
+// x7_pd --gains: what the run's own gains replace, in words: "Kd 0.125 Nm
+// s/rad in place of candidate A's Kd 0.25 Nm s/rad" (the keys given, as
+// gravity/pd_gains_option.hpp's pdGainsText lists them).
+std::string pdOwnGainsWords(const PdRun& run) {
+  return x7::gravity::pdGainsText(run.gains, run.gains) +
+         " in place of candidate A's " +
+         x7::gravity::pdGainsText(
+             run.gains, x7::gravity::pdTableGains(run.spec->joint));
+}
+
+// How fast the PD returns the joint's moving part, for the instructions:
+// candidate A's (candidateASpeedNote), or not known with --gains.
+std::string pdSpeedNote(const PdRun& run) {
+  if (run.own_gains) return "how fast is not known with these gains";
+  return candidateASpeedNote(*run.spec);
 }
 
 // The "# pd:" line's level value: the ladder's index, or A.
@@ -1035,14 +1093,16 @@ void configurePd(arm::JointPd& pd, const PdRun& run) {
     // joint's row of arm_pd::kJoints, as tests/integration/
     // elbow_track_sim_test.cpp (the elbow) and joint_track_sim_test.cpp (any
     // arm joint) set them.
+    // The friction level and the effort limit are the run's own with
+    // --gains (PdRun::trackFfFrictionNm, trackEffortLimitNm).
     const arm::tuning::arm_pd::Joint& f = *spec.figures;
     arm::JointPd::TrackFeedforward ff;
     ff.rotor = f.track_ff_rotor;
-    ff.friction = f.track_ff_friction_nm;
+    ff.friction = run.trackFfFrictionNm();
     ff.limit = f.track_ff_limit_nm;
     pd.setTrackFeedforward(spec.joint, ff);
     pd.setTrackModelFeedforward(true);
-    pd.setTrackEffortLimit(spec.joint, f.track_effort_limit_nm);
+    pd.setTrackEffortLimit(spec.joint, run.trackEffortLimitNm());
   }
 }
 
@@ -2586,11 +2646,20 @@ std::string pdOptionWords(const PdRun& run) {
 void printPdSummary(const PdOutcome& pd, const PdRun& run) {
   const PdJointSpec& spec = *run.spec;
   const std::string options = pdOptionWords(run);
-  std::printf("%s PD %s%s: the %.2f Nm cap acted in %llu updates",
-              spec.name, pdSettingName(run).c_str(),
-              options.empty() ? "" : (" (" + options + ")").c_str(),
-              run.capNm(),
-              static_cast<unsigned long long>(pd.clamped_updates));
+  if (run.own_gains) {
+    // x7_pd --gains: the run's own figures and candidate A's they replace.
+    std::printf("%s PD %s (%s%s): the %.2f Nm cap acted in %llu updates",
+                spec.name, pdSettingName(run).c_str(),
+                pdOwnGainsWords(run).c_str(),
+                options.empty() ? "" : ("; " + options).c_str(), run.capNm(),
+                static_cast<unsigned long long>(pd.clamped_updates));
+  } else {
+    std::printf("%s PD %s%s: the %.2f Nm cap acted in %llu updates",
+                spec.name, pdSettingName(run).c_str(),
+                options.empty() ? "" : (" (" + options + ")").c_str(),
+                run.capNm(),
+                static_cast<unsigned long long>(pd.clamped_updates));
+  }
   if (run.track) {
     // x7_pd --track: how the track ended, and (once set) its home move and
     // the feedforward's and the effort limit's counts.
@@ -2665,7 +2734,7 @@ void printPdSummary(const PdOutcome& pd, const PdRun& run) {
                   pd.track_home_T, pd.track_t_start,
                   spec.figures->track_ff_limit_nm,
                   static_cast<unsigned long long>(pd.track_ff_clamped_updates),
-                  spec.figures->track_effort_limit_nm,
+                  run.trackEffortLimitNm(),
                   static_cast<unsigned long long>(
                       pd.track_effort_clamped_updates));
     }
@@ -3555,23 +3624,55 @@ void printInstructions(bool reply, bool feel, bool demonstration,
   } else if (pd != nullptr) {
     const PdJointSpec& spec = *pd->spec;
     const std::string options = pdOptionWords(*pd);
-    std::printf("From your first ENTER on, %s is held where it is at that "
-                "moment by a PD controller (%s: Kp %.2f Nm/rad, Kd %.2f Nm "
-                "s/rad, its torque capped at %.2f Nm%s); until then, and on "
-                "every other joint throughout, the arm floats.\n",
-                pdJointTitle(spec).c_str(), pdSettingName(*pd).c_str(),
-                pd->kp, pd->kd, pd->capNm(),
-                options.empty() ? "" : (", " + options).c_str());
+    if (pd->own_gains) {
+      // x7_pd --gains: the run's own figures, printed as given (%g), and
+      // candidate A's they replace.
+      std::printf("From your first ENTER on, %s is held where it is at that "
+                  "moment by a PD controller with its OWN gains, not "
+                  "candidate A's (Kp %g Nm/rad, Kd %g Nm s/rad, its torque "
+                  "capped at %g Nm%s); until then, and on every other joint "
+                  "throughout, the arm floats.\n"
+                  "These gains were set for this run with --gains: %s.\n",
+                  pdJointTitle(spec).c_str(), pd->kp, pd->kd, pd->capNm(),
+                  options.empty() ? "" : (", " + options).c_str(),
+                  pdOwnGainsWords(*pd).c_str());
+    } else {
+      std::printf("From your first ENTER on, %s is held where it is at that "
+                  "moment by a PD controller (%s: Kp %.2f Nm/rad, Kd %.2f Nm "
+                  "s/rad, its torque capped at %.2f Nm%s); until then, and on "
+                  "every other joint throughout, the arm floats.\n",
+                  pdJointTitle(spec).c_str(), pdSettingName(*pd).c_str(),
+                  pd->kp, pd->kd, pd->capNm(),
+                  options.empty() ? "" : (", " + options).c_str());
+    }
     // Candidate A against the ladder where its cap is larger than the
     // ladder's (the elbow: "Unlike the gain levels, candidate A's"), or
     // alone ("Candidate A's": a joint with no ladder, or the wrist, whose
-    // candidate A has its ladder's cap).
+    // candidate A has its ladder's cap); with --gains, the run's own.
     const char* a_feedback =
-        spec.level_count > 0 &&
+        pd->own_gains ? "With these gains the"
+        : spec.level_count > 0 &&
                 spec.figures->candidate_a_cap_nm > spec.torque_cap_nm
             ? "Unlike the gain levels, candidate A's"
             : "Candidate A's";
-    if (pd->candidate_a && pd->track) {
+    if (pd->own_gains && pd->track) {
+      // x7_pd --gains --track: as candidate A's below, with nothing claimed
+      // about the return's speed.
+      std::printf("%s feedback can reach %.2f Nm and may return the %s "
+                  "quickly once it moves (%s).\n",
+                  a_feedback, pd->capNm(), spec.moving_part,
+                  pdSpeedNote(*pd).c_str());
+    } else if (pd->own_gains) {
+      std::printf("%s feedback can reach %.2f Nm and may return the %s "
+                  "quickly once it moves (%s).\n"
+                  "A fast return can trip the motion stop (%g rad/s "
+                  "averaged over %.0f ms, %.0f degrees), which ends the run "
+                  "with the whole arm limp.\n",
+                  a_feedback, pd->capNm(), spec.moving_part,
+                  pdSpeedNote(*pd).c_str(), x7::gravity::kStopSpeedRadS,
+                  1e3 * x7::gravity::kStopSpeedWindowS,
+                  x7::gravity::kStopDisplacementRad * 180.0 / M_PI);
+    } else if (pd->candidate_a && pd->track) {
       // x7_pd --track: the larger cap and the fast return, as below; the
       // track's motion stop (speed alone, the run's own limit) is stated
       // with the track's block, so nothing here promises what that stop
@@ -3637,8 +3738,8 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                   "With the %s outside its limits at your first ENTER, or a "
                   "move to the first posture too long for the window, the "
                   "track is refused and the %s just holds.\n",
-                  spec.figures->track_ff_limit_nm,
-                  spec.figures->track_effort_limit_nm, spec.name, spec.name);
+                  spec.figures->track_ff_limit_nm, pd->trackEffortLimitNm(),
+                  spec.name, spec.name);
     }
     if (pd->step()) {
       // Candidate A's reference step (--step), from its constants. The
@@ -3664,7 +3765,10 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                   pd->step_sign > 0 ? spec.step_positive_does
                                     : spec.step_negative_does,
                   spec.moving_part, spec.moving_verb, degrees,
-                  candidateASpeedNote(spec).c_str(), pd->capNm(),
+                  pdSpeedNote(*pd).c_str(),
+                  // what the PD asks for on a step that does not start:
+                  // the gain times the step, or the cap when that is less
+                  std::min(pd->capNm(), pd->kp * spec.candidate_a_step_rad),
                   spec.moving_part, spec.moving_verb_base,
                   (spec.candidate_a_step_rad +
                    spec.candidate_a_step_clearance_rad) *
@@ -3736,7 +3840,7 @@ void printInstructions(bool reply, bool feel, bool demonstration,
                 "first; without any ENTER it ends %.0f s after the start. "
                 "A timeout also requests shutdown. Treat the arm as "
                 "powered until RUN OVER confirms torque-off.\n",
-                pd->spec->name, pd->spec->figures->track_effort_limit_nm,
+                pd->spec->name, pd->trackEffortLimitNm(),
                 pd->spec->moving_part, kEndGuardS, evaluation_window_s,
                 kMarkerDeadlineS);
   } else if (pd != nullptr && pd->step()) {
@@ -3864,7 +3968,7 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
         "# pd: joint=%d level=%s kp=%.9g kd=%.9g cap_nm=%.9g "
         "vel_tau_s=%.9g vel_hyst_rad=%.9g vel_res_tau_s=%.9g ramp_s=%.9g "
         "motion=%s amplitude_rad=%.9g "
-        "peak_speed_rad_s=%.9g move_delay_s=%.9g anchor=release%s\n",
+        "peak_speed_rad_s=%.9g move_delay_s=%.9g anchor=release%s%s\n",
         spec.joint, pdLevelToken(*pd).c_str(), pd->kp, pd->kd, pd->capNm(),
         spec.velocity_filter_tau,
         pd->velocity_hysteresis ? spec.velocity_hysteresis_rad : 0.0,
@@ -3872,14 +3976,18 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
         spec.ramp_s, motion, amplitude, peak_speed, delay,
         // --rest-on-grid: the key appears only with the option (logs
         // without it are as they always were)
-        pd->rest_on_grid ? pdGridKey().c_str() : "");
+        pd->rest_on_grid ? pdGridKey().c_str() : "",
+        // --gains: level=A stays, kp, kd and cap_nm carry the values in
+        // force, and gains=own is the line's last key, only with the option
+        pd->own_gains ? " gains=own" : "");
     if (pd->track) {
       // x7_pd --track: the motion as loaded (the file's SHA-256, never its
       // path or name; its frames and their spacing; the spline's duration,
       // rests included, and its options), the joint's column on the 1 ms
       // grid, and every track setting in force (the shared elbow_pd::kTrack*
-      // and the joint's arm_pd feedforward and effort limit) with the run's
-      // speed stop.
+      // and the joint's arm_pd feedforward and effort limit; with --gains
+      // the run's own friction level and effort limit) with the run's speed
+      // stop.
       const x7::gravity::TrackColumn& c = track.column;
       const arm::JointPd::TrackFeedforward ff_defaults;
       log.appendf(
@@ -3903,9 +4011,9 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
           elbow_pd::kTrackHomeRestS, elbow_pd::kTrackArrivalTolRad,
           elbow_pd::kTrackArrivalDwellS, elbow_pd::kTrackArrivalSpeed,
           elbow_pd::kTrackLossErrorRad, elbow_pd::kTrackLossTimeS,
-          spec.figures->track_ff_rotor, spec.figures->track_ff_friction_nm,
+          spec.figures->track_ff_rotor, pd->trackFfFrictionNm(),
           ff_defaults.blend, spec.figures->track_ff_limit_nm,
-          spec.figures->track_effort_limit_nm, track.speed_stop_rad_s,
+          pd->trackEffortLimitNm(), track.speed_stop_rad_s,
           elbow_pd::kTrackTailS);
     }
     // The motion stop's limits (gravity/motion_envelope.hpp), measured on
@@ -4112,6 +4220,10 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   std::string pd_track_path;
   bool pd_speed_stop_given = false;  // --speed-stop (the track's stop)
   std::string pd_speed_stop_token;   // ... as given, for the messages
+  // --gains (candidate A's figures set for one run): the list as given,
+  // parsed and checked once the joint, the level and --track are known.
+  bool pd_gains_given = false;
+  std::string pd_gains_list;
   // The recorded motion (x7_pd --track): owned here, alive through the run.
   std::optional<model::SplineTrajectory> pd_track_motion;
   const auto& rest = cli.rest;
@@ -4285,6 +4397,22 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       pd_run.velocity_hysteresis = true;
     } else if (wrist_pd_app && std::strcmp(rest[i], "--rest-on-grid") == 0) {
       pd_run.rest_on_grid = true;
+    } else if (wrist_pd_app && std::strcmp(rest[i], "--gains") == 0) {
+      // As --log: a flag-looking next token is a missing value (an empty
+      // list is a value, refused below with the list's other refusals).
+      if (i + 1 >= rest.size() ||
+          std::strncmp(rest[i + 1], "--", 2) == 0) {
+        std::fprintf(stderr,
+                     "--gains requires a value (KEY=VALUE[,KEY=VALUE...]; the "
+                     "keys are kp, kd, cap, ff_friction and effort)\n");
+        return 1;
+      }
+      if (pd_gains_given) {
+        std::fprintf(stderr, "--gains given more than once\n");
+        return 1;
+      }
+      pd_gains_list = rest[++i];
+      pd_gains_given = true;
     } else if (std::strcmp(rest[i], "--loop") == 0) {
       // As --log: a flag-looking next token is a missing value.
       if (i + 1 >= rest.size() ||
@@ -4355,6 +4483,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "--level N|A [--move] "
                              "[--step positive|negative] "
                              "[--velocity-hysteresis] [--rest-on-grid] "
+                             "[--gains KEY=VALUE[,KEY=VALUE...]] "
                              "[--evaluation-time seconds] --loop "
                              "grid|reply [--rt-priority N --rt-cpu C] "
                              "[seconds] (--loop grid: the wrist at --level 1 "
@@ -4365,12 +4494,16 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "--velocity-hysteresis: with --level A on every "
                              "joint, at a level N on the wrist only; "
                              "--rest-on-grid: with --level A only, in a hold "
-                             "or with --step; --step "
+                             "or with --step; --gains: with --level A only, "
+                             "sets candidate A's kp, kd and cap for the run "
+                             "(and with --track ff_friction and effort); "
+                             "--step "
                              "positive|negative: with --level A only)\n"
                              "       x7_pd [--config path] [--port dev] "
                              "[--log out.csv] [--joint NAME] --level A "
                              "--track motion.zvs [--speed-stop rad/s] "
                              "[--velocity-hysteresis] "
+                             "[--gains KEY=VALUE[,KEY=VALUE...]] "
                              "[--evaluation-time seconds] --loop reply "
                              "[--rt-priority N --rt-cpu C] [seconds] "
                              "(candidate A following a recorded motion: no "
@@ -4536,6 +4669,12 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       std::fprintf(stderr,
                    "x7_pd --breakaway refuses --rest-on-grid: the breakaway "
                    "probe has no reference\n");
+      return 1;
+    }
+    if (pd_gains_given) {
+      std::fprintf(stderr,
+                   "x7_pd --breakaway refuses --gains: the breakaway probe "
+                   "has no feedback gains\n");
       return 1;
     }
     if (pd_feel_given) {
@@ -4725,6 +4864,30 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                  "x7_pd --track refuses --rest-on-grid: the option is "
                  "offered in a hold and with --step only\n");
     return 1;
+  }
+  // x7_pd --gains: candidate A's figures set for one run, with --level A
+  // only (in a hold, with --step and with --track); --breakaway refused it
+  // above. The list, the option's bounds and the refusals that depend on
+  // --track are gravity/pd_gains_option.hpp's (parsePdGains). Before the
+  // log is created and before any bus contact.
+  if (wrist_pd_app && pd_gains_given && !pd_run.candidate_a) {
+    std::fprintf(stderr,
+                 "x7_pd --gains requires --level A: the option sets "
+                 "candidate A's figures for one run, not a gain level's "
+                 "(given: --level %s)\n",
+                 pd_level_token.c_str());
+    return 1;
+  }
+  if (wrist_pd_app && pd_gains_given) {
+    std::string why;
+    if (!x7::gravity::parsePdGains(pd_gains_list, pd_spec.joint, pd_spec.name,
+                                   pd_run.track, &pd_run.gains, &why)) {
+      std::fprintf(stderr, "%s\n", why.c_str());
+      return 1;
+    }
+    pd_run.own_gains = true;
+    pd_run.kp = pd_run.gains.kp();
+    pd_run.kd = pd_run.gains.kd();
   }
   if (wrist_pd_app && !reply && pd_run.velocity_hysteresis) {
     std::fprintf(stderr,

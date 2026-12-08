@@ -333,6 +333,43 @@ inline constexpr Joint kJoints[kJointCount] = {
     // 6: wrist rotation (DXL id 8)
     {6, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallStepRad},
 };
+
+// x7_pd --level A --gains KEY=VALUE[,KEY=VALUE...]: candidate A's figures set
+// for one run (the joint then runs with its own gains). These are the BOUNDS
+// OF THE OPTION, per arm joint: a safety gate on what may be typed for a run,
+// NOT recommendations and NOT a tuning (candidate A's figures are kJoints').
+// A value outside its bounds is refused before any bus contact. Every bound
+// is inclusive. Offered since 2026-12-08, after sitting 14: in the shoulder
+// pan's swing at rest the damping term supplied the larger part of the
+// feedback, and the shoulder tilt stood still through its taught motion
+// with 8 Nm/rad and 1 Nm in a loaded posture (docs/hardware/near-1khz.md).
+//  * kp [Nm/rad] and kd [Nm s/rad]: candidate A's stiffness and damping;
+//  * cap [Nm]: the bound on the PD's feedback torque;
+//  * ff_friction [Nm]: the track feedforward's friction level (--track only);
+//  * effort [Nm]: the track's bound on feedback and feedforward together
+//    (track_effort_limit_nm, --track only), at most effort_max_nm and never
+//    below the cap in force.
+// The track's rotor inertia and feedforward bound, the step's size and every
+// shared setting are not offered.
+struct GainLimits {
+  double kp_min, kp_max;
+  double kd_min, kd_max;
+  double cap_min_nm, cap_max_nm;
+  double ff_friction_min_nm, ff_friction_max_nm;
+  double effort_max_nm;
+};
+// The four large joints (shoulder pan, shoulder tilt, upper-arm twist, the
+// elbow) and the three small ones (forearm twist, wrist flex, wrist
+// rotation).
+inline constexpr GainLimits kLargeJointGainLimits = {
+    1.0, 40.0, 0.05, 1.0, 0.1, 3.0, 0.0, 1.0, 4.0};
+inline constexpr GainLimits kSmallJointGainLimits = {
+    1.0, 20.0, 0.05, 0.5, 0.1, 1.0, 0.0, 0.2, 1.5};
+// Indexed by the canonical arm joint, as kJoints.
+inline constexpr GainLimits kGainLimits[kJointCount] = {
+    kLargeJointGainLimits, kLargeJointGainLimits, kLargeJointGainLimits,
+    kLargeJointGainLimits, kSmallJointGainLimits, kSmallJointGainLimits,
+    kSmallJointGainLimits};
 }  // namespace arm_pd
 
 }  // namespace rtctrl::arm::tuning

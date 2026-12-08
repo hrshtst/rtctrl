@@ -150,6 +150,21 @@ ladder's applies (the law recomputed, pd_tau never above it, pd_clamped
 when it acted). A log of a joint without a ladder at any other level is
 refused. The summary line names the setting: "elbow PD candidate A
 verified" where a ladder log says "elbow PD level N verified".
+With x7_pd --gains (candidate A's figures set for one run) the "# pd:" line
+ends with gains=own (its last key, after ref_grid_rad when both are there;
+absent without the option, and such logs are checked exactly as before):
+accepted at level=A only. The joint ran with its own gains: kp, kd and
+cap_nm, and in a track log the "# track:" line's ff_friction_nm and
+effort_limit_nm, need not be the row's but must lie within the option's
+bounds (PD_GAIN_LIMITS, mirroring arm_pd::kGainLimits: on the four large
+joints kp 1 to 40, kd 0.05 to 1, cap 0.1 to 3, friction 0 to 1 and an
+effort limit of at most 4 Nm; on the three small ones 1 to 20, 0.05 to
+0.5, 0.1 to 1, 0 to 0.2 and 1.5), a track log's effort limit at least its
+cap, and at least one of them must differ from the row (refused
+otherwise). Every check and replay then uses the declared values, and the
+summary line says "pan PD with its own gains (kp=8 kd=0.125 cap_nm=1;
+candidate A: kp=8 kd=0.25 cap_nm=1) verified" in place of "candidate A
+verified".
 A candidate-A log may also say motion=step (x7_pd --level A --step: one
 reference step, the joint's own size, arm_pd::kJoints' step_rad, 8 s after
 the marker, elbow_pd::kCandidateAStepDelayS, shared by every joint):
@@ -216,7 +231,9 @@ law on every row):
     SplineTrajectory's option defaults and TrackFeedforward's blend, and
     the feedforward's rotor inertia, friction level and bound and the
     effort limit the joint's own (ARM_PD_JOINTS; the elbow's earlier
-    friction level, 0.5 Nm, still accepted on the elbow); speed_stop_rad_s (the
+    friction level, 0.5 Nm, still accepted on the elbow; with gains=own the
+    friction level and the effort limit the run's own, within
+    PD_GAIN_LIMITS, the effort limit at least the cap); speed_stop_rad_s (the
     run's) within [0.5, 4] with peak_speed_rad_s at most half of it; and
     the window at least the CLI's shortest (3 + 0.2 + 1 + duration_s + 1 s).
     On the "# pd:" line amplitude_rad is max_rad - min_rad, peak_speed_rad_s
@@ -994,6 +1011,37 @@ def arm_pd_track_figures(joint):
     return dict(zip(TRACK_JOINT_KEYS, ARM_PD_JOINTS[joint][3:7]))
 
 
+# x7_pd --level A --gains (the "# pd:" line's gains=own): the option's
+# bounds per arm joint, mirroring rtctrl::arm::tuning::arm_pd::kGainLimits
+# (crane_x7_tuning.hpp) field by field: a safety gate on what may be typed
+# for a run, NOT recommendations. Each figure by the key the log declares
+# it under ("# pd:" kp, kd and cap_nm; "# track:" ff_friction_nm and
+# effort_limit_nm), as (lowest, highest) [the key's unit], inclusive; the
+# effort limit's lowest is the log's cap (None here). No test reads the
+# header to compare: keep the two in step by hand, as ARM_PD_JOINTS.
+_LARGE_JOINT_GAIN_LIMITS = {
+    "kp": (1.0, 40.0), "kd": (0.05, 1.0), "cap_nm": (0.1, 3.0),
+    "ff_friction_nm": (0.0, 1.0), "effort_limit_nm": (None, 4.0)}
+_SMALL_JOINT_GAIN_LIMITS = {
+    "kp": (1.0, 20.0), "kd": (0.05, 0.5), "cap_nm": (0.1, 1.0),
+    "ff_friction_nm": (0.0, 0.2), "effort_limit_nm": (None, 1.5)}
+# The four large joints (shoulder pan, shoulder tilt, upper-arm twist, the
+# elbow), then the three small ones (forearm twist, wrist flex, wrist
+# rotation), as kGainLimits.
+PD_GAIN_LIMITS = ((_LARGE_JOINT_GAIN_LIMITS,) * 4
+                  + (_SMALL_JOINT_GAIN_LIMITS,) * 3)
+assert len(PD_GAIN_LIMITS) == len(ARM_PD_JOINTS)
+# Every row of ARM_PD_JOINTS within its joint's bounds (the unit test
+# pd_gains_option_test.cpp checks the same of the header's tables).
+assert all(
+    lim["kp"][0] <= row[1][0] <= lim["kp"][1]
+    and lim["kd"][0] <= row[1][1] <= lim["kd"][1]
+    and lim["cap_nm"][0] <= row[2] <= lim["cap_nm"][1]
+    and lim["ff_friction_nm"][0] <= row[3] <= lim["ff_friction_nm"][1]
+    and row[2] <= row[6] <= lim["effort_limit_nm"][1]
+    for row, lim in zip(ARM_PD_JOINTS, PD_GAIN_LIMITS))
+
+
 def candidate_a_step_of(joint):
     """Candidate A's step on the joint: its own size (ARM_PD_JOINTS) and
     the delay, rest counts and rest time shared by every joint
@@ -1188,6 +1236,14 @@ PD_ESTIMATOR_KEYS = ("vel_hyst_rad", "vel_res_tau_s")
 # option, and then carries the tuning table's grid (one encoder count).
 PD_GRID_KEY = "ref_grid_rad"
 PD_REFERENCE_GRID_RAD = 2.0 * math.pi / 4096.0
+# x7_pd --gains: the "# pd:" line's last key, gains=own, only with the
+# option (after ref_grid_rad when both are there); the run's own figures
+# are then the line's kp, kd and cap_nm (and a track's friction level and
+# effort limit), within PD_GAIN_LIMITS.
+PD_GAINS_KEY = "gains"
+# The "# pd:" and "# track:" figures --gains sets, in that order.
+PD_OWN_KEYS = ("kp", "kd", "cap_nm")
+PD_OWN_TRACK_KEYS = ("ff_friction_nm", "effort_limit_nm")
 PD_SUMMARY_KEYS = ("clamped_updates", "move_started", "move_t0")
 # anchor=release logs (the PD engages at the sample after the release
 # marker): the "# pd:" line adds the anchor key (and always carries the
@@ -1360,13 +1416,23 @@ if pd:
     pd_has_estimator = pd_anchor_release or any(
         k in pd_params for k in PD_ESTIMATOR_KEYS)
     pd_has_grid = PD_GRID_KEY in pd_params
+    pd_own_gains = PD_GAINS_KEY in pd_params
     pd_expected_keys = (PD_KEYS
                         + (PD_ESTIMATOR_KEYS if pd_has_estimator else ())
                         + (("anchor",) if pd_anchor_release else ())
-                        + ((PD_GRID_KEY,) if pd_has_grid else ()))
+                        + ((PD_GRID_KEY,) if pd_has_grid else ())
+                        + ((PD_GAINS_KEY,) if pd_own_gains else ()))
     assert tuple(sorted(pd_params)) == tuple(sorted(pd_expected_keys)), (
         f"--pd: '# pd:' keys {sorted(pd_params)}, expected "
         f"{sorted(pd_expected_keys)}")
+    if pd_own_gains:
+        # x7_pd --gains: gains=own, the line's last key (after ref_grid_rad
+        # when both are there).
+        assert pd_params[PD_GAINS_KEY] == "own", (
+            f"--pd: {PD_GAINS_KEY}={pd_params[PD_GAINS_KEY]} (own is the only "
+            "value; without --gains the key is absent)")
+        assert list(pd_params)[-1] == PD_GAINS_KEY, (
+            f"--pd: {PD_GAINS_KEY}=own is not the '# pd:' line's last key")
     # The motion stop came with anchor=release (its posture is the engaging
     # sample's); the elbow came with the motion stop, on the reply-paced
     # loop only.
@@ -1458,9 +1524,28 @@ if pd:
     pd_setting = ("candidate A" if pd_level == "A"
                   else f"level {pd_level}")
     declared = {k: float(pd_params[k]) for k in pd_expected_keys
-                if k not in ("joint", "level", "motion", "anchor")}
+                if k not in ("joint", "level", "motion", "anchor",
+                             PD_GAINS_KEY)}
     for key, value in declared.items():
         assert math.isfinite(value), f"--pd: {key} is not finite"
+    # x7_pd --gains (gains=own): the joint ran with its own gains, candidate
+    # A's figures set for the run, so at level=A only; its kp, kd and cap_nm
+    # within the option's bounds (PD_GAIN_LIMITS) instead of the table's,
+    # and every check and replay below uses them (a track log's friction
+    # level and effort limit: with the "# track:" line, below).
+    if pd_own_gains:
+        assert pd_level == "A", (
+            f"--pd: {PD_GAINS_KEY}=own at level {pd_level} on "
+            f"{pd_table['title']} {pd_joint}: --gains sets candidate A's "
+            "figures for one run (level=A only)")
+        pd_limits = PD_GAIN_LIMITS[pd_joint]
+        for key in PD_OWN_KEYS:
+            low, high = pd_limits[key]
+            assert low <= declared[key] <= high, (
+                f"--pd: {PD_GAINS_KEY}=own declares {key}={pd_params[key]}, "
+                f"outside the {pd_table['name']}'s bounds for --gains, "
+                f"{low:g} to {high:g}")
+        level_kp, level_kd, pd_cap = (declared[key] for key in PD_OWN_KEYS)
     pd_hysteresis = False
     if pd_has_estimator:
         hyst = declared["vel_hyst_rad"]
@@ -1545,6 +1630,28 @@ if pd:
             assert track[key] == value, (
                 f"--pd: track {key}={raw_track[key]}, the setting is {value}")
         pd_track_settings = track_settings_of(pd_joint)
+        if pd_own_gains:
+            # x7_pd --gains: the run's own friction level and effort limit,
+            # within the option's bounds, the effort limit at least the cap;
+            # the replay (check_track) then uses them.
+            low, high = pd_limits["ff_friction_nm"]
+            assert low <= track["ff_friction_nm"] <= high, (
+                f"--pd: {PD_GAINS_KEY}=own with track ff_friction_nm="
+                f"{raw_track['ff_friction_nm']}, outside the "
+                f"{pd_table['name']}'s bounds for --gains, {low:g} to "
+                f"{high:g}")
+            high = pd_limits["effort_limit_nm"][1]
+            assert track["effort_limit_nm"] <= high, (
+                f"--pd: {PD_GAINS_KEY}=own with track effort_limit_nm="
+                f"{raw_track['effort_limit_nm']}, outside the "
+                f"{pd_table['name']}'s bounds for --gains, at most {high:g}")
+            assert track["effort_limit_nm"] >= pd_cap, (
+                f"--pd: {PD_GAINS_KEY}=own with track effort_limit_nm="
+                f"{raw_track['effort_limit_nm']} below cap_nm="
+                f"{pd_params['cap_nm']} (the effort limit is at least the "
+                "cap)")
+            for key in PD_OWN_TRACK_KEYS:
+                pd_track_settings[key] = track[key]
         earlier = TRACK_EARLIER_SETTINGS.get(pd_joint, {})
         for key, value in pd_track_settings.items():
             allowed = (value,) + earlier.get(key, ())
@@ -1598,6 +1705,28 @@ if pd:
                 - TRACK_G9_REL * track["duration_s"] - TRACK_EPS, (
             f"--pd: evaluation_window_s {evaluation_window_s:g} is shorter "
             f"than the {cli_needed:.9g} s the track needs at the least")
+    if pd_own_gains:
+        # x7_pd --gains must change something: at least one of the figures
+        # the log declares (kp, kd, cap_nm; a track's ff_friction_nm and
+        # effort_limit_nm too) differs from candidate A's (ARM_PD_JOINTS).
+        # The verdict then names the run's own figures and candidate A's.
+        own_text = {key: pd_params[key] for key in PD_OWN_KEYS}
+        table_a = dict(zip(PD_OWN_KEYS, (*pd_table["candidate_a"],
+                                         pd_table["candidate_a_cap"])))
+        if pd_track:
+            own_text.update((key, raw_track[key]) for key in PD_OWN_TRACK_KEYS)
+            figures = arm_pd_track_figures(pd_joint)
+            table_a.update((key, figures[key]) for key in PD_OWN_TRACK_KEYS)
+        own_words = " ".join(f"{key}={text}" for key, text in own_text.items())
+        table_words = " ".join(f"{key}={value:g}"
+                               for key, value in table_a.items())
+        assert any(abs(float(own_text[key]) - table_a[key]) > 1e-12
+                   for key in own_text), (
+            f"--pd: {PD_GAINS_KEY}=own but every figure is candidate A's on "
+            f"{pd_table['title']} {pd_joint} ({own_words}): --gains must "
+            "change something")
+        pd_setting = (f"with its own gains ({own_words}; candidate A: "
+                      f"{table_words})")
     pd_peak_speed = (track["peak_speed_rad_s"] if pd_track
                      else pd_table["peak_speed"])
     for key, value in (("kp", level_kp), ("kd", level_kd),

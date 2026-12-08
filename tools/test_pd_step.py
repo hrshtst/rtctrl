@@ -43,7 +43,11 @@ refusals (exit 3): the step disagreeing with the
 summary's signed amplitude or the header's amplitude, a summary saying the
 step did not start or was refused or not taken, two changes of the
 reference, a hold log, a move log, a breakaway probe log, not an x7_pd
-log, no rows, wrong arguments.
+log, no rows, wrong arguments. A log of x7_pd --gains (gains=own ending the
+"# pd:" line): the elbow's clean swing, the pan's and an elbow step on the
+grid (gains=own after ref_grid_rad) are exit 4, NONE with the own-gains
+reason, never scored (the elbow's PASS without the key); a gains key with
+another value is refused (exit 3).
 
 The review of 2026-12-03. The starting condition: the reviewer's trace of
 an elbow resting 57 counts (5 degrees) behind the anchor (INDETERMINATE,
@@ -219,7 +223,7 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
               motion="step", setting="level=A kp=8 kd=0.25 cap_nm=1",
               pd_line=True, probe=False, rows=True, drop=(), stop=None,
               override=None, stamps=None, run_mode=None, grid=None,
-              target_step=None):
+              target_step=None, gains=None):
     """path: (pos, vel) of the PD joint as functions of su, the time after
     the step row in 0.1 ms units (negative before it; pos returns rad or
     the cell's text; at rest on the anchor when not given); ref(su):
@@ -235,7 +239,9 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
     "# run_mode:" line's value (by default the elbow's or the wrist's, by
     the joint); grid: the text of a ref_grid_rad key ending the "# pd:"
     line (x7_pd --rest-on-grid); target_step: the stepped reference's
-    distance from the anchor [rad] instead of STEP."""
+    distance from the anchor [rad] instead of STEP; gains: the text of a
+    gains key ending the "# pd:" line, after ref_grid_rad (x7_pd --gains:
+    own)."""
     pos, vel = path if path is not None else (
         lambda su: float(anchor), lambda su: 0.0)
     times = list(range(0, end_u + 1, 10)) if times is None else times
@@ -257,7 +263,8 @@ def write_log(d, name, *, joint=3, sign=1, path=None, others=gripper,
                      f"motion={motion} amplitude_rad={amplitude} "
                      f"peak_speed_rad_s=0.3 move_delay_s={delay} "
                      "anchor=release"
-                     + ("" if grid is None else f" ref_grid_rad={grid}"))
+                     + ("" if grid is None else f" ref_grid_rad={grid}")
+                     + ("" if gains is None else f" gains={gains}"))
         lines.append("# motion_stop: displacement_rad=0.523599 speed_rad_s=2 "
                      "speed_window_s=0.05 joints=0-6 from=release")
     if probe:
@@ -1514,5 +1521,62 @@ with tempfile.TemporaryDirectory() as d:
         "; the motion stop fired at t=10.0610 s, 0.0600 s after the step "
         "(speed, joint 4, value 2.0832 rad/s, limit 2 rad/s) (no figure on "
         "the forearm)") for x in text.splitlines()), text
+
+    # x7_pd --gains (the "# pd:" line ends with gains=own): the joint ran
+    # with its own gains, so no joint is scored, the elbow included. The
+    # elbow's clean swing (the PASS above) is NONE, exit 4, the reason
+    # naming the run's own gains, the first line ending with gains=own and
+    # each criterion "no figure with its own gains"; so is the pan's, and
+    # an elbow step on the grid with both keys (gains=own after
+    # ref_grid_rad). A gains key with another value is refused.
+    own_setting = "level=A kp=12 kd=0.3 cap_nm=1.5"
+    for name, joint, joint_word, kwargs in (
+            ("own_elbow.csv", 3, "elbow", {}),
+            ("own_pan.csv", 0, "pan", {"run_mode": "pan-pd"}),
+            ("own_grid.csv", 3, "elbow", {"grid": grid_text,
+                                          "target_step": grid_step})):
+        path = write_log(d, name, joint=joint, path=on_grid(swing()),
+                         setting=own_setting, gains="own", **kwargs)
+        res, text = no_figures(path)
+        assert res["joint"] == joint and res["own_gains"] is True, (name, res)
+        assert res["indeterminate"] == [], (name, res)
+        assert res["no_figures"] == (
+            "no pass figures are set for a run with its own gains (x7_pd "
+            f"--gains, gains=own) on the {joint_word} (joint {joint}): C1 to "
+            "C4's figures were chosen for candidate A's gains on the elbow "
+            "and score its step runs only; the measures are printed, not "
+            "scored"), (name, res["no_figures"])
+        assert res["setting"]["kp"] == 12 and res["setting"]["kd"] == 0.3 \
+            and res["setting"]["cap_nm"] == 1.5, (name, res["setting"])
+        lines = text.splitlines()
+        assert lines[0].startswith(
+            f"{path}: reference-step response of a PD step run on joint "
+            f"{joint} ({joint_word}), level=A kp=12 kd=0.3 cap_nm=1.5 "), \
+            (name, lines[0])
+        assert lines[0].endswith(" gains=own"), (name, lines[0])
+        assert f"verdict: NONE ({res['no_figures']})" in lines, (name, text)
+        for label in ("C1 started:", "C2 at rest:", "C3 speed:",
+                      "C4 overshoot:"):
+            assert any(x.startswith(f"  {label}") and x.endswith(
+                " (no figure with its own gains)") for x in lines), \
+                (name, label, text)
+        assert "no figure on the" not in text, (name, text)
+    # the step on the grid is still measured against the reference in force
+    r = run(write_log(d, "own_grid_json.csv", path=on_grid(swing()),
+                      setting=own_setting, gains="own", grid=grid_text,
+                      target_step=grid_step), "--json")
+    assert r.returncode == 4, (r.returncode, r.stderr)
+    assert abs(json.loads(r.stdout)["step"]["signed_rad"] - grid_step) \
+        <= 1e-6, r.stdout
+    # the same elbow log without the key is scored (PASS), own_gains false
+    status, res = scored(write_log(d, "own_removed.csv", path=on_grid(swing()),
+                                   setting=own_setting))
+    assert status == 0 and res["verdict"] == "PASS", res
+    assert res["own_gains"] is False, res
+    # a gains key with another value: refused, nothing scored
+    for name, value in (("gains_other.csv", "mine"), ("gains_a.csv", "A")):
+        r = run(write_log(d, name, path=on_grid(swing()), gains=value))
+        assert r.returncode == 3 and r.stdout == "", (name, r)
+        assert f"gains={value} is not gains=own" in r.stderr, (name, r.stderr)
 
 print("pd step regressions OK")

@@ -5337,3 +5337,95 @@ advancing by one and no failed read.
 - **What would narrow it:** the powered loop recording, as the probe
   does, when a read starts, when the instruction returns and when the
   reply is complete.
+
+### Candidate A's figures can be set for a run: x7_pd --gains (2026-12-08)
+
+**Why.** Sitting 14 left two questions that need other figures than
+candidate A's. In the pan's swing at rest the damping term supplies the
+larger part of the feedback (P2g, and P4h's rest after the motion: 17
+to 20 mNm RMS against the proportional term's 12 mNm, peaks of 0.107 Nm
+against 37 mNm); whether a smaller damping quiets it only the arm can
+say, since no simulation so far reproduces the swing. The tilt stood
+still through its taught motion in a loaded posture with 8 Nm/rad and a
+1 Nm cap (T4h, the section above). Until now each other figure meant a
+change of `arm_pd::kJoints` and a new build; the option sets them for
+one run and leaves the table as it is.
+
+**What the option does.** `x7_pd --level A --gains KEY=VALUE[,...]`, on
+every joint, in a hold, with `--step` and with `--track`, together with
+`--velocity-hysteresis` and `--rest-on-grid` where those are allowed:
+
+- **The keys:** `kp` [Nm/rad], `kd` [Nm s/rad], `cap` [Nm], and with
+  `--track` also `ff_friction` [Nm] (the track feedforward's friction
+  level) and `effort` [Nm] (the track's bound on feedback and feedforward
+  together). Any non-empty subset; a key not given keeps the joint's row
+  of the table.
+- **Values in force:** taken to nine significant digits (the log's
+  precision, so that the log carries exactly what ran), they replace
+  candidate A's figures wherever those are used: the controller's gains
+  and cap, the summary's cap, the track's friction level and effort
+  limit, and the console's texts.
+- **Refused before any bus contact,** each with one line naming the
+  reason: the option given twice or without a value, an empty list, an
+  item without `=`, an unknown key, a key twice, a value that is not a
+  finite number or outside the joint's bounds (the line names the key,
+  the value and the range), at a gain level, with `--breakaway`,
+  `ff_friction` or `effort` without `--track`, a track whose effort
+  limit (given or the table's) is below the cap (given or the table's),
+  and a list in which every value is the table's.
+- **The console** says that the joint runs with its OWN gains, gives
+  them, and names candidate A's figures they replace
+  (`These gains were set for this run with --gains: Kd 0.125 Nm s/rad in
+  place of candidate A's Kd 0.25 Nm s/rad.`). It claims nothing about how
+  fast the joint returns with them. A run without the option prints
+  what it printed before.
+
+**One wording fixed with it.** The step's instructions said that a
+step which does not start is pushed with the cap. They now give the
+gain times the step when that is less: 0.7 Nm for the pan's and the
+twist's 5 degrees at 8 Nm/rad, where the text said 1.0 Nm (the
+sheet of sitting 14 had to say so beside the console).
+
+**The bounds** (inclusive) are bounds of the option, a safety gate on
+what a run may be given; they are not recommendations. Every row of the
+table lies inside them. They live in `arm_pd::kGainLimits` beside the
+table, and the checker carries a copy.
+
+| Joints | `kp` [Nm/rad] | `kd` [Nm s/rad] | `cap` [Nm] | `ff_friction` [Nm] | `effort` [Nm] |
+|---|---|---|---|---|---|
+| Pan, tilt, twist, elbow | 1 to 40 | 0.05 to 1.0 | 0.1 to 3.0 | 0 to 1.0 | at most 4.0, at least the cap |
+| Forearm, flex, wrist | 1 to 20 | 0.05 to 0.5 | 0.1 to 1.0 | 0 to 0.2 | at most 1.5, at least the cap |
+
+**The log and the tools.**
+
+- **`# pd:`** keeps `level=A`, carries the values in force as `kp`, `kd`
+  and `cap_nm`, and ends with `gains=own` (after `ref_grid_rad` when
+  both are there). A track's `# track:` line carries the friction level
+  and the effort limit in force. Without the option the log is as
+  before.
+- **`check_float_log.py --pd`** checks a log without `gains=own` as
+  before. With it, the log must be at `level=A`, every value within the
+  bounds above, a track's effort limit at least its cap, and at least
+  one value different from the table's; the replays then use the
+  header's values. The verdict says so:
+  `with its own gains (kp=12 kd=0.3 cap_nm=1.5; candidate A: kp=8
+  kd=0.25 cap_nm=1)`.
+- **`pd_step.py`** gives such a log no verdict on any joint (NONE, exit
+  status 4) and says why: C1 to C4's figures were chosen for candidate
+  A's gains. It prints the measures. `pd_osc.py`, `pd_track.py` and
+  `pd_phases.py` read the log unchanged.
+
+**Tests.** Twelve unit cases on the list's parser (each key alone,
+several keys, each of its refusals, the inclusive bounds on the tilt and
+the wrist, the nine-digit rounding, the console's words). On the
+emulator: the elbow's step with both other options and
+`kp=12,kd=0.3,cap=1.5` (the feedback reaching 1.5 Nm and no more), the
+pan's hold with `kd=0.125` and the hysteresis, and the pan's track with
+`kp=16,cap=2,ff_friction=0.4,effort=3`, each through the console, the
+header, the checker, `pd_phases.py`, and `pd_step.py`, `pd_hold.py` or
+`pd_track.py`. Six tampered copies are refused, each for its own reason
+(the key removed, the key added to a run with the table's figures, a
+value beyond the bounds, a track's effort limit below its cap, the key
+not last, the key on a gain level's log), and every command-line
+refusal is checked before the bus, with two valid commands reaching the
+port. The tools' regressions cover such logs.

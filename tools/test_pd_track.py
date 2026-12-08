@@ -38,7 +38,9 @@ the last second (its first row included); the row intervals (the largest,
 how many over 2 ms); the JSON output; another joint (the flex, joint 5,
 carrying the elbow's motion on q5 with q3 still: every figure the
 elbow's, read from q5, the texts naming "the flex", its NOT ARRIVED,
-TRACK LOST and REFUSED details too; the pan and the wrist named alike);
+TRACK LOST and REFUSED details too; the pan and the wrist named alike); a
+log of x7_pd --gains on the pan (gains=own, its own kp, cap, friction level
+and effort limit): every figure and line the table's log's;
 and the refusals (exit 1: a hold
 log, not an x7_pd log, no "# track:" line, no pd_track_state column, a
 summary value that is not a number, no rows, a missing file; exit 2:
@@ -144,25 +146,30 @@ JOINT_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
 def write_log(d, name, *, end=10000, state=default_state, summary=None,
               marker=True, motion="track", track_line=True, pd_line=True,
               columns=COLUMNS, stop=STOP_NONE, rows=True, j4_step=7000,
-              joint=3):
+              joint=3, setting="kp=8 kd=0.25 cap_nm=1", gains=None,
+              track_figures=""):
     """joint: the PD joint (the elbow's motion on its column, the
     "# pd:" line's joint and the run mode its own; the elbow's column then
     reads 0); joints 1, 4 and 7 keep their motions, so it is 0, 2, 3, 5 or
-    6."""
+    6. setting: the "# pd:" line's kp, kd and cap_nm; gains: the text of a
+    gains key ending that line (x7_pd --gains: own); track_figures: keys
+    added to the "# track:" line (its friction level and effort limit)."""
     assert joint in (0, 2, 3, 5, 6), joint
     lines = [f"# run_mode: {JOINT_NAMES[joint]}-pd", "# loop: reply"]
     if pd_line:
-        lines.append(f"# pd: joint={joint} level=A kp=8 kd=0.25 cap_nm=1 "
+        lines.append(f"# pd: joint={joint} level=A {setting} "
                      "vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 "
                      f"ramp_s=0.5 motion={motion} amplitude_rad=0.1 "
-                     "peak_speed_rad_s=0.08 move_delay_s=3 anchor=release")
+                     "peak_speed_rad_s=0.08 move_delay_s=3 anchor=release"
+                     + ("" if gains is None else f" gains={gains}"))
     if track_line:
         lines.append("# track: file_sha256=" + "0" * 64 + " frames=251 "
                      "frame_dt_s=0.01 duration_s=2.5 speed=1 "
                      f"first_rad={FIRST} last_rad={FIRST} min_rad={FIRST} "
                      "max_rad=-1.4 peak_speed_rad_s=0.08 arrival_tol_rad="
                      "0.0872664626 arrival_speed_rad_s=0.5 loss_error_rad="
-                     "0.34906585 loss_time_s=0.5 speed_stop_rad_s=4")
+                     "0.34906585 loss_time_s=0.5 speed_stop_rad_s=4"
+                     + track_figures)
     lines.append("# motion_stop: displacement_rad=none speed_rad_s=4 "
                  "speed_window_s=0.05 joints=0-6 from=release")
     lines.append(",".join(columns))
@@ -598,6 +605,21 @@ with tempfile.TemporaryDirectory() as d:
             f"x7_pd --track on the {word} (q{j}); a plain report, no "
             "verdict"), out.splitlines()[0]
         assert f"the {word}'s peak 10 ms encoder speed 4.0800 rad/s" in out
+
+    # x7_pd --gains (gains=own ending the "# pd:" line, the run's own
+    # friction level and effort limit on the "# track:" line): read as any
+    # track log, on the pan; every figure and line the same as the table's
+    # log but the log's name
+    figures = " ff_friction_nm=0.1 effort_limit_nm=1.5"
+    table = write_log(d, "table_pan.csv", joint=0, track_figures=figures)
+    own = write_log(d, "own_pan.csv", joint=0,
+                    setting="kp=16 kd=0.25 cap_nm=2", gains="own",
+                    track_figures=" ff_friction_nm=0.4 effort_limit_nm=3")
+    r_table, r_own = report(table), report(own)
+    assert r_own["outcome"] == "COMPLETED", r_own["outcome"]
+    assert {k: v for k, v in r_own.items() if k != "log"} == \
+        {k: v for k, v in r_table.items() if k != "log"}, (r_own, r_table)
+    assert text(own).replace(own, table) == text(table)
 
     # NO RELEASE MARKER: released never 1.
     path = write_log(d, "no_marker.csv", end=4000, marker=False,
