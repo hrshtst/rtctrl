@@ -100,6 +100,61 @@ SimArm::SimArm(Options options)
           "SimArm: the gripper's friction (entry 7) must be 0");
     }
   }
+  // The friction that follows the load: each list empty or 8 entries.
+  const std::vector<double>* load_lists[] = {
+      &options_.kinetic_lower_friction8, &options_.kinetic_load_lift8,
+      &options_.kinetic_load_lower8, &options_.static_load_lift8,
+      &options_.static_load_lower8};
+  for (const std::vector<double>* list : load_lists) {
+    if (list->empty()) continue;
+    load_friction_ = true;
+    if (static_cast<int>(list->size()) != kCanonicalDof) {
+      throw std::invalid_argument(
+          "SimArm: kinetic_lower_friction8, kinetic_load_lift8, "
+          "kinetic_load_lower8, static_load_lift8 and static_load_lower8 "
+          "must each have 8 entries or be empty");
+    }
+  }
+  if (load_friction_) {
+    if (fs.empty()) {
+      throw std::invalid_argument(
+          "SimArm: friction that follows the load needs static_friction8 "
+          "and kinetic_friction8");
+    }
+    // entry i of a list, 0 for an empty one
+    auto at = [](const std::vector<double>& list, int i) {
+      return list.empty() ? 0.0 : list[i];
+    };
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      const double k_lower = options_.kinetic_lower_friction8.empty()
+                                 ? fk[i]
+                                 : options_.kinetic_lower_friction8[i];
+      const double kl = at(options_.kinetic_load_lift8, i);
+      const double kw = at(options_.kinetic_load_lower8, i);
+      const double sl = at(options_.static_load_lift8, i);
+      const double sw = at(options_.static_load_lower8, i);
+      for (const double x : {k_lower, kl, kw, sl, sw}) {
+        if (!std::isfinite(x) || x < 0.0) {
+          throw std::invalid_argument(
+              "SimArm: load-following friction entries must be finite and "
+              ">= 0");
+        }
+      }
+      if (k_lower > fs[i] || kl > sl || kw > sw) {
+        throw std::invalid_argument(
+            "SimArm: a kinetic friction figure exceeds its static one "
+            "(kinetic_lower_friction8 / static_friction8, "
+            "kinetic_load_lift8 / static_load_lift8, kinetic_load_lower8 / "
+            "static_load_lower8)");
+      }
+      if (fs[i] == 0.0 && (k_lower > 0.0 || kl > 0.0 || kw > 0.0 ||
+                           sl > 0.0 || sw > 0.0)) {
+        throw std::invalid_argument(
+            "SimArm: load-following friction on a joint without static "
+            "friction (static_friction8 0)");
+      }
+    }
+  }
 
   if (!options_.initial_q8.empty()) {
     if (static_cast<int>(options_.initial_q8.size()) != kCanonicalDof) {
@@ -135,6 +190,19 @@ SimArm::SimArm(Options options)
       static9_[offset] = fs[std::min(canonical, kCanonicalDof - 1)];
       kinetic9_[offset] = fk[std::min(canonical, kCanonicalDof - 1)];
     }
+    // the load-following figures (all 0, and the lowering base kinetic9_'s,
+    // unless given; the gripper's entries are 0 since its static one is)
+    const int c = std::min(canonical, kCanonicalDof - 1);
+    auto at = [c](const std::vector<double>& list) {
+      return list.empty() ? 0.0 : list[c];
+    };
+    kinetic_lower9_[offset] = options_.kinetic_lower_friction8.empty()
+                                  ? kinetic9_[offset]
+                                  : options_.kinetic_lower_friction8[c];
+    kinetic_lift_share9_[offset] = at(options_.kinetic_load_lift8);
+    kinetic_lower_share9_[offset] = at(options_.kinetic_load_lower8);
+    static_lift_share9_[offset] = at(options_.static_load_lift8);
+    static_lower_share9_[offset] = at(options_.static_load_lower8);
   };
   for (int i = 0; i < kCanonicalDof; ++i) {
     perJoint(i, map_.rokiOffset(i), map_.linkId(i));
@@ -145,6 +213,8 @@ SimArm::SimArm(Options options)
   for (int i = 0; i < kModelDof; ++i) {
     if (static9_[i] > 0.0) friction_ = true;
   }
+  // (on the friction path only: without friction there is none to follow)
+  load_friction_ = load_friction_ && friction_;
   for (int i = 0; i < kModelDof; ++i) {
     stuck9_[i] = static9_[i] > 0.0 && v9_[i] == 0.0;  // starts at rest
   }
@@ -330,6 +400,14 @@ void SimArm::substep(double dt) {
   // through the public chain() hook: rkChainFK() would silently solve IK.
   rkChainSetJointDisAll(chain, q9_.get());
   rkChainUpdateFK(chain);
+  if (load_friction_) {
+    // the gravity holding torques of this posture (the friction that
+    // follows the load): the inverse dynamics at zero rate and
+    // acceleration, on the kinematics just updated (no rkChainFK)
+    rkChainSetJointRateAll(chain, zero9_.get(), zero9_.get());
+    rkChainUpdateID(chain);
+    rkChainGetJointTrqAll(chain, grav9_.get());
+  }
   rkChainSetJointVelAll(chain, v9_.get());
   rkChainInertiaMatBiasVecG(chain, mass_mat_, rhs9_.get(), RK_GRAVITY6D);
   for (int i = 0; i < kModelDof; ++i) {
@@ -361,6 +439,24 @@ void SimArm::substep(double dt) {
   time_ += dt;
 }
 
+double SimArm::kineticFriction(int i, double dir) const {
+  if (!load_friction_) return kinetic9_[i];
+  // lifting: moving in the direction of the gravity holding torque
+  const double g = grav9_[i];
+  return dir * g > 0.0
+             ? kinetic9_[i] + kinetic_lift_share9_[i] * std::fabs(g)
+             : kinetic_lower9_[i] + kinetic_lower_share9_[i] * std::fabs(g);
+}
+
+double SimArm::staticFriction(int i, double dir) const {
+  if (!load_friction_) return static9_[i];
+  // pushing up: the impending motion in the direction of the holding torque
+  const double g = grav9_[i];
+  return static9_[i] + (dir * g > 0.0 ? static_lift_share9_[i]
+                                      : static_lower_share9_[i]) *
+                           std::fabs(g);
+}
+
 void SimArm::integrateWithFriction(double dt) {
   // Dry friction on (M + diag(J_reflected)) qdd = rhs, built by substep()
   // in mass_mat_ and rhs9_ (M below includes the reflected inertia).
@@ -376,7 +472,11 @@ void SimArm::integrateWithFriction(double dt) {
   // its limit. Held joints get qdd = 0 exactly: v stays 0.0 and q is not
   // touched. A joint whose new v reaches or crosses zero against the
   // motion its kinetic torque opposed is caught at v = 0.0; the next
-  // substep's constraint test decides whether it stays.
+  // substep's constraint test decides whether it stays. With friction
+  // that follows the load (Options::kinetic_load_lift8 ...) the kinetic
+  // torque and the static limit are those of the motion's direction
+  // (impending, for a held joint: -sign(f)) relative to the gravity
+  // holding torque, kineticFriction and staticFriction.
   std::array<double, kModelDof> dir{};  // the motion kinetic torque opposes
   std::array<bool, kModelDof> held{};
   int s[kMaxStuck];  // model offsets of the held set, in offset order
@@ -387,7 +487,8 @@ void SimArm::integrateWithFriction(double dt) {
       s[n++] = i;  // only the seven arm joints carry friction
     } else {
       dir[i] = v9_[i] > 0.0 ? 1.0 : -1.0;
-      if (kinetic9_[i] > 0.0) rhs9_[i] -= kinetic9_[i] * dir[i];
+      const double kinetic = kineticFriction(i, dir[i]);
+      if (kinetic > 0.0) rhs9_[i] -= kinetic * dir[i];
     }
   }
 
@@ -410,7 +511,8 @@ void SimArm::integrateWithFriction(double dt) {
     int worst = -1;
     double worst_ratio = 0.0;
     for (int r = 0; r < n; ++r) {
-      const double limit = static9_[s[r]];
+      const double limit =
+          staticFriction(s[r], f[r] > 0.0 ? -1.0 : 1.0);  // impending
       if (std::fabs(f[r]) > limit && std::fabs(f[r]) / limit > worst_ratio) {
         worst = r;
         worst_ratio = std::fabs(f[r]) / limit;
@@ -419,7 +521,7 @@ void SimArm::integrateWithFriction(double dt) {
     if (worst < 0) break;  // every held joint within its static limit
     const int j = s[worst];
     dir[j] = f[worst] > 0.0 ? -1.0 : 1.0;
-    const double kinetic = -kinetic9_[j] * dir[j];
+    const double kinetic = -kineticFriction(j, dir[j]) * dir[j];
     for (int i = 0; i < kModelDof; ++i) {
       acc9_[i] += held_cols_[worst][i] * kinetic;
     }

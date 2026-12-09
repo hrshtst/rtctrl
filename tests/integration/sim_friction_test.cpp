@@ -2,7 +2,9 @@
 // kinetic_friction8): a joint at rest is held by a constraint torque in
 // the coupled dynamics while that torque is within its static limit, slips
 // beyond it against a constant kinetic torque, and sticks again when its
-// velocity returns to zero inside the limit.
+// velocity returns to zero inside the limit. The last cases add the
+// friction that follows the load (static and kinetic levels growing with
+// the joint's gravity holding torque, by the direction of the motion).
 //
 // Most cases use one posture: the elbow (canonical 3) bent 1.5 rad, the
 // forearm near horizontal (1.32 Nm of gravity on the elbow, 1.28 Nm on the
@@ -660,4 +662,289 @@ TEST_CASE("SimArm friction: a link force is refused while friction is on",
   zeros.kinetic_friction8.assign(kCanonicalDof, 0.0);
   SimArm plain{zeros};
   CHECK_NOTHROW(plain.setLinkForce(holdingForce()));
+}
+
+// The friction that follows the load (Options::kinetic_lower_friction8,
+// kinetic_load_lift8, kinetic_load_lower8, static_load_lift8 and
+// static_load_lower8). At kPosture the elbow's gravity holding torque g3 is
+// +1.32 Nm; its sign (liftSign below) is the direction that lifts. The
+// elbow gets a plant of the shoulder tilt's form (the brief of 2026-12-09)
+// with other figures: static 0.1 + 0.4 |g| pushing up, 0.1 + 0.2 |g|
+// pushing down; kinetic 0.06 + 0.3 |g| lifting, 0.05 + 0.15 |g|
+// lowering: with |g3| = 1.32 the static limits are 0.628 and 0.364 Nm and
+// the kinetic torques 0.456 and 0.248 Nm. The other arm joints keep
+// frictionOptions()'s 5 Nm (no load share).
+namespace {
+constexpr double kLoadStatic = 0.1;
+constexpr double kLoadKineticLift = 0.06;
+constexpr double kLoadKineticLower = 0.05;
+constexpr double kStaticShareUp = 0.4;
+constexpr double kStaticShareDown = 0.2;
+constexpr double kKineticShareLift = 0.3;
+constexpr double kKineticShareLower = 0.15;
+
+SimArm::Options loadOptions() {
+  SimArm::Options opt = frictionOptions();
+  opt.static_friction8[kElbow] = kLoadStatic;
+  opt.kinetic_friction8[kElbow] = kLoadKineticLift;
+  opt.kinetic_lower_friction8 = opt.kinetic_friction8;
+  opt.kinetic_lower_friction8[kElbow] = kLoadKineticLower;
+  opt.kinetic_load_lift8.assign(kCanonicalDof, 0.0);
+  opt.kinetic_load_lower8.assign(kCanonicalDof, 0.0);
+  opt.static_load_lift8.assign(kCanonicalDof, 0.0);
+  opt.static_load_lower8.assign(kCanonicalDof, 0.0);
+  opt.kinetic_load_lift8[kElbow] = kKineticShareLift;
+  opt.kinetic_load_lower8[kElbow] = kKineticShareLower;
+  opt.static_load_lift8[kElbow] = kStaticShareUp;
+  opt.static_load_lower8[kElbow] = kStaticShareDown;
+  return opt;
+}
+
+// +1 when a positive elbow motion lifts at kPosture (g3 > 0), else -1.
+double liftSign(const Torques& g) { return g[kElbow] > 0.0 ? 1.0 : -1.0; }
+}  // namespace
+
+TEST_CASE("SimArm friction that follows the load: zero shares are the "
+          "friction without them, bit for bit",
+          "[sim_friction]") {
+  // The five lists given as zeros (the lowering kinetic base equal to the
+  // kinetic one) through stick-slip of the elbow and the shoulder tilt in
+  // both directions: the same bits as without the lists (where the
+  // gravity holding torques are not even computed).
+  auto run = [](const SimArm::Options& opt, std::vector<double>& trace) {
+    Gravity gravity;
+    Plant p{opt};
+    for (int k = 0; k < 2000; ++k) {
+      const double r = 0.7 * std::sin(0.006 * k);
+      Torques tau = withElbow(gravity.at(p.state), r);
+      tau[kShoulder] += 0.2 * std::cos(0.004 * k);
+      if (!p.step(tau)) return false;
+      for (int i = 0; i < kCanonicalDof; ++i) {
+        trace.push_back(p.state.q[i]);
+        trace.push_back(p.state.dq[i]);
+        trace.push_back(p.state.tau[i]);
+        trace.push_back(p.sim.stuck(i) ? 1.0 : 0.0);
+      }
+    }
+    return true;
+  };
+  SimArm::Options plain = frictionOptions();
+  plain.static_friction8[kShoulder] = 0.1;
+  plain.kinetic_friction8[kShoulder] = 0.08;
+  SimArm::Options zeros = plain;
+  zeros.kinetic_lower_friction8 = plain.kinetic_friction8;
+  zeros.kinetic_load_lift8.assign(kCanonicalDof, 0.0);
+  zeros.kinetic_load_lower8.assign(kCanonicalDof, 0.0);
+  zeros.static_load_lift8.assign(kCanonicalDof, 0.0);
+  zeros.static_load_lower8.assign(kCanonicalDof, 0.0);
+  SimArm::Options one = plain;  // one list alone, of zeros
+  one.static_load_lower8.assign(kCanonicalDof, 0.0);
+  std::vector<double> a, b, c;
+  REQUIRE(run(plain, a));
+  REQUIRE(run(zeros, b));
+  REQUIRE(run(one, c));
+  REQUIRE(a.size() == b.size());
+  REQUIRE(a.size() == c.size());
+  bool same = true;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    same = same && sameBits(a[i], b[i]) && sameBits(a[i], c[i]);
+  }
+  CHECK(same);
+  // and the run is not a trivial one: the elbow both stuck and slid
+  int stuck_rows = 0;
+  int sliding_rows = 0;
+  for (std::size_t i = 0; i < a.size(); i += 4 * kCanonicalDof) {
+    if (a[i + 4 * kElbow + 3] == 1.0) {
+      ++stuck_rows;
+    } else {
+      ++sliding_rows;
+    }
+  }
+  CHECK(stuck_rows > 100);
+  CHECK(sliding_rows > 100);
+}
+
+TEST_CASE("SimArm friction that follows the load: every invalid option is "
+          "refused",
+          "[sim_friction]") {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  CHECK_NOTHROW(SimArm{loadOptions()});
+  auto refused = [](const char* what, auto&& change) {
+    SimArm::Options opt = loadOptions();
+    change(opt);
+    INFO(what);
+    CHECK_THROWS_AS(SimArm{opt}, std::invalid_argument);
+  };
+  refused("7 entries",
+          [](SimArm::Options& o) { o.static_load_lift8.pop_back(); });
+  refused("9 entries",
+          [](SimArm::Options& o) { o.kinetic_load_lower8.push_back(0.0); });
+  refused("7 lowering base entries",
+          [](SimArm::Options& o) { o.kinetic_lower_friction8.pop_back(); });
+  refused("NaN share",
+          [&](SimArm::Options& o) { o.static_load_lower8[kElbow] = nan; });
+  refused("infinite share", [&](SimArm::Options& o) {
+    o.static_load_lift8[kElbow] = inf;
+    o.kinetic_load_lift8[kElbow] = inf;
+  });
+  refused("negative share",
+          [](SimArm::Options& o) { o.kinetic_load_lower8[kElbow] = -0.01; });
+  refused("NaN lowering base",
+          [&](SimArm::Options& o) { o.kinetic_lower_friction8[kElbow] = nan; });
+  refused("negative lowering base", [](SimArm::Options& o) {
+    o.kinetic_lower_friction8[kElbow] = -0.01;
+  });
+  refused("lowering base above static",
+          [](SimArm::Options& o) { o.kinetic_lower_friction8[kElbow] = 0.11; });
+  refused("kinetic lifting share above static", [](SimArm::Options& o) {
+    o.kinetic_load_lift8[kElbow] = kStaticShareUp + 0.01;
+  });
+  refused("kinetic lowering share above static", [](SimArm::Options& o) {
+    o.kinetic_load_lower8[kElbow] = kStaticShareDown + 0.01;
+  });
+  refused("a share on a joint without friction", [](SimArm::Options& o) {
+    o.static_friction8[6] = 0.0;
+    o.kinetic_friction8[6] = 0.0;
+    o.kinetic_lower_friction8[6] = 0.0;
+    o.static_load_lift8[6] = 0.1;
+  });
+  refused("a lowering base on a joint without friction",
+          [](SimArm::Options& o) {
+            o.static_friction8[6] = 0.0;
+            o.kinetic_friction8[6] = 0.0;
+            o.kinetic_lower_friction8[6] = 0.01;
+          });
+  refused("a share on the gripper",
+          [](SimArm::Options& o) { o.static_load_lift8[7] = 0.1; });
+  refused("shares without friction", [](SimArm::Options& o) {
+    o.static_friction8 = {};
+    o.kinetic_friction8 = {};
+  });
+  // equal kinetic and static figures, and the shares above 1, are valid
+  SimArm::Options edge = loadOptions();
+  edge.kinetic_lower_friction8[kElbow] = kLoadStatic;
+  edge.static_load_lower8[kElbow] = 1.5;
+  edge.kinetic_load_lower8[kElbow] = 1.5;
+  CHECK_NOTHROW(SimArm{edge});
+}
+
+TEST_CASE("SimArm friction that follows the load: the elbow at rest holds "
+          "below the static limit of its push and breaks away above it",
+          "[sim_friction]") {
+  // Pushing up the limit is 0.1 + 0.4 |g3| (0.628 Nm), pushing down 0.1 +
+  // 0.2 |g3| (0.364 Nm): 0.01 Nm below either the elbow stays exactly at
+  // rest for 1 s, 0.01 Nm above it the elbow slides in the push's
+  // direction; and 0.5 Nm is held pushing up but slides pushing down.
+  Gravity gravity;
+  const Torques g0 = gravity.at(kPosture.data());
+  const double lift = liftSign(g0);
+  const double up = kLoadStatic + kStaticShareUp * std::fabs(g0[kElbow]);
+  const double down = kLoadStatic + kStaticShareDown * std::fabs(g0[kElbow]);
+  std::printf("sim load friction: elbow g3 %+.4f Nm, static limit up %.4f "
+              "Nm, down %.4f Nm\n",
+              g0[kElbow], up, down);
+  REQUIRE(std::fabs(g0[kElbow]) > 1.2);
+  struct Case {
+    double residual;  // on the elbow, in the lifting direction's sign
+    bool holds;
+  };
+  const Case cases[] = {{up - 0.01, true},    {up + 0.01, false},
+                        {-(down - 0.01), true}, {-(down + 0.01), false},
+                        {0.5, true},          {-0.5, false}};
+  for (const Case& c : cases) {
+    const double r = lift * c.residual;
+    Plant p{loadOptions()};
+    const JointState start = p.state;
+    bool ran = true;
+    bool exact = true;   // every arm joint exactly at rest throughout
+    bool sliding = true;  // the elbow moving the push's way from the start
+    for (int k = 0; k < 1000 && ran; ++k) {  // 1 s
+      ran = p.step(withElbow(g0, r));
+      for (int i = 0; i < kArmJoints; ++i) {
+        exact = exact && sameBits(p.state.q[i], start.q[i]) &&
+                sameBits(p.state.dq[i], 0.0) && p.sim.stuck(i);
+      }
+      sliding = sliding && !p.sim.stuck(kElbow) &&
+                p.state.dq[kElbow] * r > 0.0;
+    }
+    const double moved = p.state.q[kElbow] - start.q[kElbow];
+    INFO("residual " << r << " Nm (" << (c.residual > 0.0 ? "up" : "down")
+                     << "), moved " << moved << " rad");
+    REQUIRE(ran);
+    if (c.holds) {
+      CHECK(exact);
+    } else {
+      CHECK(sliding);
+      CHECK(moved * r > 0.0);
+    }
+  }
+}
+
+TEST_CASE("SimArm friction that follows the load: a sliding elbow meets the "
+          "kinetic torque of its direction",
+          "[sim_friction]") {
+  // As "a sliding elbow moves as under the residual minus the kinetic
+  // torque": the reference has no friction (its other arm joints held by
+  // 1e6 kg m^2) and its elbow is commanded, each control step, the
+  // residual minus the kinetic torque expected at its posture there:
+  // lifting 0.06 + 0.3 |g3|, lowering 0.05 + 0.15 |g3|. A residual of 0.8
+  // Nm breaks away either way. The plant's gravity term, and so its
+  // kinetic torque, moves with every substep while the reference's command
+  // is held over the control step's ten: measured when written, the two
+  // elbows part by 1.2e-8 rad lifting and 9e-9 rad lowering over 50 ms,
+  // and by 4e-11 and 8e-11 rad (the holding inertia's share, as in that
+  // case) with one substep per control step; the tolerance 1e-7 rad keeps
+  // a factor eight. The other direction's kinetic torque (0.2 Nm apart)
+  // moves the elbow some 3e-3 rad differently: the reference with it is
+  // far off.
+  constexpr double kResidual = 0.8;
+  Gravity gravity;
+  const Torques g0 = gravity.at(kPosture.data());
+  const double lift = liftSign(g0);
+  auto kinetic = [](double g, bool lifting) {
+    return lifting ? kLoadKineticLift + kKineticShareLift * std::fabs(g)
+                   : kLoadKineticLower + kKineticShareLower * std::fabs(g);
+  };
+  SimArm::Options ref_opt;
+  ref_opt.model_path = kModelPath;
+  ref_opt.initial_q8 = kPosture;
+  ref_opt.control_dt = kControlDt;
+  ref_opt.reflected_inertia8.assign(kCanonicalDof, 1e6);
+  ref_opt.reflected_inertia8[kElbow] = kReflected;
+  ref_opt.reflected_inertia8[kCanonicalDof - 1] = kReflected;
+  for (const bool lifting : {true, false}) {
+    const double r = (lifting ? lift : -lift) * kResidual;
+    Plant fric{loadOptions()};
+    Plant ref{ref_opt};     // the kinetic torque of the motion's direction
+    Plant wrong{ref_opt};   // ... of the other direction
+    const double q_start = fric.state.q[kElbow];
+    double max_q_diff = 0.0;
+    bool ran = true;
+    bool sliding = true;
+    for (int k = 0; k < 50 && ran; ++k) {  // 50 ms
+      const double g_ref = gravity.at(ref.state)[kElbow];
+      const double g_wrong = gravity.at(wrong.state)[kElbow];
+      const double s = r > 0.0 ? 1.0 : -1.0;
+      ran = fric.step(withElbow(g0, r)) &&
+            ref.step(withElbow(g0, r - s * kinetic(g_ref, lifting))) &&
+            wrong.step(withElbow(g0, r - s * kinetic(g_wrong, !lifting)));
+      max_q_diff = std::max(
+          max_q_diff, std::fabs(fric.state.q[kElbow] - ref.state.q[kElbow]));
+      sliding = sliding && !fric.sim.stuck(kElbow);
+    }
+    const double moved = fric.state.q[kElbow] - q_start;
+    const double off = std::fabs(fric.state.q[kElbow] - wrong.state.q[kElbow]);
+    std::printf("sim load friction sliding (%s): elbow moved %+.6f rad in 50 "
+                "ms; vs its direction's reference |dq| %.3e rad, vs the "
+                "other's %.3e rad\n",
+                lifting ? "lifting" : "lowering", moved, max_q_diff, off);
+    INFO((lifting ? "lifting" : "lowering"));
+    REQUIRE(ran);
+    CHECK(sliding);
+    CHECK(moved * r > 0.0);
+    CHECK(std::fabs(moved) > 2e-3);
+    CHECK(max_q_diff < 1e-7);
+    CHECK(off > 1e-3);
+  }
 }
