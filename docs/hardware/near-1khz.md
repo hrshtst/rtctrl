@@ -5984,8 +5984,8 @@ build of `26d7a95`, by the third version of the sitting's sheet (the
 reviewer's reading of each version is in the section above). One joint
 under the PD, six floating; every run ended by the operator; no failed
 bus read, no write failure, no motion stop, 1000.03 Hz in every run;
-the operator reported no hum and nothing unusual besides the pan's
-known swing. Each log passes `check_float_log.py --pd`. Raw logs are in
+the operator reported nothing unusual besides the pan's swing after
+D1 and D2. Each log passes `check_float_log.py --pd`. Raw logs are in
 the private archive (`near1k-s17-20261209/`).
 
 | Run | Setting | Release | Largest excursion | At rest, 2 to 4 s after the step | Fastest | Earlier, with `kd=0.25` |
