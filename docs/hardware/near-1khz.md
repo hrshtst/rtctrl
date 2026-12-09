@@ -5682,3 +5682,104 @@ row: 1.67 rad/s read as 1.41) and only after the step. It now uses the
 program's own largest speed of every arm joint from the engagement on
 (the log's `max_speed_rad_s`) and computes its own over a window of 50
 ms by the rows' times.
+
+### Sitting 16: the tilt's lifting step with a 2.0 Nm cap, three times (2026-12-09)
+
+Three powered runs of one command on the operator's build of `26d7a95`,
+after one torque-off probe (60,002 cycles, largest period 1.300 ms, no
+failed read or write). Logs in `~/rtctrl-hw/near1k-s16-20261209/`. The
+first bus scan of the sitting found no servo; the second found all
+eight.
+
+```text
+x7_pd --loop reply --joint tilt --level A --gains kp=12,cap=2 --velocity-hysteresis --rest-on-grid --step positive --lift-only
+```
+
+The reviewer cleared this run (T6) under the sheet's fourth version,
+with the stronger setting (T7, `kp=15,kd=0.5,cap=2.5`) only after a T6
+that the completion rule calls `SHORT`. T7 was not run.
+
+| Log | Lean and elbow at the release | Gravity term | The lift | At rest | Largest speed over 50 ms | Rule |
+|---|---|---|---|---|---|---|
+| `t6-lift-cap20.csv` | 24.7 deg forward, 114 deg | +1.77 Nm | peak after 0.33 s, 2.38 deg past the reference; the cap on 15 rows | 1.76 deg past, against -0.37 Nm | 1.07 rad/s | `UNDECIDED` (past) |
+| `t6-lift-cap20-2.csv` | 22.0 deg forward, 110 deg | +1.79 Nm | peak after 0.31 s, 1.93 deg past; the cap on 14 rows | 1.57 deg past, against -0.33 Nm | 1.01 rad/s | `UNDECIDED` (past) |
+| `t6-lift-cap20-3.csv` | 40.1 deg forward, 86 deg | +2.52 Nm | no overshoot, at its resting place after 0.39 s; the cap on 31 rows | 0.79 deg short, with +0.17 Nm | 0.67 rad/s | `UNDECIDED` (reading spans 3 counts) |
+
+All three logs pass `check_float_log.py --pd`; no run has a failed read
+or write, a limiter row or a motion stop. One feedback interval of the
+first run was 2.74 ms; the others stay under 1.2 ms.
+
+**The two repeats were not in the sheet.** The sheet repeats T6 only
+after a refused step. The owner and the developer decided both repeats
+between the runs, each after the log check:
+
+- **After the first run:** the floating forearm twist (servo ID 6) was
+  still rolling at the release (26 degrees in all, at about 5 degrees a
+  second, at rest about 4 s before the step), and the lean was 24.7 degrees
+  where the sheet asks for 30 to 40.
+- **After the second:** every joint was still at the release, but the
+  lean was 22.0 degrees. Between `READY` and the release the tilt had
+  come up in the operator's hand, by 8.8 degrees in the first run and by
+  4.1 in the second: the float carries the arm's weight from `READY` on.
+- **The third run** was released at 40.1 degrees.
+
+**The lift check took the step in all three.** Each `# pd_lift:` line
+has a lift at the engagement and at the step's time. The gravity term
+changed by at most 0.0012 Nm in the 8 s between, and the reading not at
+all.
+
+**What the three runs say about the setting.**
+
+- **Under the heavy load it has enough push and stops well.** From 40.1
+  degrees (gravity term 2.52 Nm) the tilt lifts 9.2 degrees without
+  overshoot and rests 0.79 degree short. With `kp=10,cap=1.5` the same
+  step from 38.1 degrees (2.51 Nm) stood at the cap in sitting 15.
+- **Under the lighter load it stops in the wrong place.** From 22 to 25
+  degrees (1.77 to 1.79 Nm) it passes its reference by 1.9 to 2.4
+  degrees and friction holds it 1.6 to 1.8 degrees past, against a
+  returning feedback of 0.33 to 0.37 Nm. With `kp=10,cap=1.5` the step
+  from 22 and 24 degrees (1.82 and 1.95 Nm) ended 0.55 and 0.71 degree
+  short in sitting 15.
+- **The runs do not separate the gain from the cap:** both differ from
+  sitting 15's setting.
+- **The floating upper-arm twist (servo ID 4) rolled after the two fast
+  lifts,** by 18.4 and 9.9 degrees over 1.5 to 2 s, and by 0.7 degree
+  after the slow one.
+
+**The third run's `UNDECIDED` comes from the encoder, not from a
+motion.** The rule calls the tilt at rest when its reading spans at
+most 2 counts from 2 s to 4 s after the step. There it reads one count
+on 1,992 of 2,000 rows, two counts lower on 5 single rows and one count
+higher on 3 single rows. The count between is never read in the whole
+run, although the lift passed it at about 140 counts a second (7 rows on
+the count below, then the count above). The same single rows
+raise `pd_osc.py`'s `swinging-at-rest` flag (2 reversals in one
+second).
+
+**Counts that are never read.** Counted in six logs of sittings 14
+and 16: a count is listed when it has no row although each neighbour
+has five or more.
+
+| Joint | Log | Counts in the range | Never read (counts from the zero) |
+|---|---|---|---|
+| Shoulder pan (ID 2) | `p4h-track.csv` | 1,377 | 160, 224, 288, 352, 416, 480, 544, 656, 688, 928 |
+| Shoulder pan | `t6-lift-cap20-2.csv` | 15 | 32 |
+| Shoulder tilt (ID 3) | `t6-lift-cap20-2.csv` | 184 | -224 |
+| Shoulder tilt | `t6-lift-cap20-3.csv` | 169 | -352 |
+| Shoulder tilt | `t4h-track.csv`, `t6-lift-cap20.csv` | 255, 242 | none |
+| Upper-arm twist (ID 4) | `u4h-track.csv` | 425 | -32 |
+| Upper-arm twist | `t6-lift-cap20.csv` | 345 | 224, 352 |
+| Forearm twist (ID 6) | `u4h-track.csv`, `t6-lift-cap20.csv` | 1,048, 305 | 96 in both |
+
+- **Every one is a multiple of 16 counts from the zero,** and all but
+  two are multiples of 32.
+- **At such a place the reading steps by two counts,** so a joint
+  resting beside it flickers over two counts where another flickers
+  over one. In the second run the floating pan rested there (105 single
+  rows two counts away).
+- **What it means for the pan's swing at rest is not examined.** The
+  count is an observation; why these counts are skipped is not known.
+
+**The completion rule stays as it was for these runs.** Its answers
+above are the rule's, unchanged. Its rest test counts a skipped count
+as travel and has to be corrected before the rule is used again.

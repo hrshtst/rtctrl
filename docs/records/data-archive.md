@@ -878,3 +878,23 @@ Kept on the same volume as the control-rate sections; checksums taken
 | `p6k-step-pos-3.csv` | Shoulder pan, +5 deg step with `kd=0.125`: taken, 2.03 deg too far, 1.14 rad/s; swings for about 6 s after it, then quiet | `d06d532260af133b8138fc553c56080433fe66ba4b82561b13f4e25fb85d3786` |
 | `t5-lift-cap15-4.csv` | Shoulder tilt, the same step from 21.6 deg forward (gravity term 1.82 Nm, the cap 0.82 of it): lifts 9.49 deg, 0.68 rad/s, the cap on 77 rows, 0.55 deg short at rest; ended by the motion stop 7.05 s after the step, when the floating forearm twist (servo ID 6) was 30.1 deg from its release reading (the upper-arm twist 18.7 deg) | `543720c454a5bc7b01ba63ca9efd8633e90afaf0be7551d91d1c80903fb7d10e` |
 | `t5-lift-cap15-5.csv` | Shoulder tilt, the same step from 23.9 deg forward (gravity term 1.95 Nm, the cap 0.77 of it): lifts 9.40 deg, 0.74 rad/s, the cap on 94 rows, 0.71 deg short at rest; the other joints stand | `e9d76a3aebf745da31368d9c746a24ab05b01d724d01dc9981c26cbb9d8319cb` |
+
+## `near1k-s16-20261209/` (near-1 kHz sitting 16, the shoulder tilt's lifting step with a 2.0 Nm cap, 2026-12-09)
+
+Three launches of `x7_pd --loop reply --joint tilt --level A --gains
+kp=12,cap=2 --velocity-hysteresis --rest-on-grid --step positive
+--lift-only` on the operator's build of `26d7a95`, after one torque-off
+probe. The tilt under the PD, the other six joints floating; every run
+ended by the operator, none with a failed bus read, a write failure or
+a motion stop. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor
+calibration. In the order the files were made. Kept on the same volume
+as the control-rate sections; checksums taken 2026-12-09.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 5 files (42 MiB); taken from the originals and verified on the copies | `e10b36e5b27a55c23bb89f99ac18fd48815cc02d9521aec6ab7fde9d4057ce15` |
+| `probe1.csv` | Torque-off probe at 11:52, reply-paced, 60 s: 60,002 cycles, largest period 1.300 ms, no read or write failures | `8be6933a84497fb3e97ad7eaa234d99e7a35ce55f03ad8bf3a9d75bb34b25d1a` |
+| `probe1.summary.toml` | Probe summary of the above | `594526876ffc3328bf55136325fed082b94ff0522cb275b0bff35101e79595a1` |
+| `t6-lift-cap20.csv` | Shoulder tilt (servo ID 3), +10 deg step from 24.7 deg forward (gravity term 1.77 Nm): peak 2.38 deg past the reference after 0.33 s, 1.07 rad/s, the cap on 15 rows, at rest 1.76 deg past against 0.37 Nm; the floating forearm twist (servo ID 6) still rolling at the release, the floating upper-arm twist (servo ID 4) travels 18.4 deg after the lift | `d01b09b77724051f5757d548861d83d3a3fe96e6b50ed3013fd79e0d8f0c87bb` |
+| `t6-lift-cap20-2.csv` | Shoulder tilt, the same step from 22.0 deg forward (1.79 Nm), every joint still at the release: peak 1.93 deg past after 0.31 s, 1.01 rad/s, the cap on 14 rows, at rest 1.57 deg past against 0.33 Nm; the upper-arm twist travels 9.9 deg after the lift | `3c3fede2cfda3677c9cfc27251fbe88089ef2c322bea3e1cca049ff46a636053` |
+| `t6-lift-cap20-3.csv` | Shoulder tilt, the same step from 40.1 deg forward (2.52 Nm): no overshoot, 0.67 rad/s, the cap on 31 rows, at rest 0.79 deg short with 0.17 Nm; the reading at rest has single rows two counts lower across a count that is never read | `760df6799aa42f40dc20555fe57dc13a812f4e14dddab480433e0a882714140f` |
