@@ -5997,7 +5997,7 @@ the private archive (`near1k-s17-20261209/`).
 | D5, elbow +10 deg | `kd=0.3125` | 50 deg, elbow 100 | 1.34 past at 0.25 s | at rest, 1.24 past, -0.173 Nm | 1.20 | 1.43 past; 1.34 past; 1.29 |
 | D6, elbow -10 deg | `kd=0.3125` | 44 deg, elbow 102 | none: 1.04 short at 0.17 s | at rest, 1.12 short, -0.157 Nm | 1.26 | none; 0.17 short; 1.35 |
 | D7, tilt lift | `kp=12,kd=0.5,cap=2` | 15.7 deg forward, elbow 132, gravity term 1.26 Nm | 1.32 past at 0.29 s | at rest, 0.99 past, -0.208 Nm | 1.11 | sitting 16 at 1.77 and 1.79 Nm: 2.37 and 1.93 past, at rest 1.76 and 1.57 past, 1.07 and 1.01 |
-| D8, tilt lift | `kp=12,kd=0.5,cap=2` | 45.2 deg forward, elbow 82, 2.67 Nm | none: lifts 7.2 deg | at rest, 2.90 short, +0.607 Nm | 0.54 | sitting 16 at 2.52 Nm: at rest 0.79 short, 0.67 |
+| D8, tilt lift | `kp=12,kd=0.5,cap=2` | 45.2 deg forward, elbow 82, 2.67 Nm | none: lifts 7.2 deg | at rest, 2.90 short, +0.607 Nm | 0.52 | sitting 16 at 2.52 Nm: at rest 0.79 short, 0.67 |
 
 **Pan (`kd=0.375`).**
 
@@ -6016,30 +6016,55 @@ the private archive (`near1k-s17-20261209/`).
 degree. The one-joint model had given 0.6 degree past with the logged
 friction and 1.05 with half of it.
 
-**Elbow (`kd=0.3125`): no clear gain.** Straightening it still passes
-its place and stays (1.24 degree against 1.34); bending it now stops
-1.12 short where it stopped 0.17 short before. In both runs the PD
-holds with about -0.16 Nm at rest. The elbow stops where its friction
-catches it, about 1.2 degree from its place on either side.
+**Elbow (`kd=0.3125`): no clear gain.**
+
+- **Both runs rest on the positive side of their reference** in the
+  joint's coordinate: D5 1.24 degree past a positive step, D6 1.12
+  short of a negative one, with -0.173 and -0.157 Nm from the PD. That
+  is a bias in one direction, not a band on either side.
+- **With `kd=0.25` the two rests were on the same side** (1.34 and 0.17
+  degree), so D5 gained 0.10 degree and D6's error grew from 0.17 to
+  1.12.
+- **What sets the bias is not identified** by these runs.
 
 **Tilt (`kp=12,kd=0.5,cap=2`): not established as the candidate.**
 
 - **The sheet's rule:** both runs finish cleanly and pass the run
   checks; the loads are 1.41 Nm apart; D7 meets the mark (at rest
-  within 1 degree) by 0.01 degree, D8 does not.
-- **The doubled damping tames the light lift** (1.32 degree past at
-  1.26 Nm against 1.9 to 2.4 at 1.8 Nm with `kd=0.25`) **and brakes the
-  heavy one too early** (2.90 short at 2.67 Nm against 0.79 short at
-  2.52 Nm). At rest the PD pushes with 0.61 Nm and the tilt does not
-  move: its friction band at this gain reaches at least 2.9 degrees.
-- **Damping moves the stopping place inside that band and does not
-  narrow it,** as the one-joint model said (0.8 past and 1.6 short);
-  the arm shows it more strongly.
-- **The floating upper-arm twist rolled 24.8 degrees after D7's lift**
-  (released 14 degrees to one side), 5 degrees short of the program's
-  stop; in D8, released 7 degrees to the other side, it did not move.
+  within 1 degree) at +0.99 degree, D8 misses it at -2.90.
+- **The miss is established more firmly than its cause.** In D8 the
+  tilt stayed at rest with +0.607 Nm of feedback from the PD. Friction
+  and an error of the gravity term can both be in that balance; the run
+  does not separate them.
+- **The runs do not isolate the doubled damping's effect:** D7 was
+  lighter than the earlier shallow lifts (1.26 Nm against 1.77 and
+  1.79) and D8 heavier than the earlier deep one (2.67 against 2.52).
+  The lighter lift passed by less (1.32 degree against 1.9 to 2.4), the
+  heavier one stopped further short (2.90 against 0.79).
+- **The one-joint model's reading stays a hypothesis:** damping moves
+  the stopping place inside a friction band and does not narrow it (it
+  gave 0.8 past and 1.6 short). A friction feedforward that follows the
+  load is a reasonable proposal to examine; these runs do not give its
+  size.
+- **The floating upper-arm twist rolled 24.8 degrees after D7's step,**
+  25.4 degrees from its place at the release, which is what the
+  program's 30 degree stop measures: 4.6 degrees were left. In D8 it
+  did not move.
 
-**Against the simulations.** No run came near the nearly free rigid
-arm's speeds (the elbow 1.20 and 1.26 rad/s against 1.72; the tilt 1.11
-against 1.63), and none showed the springy screen's swing or reached
-its stop.
+**Against the simulations.**
+
+- **Elbow and tilt stayed well below the nearly free rigid arm's
+  speeds:** 1.20 and 1.26 rad/s against 1.72; 1.11 against 1.63.
+- **The pan's D2 came close:** 0.89 rad/s against 0.95 (D1: 0.77). The
+  twist reached 0.77 and 0.71 against 0.89.
+- **No run showed the springy screen's swing** or reached its stop.
+
+**After the reviewer's reading** (2026-12-09). He ran the checker and
+the assessment again on the eight logs, compared the ten files with the
+manifest's checksums, and agrees with the gain decisions: `kd=0.375`
+as the pan's candidate, `kd=0.3125` as the twist's, the elbow left at
+`kd=0.25`, the tilt's setting not established. The elbow's and the
+tilt's paragraphs and the comparison with the simulations above are as
+corrected after his reading (the elbow's bias in one direction, the
+tilt's cause left open, the twist's travel from the release, D8's speed
+as the program measured it, the pan's speed against the simulation).
