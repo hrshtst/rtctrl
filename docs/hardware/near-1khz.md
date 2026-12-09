@@ -6358,7 +6358,8 @@ floating. Every cell has the same gains and bounds: kp 12, kd 0.5, cap
 while the reading stayed within one count over the 0.2 s before.)
 
 - **The full simulation agrees with the one-joint model** within half a
-  degree in every cell.
+  degree in the largest and the rms error of every cell; the error at
+  the end differs by up to 1.5 degrees.
 - **On the nominal and the stickier plant the load-following levels
   roughly halve the rms error.**
 - **On the plant with half the friction the fixed level is better:**
