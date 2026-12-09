@@ -49,7 +49,13 @@ inline bool stepIsLift(double q_rad, double tau_gravity_nm, int sign) {
 // (setTrackFeedforward):
 //
 //   + ramp * clamp(model_i + rotor_i ddq_ref_i
-//                  + friction_i tanh(dq_ref_i / blend_i), +-ff_limit_i)
+//                  + level_i tanh(dq_ref_i / blend_i), +-ff_limit_i)
+//
+//   level_i = friction_i + (lift ? load_lift_i : load_lower_i) |g_i(q)|
+//
+// with lift when dq_ref_i g_i(q) > 0 (the reference moves the way the
+// gravity term pushes: against gravity); both load shares are 0 unless set,
+// and the level is then friction_i alone.
 //
 // With a track, a joint can also bound the whole torque added to its
 // gravity term, the capped feedback, the bias and that ramped feedforward
@@ -125,8 +131,9 @@ class JointPd : public Controller {
     double tau_ff = 0.0;
     bool ff_clamped = false;  // the feedforward's bound acted in this update
     // [Nm] the three terms the feedforward asked for in this update, before
-    // its bound and the ramp: model_i, rotor ddq_ref_i and friction
-    // tanh(dq_ref_i / blend); 0 when the joint has no feedforward then
+    // its bound and the ramp: model_i, rotor ddq_ref_i and the friction
+    // level times tanh(dq_ref_i / blend) (TrackFeedforward); 0 when the
+    // joint has no feedforward then
     double ff_model = 0.0;
     double ff_rotor = 0.0;
     double ff_friction = 0.0;
@@ -433,7 +440,9 @@ class JointPd : public Controller {
 
   // Feedforward of enabled joint i while a motion is followed (startTrack):
   //
-  //   ff_i = model_i + rotor ddq_ref_i + friction tanh(dq_ref_i / blend)
+  //   ff_i = model_i + rotor ddq_ref_i + level tanh(dq_ref_i / blend)
+  //
+  //   level = friction + (lift ? load_lift : load_lower) |g_i|
   //
   // bounded to +-limit (an update in which the bound acts is counted,
   // ffClampedUpdates), scaled by the gain ramp and added outside the cap
@@ -444,15 +453,32 @@ class JointPd : public Controller {
   // the bound and the ramp. model_i is the chain model's
   // dynamic term when it is switched on (setTrackModelFeedforward), 0
   // otherwise. A limit of 0 (the default) gives the joint no feedforward.
+  //
+  // The friction level follows the load when a load share is set: g_i is
+  // the joint's gravity term at the MEASURED posture of the update (the
+  // command's element before feedback, bias or feedforward is added,
+  // Telemetry::tau_g), and lift is dq_ref_i g_i > 0, the reference moving
+  // the way the gravity term pushes, that is against gravity (the shoulder
+  // tilt's resistance grows with the load it carries, lifting more than
+  // lowering: docs/hardware/near-1khz.md). A reference at rest gives no
+  // friction term whatever the load (tanh(0) = 0). The bound acts on the
+  // three terms' sum, so a level at or above it does not by itself mean a
+  // bound acting. With both shares 0 (the default) the level is friction
+  // alone, exactly as without them.
   struct TrackFeedforward {
     double rotor = 0.0;     // [kg m^2] times the reference's acceleration
-    double friction = 0.0;  // [Nm] times tanh(reference rate / blend)
+    double friction = 0.0;  // [Nm] the level's constant part
     double blend = 0.02;    // [rad/s]
     double limit = 0.0;     // [Nm] bound on |ff_i|; 0 = no feedforward
+    // the level's share of |g_i| [-] when the reference lifts (dq_ref_i
+    // g_i > 0), and otherwise (lowering, or g_i = 0)
+    double load_lift = 0.0;
+    double load_lower = 0.0;
   };
   // Before the first update() only. Throws (as setJoint) on a bad joint,
-  // a joint that is not enabled, a negative or non-finite rotor, friction
-  // or limit, and a blend that is not positive and finite.
+  // a joint that is not enabled, a negative or non-finite rotor, friction,
+  // limit, load_lift or load_lower, and a blend that is not positive and
+  // finite.
   void setTrackFeedforward(int i, const TrackFeedforward& ff) {
     if (started()) {
       throw std::logic_error("JointPd: setTrackFeedforward after start");
@@ -462,7 +488,9 @@ class JointPd : public Controller {
         !std::isfinite(ff.rotor) || !(ff.friction >= 0.0) ||
         !std::isfinite(ff.friction) || !(ff.limit >= 0.0) ||
         !std::isfinite(ff.limit) || !(ff.blend > 0.0) ||
-        !std::isfinite(ff.blend)) {
+        !std::isfinite(ff.blend) || !(ff.load_lift >= 0.0) ||
+        !std::isfinite(ff.load_lift) || !(ff.load_lower >= 0.0) ||
+        !std::isfinite(ff.load_lower)) {
       throw std::invalid_argument("JointPd: invalid track feedforward");
     }
     joints_[i].ff = ff;
@@ -861,7 +889,16 @@ class JointPd : public Controller {
         if (track_ff && j.ff.limit > 0.0) {
           ff_model = trk_model_[i];
           ff_rotor = j.ff.rotor * ddq_ref;
-          ff_friction = j.ff.friction * std::tanh(dq_ref / j.ff.blend);
+          // the friction level: its constant part, and with a load share
+          // that share of the gravity term of this update's measured
+          // posture (tau_g, taken before anything was added to the
+          // command), by the direction the reference moves relative to it
+          const double load =
+              dq_ref * tau_g > 0.0 ? j.ff.load_lift : j.ff.load_lower;
+          const double level =
+              load > 0.0 ? j.ff.friction + load * std::fabs(tau_g)
+                         : j.ff.friction;
+          ff_friction = level * std::tanh(dq_ref / j.ff.blend);
           const double ff = ff_model + ff_rotor + ff_friction;
           const double bounded = std::clamp(ff, -j.ff.limit, j.ff.limit);
           ff_clamped = bounded != ff;

@@ -3546,6 +3546,362 @@ TEST_CASE("JointPd's telemetry: the feedforward's three terms, before its "
   CHECK(ramped > 1000);
 }
 
+// The friction level that follows the load (TrackFeedforward's load_lift
+// and load_lower). The elbow's gravity term at the fixture's pose depends
+// on the shoulder tilt's reading (joint 1, not enabled): with the tilt at
+// -0.6 rad it is +0.85 to +1.30 Nm over the elbow's readings of these
+// motions (-1.0 to -0.125 rad), with the tilt at +1.5 rad -0.59 to -1.23
+// Nm. The elbow reads its reference of the update before, so its gravity
+// term is that of the measured posture, never far from the reference's.
+namespace {
+constexpr double kTiltGravityUp = -0.6;  // the elbow's gravity term > 0
+constexpr double kTiltGravityDown = 1.5;  // ... < 0
+
+// The level the law uses on a joint in the last update, from its
+// telemetry: the header's expression, so a comparison is exact.
+double ffLevel(const TrackFeedforward& ff, const JointPd::Telemetry& tm) {
+  const double load =
+      tm.dq_ref * tm.tau_g > 0.0 ? ff.load_lift : ff.load_lower;
+  return load > 0.0 ? ff.friction + load * std::fabs(tm.tau_g)
+                    : ff.friction;
+}
+
+// The elbow and the wrist under PD (trackJoints), the shoulder tilt read
+// at `tilt`, the elbow's feedforward `ff`, the track started on `motion`
+// after the first update.
+void loadTrack(Fixture& f, const Trajectory& motion,
+               const TrackFeedforward& ff, double tilt) {
+  trackJoints(f);
+  f.state.q[1] = tilt;
+  f.pd.setTrackFeedforward(kElbowJoint, ff);
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, trackOptions()));
+}
+}  // namespace
+
+TEST_CASE("JointPd's track feedforward with zero load shares is the "
+          "constant friction level",
+          "[joint_pd]") {
+  // The defaults and explicit zeros: the friction term is friction x
+  // tanh(dq_ref / blend) to the bit on every update, with the elbow's
+  // gravity term large (over 1 Nm) and the reference reversing, and the
+  // two fixtures' commands and telemetry are the same.
+  const ReversingMotion motion(0.25, kMotionS);
+  TrackFeedforward ff;
+  ff.rotor = 0.02;
+  ff.friction = 0.3;
+  ff.limit = 0.25;
+  TrackFeedforward zeros = ff;
+  zeros.load_lift = 0.0;
+  zeros.load_lower = 0.0;
+  Fixture a;  // the defaults
+  Fixture b;  // explicit zeros
+  loadTrack(a, motion, ff, kTiltGravityUp);
+  loadTrack(b, motion, zeros, kTiltGravityUp);
+  int moving = 0;
+  int bounded = 0;
+  for (int k = 1; k <= kTrkDecideK + 2048 + 100; ++k) {
+    for (Fixture* f : {&a, &b}) {
+      followReference(*f);
+      f->step(k * kBinDt);
+    }
+    INFO("k " << k);
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      REQUIRE(a.cmd.tau[i] == b.cmd.tau[i]);
+    }
+    requireSameTelemetry(a.pd.telemetry(kElbowJoint),
+                         b.pd.telemetry(kElbowJoint));
+    const auto& tm = a.pd.telemetry(kElbowJoint);
+    REQUIRE(tm.tau_g == a.ref.tau[kElbowJoint]);
+    REQUIRE(tm.tau_g > 0.5);
+    if (a.pd.trackState() == TrackState::kPending) continue;
+    REQUIRE(tm.ff_friction == ff.friction * std::tanh(tm.dq_ref / ff.blend));
+    REQUIRE(tm.tau_ff == std::clamp(rawFf(ff, tm, 0.0), -ff.limit, ff.limit));
+    if (tm.dq_ref != 0.0) ++moving;
+    if (tm.ff_clamped) ++bounded;
+  }
+  CHECK(a.pd.trackState() == TrackState::kDone);
+  CHECK(moving > 2000);
+  CHECK(bounded > 100);
+  CHECK(a.pd.ffClampedUpdates(kElbowJoint) ==
+        static_cast<std::uint64_t>(bounded));
+}
+
+TEST_CASE("JointPd's track feedforward level: opposite gravity terms swap "
+          "the load share for the same reference direction",
+          "[joint_pd]") {
+  // The elbow's reference moves one way only (trackMotion: on through the
+  // home move and the motion). With the elbow's gravity term positive the
+  // reference lifts and the level is friction + load_lift |g|; with it
+  // negative the reference lowers and the level is friction + load_lower
+  // |g|. The bound is far away, so the three terms reach the torque.
+  const MinJerkTrajectory motion = trackMotion();
+  TrackFeedforward ff;
+  ff.rotor = 0.02;
+  ff.friction = 0.05;
+  ff.limit = 10.0;
+  ff.load_lift = 0.4;
+  ff.load_lower = 0.1;
+  Fixture up;
+  Fixture down;
+  loadTrack(up, motion, ff, kTiltGravityUp);
+  loadTrack(down, motion, ff, kTiltGravityDown);
+  int lifting = 0;
+  int lowering = 0;
+  for (int k = 1; k <= kTrkDecideK + 2048 + 100; ++k) {
+    INFO("k " << k);
+    for (Fixture* f : {&up, &down}) {
+      followReference(*f);
+      f->step(k * kBinDt);
+      const auto& tm = f->pd.telemetry(kElbowJoint);
+      const bool is_up = f == &up;
+      INFO((is_up ? "gravity term up" : "gravity term down"));
+      REQUIRE(tm.tau_g == f->ref.tau[kElbowJoint]);
+      REQUIRE((is_up ? tm.tau_g > 0.5 : tm.tau_g < -0.5));
+      REQUIRE(tm.dq_ref >= 0.0);
+      if (f->pd.trackState() == TrackState::kPending) continue;
+      const double share = is_up ? ff.load_lift : ff.load_lower;
+      const double level = ff.friction + share * std::fabs(tm.tau_g);
+      REQUIRE(tm.ff_friction == level * std::tanh(tm.dq_ref / ff.blend));
+      REQUIRE(tm.ff_model == 0.0);
+      REQUIRE(tm.ff_rotor == ff.rotor * tm.ddq_ref);
+      REQUIRE_FALSE(tm.ff_clamped);
+      REQUIRE(tm.tau_ff == tm.ff_model + tm.ff_rotor + tm.ff_friction);
+      if (tm.dq_ref > 0.1) {
+        // past the blend (tanh(5) = 0.99991): about the level itself
+        REQUIRE(tm.ff_friction > 0.999 * level);
+        if (is_up) {
+          ++lifting;
+        } else {
+          ++lowering;
+        }
+      }
+    }
+  }
+  CHECK(up.pd.trackState() == TrackState::kDone);
+  CHECK(down.pd.trackState() == TrackState::kDone);
+  CHECK(lifting > 1000);
+  CHECK(lowering > 1000);
+}
+
+TEST_CASE("JointPd's track feedforward level: a reference at rest has no "
+          "friction term whatever the load",
+          "[joint_pd]") {
+  // Load shares at 0.6 with the elbow's gravity term over 0.8 Nm: the level
+  // is near 0.9 Nm, but on every update whose reference rate is zero (the
+  // rest on the first frame, the motion's first update and its end) the
+  // friction term is 0, and with the reference's acceleration 0 there the
+  // feedforward is 0.
+  const MinJerkTrajectory motion = trackMotion();
+  TrackFeedforward ff;
+  ff.rotor = 0.02;
+  ff.friction = 0.2;
+  ff.limit = 2.0;
+  ff.load_lift = 0.6;
+  ff.load_lower = 0.6;
+  Fixture f;
+  loadTrack(f, motion, ff, kTiltGravityUp);
+  int at_rest = 0;
+  int moving = 0;
+  bool rest_seen = false;
+  bool done_seen = false;
+  for (int k = 1; k <= kTrkDecideK + 2048 + 300; ++k) {
+    followReference(f);
+    f.step(k * kBinDt);
+    INFO("k " << k);
+    const auto& tm = f.pd.telemetry(kElbowJoint);
+    const TrackState s = f.pd.trackState();
+    REQUIRE(tm.tau_g > 0.8);
+    if (s == TrackState::kPending) continue;
+    if (tm.dq_ref == 0.0) {
+      REQUIRE(tm.ff_friction == 0.0);
+      REQUIRE(tm.ddq_ref == 0.0);
+      REQUIRE(tm.tau_ff == 0.0);
+      REQUIRE_FALSE(tm.ff_clamped);
+      ++at_rest;
+      if (s == TrackState::kHomeRest) rest_seen = true;
+      if (s == TrackState::kDone) done_seen = true;
+    } else {
+      REQUIRE(tm.ff_friction ==
+              ffLevel(ff, tm) * std::tanh(tm.dq_ref / ff.blend));
+      ++moving;
+    }
+  }
+  CHECK(rest_seen);
+  CHECK(done_seen);
+  CHECK(at_rest > 300);
+  CHECK(moving > 2000);
+  CHECK(f.pd.ffClampedUpdates(kElbowJoint) == 0);
+}
+
+TEST_CASE("JointPd's track feedforward level through a reversal: the "
+          "friction term changes sign and share while the rotor's term "
+          "carries on",
+          "[joint_pd]") {
+  // The elbow out by 0.25 rad and back (ReversingMotion) with its gravity
+  // term positive: out, the reference lifts (load_lift), back it lowers
+  // (load_lower). At the reversal the acceleration is at its largest,
+  // -1.23 rad/s^2, so the rotor's term (rotor 1 kg m^2) is near -1.23 Nm
+  // on both sides while the friction term passes through zero and changes
+  // its share.
+  const ReversingMotion motion(0.25, kMotionS);
+  TrackFeedforward ff;
+  ff.rotor = 1.0;
+  ff.friction = 0.05;
+  ff.limit = 10.0;
+  ff.load_lift = 0.4;
+  ff.load_lower = 0.27;
+  Fixture f;
+  loadTrack(f, motion, ff, kTiltGravityUp);
+  int lifting = 0;
+  int lowering = 0;
+  int sign_changes = 0;
+  double last_friction = 0.0;
+  double rotor_before = 0.0;  // the rotor's term just before the change
+  double rotor_after = 0.0;   // ... and just after
+  double before = 0.0;        // the friction term just before the change
+  double after = 0.0;         // ... and just after
+  for (int k = 1; k <= kTrkDecideK + 2048 + 100; ++k) {
+    followReference(f);
+    f.step(k * kBinDt);
+    INFO("k " << k);
+    const auto& tm = f.pd.telemetry(kElbowJoint);
+    if (f.pd.trackState() != TrackState::kTracking) continue;
+    REQUIRE(tm.tau_g > 0.5);
+    REQUIRE(tm.ff_rotor == ff.rotor * tm.ddq_ref);
+    const bool lift = tm.dq_ref > 0.0;
+    const double share = lift ? ff.load_lift : ff.load_lower;
+    const double level = ff.friction + share * std::fabs(tm.tau_g);
+    REQUIRE(tm.ff_friction == level * std::tanh(tm.dq_ref / ff.blend));
+    if (lift) {
+      ++lifting;
+    } else if (tm.dq_ref < 0.0) {
+      ++lowering;
+    }
+    // the bound far away: the three terms' sum, at full ramp
+    REQUIRE_FALSE(tm.ff_clamped);
+    REQUIRE(tm.tau_ff == tm.ff_model + tm.ff_rotor + tm.ff_friction);
+    if (last_friction > 0.0 && tm.ff_friction < 0.0) {
+      ++sign_changes;
+      before = last_friction;
+      after = tm.ff_friction;
+      rotor_after = tm.ff_rotor;
+    }
+    if (tm.ff_friction != 0.0) {
+      last_friction = tm.ff_friction;
+      if (sign_changes == 0) rotor_before = tm.ff_rotor;
+    }
+  }
+  CHECK(f.pd.trackState() == TrackState::kDone);
+  CHECK(lifting > 900);
+  CHECK(lowering > 900);
+  CHECK(sign_changes == 1);
+  // the rotor's term on both sides of the change: near its peak
+  CHECK(rotor_before < -1.2);
+  CHECK(rotor_after < -1.2);
+  // the friction term is small on both sides (within the blend), of
+  // opposite signs
+  CHECK(before > 0.0);
+  CHECK(after < 0.0);
+  CHECK(before < 0.1);
+  CHECK(after > -0.1);
+}
+
+TEST_CASE("JointPd's track feedforward bound acts on the three terms' sum: "
+          "a level at or above it is not a bound by itself",
+          "[joint_pd]") {
+  // ReversingMotion's first half: the reference's rate is positive and its
+  // acceleration turns from positive to negative at s = 0.5 s. A friction
+  // level of 0.3 + 0.6 |g| (over 0.93 Nm with the elbow's gravity term
+  // above 1.06 Nm) above the 0.8 Nm bound, a rotor of 1 kg m^2 (its term up
+  // to +-1.23 Nm): where the rotor's term opposes the friction term, the
+  // sum lies inside the bound and nothing is bounded or counted although
+  // the friction term alone is beyond it; where it adds to it, or is
+  // small, the sum is beyond the bound and is bounded and counted.
+  const ReversingMotion motion(0.25, kMotionS);
+  TrackFeedforward ff;
+  ff.rotor = 1.0;
+  ff.friction = 0.3;
+  ff.limit = 0.8;
+  ff.load_lift = 0.6;
+  ff.load_lower = 0.6;
+  Fixture f;
+  loadTrack(f, motion, ff, kTiltGravityUp);
+  std::uint64_t count = 0;
+  int inside_over_level = 0;  // friction term beyond the bound, sum inside
+  int outside = 0;            // the sum beyond the bound
+  for (int k = 1; k <= kTrkDecideK + 2048 + 100; ++k) {
+    followReference(f);
+    f.step(k * kBinDt);
+    INFO("k " << k);
+    const auto& tm = f.pd.telemetry(kElbowJoint);
+    const TrackState s = f.pd.trackState();
+    if (s != TrackState::kPending) {
+      const double raw = tm.ff_model + tm.ff_rotor + tm.ff_friction;
+      const double bounded = std::clamp(raw, -ff.limit, ff.limit);
+      REQUIRE(tm.tau_ff == bounded);
+      REQUIRE(tm.ff_clamped == (bounded != raw));
+      REQUIRE(tm.ff_friction ==
+              ffLevel(ff, tm) * std::tanh(tm.dq_ref / ff.blend));
+      if (tm.ff_clamped) ++count;
+      if (s == TrackState::kTracking && tm.dq_ref > 0.0) {
+        REQUIRE(ffLevel(ff, tm) >= ff.limit);
+        if (!tm.ff_clamped && tm.ff_friction > ff.limit) {
+          REQUIRE(tm.ff_rotor < 0.0);
+          ++inside_over_level;
+        }
+        if (tm.ff_clamped) ++outside;
+      }
+    }
+    REQUIRE(f.pd.ffClampedUpdates(kElbowJoint) == count);
+  }
+  CHECK(f.pd.trackState() == TrackState::kDone);
+  CHECK(inside_over_level > 100);
+  CHECK(outside > 100);
+}
+
+TEST_CASE("JointPd refuses an invalid load share of the track feedforward",
+          "[joint_pd]") {
+  const double nan = std::nan("");
+  const double inf = std::numeric_limits<double>::infinity();
+  TrackFeedforward ok;
+  ok.rotor = 0.02;
+  ok.friction = 0.05;
+  ok.limit = 1.0;
+  ok.load_lift = 0.4;
+  ok.load_lower = 0.27;
+  Fixture f;
+  f.pd.setJoint(kElbowJoint, 2.0, 0.1, 0.5);
+  for (const double bad : {-1e-12, -1.0, nan, inf, -inf}) {
+    INFO("bad " << bad);
+    TrackFeedforward ff = ok;
+    ff.load_lift = bad;
+    CHECK_THROWS_AS(f.pd.setTrackFeedforward(kElbowJoint, ff),
+                    std::invalid_argument);
+    ff = ok;
+    ff.load_lower = bad;
+    CHECK_THROWS_AS(f.pd.setTrackFeedforward(kElbowJoint, ff),
+                    std::invalid_argument);
+  }
+  // valid: zero, these values, and a share above 1 (the law has no upper
+  // bound; x7_pd's option has one)
+  TrackFeedforward zero = ok;
+  zero.load_lift = 0.0;
+  zero.load_lower = 0.0;
+  CHECK_NOTHROW(f.pd.setTrackFeedforward(kElbowJoint, zero));
+  CHECK_NOTHROW(f.pd.setTrackFeedforward(kElbowJoint, ok));
+  TrackFeedforward large = ok;
+  large.load_lift = 2.0;
+  CHECK_NOTHROW(f.pd.setTrackFeedforward(kElbowJoint, large));
+  // the defaults are zero
+  CHECK(TrackFeedforward{}.load_lift == 0.0);
+  CHECK(TrackFeedforward{}.load_lower == 0.0);
+  // not after the start
+  f.step(0.0);
+  CHECK_THROWS_AS(f.pd.setTrackFeedforward(kElbowJoint, ok),
+                  std::logic_error);
+}
+
 TEST_CASE("JointPd refuses a track with an invalid loss watch",
           "[joint_pd]") {
   const MinJerkTrajectory motion = trackMotion();
