@@ -898,3 +898,29 @@ as the control-rate sections; checksums taken 2026-12-09.
 | `t6-lift-cap20.csv` | Shoulder tilt (servo ID 3), +10 deg step from 24.7 deg forward (gravity term 1.77 Nm): peak 2.38 deg past the reference after 0.33 s, 1.07 rad/s, the cap on 15 rows, at rest 1.76 deg past against 0.37 Nm; the floating forearm twist (servo ID 6) still rolling at the release, the floating upper-arm twist (servo ID 4) travels 18.4 deg after the lift | `d01b09b77724051f5757d548861d83d3a3fe96e6b50ed3013fd79e0d8f0c87bb` |
 | `t6-lift-cap20-2.csv` | Shoulder tilt, the same step from 22.0 deg forward (1.79 Nm), every joint still at the release: peak 1.93 deg past after 0.31 s, 1.01 rad/s, the cap on 14 rows, at rest 1.57 deg past against 0.33 Nm; the upper-arm twist travels 9.9 deg after the lift | `3c3fede2cfda3677c9cfc27251fbe88089ef2c322bea3e1cca049ff46a636053` |
 | `t6-lift-cap20-3.csv` | Shoulder tilt, the same step from 40.1 deg forward (2.52 Nm): no overshoot, 0.67 rad/s, the cap on 31 rows, at rest 0.79 deg short with 0.17 Nm; the reading at rest has single rows two counts lower across a count that is never read | `760df6799aa42f40dc20555fe57dc13a812f4e14dddab480433e0a882714140f` |
+
+## `near1k-s17-20261209/` (near-1 kHz sitting 17, one step per large joint with more damping, 2026-12-09)
+
+Eight launches of `x7_pd --loop reply --level A --gains ...` on the
+operator's build of `26d7a95`, after one torque-off probe: the shoulder
+pan with `kd=0.375`, the upper-arm twist and the elbow with
+`kd=0.3125`, the shoulder tilt's lift with `kp=12,kd=0.5,cap=2` and
+`--lift-only`. One joint under the PD, the other six floating; every
+run ended by the operator, none with a failed bus read, a write failure
+or a motion stop. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps,
+vendor calibration. In the order the files were made. Kept on the same
+volume as the control-rate sections; checksums taken 2026-12-09.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 10 files (85 MiB); taken from the originals and verified on the copies | `cff5d25a72460332cb2ad39585850059bc84d44dd2d90ebe4d328ba9b141f0d0` |
+| `probe1.csv` | Torque-off probe at 13:35, reply-paced, 60 s: 60,002 cycles, largest period 1.475 ms, no read or write failures | `6068ca10d8f4a2d0ba4fed76056f89d2f78ae2e9a827471dccf22d01bb824a33` |
+| `probe1.summary.toml` | Probe summary of the above | `d3a04ebba913332ebf6942d0a7bb4450581298ece0c733ad0cf520e505d3986b` |
+| `d1-pan-pos.csv` | Shoulder pan (servo ID 2), `kd=0.375`, velocity hysteresis, +5 deg step: 0.19 deg past the reference after 0.17 s, 0.77 rad/s; quiet before the step, the known swing after it (span 3 counts, 47 of 2,000 rows outside the rest band) | `3b51afb175c74ced440290f3e7ac0e6bd2d27955ca1aa99cabad81e6c4b652ed` |
+| `d2-pan-neg.csv` | Shoulder pan, the same setting, -5 deg step: 0.54 deg past after 0.17 s, 0.89 rad/s; a weak swing after the step (21 of 2,001 rows outside the rest band, longest run 2) | `12fe9112db8438e79b5e06f78fdab22852c09b81c9ed9c40b0840d7498036434` |
+| `d3-twist-pos.csv` | Upper-arm twist (servo ID 4), `kd=0.3125`, velocity hysteresis, references on the grid, +5 deg step: 1.05 deg past after 0.21 s, 0.77 rad/s, at rest 0.28 deg short | `865599b67315a5989f5f070c8f5d9aea44a899a39ba96a0055365ce1f88e35c3` |
+| `d4-twist-neg.csv` | Upper-arm twist, the same setting, -5 deg step: 0.53 deg past after 0.22 s, 0.71 rad/s, at rest 0.11 deg short | `cf459940fb19e98678ee2dbdc47d9fe5db44967065903c84d0305a050da50966` |
+| `d5-elbow-pos.csv` | Elbow (servo ID 5), `kd=0.3125`, +10 deg step (straightening): 1.34 deg past after 0.25 s, 1.20 rad/s, the cap on 45 rows, at rest 1.24 deg past against 0.17 Nm | `b85855736239e1aa73307f5fb526072dfa3aeec7730976d8457434d5bebb25b6` |
+| `d6-elbow-neg.csv` | Elbow, the same setting, -10 deg step (bending): no overshoot, 1.26 rad/s, the cap on 31 rows, at rest 1.12 deg short with 0.16 Nm | `1a7d04676694c9f73b3840c1a7ba9ab0aa0e91bbd8490867248be3fe2a51ef23` |
+| `d7-tilt-shallow.csv` | Shoulder tilt (servo ID 3), `kp=12,kd=0.5,cap=2`, velocity hysteresis, references on the grid, `--lift-only`, +10 deg step from 15.7 deg forward (gravity term 1.26 Nm): 1.32 deg past after 0.29 s, 1.11 rad/s, the cap on 12 rows, at rest 0.99 deg past against 0.21 Nm; the floating upper-arm twist travels 24.8 deg after the lift | `889489a36aa5aff023e747c60b4d4b5c65994d81035952dd4670722781a15655` |
+| `d8-tilt-deep.csv` | Shoulder tilt, the same setting, the same step from 45.2 deg forward (2.67 Nm): lifts 7.2 deg without overshoot, 0.54 rad/s, the cap on 29 rows, at rest 2.90 deg short with 0.61 Nm | `0e196c28eaf316d290bbbe42669fa1d7966041b99bb9a3dcf4b65b27283bbd60` |

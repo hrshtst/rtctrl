@@ -5976,3 +5976,70 @@ ran on the arm).
   the same two figures. The third sheet takes `kd=0.3125` on the twist
   and the elbow and keeps 0.375 on the pan and `kp=12,kd=0.5,cap=2` on
   the tilt.
+
+### Sitting 17: one step per large joint with more damping (2026-12-09)
+
+Eight powered runs after one clean torque-off probe, on the operator's
+build of `26d7a95`, by the third version of the sitting's sheet (the
+reviewer's reading of each version is in the section above). One joint
+under the PD, six floating; every run ended by the operator; no failed
+bus read, no write failure, no motion stop, 1000.03 Hz in every run;
+the operator reported no hum and nothing unusual besides the pan's
+known swing. Each log passes `check_float_log.py --pd`. Raw logs are in
+the private archive (`near1k-s17-20261209/`).
+
+| Run | Setting | Release | Largest excursion | At rest, 2 to 4 s after the step | Fastest | Earlier, with `kd=0.25` |
+|---|---|---|---|---|---|---|
+| D1, pan +5 deg | `kd=0.375` | back lean 51 deg | 0.19 deg past at 0.17 s | swinging: span 3 counts, 47 of 2,000 rows outside the rest band, mean -0.05 deg | 0.77 rad/s | 0.89 past; 127 rows outside; 0.92 rad/s |
+| D2, pan -5 deg | `kd=0.375` | 52 deg | 0.54 past at 0.17 s | a weak swing: 21 of 2,001 rows outside (1.05 %, longest run 2), mean +0.01 | 0.89 | 0.98 past; 59 rows outside; 0.92 |
+| D3, twist +5 deg | `kd=0.3125` | 49 deg | 1.05 past at 0.21 s | at rest, 0.28 short, 0.040 Nm | 0.77 | 1.49 past; 0.08 short; 0.74 |
+| D4, twist -5 deg | `kd=0.3125` | 43 deg | 0.53 past at 0.22 s | at rest, 0.11 short | 0.71 | 0.97 past; 0.45 short; 0.80 |
+| D5, elbow +10 deg | `kd=0.3125` | 50 deg, elbow 100 | 1.34 past at 0.25 s | at rest, 1.24 past, -0.173 Nm | 1.20 | 1.43 past; 1.34 past; 1.29 |
+| D6, elbow -10 deg | `kd=0.3125` | 44 deg, elbow 102 | none: 1.04 short at 0.17 s | at rest, 1.12 short, -0.157 Nm | 1.26 | none; 0.17 short; 1.35 |
+| D7, tilt lift | `kp=12,kd=0.5,cap=2` | 15.7 deg forward, elbow 132, gravity term 1.26 Nm | 1.32 past at 0.29 s | at rest, 0.99 past, -0.208 Nm | 1.11 | sitting 16 at 1.77 and 1.79 Nm: 2.37 and 1.93 past, at rest 1.76 and 1.57 past, 1.07 and 1.01 |
+| D8, tilt lift | `kp=12,kd=0.5,cap=2` | 45.2 deg forward, elbow 82, 2.67 Nm | none: lifts 7.2 deg | at rest, 2.90 short, +0.607 Nm | 0.54 | sitting 16 at 2.52 Nm: at rest 0.79 short, 0.67 |
+
+**Pan (`kd=0.375`).**
+
+- **The overshoot falls to a fifth and a half** of what it was (0.19
+  and 0.54 degree against 0.89 and 0.98), at a little less speed.
+- **The swing is not cured, as the gear-play model said.** Quiet before
+  both steps; after D1 the known swing (ripple 29 to 35 mNm rms,
+  steady, 5 to 13 turns a second), after D2 a weaker one (12 to 17 mNm,
+  0 to 3 turns a second). The model had given 0.27 degree of overshoot
+  and 33 mNm of ripple for this damping.
+- **The rest test answers `MOVING` for both,** for D2 by one row over
+  the 1 percent limit; the limit was left as it is.
+
+**Twist (`kd=0.3125`).** Less overshoot in both directions (1.05 and
+0.53 degree against 1.49 and 0.97), at rest without a swing within 0.3
+degree. The one-joint model had given 0.6 degree past with the logged
+friction and 1.05 with half of it.
+
+**Elbow (`kd=0.3125`): no clear gain.** Straightening it still passes
+its place and stays (1.24 degree against 1.34); bending it now stops
+1.12 short where it stopped 0.17 short before. In both runs the PD
+holds with about -0.16 Nm at rest. The elbow stops where its friction
+catches it, about 1.2 degree from its place on either side.
+
+**Tilt (`kp=12,kd=0.5,cap=2`): not established as the candidate.**
+
+- **The sheet's rule:** both runs finish cleanly and pass the run
+  checks; the loads are 1.41 Nm apart; D7 meets the mark (at rest
+  within 1 degree) by 0.01 degree, D8 does not.
+- **The doubled damping tames the light lift** (1.32 degree past at
+  1.26 Nm against 1.9 to 2.4 at 1.8 Nm with `kd=0.25`) **and brakes the
+  heavy one too early** (2.90 short at 2.67 Nm against 0.79 short at
+  2.52 Nm). At rest the PD pushes with 0.61 Nm and the tilt does not
+  move: its friction band at this gain reaches at least 2.9 degrees.
+- **Damping moves the stopping place inside that band and does not
+  narrow it,** as the one-joint model said (0.8 past and 1.6 short);
+  the arm shows it more strongly.
+- **The floating upper-arm twist rolled 24.8 degrees after D7's lift**
+  (released 14 degrees to one side), 5 degrees short of the program's
+  stop; in D8, released 7 degrees to the other side, it did not move.
+
+**Against the simulations.** No run came near the nearly free rigid
+arm's speeds (the elbow 1.20 and 1.26 rad/s against 1.72; the tilt 1.11
+against 1.63), and none showed the springy screen's swing or reached
+its stop.
