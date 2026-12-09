@@ -47,10 +47,21 @@ stretch:
             step   from 2 s after the marker to the step row; from 2 s
                    after the step row to the last row
             track  waiting from 2 s after the marker; after from 1 s
-                   after the motion's end to its last row
+                   after the motion's end to its last row; and a dwell
+                   (below) from the motion's first row to 1 s after its
+                   end
   step    the 2 s from the step row
   moving  a track's home, rest and motion and the first second after
-          the motion
+          the motion (a dwell: its home and rest alone)
+
+A DWELL is a track whose motion asks nothing of the joint: pd_dq_ref (of
+every arm joint, in a log of x7_pd --joint all) is 0 as logged on every
+row of the motion. Its motion is then a quiet stretch, named dwell, and
+is judged as rest: a swing there raises swinging-at-rest at two reversals
+in a sampled second, where a moving stretch asks for twelve (the
+reviewer's finding on the all-joint sheet, 2026-12-10: a joint could
+swing through the dwell, settle before the motion's end and raise
+nothing).
 
 Flags, each a reason to stop and look before the next powered run (they
 are fixed before the runs; a flag is not a verdict on the controller):
@@ -246,9 +257,20 @@ def row_at(t, x):
     return bisect.bisect_left(t, x - TIME_SLACK_S)
 
 
-def stretches_of(kind, track_set, t, spans, step_row, i0):
+def is_dwell(spans, dq_refs):
+    """Whether a track's motion is a dwell: it has motion rows and every
+    reference rate given (one list per PD joint) is 0 as logged on all of
+    them."""
+    rows = [i for name, a, b in spans if name == "motion"
+            for i in range(a, b)]
+    return bool(rows) and all(dq[i] == 0.0 for dq in dq_refs for i in rows)
+
+
+def stretches_of(kind, track_set, t, spans, step_row, i0, dwell=False):
     """[(class, span name, first row, one past the last row)]: the rows
-    the flags are judged on (classes quiet, step and moving)."""
+    the flags are judged on (classes quiet, step and moving). dwell: the
+    track's motion asks nothing of the joint (is_dwell) and is a quiet
+    stretch, to the end of the first second after it."""
     n = len(t)
     t_rel = t[i0]
     quiet_from = row_at(t, t_rel + HOLD_QUIET_FROM_S)
@@ -261,7 +283,9 @@ def stretches_of(kind, track_set, t, spans, step_row, i0):
         if "waiting" in by_name:
             out.append(("quiet", "waiting", quiet_from,
                         by_name["waiting"][1]))
-        moving = [by_name[m] for m in MOVING_PHASES if m in by_name]
+        dwell = dwell and "motion" in by_name
+        moving = [by_name[m] for m in MOVING_PHASES if m in by_name
+                  and not (dwell and m == "motion")]
         after = by_name.get("after")
         settled = None
         if after:
@@ -269,8 +293,12 @@ def stretches_of(kind, track_set, t, spans, step_row, i0):
                           after[1])
         if moving:
             out.append(("moving", "moving", min(a for a, _ in moving),
-                        settled if settled is not None
+                        settled if settled is not None and not dwell
                         else max(b for _, b in moving)))
+        if dwell:
+            out.append(("quiet", "dwell", by_name["motion"][0],
+                        settled if settled is not None
+                        else by_name["motion"][1]))
         if after:
             out.append(("quiet", "after", settled, after[1]))
     elif step_row is not None:
@@ -375,9 +403,11 @@ def analyse(path):
     result.update(released=True, release_t=t_rel, end_t=t[-1],
                   step_t=t[step_row] if step_row is not None else None)
 
+    dwell = (track_set and "pd_dq_ref" in rows[0]
+             and is_dwell(spans, [[float(r["pd_dq_ref"]) for r in rows]]))
     stretches, windows = trace(
         t, q, ref, tau, cap, spans,
-        stretches_of(kind, track_set, t, spans, step_row, i0), t_rel)
+        stretches_of(kind, track_set, t, spans, step_row, i0, dwell), t_rel)
     result["stretches"] = stretches
     result["windows"] = windows
     result["passive_travel"] = passive_of(rows, t, i0, spans, (joint,))
@@ -516,7 +546,11 @@ def analyse_arm(path, records, joint_records, rows, pd):
                                else "hold", t, None, state, i0)
     result.update(released=True, release_t=t_rel, end_t=t[-1],
                   step_t=t[step_row] if step_row is not None else None)
-    stretch_list = stretches_of(kind, track_set, t, spans, step_row, i0)
+    dwell = track_set and is_dwell(
+        spans, [[float(r[f"pd_dq_ref{j}"]) for r in rows]
+                for j in range(ARM_JOINTS)])
+    stretch_list = stretches_of(kind, track_set, t, spans, step_row, i0,
+                                dwell)
     for x in joints:
         j = x["joint"]
         x["stretches"], x["windows"] = trace(

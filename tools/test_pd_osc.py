@@ -506,13 +506,15 @@ ARM_CAPS = (1, 1, 1, 1, 0.5, 0.5, 0.5)
 
 def write_arm_log(d, name, *, kind="hold", t_end=20.0, errors=None,
                   capped=None, bits=None, states=None, final_state=5,
-                  columns_out=()):
+                  columns_out=(), dwell=False):
     """An x7_pd --joint all log (run_mode arm-pd), every arm joint j under
     the PD on its reference 0.1 j rad. errors: {joint: f(t) -> its error
     [counts]} after the marker; capped: {joint: f(t) -> bool}, the rows
     its cap acted in (pd_flags bit 0, its pd_tau then 0.5, else 0.05);
     bits: {joint: f(t) -> pd_flags' other bits}; states(t): a track's
-    pd_track_state; columns_out: columns left out of the log."""
+    pd_track_state; columns_out: columns left out of the log; dwell: a
+    track whose motion asks nothing (every pd_dq_ref 0 on its rows:
+    otherwise the pan's is 0.1 rad/s there)."""
     errors, capped, bits = errors or {}, capped or {}, bits or {}
     lines = ["# run_mode: arm-pd",
              "# pd: joints=0-6 level=A vel_tau_s=0.003 vel_hyst_rad=0 "
@@ -540,7 +542,9 @@ def write_arm_log(d, name, *, kind="hold", t_end=20.0, errors=None,
             cap = int(bool(j in capped and released and capped[j](t)))
             flags = cap | (bits[j](t) if j in bits and released else 0)
             q.append(f"{ref + e * LSB:.6f}")
-            pd += [f"{ref:.6f}", "0.000000", "0.000000",
+            rate = (0.1 if kind == "track" and not dwell and j == 0
+                    and released and states(t) == 4 else 0.0)
+            pd += [f"{ref:.6f}", f"{rate:.6f}", "0.000000",
                    f"{0.5 if cap else 0.05:.4f}", str(flags)]
         cells = [f"{t:.4f}", str(released)] + q + pd
         if kind == "track":
@@ -632,6 +636,67 @@ def arm_cases(d):
           "second from t=12.00 s" in out.splitlines()
           and "FLAG track-incomplete: state 7" in out.splitlines(),
           f"a stalled track: {code}\n{out}")
+    # A dwell: a track whose motion asks nothing of any joint (every
+    # pd_dq_ref 0 on its rows) is judged as rest from its first row to a
+    # second after its end. The tilt swings at 5 Hz for 3 s of the dwell
+    # and is quiet from then on, after the motion too: swinging-at-rest in
+    # the dwell (the reviewer's case on the all-joint sheet, 2026-12-10).
+    # The same swing in a motion that moves raises nothing: ten reversals
+    # a second, and a moving stretch asks for twelve.
+    in_dwell = swing(10.0, 5.0, MARKER + 7.0, MARKER + 10.0)
+    code, out, _ = run(write_arm_log(
+        d, "arm-dwell-swing.csv", kind="track", states=track_states,
+        errors={**quiet, 1: in_dwell}, dwell=True))
+    found = [x for x in out.splitlines() if x.startswith("FLAG ")]
+    check(code == 1 and flags(out) == ["swinging-at-rest"]
+          and found[0].startswith("FLAG swinging-at-rest: tilt (joint 1): "
+                                  "dwell: ")
+          and " reversals in the second from t=" in found[0]
+          and "after" not in found[0],
+          f"a swing in the dwell alone: {code}\n{found}")
+    code, out, _ = run(write_arm_log(
+        d, "arm-motion-swing.csv", kind="track", states=track_states,
+        errors={**quiet, 1: in_dwell}))
+    check(code == 0 and flags(out) == [],
+          f"the same swing while the motion moves: {code}\n{out}")
+    code, out, _ = run(write_arm_log(d, "arm-dwell.csv", kind="track",
+                                     states=track_states, errors=quiet,
+                                     dwell=True))
+    check(code == 0 and flags(out) == [] and "\n  quiet  dwell " in out,
+          f"a quiet dwell: {code}\n{out}")
+    code, out, _ = run(str(pathlib.Path(d) / "arm-dwell.csv"), "--json")
+    r = json.loads(out)
+    spans = [(x["class"], x["span"]) for x in r["joints"][1]["stretches"]]
+    check(spans == [("quiet", "waiting"), ("moving", "moving"),
+                    ("quiet", "dwell"), ("quiet", "after")]
+          and r["joints"][1]["stretches"][1]["to_t"] < MARKER + 6.0
+          and abs(r["joints"][1]["stretches"][2]["from_t"]
+                  - (MARKER + 6.0)) < 2 * DT
+          and abs(r["joints"][1]["stretches"][2]["to_t"]
+                  - (MARKER + 13.0)) < 2 * DT,
+          f"a dwell's stretches: {spans}")
+    # a joint at rest off its reference in the dwell and after it: both
+    # stretches named, the dwell first
+    code, out, _ = run(write_arm_log(
+        d, "arm-dwell-off.csv", kind="track", states=track_states,
+        errors={**quiet, 1: lambda t: 3.0 / math.degrees(LSB)
+                if t >= MARKER + 4.0 else 0.0}, dwell=True))
+    found = [x for x in out.splitlines() if x.startswith("FLAG ")]
+    check(code == 1 and flags(out) == ["off-reference"]
+          and found[0].startswith("FLAG off-reference: tilt (joint 1): "
+                                  "dwell: +3.00 deg in the second from t=")
+          and ", after: +3.00 deg in the second from t=" in found[0],
+          f"off its reference in the dwell and after: {code}\n{found}")
+    # the same cap as the stalled track's, in a dwell: at rest, so one
+    # capped row is a flag (not five hundred in a second)
+    code, out, _ = run(write_arm_log(
+        d, "arm-dwell-cap.csv", kind="track", states=track_states,
+        errors=quiet, dwell=True,
+        capped={1: lambda t: abs(t - (MARKER + 9.0)) < 0.5 * DT}))
+    check(code == 1 and flags(out) == ["capped-at-rest"]
+          and "FLAG capped-at-rest: tilt (joint 1): dwell: 1 rows"
+          in out.splitlines(),
+          f"one capped row in the dwell: {code}\n{out}")
     code, out, _ = run(str(pathlib.Path(d) / "arm-stall.csv"), "--json")
     r = json.loads(out)
     check("joint" not in r and [x["joint"] for x in r["joints"]]
