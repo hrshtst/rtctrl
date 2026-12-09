@@ -6555,3 +6555,117 @@ report only:
 
 **State.** The sheet's third version (this one rule added) is with the
 owner. A powered run needs his go.
+
+### Sitting 18: the tilt on the taught motion with both friction levels, no verdict by the sheet's rule (2026-12-09)
+
+Four powered runs and two clean torque-off probes on the operator's
+build of `9b85972`, by the third version of the sitting's sheet for the
+first two runs and outside it for the last two. The tilt under the PD
+(`kp=12,kd=0.5,cap=2`, effort limit 2.5 Nm, velocity hysteresis, speed
+stop 2 rad/s), six joints floating; every run completed its track and
+was ended by the operator with the verified shutdown; no cap, bound or
+limit acted in any run; the operator heard no knock. Each log passes
+`check_float_log.py --pd`. Raw logs are in the private archive
+(`near1k-s18-20261209/`).
+
+**What happened, in order.**
+
+1. **F1** (fixed 0.2 Nm): clean, `DECISION: NEXT RUN ALLOWED`.
+2. **F2** (0.05 Nm + 0.33 of the gravity term): `DECISION: PAUSE FOR
+   REVIEW`, for two reasons. One read failed (one timeout, one feedback
+   interval of 5.84 ms, 13.7 s into the motion with the tilt almost at
+   rest; the loop recovered at the next read). And the floating forearm
+   twist (servo ID 6) crept 46.8 degrees, past the 30 degrees of the
+   log's `passive-travel` flag and under the sheet's quarter turn at
+   the arm.
+3. **By the sheet the sitting ends there:** the third run needs an
+   allowed decision after the second, no run is repeated, and the
+   comparison has no verdict.
+4. **The owner chose to see whether F2 reproduces.** Asked whether to
+   repeat it now outside the verdict, to ask the reviewer first, or to
+   end the sitting, he chose the repeat; after a clean probe under a
+   new name (`probe2.csv`) he ran F2's command once more
+   (`f2-tilt-load-2.csv`): clean, no flag.
+5. **He then ran the fixed level again** (`f3-tilt-fixed.csv`, the
+   sheet's third command), as a second run outside the sheet: clean,
+   its one flag the allowed `off-reference: after`.
+
+**The planned comparison: `FINAL: NO VERDICT`.**
+`~/rtctrl-dev-scratch/s18/final.py` on `f1-tilt-fixed.csv`,
+`f2-tilt-load.csv`, `f3-tilt-fixed.csv` with their consoles: F2's
+decision is not `NEXT RUN ALLOWED`. The rule was fixed before the
+sitting and is not reread afterwards; the figures below are
+measurements.
+
+| Figure | F1, fixed | F3, fixed | F2, load | F2 again, load |
+|---|---|---|---|---|
+| Largest error in the motion [deg] | 6.12 | 4.27 | 3.78 | 3.54 |
+| Rms error in the motion [deg] | 2.16 | 2.00 | 1.10 | 1.15 |
+| Mean error in the motion [deg] | +1.11 | +1.06 | -0.62 | -0.65 |
+| Stalled [s] | 3.87 | 3.67 | 2.71 | 2.85 |
+| Fastest, tilt [rad/s] | 0.39 | 0.34 | 0.55 | 0.55 |
+| At the end, 1.8 to 2 s after the motion [deg] | +1.49 | +2.63 | -0.94 | -1.15 |
+| Feedback and feedforward there [Nm] | -0.31 | -0.55 | +0.20 | +0.24 |
+| On the first posture, from the reference [deg] | +1.93 | +1.76 | +0.35 | +0.44 |
+| Gravity term on the first posture [Nm] | 1.82 | 1.77 | 1.86 | 1.79 |
+| Released at: tilt, elbow [deg] | +3.1, -89.1 | +6.5, -97.0 | +3.7, -90.1 | +6.2, -97.1 |
+| Feedforward, largest [Nm] | 0.41 | 0.39 | 0.92 | 0.88 |
+| Feedback and feedforward, largest [Nm] | 1.47 | 1.27 | 1.52 | 1.47 |
+| Failed reads | 0 | 0 | 1 | 0 |
+| Upper-arm twist (ID 4), travel [deg] | 12.1 | 6.8 | 14.9 | 14.2 |
+| Forearm twist (ID 6), travel [deg] | 0.1 | 0.1 | 46.8 | 0.1 |
+
+- **Each level's two runs agree.** Rms error 2.16 and 2.00 degrees
+  with the fixed level, 1.10 and 1.15 with the load-following one; the
+  four gravity terms on the first posture lie within 0.09 Nm.
+- **The load-following runs have about half the rms error:** 0.51 to
+  0.58 of a fixed run's in the four pairings, and the largest error is
+  smaller in each. The sheet's rule, applied for description with the
+  repeat in F2's place, reads "better" against both fixed runs
+  (`runs/descriptive-with-the-repeat-NOT-A-VERDICT.txt`). That is not
+  the sitting's verdict: the repeat was not in the plan, and it was
+  made after F2's figures were known.
+- **The offset changes side.** With the fixed level the tilt rests
+  above its reference at the end (+1.5 and +2.6 degrees, the PD
+  pulling down with 0.3 and 0.6 Nm); with the load-following level
+  below it (-0.9 and -1.2 degrees, 0.2 Nm). The same holds for the
+  mean error along the motion and for the arrival on the first posture.
+- **The tilt moves in quicker jumps with the new level:** 0.55 rad/s
+  at its fastest in both runs against 0.34 and 0.39, with the reference
+  at 0.23 at most. Far under the 1.6 rad/s of the scores' veto.
+- **Against the full-arm simulation from the upright release** (the
+  nominal friction scale): fixed 4.20 degrees largest, 1.85 rms, +1.30
+  at the end, 3.94 s stalled, 0.36 rad/s; load-following 2.41, 0.87,
+  -0.89, 2.94 s, 0.40 rad/s; rms ratio 0.47. Measured: ratio 0.51 to
+  0.58, the same sides at the end, both levels with a larger error than
+  simulated, and faster jumps with the new level than simulated.
+
+**Open, each seen once in four runs and not explained.**
+
+- **The failed read.** One timeout of the bounded read in 116,434
+  cycles of the four runs, none in the 120,003 cycles of the two
+  probes; the loop tolerates up to three in a row and the servos held
+  their last command over the gap (the tilt's torque changed by 0.03 Nm
+  across it). The second probe and both later runs were clean.
+- **The forearm twist's creep.** Released at +4.7 degrees (wrist flex
+  +0.3 degree), it stood until 9.1 s into the motion, then rolled at
+  5.0 degrees per second, slowing to 4.2, and was still rolling when
+  the operator ended the run 4.6 s after the motion. The float asked
+  3 to 7 mNm of it throughout (its gravity term), as in the three runs
+  in which it stood (1 to 2 mNm). It began while the tilt went forward
+  from 16 towards 27 degrees. Sitting 14's U4h showed a creep at the
+  same 5 degrees per second before its fast roll; here it stayed slow.
+  It is a joint that only floats in these single-joint runs.
+- **The upper-arm twist (servo ID 4) turned 7 to 15 degrees by itself
+  in every run,** with either level: 11 s into the motion in F1 and F3
+  (+12 and -7.5 degrees); in the two load-following runs from the rest
+  before the motion into its first 0.6 s (+12 degrees in each) and 2
+  degrees more at 1.3 to 2.0 s; then standing. The operator
+  saw it as the hand rolling a little and stopping.
+
+**Departures from the sheet,** both on the owner's decision at the arm
+and named to the reviewer: a completed run was repeated, and a run was
+made after a `PAUSE FOR REVIEW`. The sheet's stop rule for a failed
+read (a clean probe under new names first) was kept. The scan of the
+sheet's section 0 was not pasted and was not seen here; both probes
+list all eight servos with torque off and no hardware error.

@@ -924,3 +924,32 @@ volume as the control-rate sections; checksums taken 2026-12-09.
 | `d6-elbow-neg.csv` | Elbow, the same setting, -10 deg step (bending): no overshoot, 1.26 rad/s, the cap on 31 rows, at rest 1.12 deg short with 0.16 Nm | `1a7d04676694c9f73b3840c1a7ba9ab0aa0e91bbd8490867248be3fe2a51ef23` |
 | `d7-tilt-shallow.csv` | Shoulder tilt (servo ID 3), `kp=12,kd=0.5,cap=2`, velocity hysteresis, references on the grid, `--lift-only`, +10 deg step from 15.7 deg forward (gravity term 1.26 Nm): 1.32 deg past after 0.29 s, 1.11 rad/s, the cap on 12 rows, at rest 0.99 deg past against 0.21 Nm; the floating upper-arm twist travels 24.8 deg after the lift (25.4 deg from its place at the release) | `889489a36aa5aff023e747c60b4d4b5c65994d81035952dd4670722781a15655` |
 | `d8-tilt-deep.csv` | Shoulder tilt, the same setting, the same step from 45.2 deg forward (2.67 Nm): lifts 7.2 deg without overshoot, 0.52 rad/s, the cap on 29 rows, at rest 2.90 deg short with 0.61 Nm | `0e196c28eaf316d290bbbe42669fa1d7966041b99bb9a3dcf4b65b27283bbd60` |
+
+## `near1k-s18-20261209/` (near-1 kHz sitting 18, the shoulder tilt on the taught motion with a fixed and a load-following friction level, 2026-12-09)
+
+Four launches of `x7_pd --loop reply --joint tilt --level A --gains
+kp=12,kd=0.5,cap=2,effort=2.5 ... --velocity-hysteresis --track
+motion.zvs --speed-stop 2` on the operator's build of `9b85972`, after
+a torque-off probe, with a second probe after the run that reported a
+failed read: twice the fixed 0.2 Nm friction level, twice
+`ff_friction=0.05,ff_lift=0.33,ff_lower=0.33`. The tilt under the PD,
+the other six joints floating; every run completed its track and was
+ended by the operator, none with a write failure or a motion stop.
+Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration.
+The sheet planned three runs; the second load-following run and the
+second fixed run were made outside it, on the owner's decision. In the
+order the files were made. Kept on the same volume as the control-rate
+sections; checksums taken 2026-12-09.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 9 files (85 MiB); taken from the originals and verified on the copies | `58ec1c5efd5b49a2986b4d18bab8d1aac14e886238a60366f52c63ca8c434a5c` |
+| `motion.zvs` | The recorded motion the four track runs followed: the same file as sitting 11's, copied from sitting 14's directory; each log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `probe1.csv` | Torque-off probe at 17:41, reply-paced, 60 s: 60,002 cycles, largest period 1.322 ms, no read or write failures | `72f6841cb6e4beebbdd05c54c451e4a0b59627941239b62743913cd760d418c4` |
+| `probe1.summary.toml` | Probe summary of the above | `8fe43a0c89a8cc0ab1ee338f389d6130e24d2edf8c8debdf74ea7632064d191f` |
+| `f1-tilt-fixed.csv` | F1, the fixed 0.2 Nm level: over the motion largest error 6.12 deg, rms 2.16 deg, stalled 3.87 s, +1.49 deg at the end; gravity term on the first posture 1.82 Nm; no flag, no failed read | `9347250df31545a168a7fcf2fe6783523a009385683124d37336b4835d95ea26` |
+| `f2-tilt-load.csv` | F2, the level following the load (0.05 Nm + 0.33 of the gravity term): largest 3.78 deg, rms 1.10 deg, stalled 2.71 s, -0.94 deg at the end; 1.86 Nm. One failed read (one feedback interval of 5.84 ms, 13.7 s into the motion); the floating forearm twist (servo ID 6) travels 46.8 deg (`passive-travel` flag). The between-run check pauses on both | `d88905f80f39ae67807639a6e47b5b212086c7b5fb0d44d661dc26dd402d287c` |
+| `probe2.csv` | Torque-off probe at 17:50 after the failed read, 60 s: 60,001 cycles, largest period 1.343 ms, no read or write failures | `6443ab1c71bcca8d31f81c1568de48ddb933da3b95d4dcdfeb8edc2aec3d017a` |
+| `probe2.summary.toml` | Probe summary of the above | `6200cce57c1a67e29e26998ed107d62237d7eddd651ea04671e67a06ab260410` |
+| `f2-tilt-load-2.csv` | F2's command once more (outside the sheet): largest 3.54 deg, rms 1.15 deg, stalled 2.85 s, -1.15 deg at the end; 1.79 Nm; no flag, no failed read, the forearm twist does not move | `e1435a283649163e92d93e20953922a69a68837b1f333c64553ff9f35cad6d07` |
+| `f3-tilt-fixed.csv` | F3, the fixed level again (made after the pause, outside the sheet's order): largest 4.27 deg, rms 2.00 deg, stalled 3.67 s, +2.63 deg at the end; 1.77 Nm; one flag (`off-reference: after`), no failed read | `20e0d05b18ba54fae0ba429046c90631e910c7e39011e3a72a65ecde4568d8da` |
