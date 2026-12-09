@@ -5777,8 +5777,12 @@ has five or more.
   resting beside it flickers over two counts where another flickers
   over one. In the second run the floating pan rested there (105 single
   rows two counts away).
-- **What it means for the pan's swing at rest is not examined.** The
-  count is an observation; why these counts are skipped is not known.
+- **The pan's swing at rest is not at such a place.** In the pan's 15
+  holds and rests after a step of sittings 14 and 15, no stretch has a
+  never-read count inside the range it reads, the eight that swing
+  included (`~/rtctrl-dev-scratch/s16/missing_counts.py`, output in
+  `runs/missing-counts.txt`).
+- **Why these counts are skipped is not known.**
 
 **The completion rule stays as it was for these runs.** Its answers
 above are the rule's, unchanged. Its rest test counts a skipped count
