@@ -6625,11 +6625,15 @@ measurements.
   (`runs/descriptive-with-the-repeat-NOT-A-VERDICT.txt`). That is not
   the sitting's verdict: the repeat was not in the plan, and it was
   made after F2's figures were known.
-- **The offset changes side.** With the fixed level the tilt rests
-  above its reference at the end (+1.5 and +2.6 degrees, the PD
-  pulling down with 0.3 and 0.6 Nm); with the load-following level
-  below it (-0.9 and -1.2 degrees, 0.2 Nm). The same holds for the
-  mean error along the motion and for the arrival on the first posture.
+- **The offset changes side along the motion and at the end.** With
+  the fixed level the tilt rests above its reference at the end (+1.5
+  and +2.6 degrees, the PD pulling down with 0.3 and 0.6 Nm); with the
+  load-following level below it (-0.9 and -1.2 degrees, 0.2 Nm). The
+  mean error along the motion has the same two sides. **The arrival on
+  the first posture does not:** all four runs arrive above the
+  reference, the load-following ones closer (+0.35 and +0.44 degree
+  against +1.93 and +1.76). (An earlier wording here extended the
+  change of side to the arrival; the reviewer corrected it.)
 - **The tilt moves in quicker jumps with the new level:** 0.55 rad/s
   at its fastest in both runs against 0.34 and 0.39, with the reference
   at 0.23 at most. Far under the 1.6 rad/s of the scores' veto.
@@ -6669,3 +6673,50 @@ made after a `PAUSE FOR REVIEW`. The sheet's stop rule for a failed
 read (a clean probe under new names first) was kept. The scan of the
 sheet's section 0 was not pasted and was not seen here; both probes
 list all eight servos with torque off and no hardware error.
+
+### The reviewer's reading of sitting 18: the fixed level stays, and a floating forearm that follows its own goal current (2026-12-09)
+
+The reviewer replayed the decision tools on the three planned logs with
+their consoles and compared the nine files with the manifest: the
+planned result is `FINAL: NO VERDICT`, the repeat is descriptive. He
+corrected one sentence (the arrival on the first posture, above).
+
+- **The tilt's level: the fixed 0.2 Nm stays.** The note that reported
+  the sitting proposed to carry the load-following level into the
+  all-joint design as a candidate. That proposal went against the
+  sheet's own sentence, written before the sitting: with no verdict
+  the fixed 0.2 Nm stays. The reviewer holds to it: the four ratios
+  reuse the same four runs, the repeat was chosen after F2's figures
+  were known, and active control of the other joints changes the
+  experiment again. He supports a new prespecified single-joint
+  comparison before the load-following level is promoted, and the
+  fixed level for the all-joint design until then.
+- **The failed read:** the loop, its limits and the clean-probe rule
+  stay; the cause is unknown; no further look at the log is asked
+  before another sheet. Across the 5.84 ms interval the tilt's reading
+  was the same and its request went from 2.830 to 2.799 Nm.
+- **The forearm twist's creep began with its own goal current** (his
+  finding, checked here). In F2 the logged goal current of servo ID 6
+  went from 0 to 1 count 9.019 s into the motion, with the joint still
+  on its release reading; 0.1 s later it had moved 0.35 degree. In the
+  other three runs the goal stayed at 0 and the joint stood: the
+  float's request for it stayed under 2.4 mNm there and reached 3.0 mNm
+  in F2, which is where the command becomes one count.
+- **Sitting 14's `u4h-track.csv` shows the same steps** (checked here
+  after his reading): the forearm twist stood with a goal of 0 counts,
+  crept at 5 degrees per second from the row its goal became 1 count
+  (request 3.0 mNm), and rolled at 40 to 55 degrees per second from the
+  row it became 2 counts (9 mNm). In both logs the request grows as the
+  joint turns, in the direction it turns. That fits a gravity term for
+  this joint that is larger than what the hand needs, so that the
+  float pushes the joint along; two logs do not establish it, and the
+  joint was not examined for it.
+- **The live rule for a floating forearm, tightened for any further
+  single-joint track** (his): a sustained roll that nothing commanded
+  ends the run with the hands-off ENTER when it is seen, also in the
+  window after the motion; an early end gives an incomplete score; the
+  power cutoff stays for a roll that speeds up or a loss of clearance.
+
+**State.** No sheet is cleared. Whether the next sitting is a fresh
+single-joint comparison of the two levels or the all-joint run with
+the fixed level on the tilt is with the owner.
