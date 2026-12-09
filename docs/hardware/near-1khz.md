@@ -6288,3 +6288,100 @@ feedforward bound 1.0 Nm, effort limit 2.5 Nm), each plant by itself:
 **State:** nothing built yet. The settings of a first tilt trial are
 the reviewer's preference here and are fixed with the owner in that
 sitting's sheet.
+
+### The friction level that follows the load, as built, and the comparison in simulation (2026-12-09)
+
+Built for offline evaluation as the reviewer supported; nothing ran on
+the arm. Four commits (`54210b9`, `a858621`, `8ec741d`, `b40093a`).
+
+**The law** (`JointPd::TrackFeedforward`). Two more figures, `load_lift`
+and `load_lower`, both 0 by default:
+
+    level = friction + (lift ? load_lift : load_lower) * |g|
+    ff    = clamp(model + rotor * ddq_ref + level * tanh(dq_ref / blend), +-limit)
+
+- **`g`** is the joint's gravity term at the measured posture of that
+  update, taken before anything is added to the command.
+- **`lift`** is `dq_ref * g > 0`: the reference moves the way the
+  gravity term pushes.
+- **The bound** acts on the three terms together, as before. A
+  reference at rest gives no friction term.
+- **With both figures 0** the old expression is used unchanged.
+- **Unit tests:** zero figures against today's values; opposite gravity
+  signs; a reference at rest; a reversal with an acceleration term; the
+  bound on the sum (a level at the bound with an opposing term does not
+  count as a clamp); refused values.
+
+**The option.** `x7_pd --gains` takes `ff_lift` and `ff_lower` with
+`--track` only, from 0 to 0.6 on the four large joints; on the three
+small joints the keys are refused. Candidate A's table is unchanged,
+and a run without the keys is the run it was. The log's `# track:` line
+declares `ff_load_lift` and `ff_load_lower` (0 without the keys).
+
+**The checker** recomputes the level per row from the gravity term
+(`tau_request - pd_tau_applied`) and the reference's direction. Where
+the printed values cannot decide the direction (a reference rate
+printed as 0, a gravity term within its rounding of 0) it accepts
+either figure. A log without the two keys is checked as before; the
+track logs of sittings 12 and 14 still pass. The smoke test follows the
+tilt's column on the emulator with the keys, and refuses six tampered
+logs each for its own reason.
+
+**The simulated arm** (`SimArm`). Its dry friction can follow the
+joint's gravity holding torque: a share for the kinetic torque and one
+for the static limit, each by direction, and a separate kinetic base
+for lowering (added so that the test plant has the figures of the
+analysis; it is test equipment, not part of the controller). Off by
+default, and then the gravity term is never computed.
+
+**The comparison** (`joint_track_sim_test.cpp`, `[tilt_load_ff]`, run
+with the taught motion as `RTCTRL_TRACK_REFERENCE`). The tilt alone
+follows the taught motion in the full arm simulation, the other joints
+floating. Every cell has the same gains and bounds: kp 12, kd 0.5, cap
+2 Nm, feedforward bound 1.0 Nm, effort limit 2.5 Nm.
+
+| Plant | Level | Largest error [deg] | RMS [deg] | At the end [deg] | Stalled [s] | Updates with the feedforward at its bound |
+|---|---|---|---|---|---|---|
+| Nominal | fixed 0.2 Nm | 4.62 | 1.85 | +1.31 | 3.8 | 0 |
+| Nominal | 0.05 Nm + 0.33 load, both ways | 2.15 | 0.84 | -1.48 | 2.8 | 0 |
+| Nominal | 0.05 Nm + 0.40 load lifting, 0.27 lowering | 1.85 | 0.70 | -0.41 | 2.9 | 108 |
+| Half the friction | fixed 0.2 Nm | 1.87 | 0.80 | +0.27 | 2.5 | 0 |
+| Half the friction | 0.33 both ways | 3.49 | 1.65 | +0.88 | 0.8 | 4 |
+| Half the friction | 0.40 and 0.27 | 4.19 | 1.44 | +1.13 | 0.7 | 74 |
+| 1.3 times the friction | fixed 0.2 Nm | 5.91 | 2.69 | +2.97 | 4.6 | 0 |
+| 1.3 times the friction | 0.33 both ways | 4.34 | 1.16 | +0.95 | 3.7 | 0 |
+| 1.3 times the friction | 0.40 and 0.27 | 3.76 | 1.53 | +0.26 | 3.4 | 51 |
+
+(The nominal plant: sliding 0.06 Nm + 0.40 load lifting and 0.05 Nm +
+0.265 load lowering; holding 0.10 Nm + 0.61 load upward and 0.10 Nm +
+0.45 load downward. "Stalled": the reference faster than 0.05 rad/s
+while the reading stayed within one count over the 0.2 s before.)
+
+- **The full simulation agrees with the one-joint model** within half a
+  degree in every cell.
+- **On the nominal and the stickier plant the load-following levels
+  roughly halve the rms error.**
+- **On the plant with half the friction the fixed level is better:**
+  the load-following levels stall less and err about twice as much.
+  The test asserts nothing across plants and prints the three figures
+  together.
+- **The feedforward's 1.0 Nm bound acts with the directional pair** (in
+  108 of about 14,000 updates on the nominal plant) and not with 0.33.
+  The one-joint model had no such update; the full simulation has the
+  model's dynamic term in the sum.
+- **The effort limit of 2.5 Nm never acted;** the largest torque beyond
+  the gravity term was 1.72 Nm.
+- **With the settings of the run in which the tilt stood** (kp 8, kd
+  0.25, cap 1, fixed 0.2 Nm, effort limit 1.5 Nm) the nominal plant
+  gives 6.1 degrees at the largest and 4.4 s stalled.
+- **Asserted:** every cell finishes with finite figures, inside the
+  feedforward's bound and the effort limit and under the motion stop's
+  2 rad/s; on the nominal plant each load-following level has a smaller
+  rms error than the fixed one.
+
+**State.** The development build (`build-dev`) at these commits: no
+warnings, full suite 889 of 889 in one run. An earlier run of the same
+tree had two failures under the parallel load, each passing alone:
+`gravity_demo_smoke` (the known silent failure) and `x7_pd_log_smoke`
+(a wake 4.9 ms late in the wrist's hold). The operator's `build/` is
+still the build of `26d7a95`. No sheet is cleared.
