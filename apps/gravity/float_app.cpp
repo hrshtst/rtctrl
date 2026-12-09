@@ -356,6 +356,53 @@
 //      "# motion_stop:" says displacement_rad=none, each row appends
 //      nine columns after pd_clamped (pd_tau then has nine decimals), and a
 //      "# track_summary:" line comes before "# motion_stop_summary:".
+//    * --joint all (with --level A --loop reply only; PdRun::all) puts every
+//      arm joint (canonical 0..6) under candidate A at once; the gripper is
+//      never enabled (its gravity term only). A hold (no motion option) or
+//      --track FILE.zvs, whose one motion every joint follows together
+//      (JointPd::startTrack: one home move for all, as long as the farthest
+//      joint needs, one arrival watch and one loss watch over every joint).
+//      Refused before the log is created and before any bus contact, each
+//      with its own line naming the option: --breakaway,
+//      --breakaway-ceiling, --step, --lift-only, --move, --rest-on-grid,
+//      --feel, a level other than A (or none), a loop other than reply (or
+//      none). --gains may then be given once per joint, each value
+//      NAME:KEY=VALUE[,KEY=VALUE...] (gravity/pd_gains_option.hpp:
+//      parsePdGainsAll, which also refuses ff_lift and ff_lower); a joint no
+//      value names keeps its row of arm_pd::kJoints. Without "--joint all"
+//      on the command line a second --gains is refused where it stands, as
+//      before. The velocity filter, the hysteresis (one width for all), the
+//      residual filter and the ramp are shared by the seven joints'
+//      PdJointSpecs (pdJointSpecsShareSettings, checked at compile time).
+//      configurePdAll sets each joint as configurePd sets one (with a track:
+//      its feedforward with load shares 0 and its effort limit). With
+//      --track every joint's column is checked before any bus contact as
+//      one joint's is (the model's limits less kTrackClearanceRad, half the
+//      speed stop, each refusal naming the joint; the window with the
+//      shortest home move), again against each servo's own soft limits
+//      right after the activation, and at the release marker
+//      decideCommonTrackStart decides over the seven anchors: a joint
+//      outside its limits (refused 1) or a common home move too long for
+//      the window (refused 2) leaves the run a hold; otherwise
+//      JointPd::startTrack, and the texts give its trackHomeDuration() and
+//      the joint that sets it. Every console line names the joint it
+//      concerns and says that every joint holds where a single joint's
+//      says that joint holds; the run ends as a step run does (ENDED WITH
+//      THE ARM UNTOUCHED), the hold too. The motion stop is the track's
+//      (speed alone) or the hold's (30 degrees, 2 rad/s). The log: run_mode
+//      arm-pd; "# pd: joints=0-6 ..." (the shared settings, motion=hold or
+//      track, gains=own when any joint set its own figures), one
+//      "# pd_joint:" line per joint (its figures in force and, with a
+//      track, its column and feedforward), with a track the "# track:"
+//      line's shared keys only; per joint J the columns pd_q_refJ,
+//      pd_dq_refJ, pd_vJ, pd_tauJ (with a track pd_ddq_refJ, pd_ff_modelJ,
+//      pd_tau_ffJ, pd_tau_appliedJ), pd_flagsJ (bit 0 the cap, 1 the
+//      feedforward's bound, 2 the effort limit), and with a track one
+//      pd_track_state last; after the footer "# pd_summary:" (engaged,
+//      engage_t), one "# pd_joint_summary:" line per joint, with a track
+//      "# track_summary:" (without the per-joint counts), then
+//      "# motion_stop_summary:". check_float_log.py does not read such a
+//      log yet.
 //    * --loop grid|reply is REQUIRED (x7_float keeps its default), and
 //      --loop grid runs the wrist at --level 1 only, without
 //      --velocity-hysteresis: levels 2 and 3 and the hysteresis are
@@ -959,6 +1006,26 @@ constexpr bool pdJointSpecsInOrder() {
 static_assert(pdJointSpecsInOrder(),
               "each --joint names its own canonical joint and its own row of "
               "arm_pd::kJoints");
+// x7_pd --joint all: JointPd has one velocity filter, one hysteresis (and
+// its residual filter) and one ramp for every joint, so the seven joints'
+// settings must be one: configurePdAll and the "# pd:" line take them from
+// the first spec.
+constexpr bool pdJointSpecsShareSettings() {
+  const PdJointSpec& first = *kPdJointSpecs[0];
+  for (int j = 1; j < kPdJointSpecCount; ++j) {
+    const PdJointSpec& s = *kPdJointSpecs[j];
+    if (s.velocity_filter_tau != first.velocity_filter_tau) return false;
+    if (s.velocity_hysteresis_rad != first.velocity_hysteresis_rad) {
+      return false;
+    }
+    if (s.velocity_residual_tau != first.velocity_residual_tau) return false;
+    if (s.ramp_s != first.ramp_s) return false;
+  }
+  return true;
+}
+static_assert(pdJointSpecsShareSettings(),
+              "--joint all needs one velocity filter, hysteresis, residual "
+              "filter and ramp for every arm joint");
 
 // "pan, tilt, twist, elbow, forearm, flex or wrist": --joint's values, for
 // the messages.
@@ -998,6 +1065,17 @@ std::string pdJointTitle(const PdJointSpec& spec) {
   return buf;
 }
 
+// x7_pd --joint all: every joint named with its servo, the wrist too (its
+// own runs' texts keep their words): "the wrist rotation joint (joint 6,
+// servo ID 8)". The control thread's lines print the same words with
+// "the %s (joint %d, servo ID %d)" (no allocation there).
+std::string pdAllJointTitle(const PdJointSpec& spec) {
+  char buf[96];
+  std::snprintf(buf, sizeof buf, "the %s (joint %d, servo ID %d)", spec.part,
+                spec.joint, spec.dxl_id);
+  return buf;
+}
+
 // x7_pd --track: the recorded motion, loaded and checked before any bus
 // contact (the spline itself is owned by floatAppMain and outlives the
 // run), and what the log and the texts say of it. The file's path or name
@@ -1010,6 +1088,9 @@ struct PdTrack {
   model::SplineTrajectory::Options options;  // the spline's (its defaults)
   int rest_frames = 0;                       // the spline's, at each end
   x7::gravity::TrackColumn column;  // the joint's, on the 1 ms grid
+  // --joint all: every arm joint's column instead (column stays unused);
+  // each has the motion's duration
+  x7::gravity::TrackColumn columns[arm_pd::kJointCount];
   // --speed-stop: the motion stop's speed limit of the track run [rad/s]
   double speed_stop_rad_s = elbow_pd::kTrackSpeedStopRadS;
 };
@@ -1089,6 +1170,19 @@ struct PdRun {
   double breakaway_ceiling_requested_nm = x7::gravity::kProbeCeilingNm;
   double breakaway_ceiling_nm = x7::gravity::kProbeCeilingNm;
   bool breakaway_ceiling_capped = false;
+  // --joint all: every arm joint under candidate A, each with its figures in
+  // force in gains_all (its own where a --gains value named it, else its
+  // row of arm_pd::kJoints; parsePdGainsAll). spec, kp, kd, own_gains and
+  // gains are then not any joint's and are not used for the joints.
+  bool all = false;
+  x7::gravity::PdGainsAll gains_all;
+  // --joint all: some joint runs with its own figures (gains=own)
+  bool anyOwnGains() const {
+    for (int j = 0; j < arm_pd::kJointCount; ++j) {
+      if (gains_all.own[j]) return true;
+    }
+    return false;
+  }
 };
 
 // The console's name of a PD run's gains: "level 2", "candidate A", or
@@ -1165,6 +1259,44 @@ void configurePd(arm::JointPd& pd, const PdRun& run) {
     pd.setTrackFeedforward(spec.joint, ff);
     pd.setTrackModelFeedforward(true);
     pd.setTrackEffortLimit(spec.joint, run.trackEffortLimitNm());
+  }
+}
+
+// x7_pd --joint all: configurePd's per-joint part for every arm joint, with
+// each joint's figures in force (PdRun::gains_all) and, with --track, its
+// feedforward (the rotor and the bound from its row of arm_pd::kJoints, the
+// friction level in force, load shares 0) and its effort limit; the shared
+// part as configurePd sets it, from the first spec (the seven are one:
+// pdJointSpecsShareSettings). The gripper is not enabled: its gravity term
+// only. No reference grid and no bias limit: --rest-on-grid and --breakaway
+// are refused with --joint all.
+void configurePdAll(arm::JointPd& pd, const PdRun& run) {
+  const PdJointSpec& shared = *kPdJointSpecs[0];
+  pd.setDeferredEngage(true);
+  for (int j = 0; j < kPdJointSpecCount; ++j) {
+    const x7::gravity::PdGains& g = run.gains_all.gains[j];
+    pd.setJoint(j, g.kp(), g.kd(), g.capNm());
+  }
+  pd.setVelocityFilterTau(shared.velocity_filter_tau);
+  if (run.velocity_hysteresis) {
+    pd.setVelocityHysteresis(shared.velocity_hysteresis_rad);
+    pd.setVelocityResidualTau(shared.velocity_residual_tau);
+  }
+  pd.setRampTime(shared.ramp_s);
+  if (run.track) {
+    for (int j = 0; j < kPdJointSpecCount; ++j) {
+      const arm::tuning::arm_pd::Joint& f = *kPdJointSpecs[j]->figures;
+      const x7::gravity::PdGains& g = run.gains_all.gains[j];
+      arm::JointPd::TrackFeedforward ff;
+      ff.rotor = f.track_ff_rotor;
+      ff.friction = g.ffFrictionNm();
+      ff.limit = f.track_ff_limit_nm;
+      ff.load_lift = 0.0;
+      ff.load_lower = 0.0;
+      pd.setTrackFeedforward(j, ff);
+      pd.setTrackEffortLimit(j, g.effortNm());
+    }
+    pd.setTrackModelFeedforward(true);
   }
 }
 
@@ -1642,6 +1774,187 @@ std::size_t formatTrackState(char* buf, std::size_t size,
   return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
 }
 
+// x7_pd --joint all: the track's lines, siblings of the three above, each
+// starting "arm" where one joint's start with its name, naming the joint a
+// line is about as "the <part> (joint <J>, servo ID <id>)" and saying what
+// every arm joint does. Statements only, no "now" (as above).
+//
+// The engaging cycle, the track set: the common home move's duration
+// (JointPd's trackHomeDuration(), home_s) and the joint that sets it (the
+// decision's home_joint, the first of the farthest, with its distance),
+// from when, and when the motion would start. At the floor every joint is
+// so close that the shortest move decides.
+std::size_t formatTrackSetAll(char* buf, std::size_t size, double t,
+                              const x7::gravity::TrackStartDecision& d,
+                              double home_s, double t_start) {
+  const PdJointSpec& s = *kPdJointSpecs[d.home_joint];
+  const double degrees = std::fabs(d.distance) * 180.0 / M_PI;
+  const double t_motion = t_start + home_s + elbow_pd::kTrackHomeRestS;
+  const int n =
+      d.home_s <= x7::gravity::kTrackHomeMinS
+          ? std::snprintf(
+                buf, size,
+                "arm track set (t=%.2f s): one home move of all seven arm "
+                "joints to the motion's first posture, over %.2f s from "
+                "t=%.2f s, the shortest move (the farthest joint, the %s "
+                "(joint %d, servo ID %d), is %.1f degrees from its first "
+                "posture); the motion would start at t=%.2f s\n",
+                t, home_s, t_start, s.part, s.joint, s.dxl_id, degrees,
+                t_motion)
+          : std::snprintf(
+                buf, size,
+                "arm track set (t=%.2f s): one home move of all seven arm "
+                "joints to the motion's first posture, over %.2f s from "
+                "t=%.2f s, as long as the %s (joint %d, servo ID %d) needs "
+                "for its %.1f degrees; the motion would start at t=%.2f s\n",
+                t, home_s, t_start, s.part, s.joint, s.dxl_id, degrees,
+                t_motion);
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// The engaging cycle, the track refused (decideCommonTrackStart): the
+// joint whose anchor is outside its soft limits (refused 1), or a common
+// home move from the anchors so long that the track does not fit in the
+// window (refused 2, with the joint that sets that move). Every arm joint
+// holds for the whole run.
+std::size_t formatTrackRefusedAll(char* buf, std::size_t size, double t,
+                                  const x7::gravity::TrackStartDecision& d,
+                                  const x7::gravity::TrackJointStart* joints,
+                                  double window_s) {
+  int n = 0;
+  if (d.refused == 1) {
+    const PdJointSpec& s = *kPdJointSpecs[d.joint];
+    const x7::gravity::TrackJointStart& j = joints[d.joint];
+    n = std::snprintf(
+        buf, size,
+        "arm track refused (t=%.2f s): at the release posture the %s (joint "
+        "%d, servo ID %d) is at %.3f rad, outside its limits [%.3f, %.3f]; "
+        "every arm joint is held there, with no motion\n",
+        t, s.part, s.joint, s.dxl_id, j.anchor, j.lo, j.hi);
+  } else {
+    const PdJointSpec& s = *kPdJointSpecs[d.home_joint];
+    n = std::snprintf(
+        buf, size,
+        "arm track refused (t=%.2f s): from the release posture the common "
+        "home move takes %.2f s (the %s (joint %d, servo ID %d) is %.1f "
+        "degrees from its first posture), and the track would need a window "
+        "of %.2f s, more than this run's %g s; every arm joint is held "
+        "there, with no motion\n",
+        t, d.home_s, s.part, s.joint, s.dxl_id,
+        std::fabs(d.distance) * 180.0 / M_PI, d.needed_s, window_s);
+  }
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
+// A change of the track's state, as formatTrackState, for every arm joint:
+// q is the cycle's sample, first[j] each joint's first frame, home_joint
+// and distance the home move's farthest joint and its signed distance,
+// home_s the common home move's duration, duration_s the motion's. The
+// motion's start gives the joint farthest from its first posture in that
+// sample, the largest arrival offset. 0 for a state that has no line.
+std::size_t formatTrackStateAll(char* buf, std::size_t size,
+                                arm::JointPd::TrackState state, double t,
+                                const double* q, const double* first,
+                                int home_joint, double distance,
+                                double home_s, double duration_s,
+                                const arm::JointPd& pd) {
+  using TrackState = arm::JointPd::TrackState;
+  int n = 0;
+  switch (state) {
+    case TrackState::kNone:
+    case TrackState::kPending:
+      return 0;
+    case TrackState::kHome: {
+      const PdJointSpec& s = *kPdJointSpecs[home_joint];
+      n = std::snprintf(buf, size,
+                        "arm home move started at t=%.2f s: all seven arm "
+                        "joints to the motion's first posture over %.2f s "
+                        "(the farthest, the %s (joint %d, servo ID %d), %.1f "
+                        "degrees)\n",
+                        t, home_s, s.part, s.joint, s.dxl_id,
+                        std::fabs(distance) * 180.0 / M_PI);
+      break;
+    }
+    case TrackState::kHomeRest:
+      n = std::snprintf(buf, size,
+                        "arm references on the motion's first posture at "
+                        "t=%.2f s: all seven arm joints wait %g s at rest "
+                        "before the motion\n",
+                        t, elbow_pd::kTrackHomeRestS);
+      break;
+    case TrackState::kTracking: {
+      int farthest = 0;
+      double off = 0.0;
+      for (int j = 0; j < kPdJointSpecCount; ++j) {
+        const double o = q[j] - first[j];
+        if (std::fabs(o) > std::fabs(off)) {
+          off = o;
+          farthest = j;
+        }
+      }
+      const PdJointSpec& s = *kPdJointSpecs[farthest];
+      n = std::snprintf(buf, size,
+                        "arm motion started at t=%.2f s (the farthest from "
+                        "its first posture, the %s (joint %d, servo ID %d), "
+                        "read %+.2f degrees from it): all seven arm joints "
+                        "follow the recorded motion for %.2f s\n",
+                        t, s.part, s.joint, s.dxl_id, off * 180.0 / M_PI,
+                        duration_s);
+      break;
+    }
+    case TrackState::kNotArrived: {
+      const arm::JointPd::TrackArrival a = pd.trackArrival();
+      const PdJointSpec& s = *kPdJointSpecs[a.joint >= 0 ? a.joint : 0];
+      n = a.by_speed
+              ? std::snprintf(
+                    buf, size,
+                    "arm NOT ARRIVED at t=%.2f s: the %s (joint %d, servo ID "
+                    "%d) moved at %+.2f rad/s at t=%.2f s (faster than the "
+                    "%g rad/s allowed); there is no motion, and every arm "
+                    "joint keeps holding where it is, powered\n",
+                    t, s.part, s.joint, s.dxl_id, a.value, a.t,
+                    elbow_pd::kTrackArrivalSpeed)
+              : std::snprintf(
+                    buf, size,
+                    "arm NOT ARRIVED at t=%.2f s: the %s (joint %d, servo ID "
+                    "%d) read %+.2f degrees from the motion's first posture "
+                    "at t=%.2f s (more than the %.0f degrees allowed); there "
+                    "is no motion, and every arm joint keeps holding where "
+                    "it is, powered\n",
+                    t, s.part, s.joint, s.dxl_id, a.value * 180.0 / M_PI,
+                    a.t, elbow_pd::kTrackArrivalTolRad * 180.0 / M_PI);
+      break;
+    }
+    case TrackState::kHeld: {
+      const arm::JointPd::TrackLoss l = pd.trackLoss();
+      const PdJointSpec& s = *kPdJointSpecs[l.joint >= 0 ? l.joint : 0];
+      n = std::snprintf(buf, size,
+                        "arm TRACK LOST at t=%.2f s: the %s (joint %d, servo "
+                        "ID %d) was %.1f degrees off its moving reference, "
+                        "more than %.0f degrees since t=%.2f s; the track "
+                        "ends, and every arm joint keeps holding where it "
+                        "is, powered\n",
+                        t, s.part, s.joint, s.dxl_id,
+                        std::fabs(l.error) * 180.0 / M_PI,
+                        elbow_pd::kTrackLossErrorRad * 180.0 / M_PI, l.since);
+      break;
+    }
+    case TrackState::kDone:
+      n = pd.trackBadSample()
+              ? std::snprintf(buf, size,
+                              "arm motion ended at t=%.2f s: the motion gave "
+                              "a value that is not a number; every arm joint "
+                              "holds its last reference, powered\n",
+                              t)
+              : std::snprintf(buf, size,
+                              "arm motion over at t=%.2f s: all seven arm "
+                              "joints hold the motion's last posture\n",
+                              t);
+      break;
+  }
+  return n < 0 ? 0 : std::min(static_cast<std::size_t>(n), size - 1);
+}
+
 // x7_pd: the motion stop's line on the reply loop, written once, in the
 // cycle whose sample tripped it (that sample's row is the log's last),
 // through the non-blocking console. It states what happened and what the
@@ -1964,9 +2277,11 @@ struct FloatLogObserver : arm::CycleObserver {
         marker_->t_released = t;
         t_last_enter_ = t;
         char line[320];
+        // (--joint all ends untouched, its hold too: every joint is held)
         say(line, formatMarker(line, sizeof line, feel_, t,
                                outer_deadline_s_, evaluation_window_s_,
-                               pd_step_sign_ != 0 || pd_track_ != nullptr));
+                               pd_step_sign_ != 0 || pd_track_ != nullptr ||
+                                   pd_all_));
         // x7_pd: the feedback engages now. The controller ran before this
         // observer, on this thread, so the NEXT cycle's sample anchors the
         // reference and starts the gain ramp (see the motion below).
@@ -2045,7 +2360,15 @@ struct FloatLogObserver : arm::CycleObserver {
         // sample (its line says what happens now).
         if (pd_track_set && track_state != pd_track_seen_) {
           pd_track_seen_ = track_state;
-          if (!motion_stop) {
+          if (!motion_stop && pd_all_) {
+            // --joint all: the line names the joint it is about
+            char line[512];
+            const std::size_t n = formatTrackStateAll(
+                line, sizeof line, track_state, t, q, pd_track_first_all_,
+                pd_track_home_joint, pd_track_distance_,
+                pd_->trackHomeDuration(), pd_track_duration_, *pd_);
+            if (n > 0) say(line, n);
+          } else if (!motion_stop) {
             char line[384];
             const std::size_t n = formatTrackState(
                 line, sizeof line, *pd_spec_, track_state, t,
@@ -2076,7 +2399,11 @@ struct FloatLogObserver : arm::CycleObserver {
         envelope_.arm(t, q);
         if (pd_move_) startPdMotion(t);
         if (pd_step_sign_ != 0) startPdStep(t);
-        if (pd_track_ != nullptr) startPdTrack(t);
+        if (pd_track_ != nullptr && pd_all_) {
+          startPdTrackAll(t);
+        } else if (pd_track_ != nullptr) {
+          startPdTrack(t);
+        }
         // x7_pd --breakaway: the probe starts with the release posture.
         if (probe_attached_) seq_.start(t, probe_joint_, probe_sign_, q);
       }
@@ -2121,7 +2448,28 @@ struct FloatLogObserver : arm::CycleObserver {
             (applied.flags[i] & arm::kCmdClamped) ? 1 : 0,
             (applied.flags[i] & arm::kCmdGated) ? 1 : 0, goal_cnt, present_cnt);
       }
-      if (pd_ != nullptr) {
+      if (pd_ != nullptr && pd_all_) {
+        // x7_pd --joint all: every arm joint's PD telemetry from this
+        // cycle's update, one formatting call per joint (the single joint's
+        // formats; with a track pd_tau with nine decimals, and the rotor's
+        // and the friction's terms not logged), then the track's state.
+        for (int j = 0; j < kPdJointSpecCount; ++j) {
+          const auto& pd = pd_->telemetry(j);
+          const int flags = (pd.clamped ? 1 : 0) | (pd.ff_clamped ? 2 : 0) |
+                            (pd.effort_clamped ? 4 : 0);
+          if (pd_track_ != nullptr) {
+            log_->appendf(",%.6f,%.6f,%.6f,%.9f,%.9f,%.9f,%.9f,%.9f,%d",
+                          pd.q_ref, pd.dq_ref, pd.v, pd.tau_pd, pd.ddq_ref,
+                          pd.ff_model, pd.tau_ff, pd.tau_applied, flags);
+          } else {
+            log_->appendf(",%.6f,%.6f,%.6f,%.4f,%d", pd.q_ref, pd.dq_ref,
+                          pd.v, pd.tau_pd, flags);
+          }
+        }
+        if (pd_track_ != nullptr) {
+          log_->appendf(",%d", static_cast<int>(track_state));
+        }
+      } else if (pd_ != nullptr) {
         // x7_pd: the joint PD's telemetry from this cycle's update.
         const auto& pd = pd_->telemetry(pd_spec_->joint);
         if (pd_track_ != nullptr) {
@@ -2155,7 +2503,14 @@ struct FloatLogObserver : arm::CycleObserver {
       // on, since aborting here would de-torque a released arm.
       if (log_->commitRow()) {
         ++rows_logged;
-        if (pd_ != nullptr) {
+        if (pd_ != nullptr && pd_all_) {
+          // x7_pd --joint all: the limiter on every arm joint
+          for (int j = 0; j < kPdJointSpecCount; ++j) {
+            const auto flags = applied.flags[j];
+            if (flags & arm::kCmdClamped) ++pd_limiter_clamped_rows_all[j];
+            if (flags & arm::kCmdGated) ++pd_limiter_gated_rows_all[j];
+          }
+        } else if (pd_ != nullptr) {
           // x7_pd: the limiter on the PD joint, as this row's clamped/gated
           // columns record it (separate from the PD's own cap).
           const auto flags = applied.flags[pd_spec_->joint];
@@ -2236,6 +2591,35 @@ struct FloatLogObserver : arm::CycleObserver {
     limits.speed_rad_s = speed_stop_rad_s;
     limits.speed_window_s = x7::gravity::kStopSpeedWindowS;
     envelope_ = MotionEnvelope(limits);
+  }
+
+  // x7_pd --joint all: the joint PD on every arm joint (configurePdAll),
+  // whose telemetry each row appends for all seven and which the marker
+  // engages, with each joint's soft limits lo[j], hi[j] (the track's
+  // decision at the engagement). No move, step or probe. Attaching it also
+  // arms the motion stop at the engagement (the hold's limits, unless
+  // attachTrackAll follows). Before the run only.
+  void attachPdAll(arm::JointPd* pd, const double* lo, const double* hi) {
+    pd_ = pd;
+    pd_spec_ = nullptr;  // no single joint: every use is pd_all_'s branch
+    pd_all_ = true;
+    pd_move_ = false;
+    for (int j = 0; j < kPdJointSpecCount; ++j) {
+      pd_lo_all_[j] = lo[j];
+      pd_hi_all_[j] = hi[j];
+    }
+  }
+
+  // x7_pd --joint all --track: as attachTrack (the motion, its duration and
+  // the track run's motion stop), with every arm joint's first frame
+  // first[j] (motion.sample(0), as JointPd takes it). attachPdAll first.
+  // Before the run only.
+  void attachTrackAll(const model::Trajectory* motion, const double* first,
+                      double duration_s, double speed_stop_rad_s) {
+    attachTrack(motion, first[0], duration_s, speed_stop_rad_s);
+    for (int j = 0; j < kPdJointSpecCount; ++j) {
+      pd_track_first_all_[j] = first[j];
+    }
   }
 
   // x7_pd --breakaway: the breakaway probe on the PD's joint (attachPd
@@ -2335,6 +2719,21 @@ struct FloatLogObserver : arm::CycleObserver {
   // (gatedN) the PD joint's command.
   std::uint64_t pd_limiter_clamped_rows = 0;
   std::uint64_t pd_limiter_gated_rows = 0;
+  // x7_pd --joint all: the same per arm joint; and of the track's decision
+  // at the engagement (decideCommonTrackStart): the joint a refusal 1
+  // names (-1 otherwise), the joint whose home move sets the common one
+  // with its signed distance [rad] (once the anchors were inside their
+  // limits; -1 and 0 before), the decision's home move [s] (-1 before),
+  // and whether JointPd's trackHomeDuration() was not that number once the
+  // track was set (never expected: the same formula over the same
+  // distances; the summary says so if it ever happens).
+  std::uint64_t pd_limiter_clamped_rows_all[arm_pd::kJointCount] = {};
+  std::uint64_t pd_limiter_gated_rows_all[arm_pd::kJointCount] = {};
+  int pd_track_refused_joint = -1;
+  int pd_track_home_joint = -1;
+  double pd_track_home_distance = 0.0;
+  double pd_track_decided_home_s = -1.0;
+  bool pd_track_home_mismatch = false;
 
  private:
   // x7_pd --move, in the engaging cycle: the direction from the anchor
@@ -2514,6 +2913,66 @@ struct FloatLogObserver : arm::CycleObserver {
                              pd_->trackHomeDuration(), t_start));
   }
 
+  // x7_pd --joint all --track, in the engaging cycle: startPdTrack over
+  // every arm joint. decideCommonTrackStart decides from the seven anchors
+  // just taken, their soft limits and the window: refused (every joint
+  // holds at its anchor for the whole run; one line names the joint outside
+  // its limits, or the common home move that does not fit), or JointPd::
+  // startTrack starts the one home move kTrackStartDelayS after the marker,
+  // and one line gives its duration (JointPd's trackHomeDuration()) and the
+  // joint that sets it. The decision's home_s is the same number (the same
+  // formula over the same distances, track_support.hpp); that is checked
+  // here on every run and recorded for the summary.
+  void startPdTrackAll(double t) {
+    x7::gravity::TrackJointStart joints[arm_pd::kJointCount];
+    for (int j = 0; j < kPdJointSpecCount; ++j) {
+      joints[j].anchor = pd_->anchor(j);
+      joints[j].lo = pd_lo_all_[j];
+      joints[j].hi = pd_hi_all_[j];
+      joints[j].first = pd_track_first_all_[j];
+    }
+    const x7::gravity::TrackStartDecision d =
+        x7::gravity::decideCommonTrackStart(joints, kPdJointSpecCount,
+                                            pd_track_duration_,
+                                            evaluation_window_s_);
+    char line[512];
+    if (d.refused != 0) {
+      pd_track_refused = d.refused;
+      if (d.refused == 1) {
+        pd_track_refused_joint = d.joint;
+      } else {
+        pd_track_home_joint = d.home_joint;
+        pd_track_home_distance = d.distance;
+        pd_track_decided_home_s = d.home_s;
+      }
+      say(line, formatTrackRefusedAll(line, sizeof line, t, d, joints,
+                                      evaluation_window_s_));
+      return;
+    }
+    pd_track_home_joint = d.home_joint;
+    pd_track_home_distance = d.distance;
+    pd_track_decided_home_s = d.home_s;
+    const double t_start = marker_->t_released + elbow_pd::kTrackStartDelayS;
+    if (!pd_->startTrack(*pd_track_, t_start, trackOptions())) {
+      const int n = std::snprintf(
+          line, sizeof line,
+          "arm track NOT set (t=%.2f s): the controller refused it; every "
+          "arm joint is held there, with no motion\n",
+          t);
+      if (n > 0) {
+        say(line, std::min(static_cast<std::size_t>(n), sizeof line - 1));
+      }
+      return;
+    }
+    pd_track_set = true;
+    pd_track_t_start = t_start;
+    pd_track_distance_ = d.distance;
+    pd_track_seen_ = pd_->trackState();  // kPending
+    pd_track_home_mismatch = pd_->trackHomeDuration() != d.home_s;
+    say(line, formatTrackSetAll(line, sizeof line, t, d,
+                                pd_->trackHomeDuration(), t_start));
+  }
+
   // The probe of leg 0 (the first) or 1 (the second; idle until started).
   const BreakawayProbe& probeLeg(int leg) const {
     return leg == 0 ? seq_.first() : seq_.second();
@@ -2595,6 +3054,12 @@ struct FloatLogObserver : arm::CycleObserver {
   arm::JointPd::TrackState pd_track_seen_ = arm::JointPd::TrackState::kNone;
   double pd_lo_ = 0.0;  // the PD joint's soft limits [rad]
   double pd_hi_ = 0.0;
+  // x7_pd --joint all (attachPdAll, attachTrackAll): every arm joint under
+  // the PD, their soft limits [rad] and their first frames [rad].
+  bool pd_all_ = false;
+  double pd_lo_all_[arm_pd::kJointCount] = {};
+  double pd_hi_all_[arm_pd::kJointCount] = {};
+  double pd_track_first_all_[arm_pd::kJointCount] = {};
   bool pd_engage_seen_ = false;  // the engaging cycle has been observed
   // x7_pd: the motion stop, armed in the engaging cycle (unused by
   // x7_float).
@@ -2665,6 +3130,25 @@ struct PdOutcome {
   bool track_bad_sample = false;
   std::uint64_t track_ff_clamped_updates = 0;
   std::uint64_t track_effort_clamped_updates = 0;
+  // x7_pd --joint all (pdOutcomeAll; the single joint's counts above stay
+  // 0): per arm joint, the updates in which its cap, its feedforward's bound
+  // and its effort limit acted, and the logged rows on which the limiter
+  // clamped or gated its command; of the track, the observer's account of
+  // the decision at the engagement (FloatLogObserver::pd_track_*: the joint
+  // a refusal 1 names, the joint that sets the common home move and its
+  // signed distance, the decision's home move, and whether JointPd's
+  // differed from it).
+  bool all = false;
+  std::uint64_t joint_clamped_updates[arm_pd::kJointCount] = {};
+  std::uint64_t joint_ff_clamped_updates[arm_pd::kJointCount] = {};
+  std::uint64_t joint_effort_clamped_updates[arm_pd::kJointCount] = {};
+  std::uint64_t joint_limiter_clamped_rows[arm_pd::kJointCount] = {};
+  std::uint64_t joint_limiter_gated_rows[arm_pd::kJointCount] = {};
+  int track_refused_joint = -1;
+  int track_home_joint = -1;
+  double track_home_distance = 0.0;
+  double track_decided_home_s = -1.0;
+  bool track_home_mismatch = false;
 };
 
 PdOutcome pdOutcome(const arm::JointPd& pd, const PdRun& run,
@@ -2704,6 +3188,41 @@ PdOutcome pdOutcome(const arm::JointPd& pd, const PdRun& run,
     out.track_bad_sample = pd.trackBadSample();
     out.track_ff_clamped_updates = pd.ffClampedUpdates(j);
     out.track_effort_clamped_updates = pd.effortClampedUpdates(j);
+  }
+  return out;
+}
+
+// x7_pd --joint all: what the PD did on every arm joint over the run (no
+// move, step or probe: their fields keep their no-motion values).
+PdOutcome pdOutcomeAll(const arm::JointPd& pd, const PdRun& run,
+                       const FloatLogObserver& observer) {
+  PdOutcome out;
+  out.all = true;
+  out.engaged = pd.engaged();
+  out.engage_t = pd.engaged() ? pd.engageTime() : -1.0;
+  for (int j = 0; j < kPdJointSpecCount; ++j) {
+    out.joint_clamped_updates[j] = pd.clampedUpdates(j);
+    out.joint_ff_clamped_updates[j] = pd.ffClampedUpdates(j);
+    out.joint_effort_clamped_updates[j] = pd.effortClampedUpdates(j);
+    out.joint_limiter_clamped_rows[j] = observer.pd_limiter_clamped_rows_all[j];
+    out.joint_limiter_gated_rows[j] = observer.pd_limiter_gated_rows_all[j];
+  }
+  if (run.track) {
+    out.track = true;
+    out.track_set = observer.pd_track_set;
+    out.track_refused = observer.pd_track_refused;
+    out.track_t_start = observer.pd_track_t_start;
+    out.track_state = pd.trackState();
+    out.track_home_T = pd.trackHomeDuration();
+    out.track_motion_t0 = pd.trackMotionStart();
+    out.track_arrival = pd.trackArrival();
+    out.track_loss = pd.trackLoss();
+    out.track_bad_sample = pd.trackBadSample();
+    out.track_refused_joint = observer.pd_track_refused_joint;
+    out.track_home_joint = observer.pd_track_home_joint;
+    out.track_home_distance = observer.pd_track_home_distance;
+    out.track_decided_home_s = observer.pd_track_decided_home_s;
+    out.track_home_mismatch = observer.pd_track_home_mismatch;
   }
   return out;
 }
@@ -2812,6 +3331,71 @@ bool appendTrackSummary(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
               static_cast<unsigned long long>(pd.track_ff_clamped_updates),
               static_cast<unsigned long long>(
                   pd.track_effort_clamped_updates));
+  return log.commitRow();
+}
+
+// x7_pd --joint all: the PD's summary lines, in place of appendPdSummary's
+// (there is no move or step): "# pd_summary:" with the engagement only
+// (engaged, engage_t as appendPdSummary writes them), then one
+// "# pd_joint_summary:" line per arm joint: the updates in which its cap,
+// its feedforward's bound and its effort limit acted (0 in a hold), and
+// the logged rows on which the limiter clamped or gated its command.
+bool appendPdSummaryAll(rtctrl::util::AsyncWriter& log, const PdOutcome& pd) {
+  const auto u = [](std::uint64_t v) {
+    return static_cast<unsigned long long>(v);
+  };
+  log.appendf("# pd_summary: engaged=%d ", pd.engaged ? 1 : 0);
+  if (pd.engaged) {
+    log.appendf("engage_t=%.6f\n", pd.engage_t);
+  } else {
+    log.appendf("engage_t=-1\n");
+  }
+  bool ok = log.commitRow();
+  for (int j = 0; j < kPdJointSpecCount; ++j) {
+    log.appendf(
+        "# pd_joint_summary: joint=%d clamped_updates=%llu "
+        "ff_clamped_updates=%llu effort_clamped_updates=%llu "
+        "limiter_clamped_rows=%llu limiter_gated_rows=%llu\n",
+        j, u(pd.joint_clamped_updates[j]), u(pd.joint_ff_clamped_updates[j]),
+        u(pd.joint_effort_clamped_updates[j]),
+        u(pd.joint_limiter_clamped_rows[j]),
+        u(pd.joint_limiter_gated_rows[j]));
+    ok = log.commitRow() && ok;
+  }
+  return ok;
+}
+
+// x7_pd --joint all --track: appendTrackSummary's line without the
+// per-joint counts (they are on the "# pd_joint_summary:" lines); the
+// arrival's and the loss's joint is the first that broke its watch.
+bool appendTrackSummaryAll(rtctrl::util::AsyncWriter& log,
+                           const PdOutcome& pd) {
+  const auto time = [&log](const char* key, double v, bool known) {
+    if (known) {
+      log.appendf(" %s=%.6f", key, v);
+    } else {
+      log.appendf(" %s=-1", key);
+    }
+  };
+  log.appendf("# track_summary: set=%d refused=%d state=%d",
+              pd.track_set ? 1 : 0, pd.track_refused,
+              static_cast<int>(pd.track_state));
+  time("t_start", pd.track_t_start, pd.track_set);
+  time("home_T", pd.track_home_T, pd.track_home_T >= 0.0);
+  time("motion_t0", pd.track_motion_t0, pd.track_motion_t0 >= 0.0);
+  const arm::JointPd::TrackArrival& a = pd.track_arrival;
+  const bool arrival = a.joint >= 0;
+  log.appendf(" arrival_joint=%d arrival_by_speed=%d arrival_value=%.6f",
+              a.joint, arrival && a.by_speed ? 1 : 0,
+              arrival ? a.value : 0.0);
+  time("arrival_t", a.t, arrival);
+  const arm::JointPd::TrackLoss& l = pd.track_loss;
+  const bool loss = l.joint >= 0;
+  log.appendf(" loss_joint=%d loss_error=%.6f", l.joint,
+              loss ? l.error : 0.0);
+  time("loss_since", l.since, loss);
+  time("loss_t", l.t, loss);
+  log.appendf(" bad_sample=%d\n", pd.track_bad_sample ? 1 : 0);
   return log.commitRow();
 }
 
@@ -3043,6 +3627,139 @@ void printPdSummary(const PdOutcome& pd, const PdRun& run) {
               spec.joint,
               static_cast<unsigned long long>(pd.limiter_clamped_rows),
               static_cast<unsigned long long>(pd.limiter_gated_rows));
+}
+
+// x7_pd --joint all: the console's account of the PD after the run, in
+// place of printPdSummary's: how the hold or the track ended (naming the
+// joint a refusal, NOT ARRIVED or TRACK LOST was about), the common home
+// move and the joint that set it, then per arm joint the updates at its
+// cap, at its feedforward's bound and at its effort limit (a track run)
+// and the limiter's rows, and the engagement.
+void printPdSummaryAll(const PdOutcome& pd, const PdRun& run) {
+  const auto u = [](std::uint64_t v) {
+    return static_cast<unsigned long long>(v);
+  };
+  const auto title = [](int j) {
+    return pdAllJointTitle(*kPdJointSpecs[j >= 0 ? j : 0]);
+  };
+  const std::string options = pdOptionWords(run);
+  std::printf("all-joint PD, candidate A on all seven arm joints%s%s: ",
+              run.anyOwnGains() ? ", some with their own gains" : "",
+              options.empty() ? "" : (" (" + options + ")").c_str());
+  if (!run.track) {
+    std::printf("hold (no reference motion)\n");
+  } else if (pd.track_refused == 1) {
+    std::printf("track REFUSED (%s outside its limits at the release "
+                "posture; every arm joint was held there)\n",
+                title(pd.track_refused_joint).c_str());
+  } else if (pd.track_refused == 2) {
+    std::printf("track REFUSED (from the release posture the common home "
+                "move, %.2f s for %s, and the motion did not fit in the "
+                "window; every arm joint was held there)\n",
+                pd.track_decided_home_s, title(pd.track_home_joint).c_str());
+  } else if (!pd.track_set && pd.engaged) {
+    std::printf("track NOT set (the controller refused it; every arm joint "
+                "was held there)\n");
+  } else if (!pd.track_set) {
+    std::printf("track never set (no release marker)\n");
+  } else {
+    using TrackState = arm::JointPd::TrackState;
+    switch (pd.track_state) {
+      case TrackState::kNone:
+      case TrackState::kPending:
+        std::printf("track set for t=%.2f s; the run ended before its home "
+                    "move\n",
+                    pd.track_t_start);
+        break;
+      case TrackState::kHome:
+      case TrackState::kHomeRest:
+        std::printf("track set for t=%.2f s; the run ended before the "
+                    "motion\n",
+                    pd.track_t_start);
+        break;
+      case TrackState::kTracking:
+        std::printf("recorded motion started at t=%.2f s; the run ended "
+                    "during it\n",
+                    pd.track_motion_t0);
+        break;
+      case TrackState::kDone:
+        if (pd.track_bad_sample) {
+          std::printf("recorded motion started at t=%.2f s and ended on a "
+                      "value that is not a number; every arm joint held its "
+                      "last reference\n",
+                      pd.track_motion_t0);
+        } else {
+          std::printf("recorded motion followed from t=%.2f s to its end, "
+                      "then its last posture held\n",
+                      pd.track_motion_t0);
+        }
+        break;
+      case TrackState::kNotArrived:
+        // (the time of the first reading that broke the arrival watch)
+        std::printf("NOT ARRIVED (%s, %s at t=%.2f s), no motion; every arm "
+                    "joint was held where it was\n",
+                    title(pd.track_arrival.joint).c_str(),
+                    pd.track_arrival.by_speed
+                        ? "moving too fast"
+                        : "too far from its first posture",
+                    pd.track_arrival.t);
+        break;
+      case TrackState::kHeld:
+        std::printf("TRACK LOST at t=%.2f s (%s, %.1f degrees off its "
+                    "reference since t=%.2f s); every arm joint was held "
+                    "where it was\n",
+                    pd.track_loss.t, title(pd.track_loss.joint).c_str(),
+                    std::fabs(pd.track_loss.error) * 180.0 / M_PI,
+                    pd.track_loss.since);
+        break;
+    }
+    if (pd.track_home_T <= x7::gravity::kTrackHomeMinS) {
+      std::printf("  track: one home move of %.2f s from t=%.2f s for all "
+                  "seven arm joints, the shortest move (the farthest, %s, "
+                  "%.1f degrees from its first posture)\n",
+                  pd.track_home_T, pd.track_t_start,
+                  title(pd.track_home_joint).c_str(),
+                  std::fabs(pd.track_home_distance) * 180.0 / M_PI);
+    } else {
+      std::printf("  track: one home move of %.2f s from t=%.2f s for all "
+                  "seven arm joints, as long as %s needed for its %.1f "
+                  "degrees\n",
+                  pd.track_home_T, pd.track_t_start,
+                  title(pd.track_home_joint).c_str(),
+                  std::fabs(pd.track_home_distance) * 180.0 / M_PI);
+    }
+    if (pd.track_home_mismatch) {
+      std::printf("  NOTE: the controller's home move (%.9g s) is not the "
+                  "one decided at the release marker (%.9g s); the texts "
+                  "give the controller's\n",
+                  pd.track_home_T, pd.track_decided_home_s);
+    }
+  }
+  for (int j = 0; j < kPdJointSpecCount; ++j) {
+    const x7::gravity::PdGains& g = run.gains_all.gains[j];
+    std::printf("  %s%s: the %.2f Nm cap acted in %llu updates",
+                title(j).c_str(), run.gains_all.own[j] ? ", own gains" : "",
+                g.capNm(), u(pd.joint_clamped_updates[j]));
+    if (run.track) {
+      std::printf(", the feedforward's %.2f Nm bound in %llu, the %.2f Nm "
+                  "effort limit in %llu",
+                  kPdJointSpecs[j]->figures->track_ff_limit_nm,
+                  u(pd.joint_ff_clamped_updates[j]), g.effortNm(),
+                  u(pd.joint_effort_clamped_updates[j]));
+    }
+    std::printf("; limiter (not the PD cap): command clamped on %llu rows, "
+                "soft-limit gate on %llu rows\n",
+                u(pd.joint_limiter_clamped_rows[j]),
+                u(pd.joint_limiter_gated_rows[j]));
+  }
+  if (pd.engaged) {
+    std::printf("  PD engaged at t=%.4f s (the sample after the release "
+                "marker)\n",
+                pd.engage_t);
+  } else {
+    std::printf("  PD never engaged (no release marker): the arm floated "
+                "throughout\n");
+  }
 }
 
 // x7_pd --breakaway: how one leg of the probe ended (the only one of a
@@ -4147,6 +4864,174 @@ void printInstructions(bool reply, bool feel, bool demonstration,
   }
 }
 
+// x7_pd --joint all: the operator's instructions, printed before the switch
+// to current mode in place of printInstructions' (reply only). The same
+// protocol, said for seven joints: who is held from the first ENTER and
+// with which figures (one line per joint, those set with --gains marked
+// with candidate A's figures they replace), with a track the one home move
+// of every joint (its length is known only at the first ENTER), the
+// motion, the ends that keep the arm powered (NOT ARRIVED, TRACK LOST, on
+// any joint), the refusals at the first ENTER, the motion stop (the
+// track's or the hold's, in printInstructions' words), and the end of the
+// run with the arm untouched (every joint is held, the hold's too), in the
+// words of printInstructions' track ending. Nothing tells the operator to
+// let go.
+void printInstructionsAll(double duration_s, double evaluation_window_s,
+                          const PdRun& run) {
+  const auto deg = [](double rad) { return rad * 180.0 / M_PI; };
+  int own = 0;
+  for (int j = 0; j < kPdJointSpecCount; ++j) {
+    if (run.gains_all.own[j]) ++own;
+  }
+  char own_words[64] = "";
+  if (own > 0) {
+    std::snprintf(own_words, sizeof own_words,
+                  ", %d of them with their own gains", own);
+  }
+  std::printf("all-joint PD DEMONSTRATION on the reply-paced loop, candidate "
+              "A on all seven arm joints%s%s (outer deadline %.0f s).\n",
+              own_words, run.track ? ", following a recorded motion" : "",
+              duration_s);
+  // (printInstructions' words)
+  std::printf("KEEP SUPPORTING THE ARM. This program never tells you when "
+              "to let go.\n"
+              "After READY appears the float is active. When the arm is "
+              "steady, press ENTER as you release it yourself: ENTER only "
+              "marks the time, and it is accepted only while the run is "
+              "live (keys pressed before READY are discarded).\n");
+  const std::string options = pdOptionWords(run);
+  std::printf("From your first ENTER on, all seven arm joints are held where "
+              "they are at that moment, each by its own PD controller "
+              "(candidate A%s); until then the arm floats, and the gripper "
+              "floats throughout. Each joint's figures%s:\n",
+              options.empty() ? "" : ("; " + options).c_str(),
+              run.track ? " (with the motion's friction feedforward and its "
+                          "bound, and the effort limit: the bound on "
+                          "feedback and feedforward together)"
+                        : "");
+  for (int j = 0; j < kPdJointSpecCount; ++j) {
+    const PdJointSpec& spec = *kPdJointSpecs[j];
+    const x7::gravity::PdGains& g = run.gains_all.gains[j];
+    std::string line = "  " + pdAllJointTitle(spec);
+    char figures[256];
+    std::snprintf(figures, sizeof figures,
+                  ": Kp %g Nm/rad, Kd %g Nm s/rad, cap %g Nm", g.kp(), g.kd(),
+                  g.capNm());
+    line += figures;
+    if (run.track) {
+      std::snprintf(figures, sizeof figures,
+                    ", friction feedforward %g Nm (bound %g Nm), effort "
+                    "limit %g Nm",
+                    g.ffFrictionNm(), spec.figures->track_ff_limit_nm,
+                    g.effortNm());
+      line += figures;
+    }
+    if (run.gains_all.own[j]) {
+      line += "; its own gains (--gains): " + x7::gravity::pdGainsText(g, g) +
+              " in place of candidate A's " +
+              x7::gravity::pdGainsText(g, x7::gravity::pdTableGains(j));
+    }
+    std::printf("%s\n", line.c_str());
+  }
+  std::printf("Each joint's feedback can reach its cap and may return the "
+              "joint quickly once it moves (how fast is not known with every "
+              "arm joint under the PD).\n");
+  if (!run.track) {
+    std::printf("A fast return can trip the motion stop (%g rad/s averaged "
+                "over %.0f ms, %.0f degrees), which ends the run with the "
+                "whole arm limp.\n",
+                x7::gravity::kStopSpeedRadS,
+                1e3 * x7::gravity::kStopSpeedWindowS,
+                x7::gravity::kStopDisplacementRad * 180.0 / M_PI);
+  }
+  if (run.track) {
+    // The track's procedure (the shared elbow_pd::kTrack*), for all seven
+    // joints together: the one home move's duration is the farthest
+    // joint's, known only from the anchors at the first ENTER.
+    int fastest = 0;
+    for (int j = 1; j < kPdJointSpecCount; ++j) {
+      if (run.track_info.columns[j].peak_speed_rad_s >
+          run.track_info.columns[fastest].peak_speed_rad_s) {
+        fastest = j;
+      }
+    }
+    const x7::gravity::TrackColumn& c = run.track_info.columns[fastest];
+    std::printf("%g s after your first ENTER all seven arm joints move by "
+                "themselves, together and slowly, from where they are to "
+                "the first posture of the recorded motion, and rest there "
+                "for %g s. That move takes as long as the joint farthest "
+                "from its first posture needs at no more than %g rad/s (and "
+                "%g rad/s^2), so its length is known only at your first "
+                "ENTER, and it is printed then.\n"
+                "Then they follow the recorded motion for %.1f s (the "
+                "fastest joint, %s, at up to %.2f rad/s) and hold the "
+                "motion's last posture until the run ends.\n",
+                elbow_pd::kTrackStartDelayS, elbow_pd::kTrackHomeRestS,
+                elbow_pd::kTrackHomePeakSpeed, elbow_pd::kTrackHomePeakAccel,
+                c.duration_s,
+                pdAllJointTitle(*kPdJointSpecs[fastest]).c_str(),
+                c.peak_speed_rad_s);
+  }
+  std::printf("Keep your hands off the arm from the first ENTER on.\n");
+  if (run.track) {
+    std::printf("NOT ARRIVED: if in the last %g s of that rest any arm joint "
+                "is more than %.0f degrees from its first posture, or moves "
+                "faster than %g rad/s, the motion does not start; every arm "
+                "joint stays powered and holds where it is.\n"
+                "TRACK LOST: if on the way to the first posture or during "
+                "the motion any arm joint stays more than %.0f degrees off "
+                "its moving reference for %g s, the track ends there; every "
+                "arm joint stays powered and holds where it is.\n",
+                elbow_pd::kTrackArrivalDwellS,
+                deg(elbow_pd::kTrackArrivalTolRad),
+                elbow_pd::kTrackArrivalSpeed,
+                deg(elbow_pd::kTrackLossErrorRad), elbow_pd::kTrackLossTimeS);
+    std::printf("On each joint the motion's feedforward adds up to its bound "
+                "outside the feedback's cap, and the two together are "
+                "bounded at the joint's effort limit.\n"
+                "With any arm joint outside its limits at your first ENTER, "
+                "or a move to the first posture too long for the window, "
+                "the track is refused and every arm joint just holds.\n");
+    // The motion stop: the track's (attachTrack), as printInstructions
+    // says it.
+    char speed[32];
+    formatStopSpeed(speed, sizeof speed, run.track_info.speed_stop_rad_s);
+    std::printf("The run ends by itself, arm limp, if any arm joint moves "
+                "faster than %s rad/s averaged over %.0f ms; nothing in "
+                "this run stops it on how far a joint moves from where it "
+                "is at your first ENTER.\n",
+                speed, 1e3 * x7::gravity::kStopSpeedWindowS);
+  } else {
+    std::printf("The run ends by itself, arm limp, if any arm joint moves "
+                "more than %.0f degrees from where it is at your first "
+                "ENTER or faster than %g rad/s.\n",
+                x7::gravity::kStopDisplacementRad * 180.0 / M_PI,
+                x7::gravity::kStopSpeedRadS);
+  }
+  // The end with the arm untouched, in printInstructions' track words: at
+  // the end every joint may still push, towards a posture it could not
+  // reach (a track) or towards its anchor (a hold).
+  std::printf("To end the run, do NOT take hold of the arm first. Every arm "
+              "joint may still be pushing, with up to its %s (%s), and a "
+              "touch can set the arm moving.\n"
+              "Press ENTER a second time with the arm untouched: this "
+              "asks the program to end the run and switch the torque "
+              "off, and the whole arm goes limp when it does, normally "
+              "within a moment, so stay ready for it. Only RUN OVER "
+              "confirms that the torque is off: handle the arm freely "
+              "only after it is printed, and treat the arm as powered if "
+              "the program reports a shutdown fault instead (an ENTER "
+              "within %.0f s of another is ignored).\n"
+              "Without a second ENTER the run ends %.1f s after the "
+              "first; without any ENTER it ends %.0f s after the start. "
+              "A timeout also requests shutdown. Treat the arm as "
+              "powered until RUN OVER confirms torque-off.\n",
+              run.track ? "effort limit" : "cap",
+              run.track ? "towards a posture it could not reach"
+                        : "towards where it was at your first ENTER",
+              kEndGuardS, evaluation_window_s, kMarkerDeadlineS);
+}
+
 // fopen only — BEFORE any bus contact, so a bad path fails without
 // ever torquing the arm. EXCLUSIVE creation ("x"): an existing file
 // is refused, never truncated — the unique-filename-per-attempt rule
@@ -4155,6 +5040,115 @@ void printInstructions(bool reply, bool feel, bool demonstration,
 // (the scales), so they are written separately once it exists.
 std::FILE* openFloatLogFile(const std::string& path) {
   return std::fopen(path.c_str(), "wx");
+}
+
+// x7_pd --joint all: the header's PD lines, in place of the single joint's
+// "# pd:", "# track:" and "# motion_stop:" lines. "# pd:" carries the
+// shared settings (the first spec's: pdJointSpecsShareSettings) and ends
+// with gains=own when any joint set its own figures; the delay is the
+// track's (move_delay_s=3) or, in a hold, kMoveDelayS as a single joint's
+// hold logs it. One "# pd_joint:" line per arm joint gives its figures in
+// force (gains=table or own) and, with a track, its column on the 1 ms
+// grid and its feedforward and effort limit. "# track:" keeps only the
+// keys every joint shares, in the single joint's order. "# motion_stop:"
+// is the single joint's line, the track's or the hold's.
+void appendPdAllHeaderLines(rtctrl::util::AsyncWriter& log,
+                            const PdRun& pd) {
+  const PdJointSpec& shared = *kPdJointSpecs[0];
+  const PdTrack& track = pd.track_info;
+  log.appendf(
+      "# pd: joints=0-%d level=A vel_tau_s=%.9g vel_hyst_rad=%.9g "
+      "vel_res_tau_s=%.9g ramp_s=%.9g motion=%s move_delay_s=%.9g "
+      "anchor=release%s\n",
+      kPdJointSpecCount - 1, shared.velocity_filter_tau,
+      pd.velocity_hysteresis ? shared.velocity_hysteresis_rad : 0.0,
+      pd.velocity_hysteresis ? shared.velocity_residual_tau : 0.0,
+      shared.ramp_s, pd.track ? "track" : "hold",
+      pd.track ? elbow_pd::kTrackStartDelayS : kMoveDelayS,
+      pd.anyOwnGains() ? " gains=own" : "");
+  for (int j = 0; j < kPdJointSpecCount; ++j) {
+    const PdJointSpec& spec = *kPdJointSpecs[j];
+    const x7::gravity::PdGains& g = pd.gains_all.gains[j];
+    log.appendf("# pd_joint: joint=%d name=%s kp=%.9g kd=%.9g cap_nm=%.9g "
+                "gains=%s",
+                j, spec.name, g.kp(), g.kd(), g.capNm(),
+                pd.gains_all.own[j] ? "own" : "table");
+    if (pd.track) {
+      const x7::gravity::TrackColumn& c = track.columns[j];
+      log.appendf(
+          " first_rad=%.9g last_rad=%.9g min_rad=%.9g max_rad=%.9g "
+          "peak_speed_rad_s=%.9g peak_accel_rad_s2=%.9g ff_rotor_kgm2=%.9g "
+          "ff_friction_nm=%.9g ff_limit_nm=%.9g effort_limit_nm=%.9g",
+          c.first_rad, c.last_rad, c.min_rad, c.max_rad, c.peak_speed_rad_s,
+          c.peak_accel_rad_s2, spec.figures->track_ff_rotor,
+          g.ffFrictionNm(), spec.figures->track_ff_limit_nm, g.effortNm());
+    }
+    log.appendf("\n");
+  }
+  if (pd.track) {
+    const arm::JointPd::TrackFeedforward ff_defaults;
+    log.appendf(
+        "# track: file_sha256=%s frames=%zu frame_dt_s=%.9g "
+        "duration_s=%.9g speed=%.9g smooth_window=%d smooth_passes=%d "
+        "rest_frames=%d start_delay_s=%.9g home_peak_speed_rad_s=%.9g "
+        "home_peak_accel_rad_s2=%.9g home_rest_s=%.9g "
+        "arrival_tol_rad=%.9g arrival_dwell_s=%.9g "
+        "arrival_speed_rad_s=%.9g loss_error_rad=%.9g loss_time_s=%.9g "
+        "ff_model=1 ff_blend_rad_s=%.9g speed_stop_rad_s=%.9g "
+        "tail_s=%.9g\n",
+        track.sha256.c_str(), track.file_frames, track.frame_dt_s,
+        track.columns[0].duration_s, track.options.speed,
+        track.options.smooth_window, track.options.smooth_passes,
+        track.rest_frames, elbow_pd::kTrackStartDelayS,
+        elbow_pd::kTrackHomePeakSpeed, elbow_pd::kTrackHomePeakAccel,
+        elbow_pd::kTrackHomeRestS, elbow_pd::kTrackArrivalTolRad,
+        elbow_pd::kTrackArrivalDwellS, elbow_pd::kTrackArrivalSpeed,
+        elbow_pd::kTrackLossErrorRad, elbow_pd::kTrackLossTimeS,
+        ff_defaults.blend, track.speed_stop_rad_s, elbow_pd::kTrackTailS);
+    log.appendf(
+        "# motion_stop: displacement_rad=none speed_rad_s=%g "
+        "speed_window_s=%g joints=0-%d from=release\n",
+        track.speed_stop_rad_s, x7::gravity::kStopSpeedWindowS,
+        x7::gravity::kStopJoints - 1);
+  } else {
+    log.appendf(
+        "# motion_stop: displacement_rad=%.6f speed_rad_s=%g "
+        "speed_window_s=%g joints=0-%d from=release\n",
+        x7::gravity::kStopDisplacementRad, x7::gravity::kStopSpeedRadS,
+        x7::gravity::kStopSpeedWindowS, x7::gravity::kStopJoints - 1);
+  }
+}
+
+// x7_pd --joint all: the "# events per row:" line's account of the PD
+// columns, in place of the single joint's.
+void appendPdAllEventsText(rtctrl::util::AsyncWriter& log, const PdRun& pd) {
+  log.appendf(
+      " For every arm joint J (0..%d; the gripper has no PD), "
+      "pd_q_refJ/pd_dq_refJ/pd_vJ/pd_tauJ are joint J's PD telemetry from "
+      "THIS CYCLE'S update: its reference, the reference speed, the host "
+      "velocity estimate and the feedback torque after its cap (included in "
+      "tau_requestJ); pd_flagsJ has bit 0 set when the cap acted, bit 1 when "
+      "the feedforward's bound acted and bit 2 when the effort limit acted. "
+      "Until the PD engages (the sample after the release marker, whose "
+      "positions are the anchors) each reference is the row's own qJ and "
+      "there is no feedback.",
+      kPdJointSpecCount - 1);
+  if (pd.track) {
+    log.appendf(
+        " Track run (--track; pd_tauJ with nine decimals): from THIS "
+        "CYCLE'S update too, pd_ddq_refJ is the reference's acceleration; "
+        "pd_ff_modelJ the chain model's feedforward term before its bound and "
+        "the gain ramp (the rotor's and the friction's terms are not logged: "
+        "they follow from pd_ddq_refJ, pd_dq_refJ and the joint's "
+        "\"# pd_joint:\" figures); pd_tau_ffJ the feedforward added (bounded "
+        "to +-ff_limit_nm, then ramped); pd_tau_appliedJ the torque added to "
+        "the gravity term (pd_tauJ + pd_tau_ffJ, bounded to "
+        "+-effort_limit_nm while a track exists: tau_requestJ = gravity + "
+        "pd_tau_appliedJ); pd_track_state the track's state as this update "
+        "left it (0 none, 1 pending, 2 home move, 3 rest on the first frame, "
+        "4 following the motion, 5 done, 6 not arrived, 7 track lost: "
+        "held), 0 on the engaging row (the track is set after its update).");
+  }
 }
 
 // reply (--loop reply only) adds the reply-mode lines after run_mode; null
@@ -4178,7 +5172,10 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
   // a truncated feel session passed validation). A PD log (wrist-pd,
   // elbow-pd) is evidence of no float protocol: every checker mode but --pd
   // refuses it.
-  if (pd != nullptr && pd->breakaway()) {
+  if (pd != nullptr && pd->all) {
+    // x7_pd --joint all: every arm joint under the PD
+    log.appendf("# run_mode: arm-pd\n");
+  } else if (pd != nullptr && pd->breakaway()) {
     // x7_pd --breakaway: a measurement of the joint's breakaway torque, no
     // PD at all; evidence of no float protocol either.
     log.appendf("# run_mode: %s-breakaway\n", pd->spec->name);
@@ -4198,7 +5195,9 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
   if (!feel) {
     log.appendf("# evaluation_window_s: %.17g\n", evaluation_window_s);
   }
-  if (pd != nullptr) {
+  if (pd != nullptr && pd->all) {
+    appendPdAllHeaderLines(log, *pd);
+  } else if (pd != nullptr) {
     const PdJointSpec& spec = *pd->spec;
     // The tuning in force (crane_x7_tuning.hpp, the joint's table: a ladder
     // level, or level=A for candidate A with its own cap), and the motion:
@@ -4375,7 +5374,9 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
       "APPLIED record, 0 while applied_valid=0; present from "
       "this row's feedback), reconstructed through the "
       "wire's own conversion at the 2.69 mA LSB.");
-  if (pd != nullptr) {
+  if (pd != nullptr && pd->all) {
+    appendPdAllEventsText(log, *pd);
+  } else if (pd != nullptr) {
     const int joint = pd->spec->joint;
     log.appendf(
         " pd_q_ref/pd_dq_ref/pd_v/pd_tau/pd_clamped are the %s PD's "
@@ -4438,7 +5439,18 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
         "clamped%d,gated%d,goal_cnt%d,present_cnt%d",
         i, i, i, i, i, i, i, i, i);
   }
-  if (pd != nullptr) {
+  if (pd != nullptr && pd->all) {
+    // x7_pd --joint all: per arm joint J, in the rows' order
+    for (int j = 0; j < kPdJointSpecCount; ++j) {
+      log.appendf(",pd_q_ref%d,pd_dq_ref%d,pd_v%d,pd_tau%d", j, j, j, j);
+      if (pd->track) {
+        log.appendf(",pd_ddq_ref%d,pd_ff_model%d,pd_tau_ff%d,pd_tau_applied%d",
+                    j, j, j, j);
+      }
+      log.appendf(",pd_flags%d", j);
+    }
+    if (pd->track) log.appendf(",pd_track_state");
+  } else if (pd != nullptr) {
     log.appendf(",pd_q_ref,pd_dq_ref,pd_v,pd_tau,pd_clamped");
     if (pd->track) {
       log.appendf(",pd_ddq_ref,pd_ff_model,pd_ff_rotor,pd_ff_friction,"
@@ -4496,9 +5508,25 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   // parsed and checked once the joint, the level and --track are known.
   bool pd_gains_given = false;
   std::string pd_gains_list;
+  // --joint all: every --gains value as given, in order (one per joint).
+  std::vector<std::string> pd_gains_values;
   // The recorded motion (x7_pd --track): owned here, alive through the run.
   std::optional<model::SplineTrajectory> pd_track_motion;
   const auto& rest = cli.rest;
+  // x7_pd --joint all named anywhere on the command line: --gains may then
+  // be given once per joint (parsePdGainsAll refuses a joint named twice).
+  // Without it a second --gains is refused where it stands, as always.
+  // (Every option's value that starts with "--" is refused as a missing
+  // value, so "--joint" followed by "all" is always --joint's value.)
+  bool pd_joint_all_named = false;
+  if (wrist_pd_app) {
+    for (std::size_t i = 0; i + 1 < rest.size(); ++i) {
+      if (std::strcmp(rest[i], "--joint") == 0 &&
+          std::strcmp(rest[i + 1], "all") == 0) {
+        pd_joint_all_named = true;
+      }
+    }
+  }
   for (std::size_t i = 0; i < rest.size(); ++i) {
     if (std::strcmp(rest[i], "--feel") == 0) {
       if (wrist_pd_app) {
@@ -4518,6 +5546,13 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         return 1;
       }
       const std::string joint = rest[++i];
+      if (joint == "all") {
+        // --joint all: every arm joint under the PD (PdRun::all; spec keeps
+        // its default, used for no joint)
+        pd_run.all = true;
+        pd_joint_given = true;
+        continue;
+      }
       const PdJointSpec* named = nullptr;
       for (const PdJointSpec* spec : kPdJointSpecs) {
         if (joint == spec->name) named = spec;
@@ -4681,17 +5716,26 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       // list is a value, refused below with the list's other refusals).
       if (i + 1 >= rest.size() ||
           std::strncmp(rest[i + 1], "--", 2) == 0) {
-        std::fprintf(stderr,
-                     "--gains requires a value (KEY=VALUE[,KEY=VALUE...]; the "
-                     "keys are kp, kd, cap, ff_friction, effort, ff_lift and "
-                     "ff_lower)\n");
+        if (pd_joint_all_named) {
+          std::fprintf(stderr,
+                       "--gains requires a value (with --joint all "
+                       "NAME:KEY=VALUE[,KEY=VALUE...], once per joint; the "
+                       "keys are kp, kd, cap, ff_friction and effort)\n");
+        } else {
+          std::fprintf(stderr,
+                       "--gains requires a value (KEY=VALUE[,KEY=VALUE...]; "
+                       "the keys are kp, kd, cap, ff_friction, effort, "
+                       "ff_lift and ff_lower)\n");
+        }
         return 1;
       }
-      if (pd_gains_given) {
+      // (with --joint all, once per joint: parsePdGainsAll below)
+      if (pd_gains_given && !pd_joint_all_named) {
         std::fprintf(stderr, "--gains given more than once\n");
         return 1;
       }
       pd_gains_list = rest[++i];
+      pd_gains_values.push_back(pd_gains_list);
       pd_gains_given = true;
     } else if (std::strcmp(rest[i], "--loop") == 0) {
       // As --log: a flag-looking next token is a missing value.
@@ -4793,6 +5837,18 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "(candidate A following a recorded motion: no "
                              "--move, --step or --breakaway)\n"
                              "       x7_pd [--config path] [--port dev] "
+                             "[--log out.csv] --joint all --level A "
+                             "[--track motion.zvs [--speed-stop rad/s]] "
+                             "[--velocity-hysteresis] "
+                             "[--gains NAME:KEY=VALUE[,KEY=VALUE...]]... "
+                             "[--evaluation-time seconds] --loop reply "
+                             "[--rt-priority N --rt-cpu C] [seconds] "
+                             "(candidate A on every arm joint, a hold or a "
+                             "recorded motion: no --move, --step, "
+                             "--lift-only, --rest-on-grid or --breakaway; "
+                             "--gains once per joint, without ff_lift and "
+                             "ff_lower)\n"
+                             "       x7_pd [--config path] [--port dev] "
                              "[--log out.csv] --joint elbow --breakaway "
                              "positive|negative|positive-negative|"
                              "negative-positive [--breakaway-ceiling Nm] "
@@ -4815,6 +5871,79 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     }
   }
 
+  // x7_pd --joint all: candidate A on every arm joint, a hold or --track, on
+  // the reply-paced loop. Checked first, so that each refusal names the
+  // option that is only offered with one joint under the PD (or the level
+  // or loop it needs), before any bus contact and before the log is
+  // created; every check below that names a joint is then never reached
+  // with --joint all (it would name the wrist, spec's default).
+  if (wrist_pd_app && pd_run.all) {
+    if (pd_run.breakaway()) {
+      std::fprintf(stderr,
+                   "x7_pd --joint all refuses --breakaway: the breakaway "
+                   "probe runs on the elbow alone (--joint elbow)\n");
+      return 1;
+    }
+    if (pd_ceiling_given) {
+      std::fprintf(stderr,
+                   "x7_pd --joint all refuses --breakaway-ceiling: it is the "
+                   "breakaway probe's, which runs on the elbow alone "
+                   "(--joint elbow)\n");
+      return 1;
+    }
+    if (pd_run.step()) {
+      std::fprintf(stderr,
+                   "x7_pd --joint all refuses --step: the reference step is "
+                   "offered with one joint under the PD only (--joint "
+                   "NAME)\n");
+      return 1;
+    }
+    if (pd_run.lift_only) {
+      std::fprintf(stderr,
+                   "x7_pd --joint all refuses --lift-only: it is the tilt's "
+                   "step's, with one joint under the PD (--joint tilt "
+                   "--step)\n");
+      return 1;
+    }
+    if (pd_run.move) {
+      std::fprintf(stderr,
+                   "x7_pd --joint all refuses --move: the reference motion "
+                   "is the wrist's and the elbow's, at a gain level, with "
+                   "one joint under the PD\n");
+      return 1;
+    }
+    if (pd_run.rest_on_grid) {
+      std::fprintf(stderr,
+                   "x7_pd --joint all refuses --rest-on-grid: references at "
+                   "rest on the encoder grid are offered with one joint "
+                   "under the PD only (--joint NAME)\n");
+      return 1;
+    }
+    if (pd_feel_given) {
+      std::fprintf(stderr,
+                   "x7_pd --joint all refuses --feel: x7_pd has no "
+                   "feel-check mode (--feel is x7_float's), and an all-joint "
+                   "PD run is a demonstration\n");
+      return 1;
+    }
+    if (!pd_level_given || pd_level_token != "A") {
+      const std::string given =
+          pd_level_given ? " (given: --level " + pd_level_token + ")" : "";
+      std::fprintf(stderr,
+                   "x7_pd --joint all requires --level A: candidate A on "
+                   "every arm joint (the gain ladders are the wrist's and "
+                   "the elbow's alone)%s\n",
+                   given.c_str());
+      return 1;
+    }
+    if (!loop_given || !reply) {
+      std::fprintf(stderr,
+                   "x7_pd --joint all requires --loop reply: every arm "
+                   "joint's PD runs on the reply-paced loop only%s\n",
+                   loop_given ? " (given: --loop grid)" : "");
+      return 1;
+    }
+  }
   // x7_pd: the joint is known now (--joint, wrist by default), and the
   // options that depend on it are checked against its table.
   const PdJointSpec& pd_spec = *pd_run.spec;
@@ -5194,7 +6323,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                  pd_level_token.c_str());
     return 1;
   }
-  if (wrist_pd_app && pd_gains_given) {
+  if (wrist_pd_app && pd_gains_given && !pd_run.all) {
     std::string why;
     if (!x7::gravity::parsePdGains(pd_gains_list, pd_spec.joint, pd_spec.name,
                                    pd_run.track, &pd_run.gains, &why)) {
@@ -5204,6 +6333,25 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     pd_run.own_gains = true;
     pd_run.kp = pd_run.gains.kp();
     pd_run.kd = pd_run.gains.kd();
+  }
+  // x7_pd --joint all: every arm joint's figures in force, the table's
+  // where no --gains value names the joint (none given: all the table's),
+  // by --joint's names (gravity/pd_gains_option.hpp: parsePdGainsAll, which
+  // also refuses ff_lift and ff_lower). Before the log is created and
+  // before any bus contact.
+  if (wrist_pd_app && pd_run.all) {
+    x7::gravity::PdJointName names[kPdJointSpecCount];
+    for (int j = 0; j < kPdJointSpecCount; ++j) {
+      names[j].name = kPdJointSpecs[j]->name;
+      names[j].joint = kPdJointSpecs[j]->joint;
+    }
+    std::string why;
+    if (!x7::gravity::parsePdGainsAll(pd_gains_values, names,
+                                      kPdJointSpecCount, pd_run.track,
+                                      &pd_run.gains_all, &why)) {
+      std::fprintf(stderr, "%s\n", why.c_str());
+      return 1;
+    }
   }
   if (wrist_pd_app && !reply && pd_run.velocity_hysteresis) {
     std::fprintf(stderr,
@@ -5304,7 +6452,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
   // rest, the motion and the tail (the home move from the release posture
   // is checked at the marker). The file's SHA-256 is taken here too, for
   // the log's "# track:" line; the log never names the file.
-  if (wrist_pd_app && pd_run.track) {
+  if (wrist_pd_app && pd_run.track && !pd_run.all) {
     PdTrack& track = pd_run.track_info;
     double model_lo = 0.0;
     double model_hi = 0.0;
@@ -5380,6 +6528,97 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                 c.first_rad * 180.0 / M_PI, c.last_rad * 180.0 / M_PI,
                 c.peak_speed_rad_s, c.peak_accel_rad_s2,
                 track.sha256.c_str());
+  }
+  // x7_pd --joint all --track: the same, for every arm joint's column of the
+  // one motion: loaded once, then per joint in canonical order its column's
+  // clearance to the model's limits and its peak speed (each refusal naming
+  // the joint, as one joint's does), then the window with the shortest home
+  // move (the common move from the release posture is decided at the
+  // marker: decideCommonTrackStart), and the file's SHA-256.
+  if (wrist_pd_app && pd_run.track && pd_run.all) {
+    PdTrack& track = pd_run.track_info;
+    double model_lo[kPdJointSpecCount] = {};
+    double model_hi[kPdJointSpecCount] = {};
+    try {
+      model::ChainModel chain("models/crane_x7/crane_x7.ztk");
+      model::JointMap map(chain);
+      const model::ZvsTrajectory zvs(pd_track_path, map);
+      pd_track_motion.emplace(
+          model::SplineTrajectory::fromZvs(zvs, track.options));
+      track.file_frames = zvs.frames();
+      track.frame_dt_s =
+          model::SplineTrajectory::evenSpacing(zvs.frameTimes());
+      track.rest_frames = pd_track_motion->restFrames();
+      track.motion = &*pd_track_motion;
+      for (int j = 0; j < kPdJointSpecCount; ++j) {
+        track.columns[j] = x7::gravity::trackColumn(*pd_track_motion, j);
+        model_lo[j] = chain.jointMin(map.linkId(j));
+        model_hi[j] = chain.jointMax(map.linkId(j));
+      }
+    } catch (const std::exception& e) {
+      std::fprintf(stderr,
+                   "x7_pd --track cannot use the recorded motion: %s\n",
+                   e.what());
+      return 1;
+    }
+    for (int j = 0; j < kPdJointSpecCount; ++j) {
+      const char* name = kPdJointSpecs[j]->name;
+      const std::string clearance = x7::gravity::trackClearanceRefusal(
+          track.columns[j], model_lo[j], model_hi[j],
+          elbow_pd::kTrackClearanceRad, "the model's", name);
+      if (!clearance.empty()) {
+        std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
+                     clearance.c_str());
+        return 1;
+      }
+      const std::string speed = x7::gravity::trackSpeedRefusal(
+          track.columns[j], track.speed_stop_rad_s, name);
+      if (!speed.empty()) {
+        std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
+                     speed.c_str());
+        return 1;
+      }
+    }
+    const double duration = track.columns[0].duration_s;
+    const double needed = x7::gravity::trackNeededWindowS(
+        x7::gravity::kTrackHomeMinS, duration);
+    if (!(evaluation_window_s >= needed)) {
+      const std::string given =
+          evaluation_window_given
+              ? "the " + evaluation_window_token + " s given"
+              : "the default " + x7::gravity::shortestText(evaluation_window_s) +
+                    " s";
+      std::fprintf(stderr,
+                   "x7_pd --track: this motion needs an evaluation window of "
+                   "at least %s s (the %g s wait after the first ENTER, a "
+                   "home move of at least %g s, the %g s rest, the motion's "
+                   "%s s and %g s after it), more than %s\n",
+                   x7::gravity::shortestText(needed).c_str(),
+                   elbow_pd::kTrackStartDelayS, x7::gravity::kTrackHomeMinS,
+                   elbow_pd::kTrackHomeRestS,
+                   x7::gravity::shortestText(duration).c_str(),
+                   elbow_pd::kTrackTailS, given.c_str());
+      return 1;
+    }
+    if (!x7::gravity::sha256OfFile(pd_track_path, &track.sha256)) {
+      std::fprintf(stderr,
+                   "x7_pd --track cannot read the recorded motion's file to "
+                   "hash it\n");
+      return 1;
+    }
+    std::printf("track: %zu frames %g s apart (%.3f s with its rests), every "
+                "arm joint's column; sha256 %s\n",
+                track.file_frames, track.frame_dt_s, duration,
+                track.sha256.c_str());
+    for (int j = 0; j < kPdJointSpecCount; ++j) {
+      const x7::gravity::TrackColumn& c = track.columns[j];
+      std::printf("  %s: from %.2f to %.2f degrees (first %.2f, last %.2f), "
+                  "peak speed %.4f rad/s, peak acceleration %.4f rad/s^2\n",
+                  pdAllJointTitle(*kPdJointSpecs[j]).c_str(),
+                  c.min_rad * 180.0 / M_PI, c.max_rad * 180.0 / M_PI,
+                  c.first_rad * 180.0 / M_PI, c.last_rad * 180.0 / M_PI,
+                  c.peak_speed_rad_s, c.peak_accel_rad_s2);
+    }
   }
   const ReplyLoop loop = replyLoop();
   // Reply mode: the console the control thread writes its few lines on,
@@ -5564,7 +6803,7 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     // own soft limits (its position limit registers, read at the
     // activation, with the config's margin): refused as a posture outside
     // them is, before the switch to current mode.
-    if (wrist_pd_app && pd_run.track) {
+    if (wrist_pd_app && pd_run.track && !pd_run.all) {
       const std::string clearance = x7::gravity::trackClearanceRefusal(
           pd_run.track_info.column, session.arm->softLimitLo()[pd_spec.joint],
           session.arm->softLimitHi()[pd_spec.joint],
@@ -5573,6 +6812,21 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
         std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
                      clearance.c_str());
         return refusedAfterActivation();
+      }
+    }
+    // x7_pd --joint all --track: the same for every arm joint's column, in
+    // canonical order, each against its servo's own soft limits.
+    if (wrist_pd_app && pd_run.track && pd_run.all) {
+      for (int j = 0; j < kPdJointSpecCount; ++j) {
+        const std::string clearance = x7::gravity::trackClearanceRefusal(
+            pd_run.track_info.columns[j], session.arm->softLimitLo()[j],
+            session.arm->softLimitHi()[j], elbow_pd::kTrackClearanceRad,
+            "the servo's", kPdJointSpecs[j]->name);
+        if (!clearance.empty()) {
+          std::fprintf(stderr, "x7_pd --track refuses this motion: %s\n",
+                       clearance.c_str());
+          return refusedAfterActivation();
+        }
       }
     }
     // x7_pd --move: no direction is chosen here. The joint may be moved
@@ -5604,7 +6858,30 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       reply_arm.emplace(*session.arm, loop.arm);
       reply_observer.emplace(log.get(), &marker, &session.config, feel_mode,
                              duration_s, evaluation_window_s, &console);
-      if (wrist_pd_app) {
+      if (wrist_pd_app && pd_run.all) {
+        // x7_pd --joint all: every arm joint under the PD, each with its
+        // soft limits and, with a track, its first frame
+        reply_pd.emplace(chain, map);
+        configurePdAll(*reply_pd, pd_run);
+        double lo[kPdJointSpecCount];
+        double hi[kPdJointSpecCount];
+        for (int j = 0; j < kPdJointSpecCount; ++j) {
+          lo[j] = session.arm->softLimitLo()[j];
+          hi[j] = session.arm->softLimitHi()[j];
+        }
+        reply_observer->attachPdAll(&*reply_pd, lo, hi);
+        if (pd_run.track) {
+          const PdTrack& track = pd_run.track_info;
+          double first[kPdJointSpecCount];
+          for (int j = 0; j < kPdJointSpecCount; ++j) {
+            first[j] = track.columns[j].first_rad;
+          }
+          reply_observer->attachTrackAll(track.motion, first,
+                                         track.columns[0].duration_s,
+                                         track.speed_stop_rad_s);
+        }
+        reply_control = &*reply_pd;
+      } else if (wrist_pd_app) {
         reply_pd.emplace(chain, map);
         configurePd(*reply_pd, pd_run);
         reply_observer->attachPd(&*reply_pd, pd_run.spec, pd_run.move,
@@ -5632,9 +6909,13 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     }
     // Both loops: the operator reads the whole protocol before any torque
     // in current mode.
-    printInstructions(reply, feel_mode, demonstration_mode, duration_s,
-                      evaluation_window_s,
-                      wrist_pd_app ? &pd_run : nullptr);
+    if (wrist_pd_app && pd_run.all) {
+      printInstructionsAll(duration_s, evaluation_window_s, pd_run);
+    } else {
+      printInstructions(reply, feel_mode, demonstration_mode, duration_s,
+                        evaluation_window_s,
+                        wrist_pd_app ? &pd_run : nullptr);
+    }
     std::printf("switching to current mode in place (calibrated gravity "
                 "preload armed)...\n");
     // Everything stdio holds goes out now, before the switch. In reply
@@ -5708,7 +6989,9 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       loop_stats = reply_arm->stats();
       loop_stop = reply_arm->stop();
       clean = shutdown.run();
-      if (wrist_pd_app) {
+      if (wrist_pd_app && pd_run.all) {
+        pd_outcome = pdOutcomeAll(*reply_pd, pd_run, *reply_observer);
+      } else if (wrist_pd_app) {
         pd_outcome = pdOutcome(*reply_pd, pd_run, *reply_observer);
       }
       if (pd_run.breakaway()) {
@@ -5722,7 +7005,13 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
       if (log != nullptr) {
         (void)appendReplyFooter(*log, loop_stats, loop_stop, report, marker,
                                 *reply_observer);
-        if (wrist_pd_app) {
+        if (wrist_pd_app && pd_run.all) {
+          // x7_pd --joint all: the PD's lines, then the motion stop's
+          (void)appendPdSummaryAll(*log, pd_outcome);
+          if (pd_run.track) (void)appendTrackSummaryAll(*log, pd_outcome);
+          (void)appendMotionStopSummary(*log,
+                                        reply_observer->motionEnvelope());
+        } else if (wrist_pd_app) {
           (void)appendPdSummary(*log, pd_outcome);
           if (pd_run.lift_only) {
             (void)appendPdLift(*log, pd_outcome, pd_run.step_sign);
@@ -5811,6 +7100,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     }
     if (pd_run.breakaway()) {
       printProbeSummary(probe_outcome, pd_outcome, pd_run);
+    } else if (wrist_pd_app && pd_run.all) {
+      printPdSummaryAll(pd_outcome, pd_run);
     } else if (wrist_pd_app) {
       printPdSummary(pd_outcome, pd_run);
     }
