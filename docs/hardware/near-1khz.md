@@ -7087,7 +7087,7 @@ sheet reads its logs, each as he read the code, and two edits:
   every run: at least 997 Hz, no interval over 5 periods, at most
   three over 1.5, reply to write at most 20 us on average and 200 us
   at the most. The arm's 53 reply-paced logs of sittings 13 to 18:
-  999.8 to 1000.1 Hz, an interval over 1.5 ms in 9 logs (3 at most in
+  999.71 to 1000.04 Hz, an interval over 1.5 ms in 9 logs (3 at most in
   one), over 5 ms only with a failed read, reply to write 4.8 us on
   average and 41 us at the most.
 - **"The joints do not push hard" is withdrawn** from the sheet: a
@@ -7100,6 +7100,25 @@ decision's rule in 74 cases; the script on the emulator's logs and on
 two changed copies of the dwell log (one update at the pan's cap; the
 tilt swinging in the dwell), each paused for the reason put in.
 
-**State.** No sheet is cleared. The sheet's second version and the
-reply to the reviewer are drafted for the owner, then for the
-reviewer.
+**His reading of the second version** (2026-12-10): the criteria
+stand (the tilt alone up to 5 degrees, the elbow outside the
+exception, one update at any of the three bounds, the timing limits as
+triggers for review). Two corrections to the decision script, each
+able to turn a pause into an allowed run at its threshold, both made:
+
+- **The mean rate counted one interval too many:** the samples over
+  the span of the feedback stamps, where the program divides the
+  samples less one. 19 941 samples over 20.0006 s are 996.970 Hz and
+  pause; the script had 997.020 and allowed. With the program's
+  formula the 53 logs span 999.71 to 1000.04 Hz.
+- **The tilt's 5 degrees were compared with the flag's text,** which
+  has two decimals: 5.004 prints as `+5.00` and was allowed. The
+  script now compares the tool's unrounded figure (`--json`); a
+  changed copy of the dwell log with the tilt 5.004 degrees off pauses
+  on the flag, one 4.996 degrees off does not, and both print `+5.00`.
+
+The rule now has 89 cases.
+
+**State.** No sheet is cleared. The sheet's third version (the
+decision's corrections and the rate's range) is drafted for the
+owner's confirmation and his go.
