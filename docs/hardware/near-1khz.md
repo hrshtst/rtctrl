@@ -6724,6 +6724,244 @@ corrected one sentence (the arrival on the first posture, above).
   window after the motion; an early end gives an incomplete score; the
   power cutoff stays for a roll that speeds up or a loss of clearance.
 
-**State.** No sheet is cleared. Whether the next sitting is a fresh
-single-joint comparison of the two levels or the all-joint run with
-the fixed level on the tilt is with the owner.
+**State.** No sheet is cleared. The owner then chose the all-joint run
+with the fixed level on the tilt (next section).
+
+### The all-joint run with the fixed level: the design and its simulation (2026-12-09)
+
+**The owner's decision after sitting 18.** The next sitting is the
+all-joint run, with the tilt's friction level fixed at 0.2 Nm as the
+sheet's rule left it. The level that follows the load is not promoted;
+a fresh single-joint comparison, planned in advance, stays the only
+route to it.
+
+**What existed.** `JointPd` already ran several joints: gains, cap,
+feedforward and effort limit are per joint, one track is shared, the
+home move lasts what the farthest joint needs, and an arrival failure
+or a loss on any joint makes every enabled joint hold its own reading.
+The app ran one joint only (`--joint NAME`), with one group of PD
+columns in the log, and the checker and the three tools read that one
+joint.
+
+**The design sent to the reviewer** (`MESSAGE-52.md`):
+
+- **Mode:** `x7_pd --joint all --level A`, on the reply-paced loop
+  only, as a hold or with `--track`. No step, lift-only, grid or probe
+  there. `--gains NAME:KEY=VALUE,...` once per joint; candidate A's
+  table is not changed.
+- **Figures for the run** (Kp, Kd, cap, friction level, effort limit):
+  pan 8, 0.375, 1.0, 0.1, 1.5; tilt 12, 0.5, 2.0, 0.2 fixed, 2.5;
+  upper-arm twist 8, 0.3125, 1.0, 0.1, 1.5; elbow 8, 0.25, 1.0, 0.2,
+  1.5; forearm twist 5, 0.25, 0.5, 0.02, 1.0; wrist flex 5, 0.25, 0.5,
+  0.08, 1.0; wrist rotation 5, 0.25, 0.5, 0.05, 1.0. The tilt's gains
+  are sitting 18's, not an established step candidate; the forearm
+  twist's 0.02 Nm and the wrist flex's 0.08 Nm would run on the arm
+  for the first time.
+- **Log:** the PD columns once per joint; a track row goes from 98 to
+  148 fields.
+
+**The two small joints' levels, screened one joint at a time** (the
+reviewer's request of 2026-12-07; 72 runs each, 54 of them with a
+breakaway up to 0.5 Nm; velocity hysteresis on):
+
+| Joint, level | Completed of 54 | Largest error [deg] | Fastest [rad/s] | Runs at the cap: completed, all 54 |
+|---|---|---|---|---|
+| forearm twist, 0.05 Nm | 42 | 5.08 | 0.81 | 1, 5 |
+| forearm twist, 0.02 Nm | 42 | 5.43 | 0.81 | 2, 8 |
+| wrist flex, 0.05 Nm | 42 | 5.64 | 1.35 | 4, 8 |
+| wrist flex, 0.08 Nm | 52 | 6.47 | 1.41 | 16, 16 |
+
+No run completes at a breakaway of 1.0 Nm. (The design note gave the
+cap counts of the completed runs only; the reviewer supplied the
+counts over all 54.) In no completed run does the cap act in 1000
+updates or more in total (at most 923).
+
+**The simulation** (`tests/integration/arm_track_sim_test.cpp`: the
+real `JointPd` on seven joints, configured as the app configures it,
+on the taught motion; released upright unless said, home move
+12.57 s for the pan's 96 degrees). Largest error in the motion per
+joint [deg], pan to wrist rotation, and the hand's largest and rms
+error:
+
+| Run | Pan | Tilt | Twist | Elbow | Forearm | Flex | Wrist | Hand [mm] |
+|---|---|---|---|---|---|---|---|---|
+| nominal | 0.41 | 4.75 | 0.73 | 2.51 | 0.51 | 1.04 | 0.65 | 30.2, 12.6 |
+| friction x 0.5 | 0.94 | 1.96 | 0.80 | 1.35 | 0.59 | 1.29 | 0.37 | 17.7, 5.9 |
+| friction x 1.5 | 0.64 | 5.31 | 1.10 | 4.01 | 0.48 | 1.29 | 0.92 | 42.5, 21.9 |
+| nearly free | 1.25 | 1.30 | 1.12 | 2.50 | 0.52 | 1.48 | 0.42 | 16.7, 7.1 |
+| rotor 0.005 | 0.41 | 4.19 | 0.57 | 2.18 | 0.31 | 1.00 | 0.57 | 28.4, 12.4 |
+| rotor 0.05 | 0.77 | 4.42 | 0.65 | 2.27 | 2.01 | 4.16 | 0.56 | 32.2, 12.4 |
+| released on the first frame | 0.41 | 4.93 | 0.73 | 2.51 | 0.51 | 1.04 | 0.65 | 34.2, 12.6 |
+| the table as it is | 0.41 | 5.56 | 0.73 | 2.51 | 0.51 | 1.04 | 0.65 | 38.9, 16.8 |
+
+- **Every healthy run completes,** and no cap, feedforward bound or
+  effort limit acts in any of them.
+- **The tilt sets the hand's error.** Its nominal figures (rms 1.90
+  degrees, 3.97 s stalled, +1.20 degrees at the end) are close to
+  sitting 18's two fixed runs.
+- **The tilt arrives near the tolerance** after the slow home move:
+  +3.46 degrees nominal, +4.82 degrees with 1.5 times the friction,
+  against 5 degrees.
+- **A pan held by 5 Nm** ends the track in a hold, in the home move or
+  in the motion, and every joint stops within 0.03 degree of its
+  reading; on a made motion the arm travels up to 0.57 degree after
+  the hold begins.
+- **A tilt held by 5 Nm completed the motion standing:** its column
+  spans 19 degrees, so the loss watch's 20 degrees are never reached;
+  the feedback sat at its 2 Nm cap for 4352 updates and the hand was
+  60 mm off. This is the case the reviewer's reading turns on.
+
+### The reviewer's reading of the all-joint design: a stall watch and one more run before the full track (2026-12-09)
+
+He replayed the blocked tilt and reproduced it, and ran the two
+ordinary simulation tests. He supports the mode, the shared home move,
+the fixed 0.2 Nm on the tilt, the tilt's figures with the 2.5 Nm
+effort limit, and carrying the two new small-joint levels into the
+staged sitting without single-joint sittings of their own. Before the
+first full taught track he asks for two things:
+
+- **A response in the program to a joint that pushes at its limit
+  without moving:** a moving reference, feedback that stays saturated,
+  and no real encoder progress end the motion for all seven joints,
+  with the joint and the reason named. The 20 degree loss watch stays.
+  A standing joint alone is a poor trigger: the tilt accumulated 3.67
+  to 3.87 s of stall in sitting 18's fixed runs without reaching its
+  cap. A regression test must make the blocked case leave tracking
+  and the healthy cases finish (the hidden taught test only checked
+  bounds).
+- **One run between the hold and the track:** the shared home move and
+  a dwell on the first posture, with the track's gains and bounds and
+  a constant trajectory. The full track's repeat is conditional on the
+  first track's checks.
+
+And, accepted as he wrote them:
+
+- **Window:** given explicitly; from the upright release it needs
+  about 32 s before any time for scoring after the motion, and the
+  30 s default is too short. The hold keeps its displacement stop.
+- **Arrival:** 5 degrees and 0.5 rad/s stay. `NOT ARRIVED` is an
+  expected powered hold that needs a hands-off end and a review
+  before another run; the note's "harmless" overstated what the
+  simulation shows.
+- **Checker:** replay the recorded motion, identified by its
+  checksum, against each joint's logged reference at the shared
+  motion time, and test it with two columns deliberately exchanged: a
+  log can be consistent in itself and still send a reference to the
+  wrong servo. Report the rms over the whole motion and over the rows
+  whose reference moves.
+- **Clearance along the pan's sweep:** he asks to check it. The owner
+  has checked it and holds that responsibility; the sheet describes
+  the sweep and sets no check.
+
+### The all-joint mode as built: the stall watch, and a checker that replays the motion (2026-12-09)
+
+**The mode** (`x7_pd --joint all --level A`, reply-paced loop only):
+
+- **A hold or a track of all seven arm joints,** the gripper floating.
+  Every other motion option is refused by name before any bus contact.
+- **`--gains NAME:KEY=VALUE,...`** once per joint, each list checked as
+  one joint's is; the load shares (`ff_lift`, `ff_lower`) are not
+  offered there.
+- **One home move for all joints,** decided at the release marker: the
+  farthest joint sets its length, and the console names that joint.
+  From the upright release it is 12.57 s (the pan's 96 degrees).
+- **The log** has `run_mode: arm-pd`, one `# pd_joint:` line and one
+  group of PD columns per joint (reference, its rate and acceleration,
+  velocity estimate, feedback, model term, bounded feedforward,
+  applied torque, and one flags column for the cap, the feedforward
+  bound and the effort limit), and one `# pd_joint_summary:` line per
+  joint. A track row has 148 fields (98 before), about 1.13 kB.
+- **A single joint's run is unchanged:** the same texts, the same log.
+- **Loop timing on the emulator with the wide row:** about 948 Hz,
+  with a largest feedback interval of 1.2 to 1.8 ms in the track runs.
+  Two of the emulator's hold runs had one read timeout each (an
+  interval of 5.2 ms, recovered and accounted for by the checker).
+  The log writer's queue bound (48 MiB) was not changed.
+
+**The stall watch** (`JointPd`, off unless set; the all-joint track
+sets it, a single joint's track does not):
+
+- **Rule:** while the reference moves (the home move and the motion),
+  a joint whose feedback cap acted in every update for 1.0 s, on one
+  side, without its reading coming 0.5 degree closer to the reference
+  since the watch began, ends the track for every joint in the powered
+  hold a loss ends it in. The watch starts again whenever the joint
+  has come 0.5 degree closer, stops when the cap does not act, and is
+  not kept over the rest before the motion. The loss watch is decided
+  first.
+- **Why these figures:** the cap never acts in the eight healthy
+  all-joint simulations; in the twelve track logs of sittings 11 to 18
+  it acted in one run only, for 0.64 s (the tilt at the table's gains,
+  sitting 14), and never with sitting 18's gains; in the small joints'
+  screens no completed run has the cap acting in 1000 updates in
+  total. The blocked tilt sat at its cap for 4.4 s. 0.5 degree is
+  about six encoder counts: one or two counts of flicker cannot keep
+  restarting the watch on a joint that stands.
+- **In simulation:** the eight healthy taught runs end `DONE` with no
+  watch broken. The blocked tilt ends in a hold 13.5 s into the
+  motion (its feedback reaches the cap at 12.5 s: until then the tilt
+  stands inside the cap, up to 9.5 degrees off, and nothing in the
+  program ends that). The blocked pan and the blocked elbow end in a
+  hold during the home move, one second after their feedback caps.
+- **Two defects found by its tests and fixed before the commit:** a
+  watch begun at the end of the home move went on counting through
+  the rest and could fire as the motion started; and the feedback of
+  an update with a reading that is not a number was taken for a push.
+- **An older weakness seen on the way, not changed:** an infinite
+  reading leaves `JointPd`'s velocity estimate, and so its feedback,
+  not a number for the rest of the run. Readings are integer encoder
+  counts, so the bus cannot give one.
+- **Console and log:** `arm TRACK STALLED at ...` names the joint;
+  the `# track:` line carries `stall_time_s` and `stall_progress_rad`,
+  the `# track_summary:` line the watch's record.
+
+**The checker** (`check_float_log.py --pd` on an arm-pd log):
+
+- **Every joint gets what one joint got:** the figures against the
+  table and the `--gains` bounds, the law and its three bounds on
+  every row, the request against gravity plus the applied torque, the
+  shared state machine, and the arrival, loss and stall watches
+  replayed from the rows (a watch that should have fired and did not
+  is a failure, as is one recorded on the wrong joint).
+- **The recorded motion is replayed.** A track log is accepted only
+  with `--track-motion FILE.zvs`: the file's SHA-256 must be the
+  log's, and every joint's reference, rate and acceleration on every
+  row of the motion is compared with the motion's own value for that
+  joint at the shared motion time. The replay is a Python port of the
+  app's reader and spline (`tests/integration/track_motion.py`),
+  compared with the C++ double for double by a test of its own; on
+  the taught motion 404 samples differ by exactly 0.
+- **The exchanged pair:** a run made from a motion with two columns
+  exchanged, relabelled as the original motion, passes every other
+  check and fails the replay, which names both joints. Thirteen more
+  tampered copies fail with the joint or the key at fault named, as
+  do a wrong motion file and a track log given without its motion;
+  eight further tamperings made by hand afterwards all failed.
+- **The tools** (`pd_osc.py`, `pd_phases.py`, `pd_track.py`) report
+  every joint of such a log; `pd_track.py` gives the rms over all
+  rows of the motion and over the rows whose reference moves.
+- **A limit:** in the emulator the servos stand still under current,
+  so the test suite's all-joint logs have one posture each. One log
+  with all seven joints carried along the home move by the emulator
+  (14 to 97 degrees each) was made by hand and passes; the first logs
+  of a free arm will come from the sitting's hold and its dwell run.
+
+**The dwell run** (the reviewer's intermediate run) needs no new code:
+its motion is the taught motion's first frame repeated 500 times
+(5.4 s with the spline's rests). On the emulator the command runs:
+with standing servos the pan's feedback caps as the home move leaves
+it and the track ends `TRACK STALLED` after one second; with the
+joints carried along the home move the run arrives, dwells and ends
+`DONE`, the pan at its cap for 4852 rows on the way without a stall,
+because it kept coming closer.
+
+**Tests at `87d86a4`.** The full suite on the development build:
+920 of 921 pass. The one failure is `x7_float_log_smoke`, which ended
+without a message 24 s into the parallel run (twelve jobs) and passes
+when run alone, three times of three afterwards. That smoke has
+failed under a loaded host before (a long feedback interval, an open
+item); whether this failure is the same was not established. The
+operator's `build/` is not rebuilt yet.
+
+**State.** No sheet is cleared. The implementation goes to the
+reviewer next (`MESSAGE-53.md`); the sheet follows his reading.
