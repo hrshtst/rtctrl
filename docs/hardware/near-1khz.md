@@ -6528,3 +6528,30 @@ logs; nothing ran on the arm.
 
 **State.** The sheet's second version and its cover note are with the
 owner for confirmation. No sheet is cleared.
+
+### The reviewer's reading of the sheet's second version: cleared for the owner's go, one rule added (2026-12-09)
+
+The reviewer supports proceeding with sitting 18 on the owner's go: the
+between-run decision and the role checks hold on the saved logs, and
+the three commands are unchanged. One gap remained, in the final
+report only:
+
+- **The comparison read the logs but not the between-run decisions**
+  (reproduced: with the two fixed emulator runs that the between-run
+  check pauses, and the load-following run it allows, the comparison
+  printed "better"). During the sitting the first two decisions hold
+  back the next run; the third run has no next run, so its pause is the
+  one easiest to overlook.
+- **The rule, his:** a verdict is accepted only when all three
+  log-and-console checks ended in `DECISION: NEXT RUN ALLOWED`. If any
+  is missing or says `PAUSE FOR REVIEW`, the measurements are reported
+  with no verdict.
+- **Enforced** by `~/rtctrl-dev-scratch/s18/final.py`: the between-run
+  check on each log with its console, then the comparison, then one
+  line, `FINAL: ...`. Seven cases on emulator logs: three allowed runs
+  give the comparison's verdict; his case, the third run alone paused,
+  a console not kept, two consoles exchanged and logs in the wrong
+  roles each give no verdict.
+
+**State.** The sheet's third version (this one rule added) is with the
+owner. A powered run needs his go.
