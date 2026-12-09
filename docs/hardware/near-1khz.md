@@ -6199,3 +6199,92 @@ track's feedback and feedforward as in the program):
 **State:** an analysis and a model; no program change. A feedforward
 level that follows the load is proposed to the owner and the reviewer
 before anything is built.
+
+### The reviewer's reading of the load analysis and of the proposal (2026-12-09)
+
+The reviewer supports building the load-dependent friction term for
+offline evaluation, and corrected the analysis and the validation. Each
+of his figures was reproduced before it was taken over
+(`~/rtctrl-dev-scratch/ffwd/`: `moves.py` and `fit.py` as corrected,
+`matrix.py`, `matrix.txt`). The section above stays as written; what
+was wrong or too strong in it is said here.
+
+**What the fitted quantity is.** The commanded torque beyond the
+modelled gravity, averaged over a swing. A swing from rest to rest
+cancels the mean inertial torque of one joint with a constant inertia;
+on this arm the floating joints can move, the inertia changes with the
+posture, and the log holds the commanded torque. The figures therefore
+contain more than friction.
+
+**One swing was misread.** T3g's 13 degree swing crosses zero gravity
+torque (-0.34 to +0.22 Nm) and was counted as lifting by its mean. It
+has no single direction and is left out now, as are two such swings of
+the elbow. In the track logs the gravity term is now taken row by row
+(`tau_request - pd_tau_applied`, as the checker reconstructs it) in
+place of a fitted sinusoid.
+
+| Fit | As first recorded | Corrected |
+|---|---|---|
+| Tilt, lifting | 0.06 Nm + 0.40 load (11 swings) | -0.04 Nm + 0.45 load (10 swings, residual 0.09 Nm); through zero 0.43 load |
+| Tilt, lowering | 0.05 Nm + 0.27 load | unchanged (5 swings) |
+| Elbow, lifting | 0.31 load (15 swings) | -0.07 Nm + 0.39 load (14 swings); through zero 0.31 load |
+| Elbow, lowering | 0.05 Nm + 0.35 load (12 swings) | 0.03 Nm + 0.37 load (11 swings) |
+
+The load trend stays; the tilt's lifting slope moves by 0.05 with one
+swing, which is how far these figures are identified.
+
+**The thirteen steps are a reconstruction,** with each run's inertia
+taken from its own swing. They show that the model is plausible; a
+prediction at a new posture is untested.
+
+**The comparison on a plant with half the friction was made wrongly.**
+The section above says the load-following level "does no worse than the
+flat level" there; it compared with the flat level on the nominal
+plant. With the gains and bounds identical (kp 12, kd 0.5, cap 2 Nm,
+feedforward bound 1.0 Nm, effort limit 2.5 Nm), each plant by itself:
+
+| Plant | Level | Largest error [deg] | RMS [deg] | At the end [deg] | Stood while the reference moved [s] |
+|---|---|---|---|---|---|
+| Nominal | fixed 0.2 Nm | 4.19 | 1.81 | +1.28 | 4.3 |
+| Nominal | 0.05 Nm + 0.33 load, both directions | 2.43 | 0.85 | -1.00 | 3.1 |
+| Nominal | 0.05 Nm + 0.40 load lifting, 0.27 lowering | 2.06 | 0.80 | -0.44 | 3.2 |
+| Half the friction | fixed 0.2 Nm | 1.88 | 0.76 | +0.23 | 2.8 |
+| Half the friction | 0.33 both | 3.39 | 1.66 | +0.87 | 0.9 |
+| Half the friction | 0.40 and 0.27 | 4.12 | 1.43 | +1.09 | 0.8 |
+| 1.3 times the friction | fixed 0.2 Nm | 6.22 | 2.71 | +3.01 | 5.5 |
+| 1.3 times the friction | 0.33 both | 4.42 | 1.33 | -0.54 | 3.9 |
+| 1.3 times the friction | 0.40 and 0.27 | 3.57 | 1.55 | +0.02 | 3.9 |
+
+- **On an arm with half the friction the load-following level is
+  worse:** it stands less and errs twice as much. A check that only
+  asks whether the joint follows would miss that.
+- **The earlier sweep's rows** (a quarter more or less, the other
+  inertias) ran with a 2.0 Nm feedforward bound and a 3.5 Nm effort
+  limit, not with the proposed settings.
+- **The validation, as the reviewer asks:** fixed and load-following
+  level on each plant with identical gains and bounds, and tracking
+  error, final error and time stood reported together.
+
+**The reviewer's answers to the proposal's questions.**
+
+- **Effort limit for the tilt's track:** 2.5 Nm; 3 Nm shows no gain on
+  this reference.
+- **Coefficients:** two fields in the law, zero by default, set equal
+  for the tilt's first trial (0.33). The directional pair gains 0.05
+  degree rms on the nominal plant, and three of the five lowering
+  swings come from the run used to evaluate.
+- **In the law:** the gravity term of the measured posture that
+  `JointPd` already has; the clamp order kept (the 1 Nm bound applies
+  to model, rotor and friction together, so a friction level of 1 Nm
+  does not by itself mean a clamp); tests with opposite gravity signs,
+  a reference at rest, and a reversal with an acceleration term.
+- **Elbow:** stays at 0.2 Nm (the moving rms gains 0.4 degree, the end
+  loses 2 degrees).
+- **The eventual run:** T4h differs from the proposed run in kp, kd,
+  cap and effort limit. A comparison that attributes a gain to the
+  feedforward holds those four fixed and changes the friction law
+  alone.
+
+**State:** nothing built yet. The settings of a first tilt trial are
+the reviewer's preference here and are fixed with the owner in that
+sitting's sheet.
