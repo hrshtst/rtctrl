@@ -6163,7 +6163,7 @@ figures above, nothing tuned per run):
 
 (Positive: past the reference.) The model has the side right in twelve
 of thirteen (T2g rests 0.26 degree on either side of its place), the
-rest position within 0.6 degree in eleven, and T5's second lift 1.5
+rest position within 0.6 degree in twelve, and T5's second lift 1.5
 degree off. The elbow's holding figures are assumed (0.10 Nm + 0.45
 load in both directions, in the range of sitting 8's detections).
 
