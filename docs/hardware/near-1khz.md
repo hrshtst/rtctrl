@@ -5966,3 +5966,13 @@ ran on the arm).
   more damping is worse on the pan, the twist and the elbow: the
   damping term can feed a swing of the joint against its motor. Outputs
   in `~/rtctrl-dev-scratch/s17/sim/`.
+- **A smaller first step for the twist and the elbow** (the reviewer's
+  reply to the second sheet, replayed here). Quiet cases of 32 in the
+  springy screen with `kd=0.25`, `0.3125` and `0.375`: pan 32, 28, 26;
+  twist 25, 21, 16; elbow 28, 25, 18. The whole arm nearly free at
+  `kd=0.3125`: pan 1.01 rad/s, twist 0.89, elbow 1.72 (1.63 at 0.375,
+  1.87 at 0.25). The one-joint model at `kd=0.3125`: the twist 0.6
+  degree past in one direction and 1.0 short in the other, the elbow
+  the same two figures. The third sheet takes `kd=0.3125` on the twist
+  and the elbow and keeps 0.375 on the pan and `kp=12,kd=0.5,cap=2` on
+  the tilt.
