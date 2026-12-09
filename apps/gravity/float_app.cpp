@@ -1315,6 +1315,16 @@ arm::JointPd::TrackOptions trackOptions() {
   return o;
 }
 
+// x7_pd --joint all --track: the same, with the stall watch (a joint that
+// pushes at its cap without coming closer ends the track in the hold a
+// loss ends it in; elbow_pd::kTrackStall*). One joint's track has none.
+arm::JointPd::TrackOptions trackOptionsAll() {
+  arm::JointPd::TrackOptions o = trackOptions();
+  o.stall_time_s = elbow_pd::kTrackStallTimeS;
+  o.stall_progress = elbow_pd::kTrackStallProgressRad;
+  return o;
+}
+
 // Standard input made non-blocking for the release key, once.
 void configureReleaseKey() {
   static bool configured = false;
@@ -1926,6 +1936,23 @@ std::size_t formatTrackStateAll(char* buf, std::size_t size,
       break;
     }
     case TrackState::kHeld: {
+      const arm::JointPd::TrackStall st = pd.trackStall();
+      if (st.joint >= 0) {
+        // the stall watch ended it (the loss watch is decided first, so
+        // there is no loss then)
+        const PdJointSpec& s = *kPdJointSpecs[st.joint];
+        n = std::snprintf(buf, size,
+                          "arm TRACK STALLED at t=%.2f s: the %s (joint %d, "
+                          "servo ID %d) pushed at its feedback cap since "
+                          "t=%.2f s without coming %.1f degrees closer to "
+                          "its moving reference (%.1f degrees off it); the "
+                          "track ends, and every arm joint keeps holding "
+                          "where it is, powered\n",
+                          t, s.part, s.joint, s.dxl_id, st.since,
+                          elbow_pd::kTrackStallProgressRad * 180.0 / M_PI,
+                          std::fabs(st.error) * 180.0 / M_PI);
+        break;
+      }
       const arm::JointPd::TrackLoss l = pd.trackLoss();
       const PdJointSpec& s = *kPdJointSpecs[l.joint >= 0 ? l.joint : 0];
       n = std::snprintf(buf, size,
@@ -2953,7 +2980,7 @@ struct FloatLogObserver : arm::CycleObserver {
     pd_track_home_distance = d.distance;
     pd_track_decided_home_s = d.home_s;
     const double t_start = marker_->t_released + elbow_pd::kTrackStartDelayS;
-    if (!pd_->startTrack(*pd_track_, t_start, trackOptions())) {
+    if (!pd_->startTrack(*pd_track_, t_start, trackOptionsAll())) {
       const int n = std::snprintf(
           line, sizeof line,
           "arm track NOT set (t=%.2f s): the controller refused it; every "
@@ -3127,6 +3154,8 @@ struct PdOutcome {
   double track_motion_t0 = -1.0;
   arm::JointPd::TrackArrival track_arrival;
   arm::JointPd::TrackLoss track_loss;
+  // x7_pd --joint all only (the stall watch; one joint's track has none)
+  arm::JointPd::TrackStall track_stall;
   bool track_bad_sample = false;
   std::uint64_t track_ff_clamped_updates = 0;
   std::uint64_t track_effort_clamped_updates = 0;
@@ -3217,6 +3246,7 @@ PdOutcome pdOutcomeAll(const arm::JointPd& pd, const PdRun& run,
     out.track_motion_t0 = pd.trackMotionStart();
     out.track_arrival = pd.trackArrival();
     out.track_loss = pd.trackLoss();
+    out.track_stall = pd.trackStall();
     out.track_bad_sample = pd.trackBadSample();
     out.track_refused_joint = observer.pd_track_refused_joint;
     out.track_home_joint = observer.pd_track_home_joint;
@@ -3395,6 +3425,15 @@ bool appendTrackSummaryAll(rtctrl::util::AsyncWriter& log,
               loss ? l.error : 0.0);
   time("loss_since", l.since, loss);
   time("loss_t", l.t, loss);
+  // the stall watch's (the all-joint track's alone): the joint that pushed
+  // at its cap, how much closer it came [rad], reading less reference [rad]
+  const arm::JointPd::TrackStall& st = pd.track_stall;
+  const bool stall = st.joint >= 0;
+  log.appendf(" stall_joint=%d stall_progress=%.6f stall_error=%.6f",
+              st.joint, stall ? st.progress + 0.0 : 0.0,
+              stall ? st.error : 0.0);
+  time("stall_since", st.since, stall);
+  time("stall_t", st.t, stall);
   log.appendf(" bad_sample=%d\n", pd.track_bad_sample ? 1 : 0);
   return log.commitRow();
 }
@@ -3705,6 +3744,16 @@ void printPdSummaryAll(const PdOutcome& pd, const PdRun& run) {
                     pd.track_arrival.t);
         break;
       case TrackState::kHeld:
+        if (pd.track_stall.joint >= 0) {
+          std::printf("TRACK STALLED at t=%.2f s (%s, at its feedback cap "
+                      "since t=%.2f s without coming closer, %.1f degrees "
+                      "off its reference); every arm joint was held where "
+                      "it was\n",
+                      pd.track_stall.t, title(pd.track_stall.joint).c_str(),
+                      pd.track_stall.since,
+                      std::fabs(pd.track_stall.error) * 180.0 / M_PI);
+          break;
+        }
         std::printf("TRACK LOST at t=%.2f s (%s, %.1f degrees off its "
                     "reference since t=%.2f s); every arm joint was held "
                     "where it was\n",
@@ -4981,11 +5030,18 @@ void printInstructionsAll(double duration_s, double evaluation_window_s,
                 "TRACK LOST: if on the way to the first posture or during "
                 "the motion any arm joint stays more than %.0f degrees off "
                 "its moving reference for %g s, the track ends there; every "
-                "arm joint stays powered and holds where it is.\n",
+                "arm joint stays powered and holds where it is.\n"
+                "TRACK STALLED: if on the way to the first posture or "
+                "during the motion any arm joint's feedback stays at its "
+                "cap for %g s without the joint coming %.1f degrees closer "
+                "to its moving reference, the track ends there; every arm "
+                "joint stays powered and holds where it is.\n",
                 elbow_pd::kTrackArrivalDwellS,
                 deg(elbow_pd::kTrackArrivalTolRad),
                 elbow_pd::kTrackArrivalSpeed,
-                deg(elbow_pd::kTrackLossErrorRad), elbow_pd::kTrackLossTimeS);
+                deg(elbow_pd::kTrackLossErrorRad), elbow_pd::kTrackLossTimeS,
+                elbow_pd::kTrackStallTimeS,
+                deg(elbow_pd::kTrackStallProgressRad));
     std::printf("On each joint the motion's feedforward adds up to its bound "
                 "outside the feedback's cap, and the two together are "
                 "bounded at the joint's effort limit.\n"
@@ -5094,6 +5150,7 @@ void appendPdAllHeaderLines(rtctrl::util::AsyncWriter& log,
         "home_peak_accel_rad_s2=%.9g home_rest_s=%.9g "
         "arrival_tol_rad=%.9g arrival_dwell_s=%.9g "
         "arrival_speed_rad_s=%.9g loss_error_rad=%.9g loss_time_s=%.9g "
+        "stall_time_s=%.9g stall_progress_rad=%.9g "
         "ff_model=1 ff_blend_rad_s=%.9g speed_stop_rad_s=%.9g "
         "tail_s=%.9g\n",
         track.sha256.c_str(), track.file_frames, track.frame_dt_s,
@@ -5104,6 +5161,7 @@ void appendPdAllHeaderLines(rtctrl::util::AsyncWriter& log,
         elbow_pd::kTrackHomeRestS, elbow_pd::kTrackArrivalTolRad,
         elbow_pd::kTrackArrivalDwellS, elbow_pd::kTrackArrivalSpeed,
         elbow_pd::kTrackLossErrorRad, elbow_pd::kTrackLossTimeS,
+        elbow_pd::kTrackStallTimeS, elbow_pd::kTrackStallProgressRad,
         ff_defaults.blend, track.speed_stop_rad_s, elbow_pd::kTrackTailS);
     log.appendf(
         "# motion_stop: displacement_rad=none speed_rad_s=%g "

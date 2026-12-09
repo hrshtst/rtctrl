@@ -260,6 +260,10 @@ struct ArmScenario {
   std::string release_name;
   Posture release{};  // the arm's posture at the start [rad]
   double tail_s = kTailS;
+  // the stall watch, as x7_pd --joint all sets it (trackOptionsAll); a time
+  // of 0 runs without it
+  double stall_time_s = elbow::kTrackStallTimeS;
+  double stall_progress = elbow::kTrackStallProgressRad;
 };
 
 struct JointResult {
@@ -272,6 +276,10 @@ struct JointResult {
   // in the motion (kTracking), every update: the largest and the rms error,
   // true position less reference [deg]
   double track_err_deg = 0.0, track_rms_deg = 0.0;
+  // ... and the rms over the updates whose reference moves (a dq_ref that
+  // a log's six decimals do not print as 0) only, as the sittings' score
+  // takes it from a log
+  double track_rms_moving_deg = 0.0;
   // the mean error over the last 0.2 s observed [deg]
   double end_err_deg = 0.0;
   // the largest 50 ms mean speed of the reading from the engagement on
@@ -299,6 +307,7 @@ struct ArmResult {
   double wall_s = 0.0;     // wall-clock time of the run
   JointPd::TrackArrival arrival;
   JointPd::TrackLoss loss;
+  JointPd::TrackStall stall;
   // every true position, reading, command and telemetry torque finite
   bool finite = true;
   // the deciding update came (kTracking or kNotArrived): the arrival
@@ -382,6 +391,8 @@ struct ArmProbe : CycleObserver {
       o.arrival_speed = elbow::kTrackArrivalSpeed;
       o.loss_error = elbow::kTrackLossErrorRad;
       o.loss_time_s = elbow::kTrackLossTimeS;
+      o.stall_time_s = c_.stall_time_s;
+      o.stall_progress = c_.stall_progress;
       const double t_home = pd_.engageTime() + elbow::kTrackStartDelayS;
       track_asked_ = pd_.startTrack(motion_, t_home, o);
       REQUIRE(track_asked_);
@@ -450,6 +461,11 @@ struct ArmProbe : CycleObserver {
         o.track_err_deg =
             std::max(o.track_err_deg, kRadToDeg * std::fabs(err));
         sum_sq_[k] += err * err;
+        // (as a log shows it: pd_dq_ref has six decimals)
+        if (std::fabs(tel.dq_ref) >= 0.5e-6) {
+          sum_sq_moving_[k] += err * err;
+          ++n_moving_[k];
+        }
         const std::deque<Reading>& rd = readings_[k];
         if (std::fabs(tel.dq_ref) > 0.05 && !duplicate &&
             rd.front().t <= t - 0.2) {
@@ -491,6 +507,7 @@ struct ArmProbe : CycleObserver {
     r_.state = st;
     r_.arrival = pd_.trackArrival();
     r_.loss = pd_.trackLoss();
+    r_.stall = pd_.trackStall();
     r_.t_motion = pd_.trackMotionStart();
     r_.t_end = t;
     const double n = static_cast<double>(std::max<std::uint64_t>(1, n_));
@@ -499,6 +516,11 @@ struct ArmProbe : CycleObserver {
       const std::size_t k = static_cast<std::size_t>(j);
       JointResult& o = r_.joint[k];
       o.track_rms_deg = kRadToDeg * std::sqrt(sum_sq_[k] / n);
+      o.track_rms_moving_deg =
+          n_moving_[k] == 0
+              ? 0.0
+              : kRadToDeg * std::sqrt(sum_sq_moving_[k] /
+                                      static_cast<double>(n_moving_[k]));
       o.speed = wide_.maxSpeed(j);
       o.stalled_s = stalled_s_[k];
       double sum = 0.0;
@@ -546,6 +568,8 @@ struct ArmProbe : CycleObserver {
   double t_state_ = 0.0;
   Arm7 q_held_{};
   Arm7 sum_sq_{};
+  Arm7 sum_sq_moving_{};
+  std::array<std::uint64_t, kArmJoints> n_moving_{};
   std::uint64_t n_ = 0;  // updates in the motion
   std::array<std::deque<Reading>, kArmJoints> readings_;
   Arm7 stalled_s_{};
@@ -678,6 +702,15 @@ void printRun(const ArmScenario& c, const ArmResult& r) {
                   r.loss.joint, kRadToDeg * r.loss.error, r.loss.since,
                   r.loss.t);
   }
+  char stall[160] = "none";
+  if (r.stall.joint >= 0) {
+    std::snprintf(stall, sizeof stall,
+                  "j%d at its cap since t=%.2f with %+.2f deg of progress, "
+                  "%+.1f deg off, held at t=%.2f",
+                  r.stall.joint, r.stall.since,
+                  kRadToDeg * r.stall.progress, kRadToDeg * r.stall.error,
+                  r.stall.t);
+  }
   // "-" where a figure has nothing to stand on: no motion, no deciding
   // update
   char motion_from[32] = "never";
@@ -691,11 +724,13 @@ void printRun(const ArmScenario& c, const ArmResult& r) {
   }
   std::printf(
       "arm track | %-12s | set %s | plant %s | release %s | %s%s | home "
-      "%.2f s | motion from %s | arrival %s | loss %s | %s | finite %s | "
+      "%.2f s | motion from %s | arrival %s | loss %s | stall %s (watch "
+      "%g s, %g deg) | %s | finite %s | "
       "gripper off-gravity %d enabled %s | %.2f s simulated, %.1f s wall\n",
       key, c.set.name.c_str(), c.plant.name.c_str(), c.release_name.c_str(),
       stateName(r.state), r.done ? "" : " NOT DONE", r.home_T, motion_from,
-      arrival, loss, hand, r.finite ? "yes" : "NO", r.gripper_off_gravity,
+      arrival, loss, stall, c.stall_time_s, kRadToDeg * c.stall_progress,
+      hand, r.finite ? "yes" : "NO", r.gripper_off_gravity,
       r.gripper_enabled ? "YES" : "no", r.t_end, r.wall_s);
   const bool hold =
       r.state == State::kHeld || r.state == State::kNotArrived;
@@ -706,11 +741,12 @@ void printRun(const ArmScenario& c, const ArmResult& r) {
     if (r.decided) {
       std::snprintf(arrive, sizeof arrive, "%+7.2f", o.arrive_true_deg);
     }
-    char motion[40] = "     - rms      -";
+    char motion[64] = "     - rms      - moving      -";
     char stalled[16] = "     -";
     if (moved) {
-      std::snprintf(motion, sizeof motion, "%6.2f rms %6.2f",
-                    o.track_err_deg, o.track_rms_deg);
+      std::snprintf(motion, sizeof motion, "%6.2f rms %6.2f moving %6.2f",
+                    o.track_err_deg, o.track_rms_deg,
+                    o.track_rms_moving_deg);
       std::snprintf(stalled, sizeof stalled, "%6.2f", o.stalled_s);
     }
     std::printf(
@@ -729,7 +765,9 @@ void printRun(const ArmScenario& c, const ArmResult& r) {
     std::printf("\n");
   }
   std::printf("arm track | %-12s | units: errors deg (true less reference; "
-              "arrive: true less first frame at the deciding update; end: "
+              "arrive: true less first frame at the deciding update; "
+              "motion: largest, rms over every update of the motion, rms "
+              "over those whose reference moves; end: "
               "mean of the last 0.2 s), fastest rad/s (50 ms mean), torques "
               "Nm (peaks of |feedback|, |feedforward|, |added to gravity|), "
               "capped: updates at the cap / ff bound / effort limit, "
@@ -940,6 +978,7 @@ TEST_CASE("arm track: seven joints follow a made motion with JointPd",
   CHECK(r.state == State::kDone);
   CHECK(r.arrival.joint == -1);
   CHECK(r.loss.joint == -1);
+  CHECK(r.stall.joint == -1);
   for (int j = 0; j < kArmJoints; ++j) {
     const JointResult& o = r.joint[static_cast<std::size_t>(j)];
     INFO("joint " << j);
@@ -959,11 +998,27 @@ TEST_CASE("arm track: a pan held by friction beyond its effort limit loses "
   c.plant.name = "nominal, pan 5/5 Nm";
   c.plant.fs[kPan] = 5.0;
   c.plant.fk[kPan] = 5.0;
+  // The loss watch alone ends it (as one joint's track runs): the pan gets
+  // 20 degrees off for 0.5 s.
+  c.stall_time_s = 0.0;
   const ArmResult r = runArmTrack(c);
   printRun(c, r);
   checkAlways(c, r);
   CHECK(r.state == State::kHeld);
   CHECK(r.loss.joint == kPan);
+  CHECK(r.stall.joint == -1);
+  // With the stall watch, as x7_pd --joint all runs, the track ends too,
+  // and sooner: the pan's reference runs away at 0.6 rad/s, so its feedback
+  // has been at the cap for 1 s before the loss watch's 0.5 s are over.
+  ArmScenario both = madeCase("made-pan5-s");
+  both.plant = c.plant;
+  const ArmResult rs = runArmTrack(both);
+  printRun(both, rs);
+  checkAlways(both, rs);
+  CHECK(rs.state == State::kHeld);
+  CHECK(rs.loss.joint == -1);
+  CHECK(rs.stall.joint == kPan);
+  CHECK(rs.t_end < r.t_end);
   for (int j = 0; j < kArmJoints; ++j) {
     const JointResult& o = r.joint[static_cast<std::size_t>(j)];
     std::printf("arm track | made-pan5    | after the hold j%d: travel %.2f "
@@ -974,6 +1029,47 @@ TEST_CASE("arm track: a pan held by friction beyond its effort limit loses "
     CHECK(o.held_speed < kMotionStop);
   }
   std::fflush(stdout);
+}
+
+TEST_CASE("arm track: a tilt that stands at its cap inside the loss watch's "
+          "20 degrees ends the track by the stall watch",
+          "[arm_track]") {
+  // 5 Nm of plain friction on the tilt against its 2.5 Nm effort limit: it
+  // stays where it was released (3 degrees off the first frame, inside the
+  // arrival's tolerance) while its reference goes out and comes back less
+  // than 20 degrees away. Without the stall watch the motion ends DONE
+  // with the tilt standing; with it the track ends in a hold.
+  ArmScenario c = madeCase("made-tilt5");
+  c.plant.name = "nominal, tilt plain 5/5 Nm";
+  c.plant.tilt_load = false;
+  c.plant.fs[kTilt] = 5.0;
+  c.plant.fk[kTilt] = 5.0;
+  ArmScenario without = c;
+  without.key = "made-tilt5-0";
+  without.stall_time_s = 0.0;
+  const ArmResult r0 = runArmTrack(without);
+  printRun(without, r0);
+  checkAlways(without, r0);
+  // the case is the one the watch is for: no loss, and the motion "done"
+  CHECK(r0.state == State::kDone);
+  CHECK(r0.loss.joint == -1);
+  CHECK(r0.stall.joint == -1);
+  CHECK(r0.joint[kTilt].pd_clamped > 1000);
+
+  const ArmResult r = runArmTrack(c);
+  printRun(c, r);
+  checkAlways(c, r);
+  CHECK(r.state == State::kHeld);
+  CHECK(r.loss.joint == -1);
+  CHECK(r.stall.joint == kTilt);
+  CHECK(r.stall.t - r.stall.since >= elbow::kTrackStallTimeS);
+  CHECK(r.stall.progress < elbow::kTrackStallProgressRad);
+  for (int j = 0; j < kArmJoints; ++j) {
+    const JointResult& o = r.joint[static_cast<std::size_t>(j)];
+    INFO("joint " << j);
+    CHECK(o.held_travel_deg < 10.0);
+    CHECK(o.held_speed < kMotionStop);
+  }
 }
 
 TEST_CASE("arm track taught: seven joints follow the taught motion with "
@@ -989,11 +1085,17 @@ TEST_CASE("arm track taught: seven joints follow the taught motion with "
                 "model's joint limits\n");
   }
 
+  // finish: the healthy runs end DONE with no watch broken; leave: a joint
+  // that cannot follow must end the track (a hold or NOT ARRIVED), never
+  // DONE; by_stall: ... and it is the tilt's stall watch that ends it (the
+  // loss watch cannot see a standing tilt: its column spans 19 degrees)
+  enum class Expect { kFinish, kLeave, kLeaveByTiltStall };
   struct Run {
     const char* key;
     ArmSet set;
     ArmPlant plant;
     bool upright;
+    Expect expect;
   };
   const ArmSet proposed = proposedSet();
   ArmPlant rotor_lo = nominalPlant();
@@ -1016,18 +1118,18 @@ TEST_CASE("arm track taught: seven joints follow the taught motion with "
   elbow16.fs[kElbow] = 1.6;
   elbow16.fk[kElbow] = 1.6;
   const std::vector<Run> runs = {
-      {"a-nominal", proposed, nominalPlant(), true},
-      {"a-x0.5", proposed, scaledPlant(0.5, "x0.5"), true},
-      {"a-x1.5", proposed, scaledPlant(1.5, "x1.5"), true},
-      {"a-free", proposed, nearFreePlant(), true},
-      {"a-rotor0.005", proposed, rotor_lo, true},
-      {"a-rotor0.05", proposed, rotor_hi, true},
-      {"b", proposed, nominalPlant(), false},
-      {"c", tableSet(), nominalPlant(), true},
-      {"d-i", proposed, pan5, true},
-      {"d-ii", proposed, pan5, false},
-      {"d-iii", proposed, tilt5, false},
-      {"d-iv", proposed, elbow16, true},
+      {"a-nominal", proposed, nominalPlant(), true, Expect::kFinish},
+      {"a-x0.5", proposed, scaledPlant(0.5, "x0.5"), true, Expect::kFinish},
+      {"a-x1.5", proposed, scaledPlant(1.5, "x1.5"), true, Expect::kFinish},
+      {"a-free", proposed, nearFreePlant(), true, Expect::kFinish},
+      {"a-rotor0.005", proposed, rotor_lo, true, Expect::kFinish},
+      {"a-rotor0.05", proposed, rotor_hi, true, Expect::kFinish},
+      {"b", proposed, nominalPlant(), false, Expect::kFinish},
+      {"c", tableSet(), nominalPlant(), true, Expect::kFinish},
+      {"d-i", proposed, pan5, true, Expect::kLeave},
+      {"d-ii", proposed, pan5, false, Expect::kLeave},
+      {"d-iii", proposed, tilt5, false, Expect::kLeaveByTiltStall},
+      {"d-iv", proposed, elbow16, true, Expect::kLeave},
   };
 
   const char* only = std::getenv("RTCTRL_ARM_TRACK_RUN");
@@ -1042,9 +1144,39 @@ TEST_CASE("arm track taught: seven joints follow the taught motion with "
     c.plant = run.plant;
     c.release_name = run.upright ? "upright" : "first frame";
     c.release = run.upright ? upright : first;
+    // RTCTRL_ARM_TRACK_STALL="SECONDS,DEGREES": another stall watch, for a
+    // study of its figures (0 seconds: none); the expectations below are
+    // the tuning header's figures' and are not checked then
+    const char* stall = std::getenv("RTCTRL_ARM_TRACK_STALL");
+    const bool study = stall != nullptr && *stall != '\0';
+    if (study) {
+      double seconds = 0.0, degrees = 0.0;
+      REQUIRE(std::sscanf(stall, "%lf,%lf", &seconds, &degrees) == 2);
+      c.stall_time_s = seconds;
+      c.stall_progress = degrees * kDegToRad;
+    }
     const ArmResult r = runArmTrack(c);
     printRun(c, r);
     checkBounds(c, r);
+    INFO("run " << c.key);
+    CHECK(r.done);
+    if (!study) {
+      switch (run.expect) {
+        case Expect::kFinish:
+          CHECK(r.state == State::kDone);
+          CHECK(r.arrival.joint == -1);
+          CHECK(r.loss.joint == -1);
+          CHECK(r.stall.joint == -1);
+          break;
+        case Expect::kLeave:
+          CHECK(r.state != State::kDone);
+          break;
+        case Expect::kLeaveByTiltStall:
+          CHECK(r.state == State::kHeld);
+          CHECK(r.stall.joint == kTilt);
+          break;
+      }
+    }
     ++ran;
   }
   if (one && ran == 0) {

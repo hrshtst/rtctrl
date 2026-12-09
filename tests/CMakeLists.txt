@@ -883,10 +883,12 @@ set_tests_properties(x7_pd_joints_smoke PROPERTIES
   LABELS integration)
 # x7_pd --joint all (phase W of pd_smoke.sh) over the pty emulator, reply
 # loop only: the refusals before the bus, a hold of every arm joint, a
-# small track of every joint's column with --gains on five joints, and the
-# same track NOT ARRIVED on the tilt; each log checked by the script itself
-# (check_float_log.py does not read run_mode arm-pd yet). RUN_SERIAL as the
-# reply smoke.
+# quiet track of every joint's column with --gains on five joints, the same
+# NOT ARRIVED on the tilt, and the stall watch (TRACK STALLED on the tilt
+# and on the wrist flex during the motion, on the elbow during the home
+# move, and NOT ARRIVED where that comes first); each log checked by the
+# script itself (check_float_log.py does not read run_mode arm-pd yet).
+# RUN_SERIAL as the reply smoke.
 add_test(NAME x7_pd_all_smoke
   COMMAND ${CMAKE_COMMAND} -E env
     UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache

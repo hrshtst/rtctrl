@@ -539,6 +539,9 @@ class JointPd : public Controller {
     double arrival_speed = 0.0;    // [rad/s] > 0
     double loss_error = 0.0;       // [rad] > 0
     double loss_time_s = 0.0;      // [s] >= 0
+    // The stall watch (0: none, the default): see startTrack.
+    double stall_time_s = 0.0;     // [s] >= 0
+    double stall_progress = 0.0;   // [rad] > 0 with a stall watch
   };
   // The first reading that broke the arrival watch (startTrack): joint
   // `joint` was off its first frame by `value` = q - first [rad], or, with
@@ -561,7 +564,8 @@ class JointPd : public Controller {
     kNotArrived,  // a joint was off its first frame, or too fast, in the
                   // arrival watch (trackArrival): every enabled joint's
                   // reading of the deciding update, at rest, for good
-    kHeld,        // a joint stayed far off its moving reference (trackLoss):
+    kHeld,        // a joint stayed far off its moving reference (trackLoss)
+                  // or pushed at its cap without coming closer (trackStall):
                   // every enabled joint's reading of that update, at rest,
                   // for good
   };
@@ -570,6 +574,21 @@ class JointPd : public Controller {
   // having been more than loss_error off since `since`. joint -1: none.
   struct TrackLoss {
     int joint = -1;
+    double error = 0.0;
+    double since = 0.0;
+    double t = 0.0;
+  };
+  // The stall that ended the track in a hold (startTrack's stall watch):
+  // joint `joint`'s feedback was at its cap in every update from the one
+  // before `since` (the watch's first update) to the one before run time
+  // t, and by the update at t its reading had come `progress` [rad] closer
+  // to its reference than it was at `since` (negative: it went the other
+  // way), less than stall_progress; `error` = q - reference [rad] in the
+  // update at t, whose own feedback starts again from zero error.
+  // joint -1: none.
+  struct TrackStall {
+    int joint = -1;
+    double progress = 0.0;
     double error = 0.0;
     double since = 0.0;
     double t = 0.0;
@@ -617,6 +636,24 @@ class JointPd : public Controller {
   //    on every enabled joint's reference is its own reading of that
   //    update, at rest, for good (kHeld). The arm keeps holding where it
   //    is; the error that had built up is dropped, not chased.
+  //  - The stall watch, with a stall_time_s above 0, also while the
+  //    reference moves (kHome and kTracking): a joint that pushes at its
+  //    cap without coming closer. It covers what the loss watch cannot
+  //    see: a joint that stands while its reference moves less than
+  //    loss_error away, or comes back. The watch on a joint runs from the
+  //    first update after one in which its feedback's cap acted, and goes
+  //    on while the cap acted in every update before the present one, on
+  //    the same side; it starts again from the present reading whenever
+  //    the reading has come stall_progress or more closer to the reference
+  //    (in the direction the capped feedback pushes) than it was at the
+  //    watch's start. A watch that has run stall_time_s ends the track as
+  //    a loss does (trackStall, kHeld): every enabled joint's reference is
+  //    its own reading of that update, at rest, for good. The loss watch
+  //    is decided first in an update. No watch runs, and none is kept,
+  //    while the reference rests (kPending, kHomeRest) or once the track
+  //    has ended: a cap that acts through the rest starts a watch in the
+  //    motion's first update at the earliest. A reading that is not finite
+  //    ends the joint's watch, and so does the feedback of such an update.
   // One track per controller and never together with a motion or a step:
   // refused (returns false, nothing changes) on a motion of another size
   // or with a duration that is not positive and finite, a non-finite
@@ -624,7 +661,9 @@ class JointPd : public Controller {
   // arrival_speed that is not positive and finite, a home_rest_s that is
   // negative or not finite, an arrival_dwell_s that is negative, not
   // finite or longer than home_rest_s, a loss_error that is not positive
-  // and finite, a loss_time_s that is negative or not finite, with no
+  // and finite, a loss_time_s that is negative or not finite, a
+  // stall_time_s that is negative or not finite, with a stall watch a
+  // stall_progress that is not positive and finite, with no
   // joint enabled, before the
   // controller has engaged (there are no anchors yet: a deferred
   // controller before its engaging update, any controller before its
@@ -656,7 +695,12 @@ class JointPd : public Controller {
         !std::isfinite(options.arrival_speed) ||
         !(options.loss_error > 0.0) || !std::isfinite(options.loss_error) ||
         !(options.loss_time_s >= 0.0) ||
-        !std::isfinite(options.loss_time_s)) {
+        !std::isfinite(options.loss_time_s) ||
+        !(options.stall_time_s >= 0.0) ||
+        !std::isfinite(options.stall_time_s) ||
+        (options.stall_time_s > 0.0 &&
+         (!(options.stall_progress > 0.0) ||
+          !std::isfinite(options.stall_progress)))) {
       return false;
     }
     if (!engaged()) return false;
@@ -696,6 +740,8 @@ class JointPd : public Controller {
     trk_arrival_speed_ = options.arrival_speed;
     trk_loss_error_ = options.loss_error;
     trk_loss_time_ = options.loss_time_s;
+    trk_stall_time_ = options.stall_time_s;
+    trk_stall_progress_ = options.stall_progress;
     track_state_ = TrackState::kPending;
     return true;
   }
@@ -704,6 +750,8 @@ class JointPd : public Controller {
   // has (and always when the motion started).
   TrackArrival trackArrival() const { return trk_arrival_; }
   TrackLoss trackLoss() const { return trk_loss_; }
+  // The stall that ended the track in a hold; joint -1 while none has.
+  TrackStall trackStall() const { return trk_stall_; }
   // The home move's duration T [s]; negative when no track was started.
   double trackHomeDuration() const { return trk_home_T_; }
   // Run time of the update that started the motion (its time 0); negative
@@ -971,6 +1019,24 @@ class JointPd : public Controller {
     std::uint64_t effort_clamped_updates = 0;
   };
 
+  // The track ends in a hold (kHeld; the loss watch or the stall watch):
+  // from this update on every enabled joint's reference is its own reading
+  // of this update, at rest: the feedback starts again from zero error and
+  // the feedforward's terms are zero.
+  void trackHoldHere(const JointState& state) {
+    track_state_ = TrackState::kHeld;
+    for (int i = 0; i < model::kCanonicalDof; ++i) {
+      if (!joints_[i].enabled) continue;
+      // (a reading that is not finite counts as lost; its joint keeps the
+      // reference it had)
+      const double q = zVecElemNC(state.q.get(), i);
+      trk_hold_[i] = std::isfinite(q) ? q : trk_q_[i];
+      trk_q_[i] = trk_hold_[i];
+      trk_dq_[i] = 0.0;
+      trk_ddq_[i] = 0.0;
+    }
+  }
+
   static void checkJoint(int i) {
     if (i < 0 || i >= model::kCanonicalDof) {
       throw std::out_of_range("JointPd: joint index");
@@ -1134,19 +1200,46 @@ class JointPd : public Controller {
           trk_loss_ = {i, error, trk_loss_since_[i], t};
         }
       }
-      if (trk_loss_.joint >= 0) {
-        track_state_ = TrackState::kHeld;
-        for (int i = 0; i < model::kCanonicalDof; ++i) {
-          if (!joints_[i].enabled) continue;
-          // (a reading that is not finite counts as lost; its joint
-          // keeps the reference it had)
-          const double q = zVecElemNC(state.q.get(), i);
-          trk_hold_[i] = std::isfinite(q) ? q : trk_q_[i];
-          trk_q_[i] = trk_hold_[i];
-          trk_dq_[i] = 0.0;
-          trk_ddq_[i] = 0.0;
+      if (trk_loss_.joint >= 0) trackHoldHere(state);
+    }
+    // The stall watch (startTrack), while the reference still moves: the
+    // cap's flag and the capped feedback are the update's before (this
+    // update's law runs after this), the reading is this update's.
+    if (trk_stall_time_ > 0.0 && (track_state_ == TrackState::kHome ||
+                                  track_state_ == TrackState::kTracking)) {
+      for (int i = 0; i < model::kCanonicalDof; ++i) {
+        if (!joints_[i].enabled) continue;
+        const Telemetry& last = telemetry_[i];
+        const double q = zVecElemNC(state.q.get(), i);
+        // (a feedback that is not finite, after a reading that was not, is
+        // flagged as capped: it is no push on either side)
+        const int push = !last.clamped || !std::isfinite(last.tau_pd)
+                             ? 0
+                             : last.tau_pd > 0.0 ? 1 : -1;
+        if (push == 0 || !std::isfinite(q)) {
+          trk_stall_push_[i] = 0;
+          continue;
+        }
+        const double progress = push * (q - trk_stall_q_[i]);
+        if (push != trk_stall_push_[i] || progress >= trk_stall_progress_) {
+          // a new stretch at the cap, or the joint came closer: the watch
+          // starts (again) from this reading
+          trk_stall_push_[i] = push;
+          trk_stall_since_[i] = t;
+          trk_stall_q_[i] = q;
+          continue;
+        }
+        if (trk_stall_.joint < 0 &&
+            t - trk_stall_since_[i] >= trk_stall_time_) {
+          trk_stall_ = {i, progress, q - trk_q_[i], trk_stall_since_[i], t};
         }
       }
+      if (trk_stall_.joint >= 0) trackHoldHere(state);
+    } else if (trk_stall_time_ > 0.0) {
+      // the reference rests, or the track is over: no watch runs, and none
+      // is carried over the rest into the motion (the cap must have acted
+      // in every update of a watch, each with a moving reference)
+      for (int i = 0; i < model::kCanonicalDof; ++i) trk_stall_push_[i] = 0;
     }
     if (trk_model_ff_ && track_state_ != TrackState::kPending) {
       // the posture: the enabled joints at their reference, every other
@@ -1220,6 +1313,14 @@ class JointPd : public Controller {
   // kNotArrived's and kHeld's references: the readings of their update
   double trk_hold_[model::kCanonicalDof] = {};
   TrackLoss trk_loss_;  // the loss that ended the track in a hold
+  double trk_stall_time_ = 0.0;      // [s] the stall watch's time; 0: none
+  double trk_stall_progress_ = 0.0;  // [rad] ... and the progress that
+                                     // starts it again
+  int trk_stall_push_[model::kCanonicalDof] = {};  // +1, -1: at the cap on
+                                                   // that side; 0: not
+  double trk_stall_since_[model::kCanonicalDof] = {};  // ... since
+  double trk_stall_q_[model::kCanonicalDof] = {};  // the reading then
+  TrackStall trk_stall_;  // the stall that ended the track in a hold
   double trk_t0_ = -1.0;        // [s] the motion's time 0; < 0 until then
   bool trk_bad_sample_ = false;  // the motion gave a non-finite value
   model::ZVector trk_first_{model::kCanonicalDof};  // motion.sample(0)

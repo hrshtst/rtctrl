@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <limits>
@@ -1493,6 +1494,7 @@ struct StringMaker<TrackState> {
       case TrackState::kTracking: return "kTracking";
       case TrackState::kDone: return "kDone";
       case TrackState::kNotArrived: return "kNotArrived";
+      case TrackState::kHeld: return "kHeld";
     }
     return "?";
   }
@@ -4141,6 +4143,913 @@ TEST_CASE("JointPd's track: with a loss time of zero the first update "
       CHECK(f.pd.trackLoss().joint == -1);
     }
   }
+}
+
+// --- the track's stall watch (TrackOptions::stall_time_s) ------------------
+
+// The stall watch's cases run on the binary grid as the track's above, from
+// the same anchors and first frames, on StallMotion: the elbow 1/16 rad up
+// from its first frame over 0.25 s (minimum jerk), on that plateau for
+// 2.5 s and down again over 0.25 s; the wrist 1/16 rad down and back over
+// the whole 3 s (1 - cos), so its reference moves at every time of the
+// motion but its ends. The motion starts at the deciding update
+// (kTrkDecideK), the elbow's plateau lasts from kStallPlateauK to
+// kStallBackK, and the motion is over at kStallEndK. Both joints run at Kp
+// 16 Nm/rad without Kd and with a 0.5 Nm cap, so the cap acts exactly when a
+// joint is more than kStallReach (1/32 rad) off its reference; an elbow
+// that stands on its first frame is 1/16 rad off on the plateau, inside the
+// loss watch's 0.125 rad (lossOptions).
+namespace {
+constexpr double kStallKp = 16.0;        // [Nm/rad]
+constexpr double kStallCap = 0.5;        // [Nm]
+constexpr double kStallReach = 0.03125;  // [rad] kStallCap / kStallKp
+constexpr double kStallAmp = 0.0625;     // [rad]
+constexpr double kStallRampS = 0.25;     // [s]
+constexpr double kStallMotionS = 3.0;    // [s]
+constexpr int kStallPlateauK = kTrkDecideK + 256;
+constexpr int kStallBackK = kTrkDecideK + 2816;
+constexpr int kStallEndK = kTrkDecideK + 3072;
+// The watch of most cases: 0.25 s (256 updates) and 1/512 rad (about a
+// tenth of a degree).
+constexpr double kStallTime = 0.25;
+constexpr int kStallUpdates = 256;
+constexpr double kStallProgress = 1.0 / 512.0;
+// An elbow that stands on its first frame: its reference is exactly 1/32
+// rad up half-way up the ramp (the blend is 1/2 at u = 1/2), which is the
+// cap and not beyond it, so its cap acts first in the update after that.
+constexpr int kStandCapK = kTrkDecideK + 129;
+
+class StallMotion : public Trajectory {
+ public:
+  StallMotion() {
+    JointState pose;
+    setPose(pose);
+    for (int i = 0; i < kCanonicalDof; ++i) pose_[i] = pose.q[i];
+    pose_[kElbowJoint] = kElbowFirst;
+    pose_[kWrist] = kWristFirst;
+  }
+  int size() const override { return kCanonicalDof; }
+  double duration() const override { return kStallMotionS; }
+  void sample(double s, zVec q, zVec dq, zVec ddq) const override {
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      zVecElemNC(q, i) = pose_[i];
+      if (dq != nullptr) zVecElemNC(dq, i) = 0.0;
+      if (ddq != nullptr) zVecElemNC(ddq, i) = 0.0;
+    }
+    // the elbow: up, on the plateau, down again
+    const double r = kStallRampS;
+    double e = kStallAmp, de = 0.0, dde = 0.0;
+    if (s < r) {
+      const double u = s / r;
+      e = kStallAmp * mjPos(u);
+      de = kStallAmp * mjRate(u) / r;
+      dde = kStallAmp * mjAcc(u) / (r * r);
+    } else if (s > kStallMotionS - r) {
+      const double u = std::max(0.0, (kStallMotionS - s) / r);
+      e = kStallAmp * mjPos(u);
+      de = -kStallAmp * mjRate(u) / r;
+      dde = kStallAmp * mjAcc(u) / (r * r);
+    }
+    zVecElemNC(q, kElbowJoint) = kElbowFirst + e;
+    // the wrist: down and back
+    const double w = 2.0 * M_PI / kStallMotionS;
+    zVecElemNC(q, kWrist) =
+        kWristFirst - kStallAmp * (1.0 - std::cos(w * s)) / 2.0;
+    if (dq != nullptr) {
+      zVecElemNC(dq, kElbowJoint) = de;
+      zVecElemNC(dq, kWrist) = -kStallAmp * w * std::sin(w * s) / 2.0;
+    }
+    if (ddq != nullptr) {
+      zVecElemNC(ddq, kElbowJoint) = dde;
+      zVecElemNC(ddq, kWrist) = -kStallAmp * w * w * std::cos(w * s) / 2.0;
+    }
+  }
+
+ private:
+  double pose_[kCanonicalDof];
+};
+
+// The elbow and the wrist under the stall cases' PD, reading their anchors.
+void stallJoints(Fixture& f) { trackJoints(f, kStallKp, 0.0, kStallCap); }
+
+// The loss watch's options (kLossError for kLossTime) with a stall watch of
+// `time` and `progress`.
+TrackOptions stallOptions(double time, double progress) {
+  TrackOptions o = lossOptions();
+  o.stall_time_s = time;
+  o.stall_progress = progress;
+  return o;
+}
+
+// What stallRun saw.
+struct StallRun {
+  TrackState state = TrackState::kNone;  // after the last update
+  JointPd::TrackStall stall;
+  JointPd::TrackLoss loss;
+  int k_cap = -1;   // the first update after the deciding one in which
+                    // joint j's cap acted; -1: none
+  int k_held = -1;  // the update that held (kHeld); -1: none
+  std::uint64_t clamped = 0;  // joint j's updates at its cap
+};
+
+// One track of StallMotion with options `o`, through kStallEndK + 256: both
+// joints read their reference of the update before (on it, one update
+// late) up to and including the deciding update, and the joint that is not
+// j after it too; after the deciding update joint j reads reading(k, ref),
+// `ref` its reference in the update before. Requires the motion to start at
+// the deciding update and the state to stay kTracking until a hold or the
+// motion's end.
+template <typename Reading>
+StallRun stallRun(int j, const TrackOptions& o, Reading reading) {
+  Fixture f;
+  stallJoints(f);
+  const StallMotion motion;
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart, o));
+  StallRun r;
+  for (int k = 1; k <= kStallEndK + 256; ++k) {
+    for (int i : kTrkJoints) {
+      const double ref = f.pd.telemetry(i).q_ref;
+      f.state.q[i] = i == j && k > kTrkDecideK ? reading(k, ref) : ref;
+    }
+    f.step(k * kBinDt);
+    INFO("k " << k);
+    const TrackState s = f.pd.trackState();
+    if (r.k_held < 0 && s == TrackState::kHeld) r.k_held = k;
+    if (r.k_held < 0 && k >= kTrkDecideK && k < kStallEndK) {
+      REQUIRE(s == TrackState::kTracking);
+    }
+    if (r.k_cap < 0 && k > kTrkDecideK && f.pd.telemetry(j).clamped) {
+      r.k_cap = k;
+    }
+  }
+  r.state = f.pd.trackState();
+  r.stall = f.pd.trackStall();
+  r.loss = f.pd.trackLoss();
+  r.clamped = f.pd.clampedUpdates(j);
+  return r;
+}
+
+// stallRun's reading of a joint that stands on its first frame.
+auto standing(int j) {
+  const double first = firstOf(j);
+  return [first](int, double) { return first; };
+}
+
+// The bits of a double, for comparisons that must be exact.
+std::uint64_t bitsOf(double v) {
+  std::uint64_t b = 0;
+  std::memcpy(&b, &v, sizeof b);
+  return b;
+}
+}  // namespace
+
+TEST_CASE("JointPd refuses a track with an invalid stall watch and has none "
+          "with a stall time of zero",
+          "[joint_pd]") {
+  const StallMotion motion;
+  const double nan = std::nan("");
+  const double inf = std::numeric_limits<double>::infinity();
+  // a stall time that is negative or not finite, with any progress
+  for (const double bad : {-1e-12, -0.25, nan, inf, -inf}) {
+    for (const double progress : {kStallProgress, 0.0}) {
+      INFO("stall_time_s " << bad << " stall_progress " << progress);
+      Fixture f;
+      stallJoints(f);
+      f.step(0.0);
+      CHECK_FALSE(
+          f.pd.startTrack(motion, kTrkStart, stallOptions(bad, progress)));
+      CHECK(f.pd.trackState() == TrackState::kNone);
+      CHECK(f.pd.trackHomeDuration() < 0.0);
+    }
+  }
+  // with a stall watch (the least time above 0 too), a progress that is not
+  // positive and finite
+  for (const double time :
+       {kStallTime, std::numeric_limits<double>::denorm_min()}) {
+    for (const double bad :
+         {0.0, -0.0, -1e-12, -kStallProgress, nan, inf, -inf}) {
+      INFO("stall_time_s " << time << " stall_progress " << bad);
+      Fixture f;
+      stallJoints(f);
+      f.step(0.0);
+      CHECK_FALSE(f.pd.startTrack(motion, kTrkStart, stallOptions(time, bad)));
+      CHECK(f.pd.trackState() == TrackState::kNone);
+    }
+  }
+  {
+    Fixture f;
+    stallJoints(f);
+    f.step(0.0);
+    CHECK(f.pd.startTrack(motion, kTrkStart,
+                          stallOptions(kStallTime, kStallProgress)));
+    CHECK(f.pd.trackState() == TrackState::kPending);
+    CHECK(f.pd.trackStall().joint == -1);
+  }
+  // a stall time of 0 (or -0) takes any progress and watches nothing: an
+  // elbow that stands at its cap through the plateau follows to the end
+  for (const double time : {0.0, -0.0}) {
+    for (const double any : {0.0, -1.0, nan, inf}) {
+      INFO("stall_time_s " << time << " stall_progress " << any);
+      const StallRun r = stallRun(kElbowJoint, stallOptions(time, any),
+                                  standing(kElbowJoint));
+      CHECK(r.k_cap == kStandCapK);
+      CHECK(r.state == TrackState::kDone);
+      CHECK(r.stall.joint == -1);
+    }
+  }
+}
+
+TEST_CASE("JointPd's track without a stall watch: a joint that stands at "
+          "its cap inside the loss error follows to the end",
+          "[joint_pd]") {
+  // The case the stall watch is for, with no watch (the default): the elbow
+  // stands on its first frame while its reference goes 1/16 rad up, stays
+  // there and comes back. The loss watch (0.125 rad) never sees it; its
+  // feedback sits at the cap from the middle of the ramp up to the middle
+  // of the ramp down (updates 129 to 2943 of the motion); the motion is
+  // DONE.
+  REQUIRE(TrackOptions{}.stall_time_s == 0.0);
+  REQUIRE(lossOptions().stall_time_s == 0.0);
+  const StallRun r =
+      stallRun(kElbowJoint, lossOptions(), standing(kElbowJoint));
+  CHECK(r.k_cap == kStandCapK);
+  CHECK(r.clamped == 2815);
+  CHECK(r.state == TrackState::kDone);
+  CHECK(r.k_held == -1);
+  CHECK(r.stall.joint == -1);
+  CHECK(r.loss.joint == -1);
+}
+
+TEST_CASE("JointPd's track stall watch: a joint that stands at its cap ends "
+          "the track in a hold on the readings",
+          "[joint_pd]") {
+  // The same standing elbow with the watch: its cap acts first in
+  // kStandCapK, the watch runs from the update after it, and the first
+  // update at or after that start plus the watch's time holds every
+  // enabled joint where it reads: the elbow on its first frame, and the
+  // wrist, which follows its reference one update late, part-way down.
+  // 0.25 s is 256 updates exactly; 0.2 s is 204.8, so the 205th.
+  for (const double time : {kStallTime, 0.2}) {
+    INFO("stall_time_s " << time);
+    const int k_since = kStandCapK + 1;
+    const int k_held = k_since + (time == kStallTime ? 256 : 205);
+    Fixture f;
+    stallJoints(f);
+    const StallMotion motion;
+    f.step(0.0);
+    REQUIRE(f.pd.startTrack(motion, kTrkStart,
+                            stallOptions(time, kStallProgress)));
+    double wrist_at_hold = 0.0;
+    double wrist_rate_before = 0.0;
+    for (int k = 1; k <= k_held + 500; ++k) {
+      followReference(f);
+      if (k > kTrkDecideK) f.state.q[kElbowJoint] = kElbowFirst;
+      f.step(k * kBinDt);
+      INFO("k " << k);
+      const JointPd::Telemetry& e = f.pd.telemetry(kElbowJoint);
+      const JointPd::Telemetry& w = f.pd.telemetry(kWrist);
+      if (k < k_held) {
+        // one update before the hold included: tracking, no stall, the
+        // elbow's cap acting from kStandCapK on and never before
+        REQUIRE(f.pd.trackStall().joint == -1);
+        if (k >= kTrkDecideK) {
+          REQUIRE(f.pd.trackState() == TrackState::kTracking);
+        }
+        REQUIRE(e.clamped == (k >= kStandCapK));
+        REQUIRE_FALSE(w.clamped);
+        wrist_rate_before = w.dq_ref;
+        continue;
+      }
+      if (k == k_held) wrist_at_hold = f.state.q[kWrist];
+      // for good: each joint's reading of the holding update, at rest; the
+      // feedback starts again from zero error
+      REQUIRE(f.pd.trackState() == TrackState::kHeld);
+      REQUIRE(e.q_ref == kElbowFirst);
+      REQUIRE(e.dq_ref == 0.0);
+      REQUIRE(e.ddq_ref == 0.0);
+      REQUIRE(e.tau_pd == 0.0);
+      REQUIRE_FALSE(e.clamped);
+      REQUIRE(w.q_ref == wrist_at_hold);
+      REQUIRE(w.dq_ref == 0.0);
+      REQUIRE(w.ddq_ref == 0.0);
+      REQUIRE(f.pd.trackStall().t == k_held * kBinDt);
+    }
+    const JointPd::TrackStall st = f.pd.trackStall();
+    CHECK(st.joint == kElbowJoint);
+    CHECK(st.since == k_since * kBinDt);
+    CHECK(st.t == k_held * kBinDt);
+    CHECK(st.t - st.since >= time);
+    CHECK((k_held - 1) * kBinDt - st.since < time);
+    // it stood: no progress, less than the watch's
+    CHECK(st.progress == 0.0);
+    // the reading less the reference of that update, on the plateau
+    CHECK(st.error == -kStallAmp);
+    CHECK(f.pd.trackLoss().joint == -1);
+    CHECK(f.pd.trackMotionStart() == kTrkDecideK * kBinDt);
+    // the wrist, still moving down in the update before, stopped part-way
+    // down, where it read
+    CHECK(wrist_rate_before < -0.01);
+    CHECK(wrist_at_hold < kWristFirst - 0.001);
+    CHECK(wrist_at_hold > kWristFirst - kStallAmp + 0.001);
+  }
+}
+
+TEST_CASE("JointPd's track stall watch: coming closer by its progress starts "
+          "it again and anything less does not",
+          "[joint_pd]") {
+  // On either side of the cap: the elbow stands below a reference that
+  // goes up (its feedback at +cap: closer is up), the wrist above one that
+  // goes down (at -cap: closer is down). `a` is the joint's first update at
+  // its cap while it stands; the watch starts in the next.
+  struct Side {
+    int joint;
+    double closer;  // +1 or -1: the way toward the reference
+  };
+  for (const Side sd : {Side{kElbowJoint, 1.0}, Side{kWrist, -1.0}}) {
+    INFO("joint " << sd.joint);
+    const double first = firstOf(sd.joint);
+    const TrackOptions o = stallOptions(kStallTime, kStallProgress);
+    const StallRun stand = stallRun(sd.joint, o, standing(sd.joint));
+    const int a = stand.k_cap;
+    REQUIRE(a > kTrkDecideK);
+    if (sd.joint == kElbowJoint) CHECK(a == kStandCapK);
+    CHECK(stand.k_held == a + 1 + kStallUpdates);
+    CHECK(stand.stall.joint == sd.joint);
+    CHECK(stand.stall.progress == 0.0);
+    // the progress exactly, every 250 updates of the watch: started again
+    // each time, never held
+    const StallRun creep = stallRun(sd.joint, o, [&](int k, double) {
+      const int steps = k <= a ? 0 : (k - a - 1) / 250;
+      return first + sd.closer * steps * kStallProgress;
+    });
+    CHECK(creep.k_cap == a);
+    CHECK(creep.clamped > 1000);
+    CHECK(creep.state == TrackState::kDone);
+    CHECK(creep.stall.joint == -1);
+    // a little less, in four steps within the watch's time: held when the
+    // time is up, with that progress
+    const double little = kStallProgress - 0x1p-30;
+    const StallRun less = stallRun(sd.joint, o, [&](int k, double) {
+      const int steps = k <= a ? 0 : std::min(4, (k - a - 1) / 50);
+      return first + sd.closer * steps * (little / 4.0);
+    });
+    CHECK(less.k_held == a + 1 + kStallUpdates);
+    CHECK(less.stall.joint == sd.joint);
+    CHECK(less.stall.since == (a + 1) * kBinDt);
+    CHECK(less.stall.progress == little);
+    // away from the reference by twice the progress, then back to half the
+    // progress closer than at the watch's start: measured from that start,
+    // half the progress
+    const StallRun back = stallRun(sd.joint, o, [&](int k, double) {
+      const int n = k - a - 1;
+      const double off = n >= 150   ? kStallProgress / 2.0
+                         : n >= 50 ? -2.0 * kStallProgress
+                                   : 0.0;
+      return first + sd.closer * (k <= a ? 0.0 : off);
+    });
+    CHECK(back.k_held == a + 1 + kStallUpdates);
+    CHECK(back.stall.progress == kStallProgress / 2.0);
+    // away only: a negative progress, never progress
+    const StallRun away = stallRun(sd.joint, o, [&](int k, double) {
+      return first - sd.closer * (k - a - 1 >= 100 ? 4.0 * kStallProgress
+                                                   : 0.0);
+    });
+    CHECK(away.k_held == a + 1 + kStallUpdates);
+    CHECK(away.stall.progress == -4.0 * kStallProgress);
+    for (const StallRun* r : {&stand, &less, &back, &away}) {
+      CHECK(r->state == TrackState::kHeld);
+      CHECK(r->loss.joint == -1);
+    }
+  }
+}
+
+TEST_CASE("JointPd's track stall watch: an update without the cap ends it",
+          "[joint_pd]") {
+  // On the elbow's plateau (its reference still) from k0: the elbow 1/32 +
+  // 1/256 rad below its reference (at the cap), but in one update of every
+  // 257, from the 257th on, 1/32 - 1/1024 rad below: inside the cap, which
+  // does not act there. Each stretch at the cap is watched for 255 updates
+  // (from the update after its first to that odd one), one short of the
+  // watch's time, and the next stretch's watch starts in the update after
+  // its first: nothing holds. With the odd update 1/32 + 1/1024 rad below
+  // (the cap acting) the first watch goes on and holds when its time is up.
+  // Neither move of the odd update is progress (1/128 rad here).
+  const int k0 = kStallPlateauK + 64;
+  const double at_cap = kStallReach + 1.0 / 256.0;
+  const TrackOptions o = stallOptions(kStallTime, 1.0 / 128.0);
+  const auto run = [&](double odd) {
+    return stallRun(kElbowJoint, o, [&, odd](int k, double ref) {
+      if (k < k0 || k >= kStallBackK) return ref;
+      return ref - ((k - k0) % 257 == 256 ? odd : at_cap);
+    });
+  };
+  const StallRun off = run(kStallReach - 1.0 / 1024.0);
+  CHECK(off.k_cap == k0);
+  // at the cap in every update from k0 to the plateau's end but the odd
+  // ones
+  CHECK(off.clamped == static_cast<std::uint64_t>((kStallBackK - k0) -
+                                                  (kStallBackK - k0) / 257));
+  CHECK(off.state == TrackState::kDone);
+  CHECK(off.stall.joint == -1);
+  const StallRun on = run(kStallReach + 1.0 / 1024.0);
+  CHECK(on.k_cap == k0);
+  CHECK(on.k_held == k0 + 257);
+  CHECK(on.stall.joint == kElbowJoint);
+  CHECK(on.stall.since == (k0 + 1) * kBinDt);
+  CHECK(on.stall.progress == 0.0);
+}
+
+TEST_CASE("JointPd's track stall watch: a change of the cap's side starts it "
+          "again",
+          "[joint_pd]") {
+  // On the elbow's plateau from k0: the elbow 1/32 + 1/256 rad below its
+  // reference (at +cap) for 200 updates, then as far above it (at -cap).
+  // The jump across the reference, 1/16 + 1/128 rad, is less than the
+  // progress of 1/8 rad here: only the side starts the watch again, in the
+  // first update after the change, and the hold comes 256 updates after
+  // that, not 256 after the first stretch's start.
+  const int k0 = kStallPlateauK + 64;
+  const double c = kStallReach + 1.0 / 256.0;
+  const TrackOptions o = stallOptions(kStallTime, 0.125);
+  const StallRun once = stallRun(kElbowJoint, o, [&](int k, double ref) {
+    if (k < k0 || k >= kStallBackK) return ref;
+    return k < k0 + 200 ? ref - c : ref + c;
+  });
+  CHECK(once.k_cap == k0);
+  CHECK(once.k_held == k0 + 201 + kStallUpdates);
+  CHECK(once.stall.joint == kElbowJoint);
+  CHECK(once.stall.since == (k0 + 201) * kBinDt);
+  CHECK(once.stall.error == c);
+  CHECK(once.stall.progress == 0.0);
+  // the side changing every 200 updates through the plateau: never held
+  const StallRun turns = stallRun(kElbowJoint, o, [&](int k, double ref) {
+    if (k < k0 || k >= kStallBackK) return ref;
+    return ((k - k0) / 200) % 2 == 0 ? ref - c : ref + c;
+  });
+  CHECK(turns.clamped > 2000);
+  CHECK(turns.state == TrackState::kDone);
+  CHECK(turns.stall.joint == -1);
+}
+
+TEST_CASE("JointPd's track stall watch runs in the home move and holds "
+          "before any arrival decision",
+          "[joint_pd]") {
+  // The elbow stands on its anchor while its home move's reference goes
+  // 0.375 rad up: its cap acts from about a quarter of the move, and the
+  // watch holds 256 updates after the update after that, in the home move,
+  // before the loss watch would (more than 0.125 rad off from about 40% of
+  // the move, for 256 updates). The wrist follows its own home move and is
+  // held part-way.
+  Fixture f;
+  stallJoints(f);
+  const StallMotion motion;
+  f.step(0.0);
+  REQUIRE(f.pd.startTrack(motion, kTrkStart,
+                          stallOptions(kStallTime, kStallProgress)));
+  int k_cap = -1;
+  int k_held = -1;
+  double wrist_at_hold = 0.0;
+  for (int k = 1; k <= kTrkDecideK + 300; ++k) {
+    f.state.q[kWrist] = f.pd.telemetry(kWrist).q_ref;
+    f.state.q[kElbowJoint] = kElbowAnchor;
+    f.step(k * kBinDt);
+    INFO("k " << k);
+    const TrackState s = f.pd.trackState();
+    if (k_held < 0 && s == TrackState::kHeld) {
+      k_held = k;
+      wrist_at_hold = f.state.q[kWrist];
+    }
+    if (k_held < 0) {
+      REQUIRE(s == (k <= kTrkStartK ? TrackState::kPending
+                                    : TrackState::kHome));
+      if (k_cap < 0 && f.pd.telemetry(kElbowJoint).clamped) k_cap = k;
+      continue;
+    }
+    REQUIRE(s == TrackState::kHeld);
+    for (int i : kTrkJoints) {
+      REQUIRE(f.pd.telemetry(i).dq_ref == 0.0);
+      REQUIRE(f.pd.telemetry(i).ddq_ref == 0.0);
+    }
+    REQUIRE(f.pd.telemetry(kElbowJoint).q_ref == kElbowAnchor);
+    REQUIRE(f.pd.telemetry(kWrist).q_ref == wrist_at_hold);
+  }
+  REQUIRE(k_cap > kTrkStartK);
+  CHECK(k_held == k_cap + 1 + kStallUpdates);
+  CHECK(k_held < kTrkHomeEndK);
+  const JointPd::TrackStall st = f.pd.trackStall();
+  CHECK(st.joint == kElbowJoint);
+  CHECK(st.since == (k_cap + 1) * kBinDt);
+  CHECK(st.t == k_held * kBinDt);
+  CHECK(st.progress == 0.0);
+  // the anchor less the home move's reference of that update
+  const double u = (k_held * kBinDt - kTrkStart) / kTrkHomeT;
+  CHECK_THAT(st.error,
+             WithinAbs(-(kElbowFirst - kElbowAnchor) * mjPos(u), 1e-12));
+  CHECK(f.pd.trackLoss().joint == -1);
+  CHECK(f.pd.trackArrival().joint == -1);
+  CHECK(f.pd.trackMotionStart() < 0.0);
+  CHECK(wrist_at_hold < kWristAnchor - 0.01);
+  CHECK(wrist_at_hold > kWristFirst + 0.01);
+}
+
+TEST_CASE("JointPd's track stall watch does not run while the reference "
+          "rests or after the track ended",
+          "[joint_pd]") {
+  const StallMotion motion;
+  const TrackOptions o = stallOptions(kStallTime, kStallProgress);
+  // Pending: the elbow 0.1 rad below its anchor from the start, at its cap
+  // through the 1024 updates up to t_start. The watch starts in the first
+  // update of the home move (the one after a capped update) and holds 256
+  // updates later.
+  {
+    Fixture f;
+    stallJoints(f);
+    f.step(0.0);
+    REQUIRE(f.pd.startTrack(motion, kTrkStart, o));
+    int k_held = -1;
+    for (int k = 1; k <= kTrkStartK + 400 && k_held < 0; ++k) {
+      f.state.q[kWrist] = f.pd.telemetry(kWrist).q_ref;
+      f.state.q[kElbowJoint] = kElbowAnchor - 0.1;
+      f.step(k * kBinDt);
+      INFO("k " << k);
+      if (f.pd.trackState() == TrackState::kHeld) {
+        k_held = k;
+        continue;
+      }
+      REQUIRE(f.pd.telemetry(kElbowJoint).clamped);
+      REQUIRE(f.pd.trackState() == (k <= kTrkStartK ? TrackState::kPending
+                                                    : TrackState::kHome));
+    }
+    CHECK(k_held == kTrkStartK + 1 + kStallUpdates);
+    CHECK(f.pd.trackStall().joint == kElbowJoint);
+    CHECK(f.pd.trackStall().since == (kTrkStartK + 1) * kBinDt);
+    CHECK(f.pd.trackLoss().joint == -1);
+  }
+  // Resting on the first frame, with a rest of 0.5 s (512 updates, the
+  // deciding update kRestDecideK) and Kp 64 (the cap acts beyond 1/128
+  // rad): after following its home move the elbow reads 1/16 rad below its
+  // first frame through the rest, at its cap: NOT ARRIVED, no stall. NOT
+  // ARRIVED itself is not watched either: 1/16 rad below its hold, at its
+  // cap for 512 more updates, nothing changes.
+  TrackOptions rest = o;
+  rest.home_rest_s = 0.5;
+  constexpr int kRestDecideK = kTrkHomeEndK + 512;
+  {
+    Fixture f;
+    trackJoints(f, 64.0, 0.0, kStallCap);
+    f.step(0.0);
+    REQUIRE(f.pd.startTrack(motion, kTrkStart, rest));
+    for (int k = 1; k <= kRestDecideK; ++k) {
+      followReference(f);
+      if (k >= kTrkHomeEndK) f.state.q[kElbowJoint] = kElbowFirst - 0.0625;
+      f.step(k * kBinDt);
+      INFO("k " << k);
+      // (the deciding update holds the elbow where it reads: no error)
+      REQUIRE(f.pd.telemetry(kElbowJoint).clamped ==
+              (k >= kTrkHomeEndK && k < kRestDecideK));
+      if (k < kRestDecideK) {
+        const TrackState want = k <= kTrkStartK    ? TrackState::kPending
+                                : k < kTrkHomeEndK ? TrackState::kHome
+                                                   : TrackState::kHomeRest;
+        REQUIRE(f.pd.trackState() == want);
+      }
+    }
+    CHECK(f.pd.trackState() == TrackState::kNotArrived);
+    CHECK(f.pd.trackArrival().joint == kElbowJoint);
+    CHECK(f.pd.trackStall().joint == -1);
+    for (int k = kRestDecideK + 1; k <= kRestDecideK + 512; ++k) {
+      followReference(f);
+      f.state.q[kElbowJoint] = kElbowFirst - 0.125;
+      f.step(k * kBinDt);
+      INFO("k " << k);
+      REQUIRE(f.pd.telemetry(kElbowJoint).clamped);
+    }
+    CHECK(f.pd.trackState() == TrackState::kNotArrived);
+    CHECK(f.pd.trackStall().joint == -1);
+  }
+  // The same with the elbow 1/64 rad below its first frame through the
+  // rest: at its cap, but within the arrival's 1/32 rad, so the motion
+  // starts. The watch starts with it (the deciding update follows a capped
+  // update), not with the rest: an elbow that stays there through the 254
+  // updates after the deciding one and then follows is not held; one that
+  // stays there is, 256 updates after the deciding update.
+  for (const int stay : {255, 300}) {
+    INFO("stay " << stay);
+    Fixture f;
+    trackJoints(f, 64.0, 0.0, kStallCap);
+    f.step(0.0);
+    REQUIRE(f.pd.startTrack(motion, kTrkStart, rest));
+    int k_held = -1;
+    for (int k = 1; k <= kRestDecideK + 3072 + 100; ++k) {
+      followReference(f);
+      if (k >= kTrkHomeEndK && k < kRestDecideK + stay) {
+        f.state.q[kElbowJoint] = kElbowFirst - 1.0 / 64.0;
+      }
+      f.step(k * kBinDt);
+      INFO("k " << k);
+      if (k_held < 0 && f.pd.trackState() == TrackState::kHeld) k_held = k;
+      if (k_held < 0 && k >= kTrkHomeEndK && k < kRestDecideK + stay) {
+        REQUIRE(f.pd.telemetry(kElbowJoint).clamped);
+      }
+      if (k == kRestDecideK) {
+        REQUIRE(f.pd.trackState() == TrackState::kTracking);
+      }
+    }
+    if (stay == 255) {
+      CHECK(f.pd.trackState() == TrackState::kDone);
+      CHECK(f.pd.trackStall().joint == -1);
+    } else {
+      CHECK(k_held == kRestDecideK + kStallUpdates);
+      CHECK(f.pd.trackStall().joint == kElbowJoint);
+      CHECK(f.pd.trackStall().since == kRestDecideK * kBinDt);
+    }
+  }
+  // Done: both joints followed to the end; then the elbow 1/8 rad below its
+  // last frame, at its cap for 512 updates: DONE, no stall.
+  {
+    Fixture f;
+    stallJoints(f);
+    f.step(0.0);
+    REQUIRE(f.pd.startTrack(motion, kTrkStart, o));
+    int k = 1;
+    for (; k <= kStallEndK; ++k) {
+      followReference(f);
+      f.step(k * kBinDt);
+    }
+    REQUIRE(f.pd.trackState() == TrackState::kDone);
+    for (int n = 0; n < 512; ++n, ++k) {
+      followReference(f);
+      f.state.q[kElbowJoint] = kElbowFirst - 0.125;
+      f.step(k * kBinDt);
+      INFO("k " << k);
+      REQUIRE(f.pd.telemetry(kElbowJoint).clamped);
+    }
+    CHECK(f.pd.trackState() == TrackState::kDone);
+    CHECK(f.pd.trackStall().joint == -1);
+  }
+  // Held, by a loss (the elbow 0.25 rad below its moving reference from
+  // the motion's start: lost 256 updates later, one update before the
+  // stall watch would hold) or by a stall (the elbow standing): then the
+  // elbow 1/8 rad below its hold, at its cap for 512 updates. Still held,
+  // with the record that ended the track and no other.
+  for (const bool by_loss : {true, false}) {
+    INFO("by_loss " << by_loss);
+    Fixture f;
+    stallJoints(f);
+    f.step(0.0);
+    REQUIRE(f.pd.startTrack(motion, kTrkStart, o));
+    int k = 1;
+    for (; f.pd.trackState() != TrackState::kHeld; ++k) {
+      REQUIRE(k < kStallEndK);
+      followReference(f);
+      if (k > kTrkDecideK) {
+        f.state.q[kElbowJoint] = by_loss ? kElbowFirst - 0.25 : kElbowFirst;
+      }
+      f.step(k * kBinDt);
+    }
+    CHECK(k - 1 == (by_loss ? kTrkDecideK + 1 + 256 : kStandCapK + 257));
+    const JointPd::TrackStall st = f.pd.trackStall();
+    const JointPd::TrackLoss ls = f.pd.trackLoss();
+    CHECK((by_loss ? ls.joint : st.joint) == kElbowJoint);
+    CHECK((by_loss ? st.joint : ls.joint) == -1);
+    const double hold = f.pd.telemetry(kElbowJoint).q_ref;
+    for (int n = 0; n < 512; ++n, ++k) {
+      followReference(f);
+      f.state.q[kElbowJoint] = hold - 0.125;
+      f.step(k * kBinDt);
+      INFO("k " << k);
+      REQUIRE(f.pd.telemetry(kElbowJoint).clamped);
+    }
+    CHECK(f.pd.trackState() == TrackState::kHeld);
+    CHECK(f.pd.trackStall().joint == st.joint);
+    CHECK(f.pd.trackStall().since == st.since);
+    CHECK(f.pd.trackStall().t == st.t);
+    CHECK(f.pd.trackStall().progress == st.progress);
+    CHECK(f.pd.trackStall().error == st.error);
+    CHECK(f.pd.trackLoss().joint == ls.joint);
+    CHECK(f.pd.trackLoss().t == ls.t);
+  }
+}
+
+TEST_CASE("JointPd's track stall watch is not carried over the rest into the "
+          "motion",
+          "[joint_pd]") {
+  // The cap acts over the end of the home move and again in the rest (in
+  // every update of it, or in its last one only) and in the deciding
+  // update, on a joint that stays inside the arrival tolerance without
+  // coming closer: the watch of the home move must not go on counting
+  // through the rest and fire as the motion starts.
+  const StallMotion motion;
+  TrackOptions rest = stallOptions(kStallTime, kStallProgress);
+  rest.home_rest_s = 0.5;
+  constexpr int kRestDecideK = kTrkHomeEndK + 512;
+  for (const bool capped_rest : {true, false}) {
+    INFO("the cap acts through the whole rest: " << capped_rest);
+    Fixture f;
+    trackJoints(f, 64.0, 0.0, kStallCap);
+    f.step(0.0);
+    REQUIRE(f.pd.startTrack(motion, kTrkStart, rest));
+    int capped_home = 0, capped_in_rest = 0;
+    for (int k = 1; k <= kRestDecideK + 600; ++k) {
+      followReference(f);
+      const bool home_end = k >= kTrkHomeEndK - 150 && k < kTrkHomeEndK;
+      const bool in_rest = k >= kTrkHomeEndK && k < kRestDecideK;
+      if (home_end || (in_rest && (capped_rest || k == kRestDecideK - 1)) ||
+          k == kRestDecideK) {
+        f.state.q[kElbowJoint] = kElbowFirst - 1.0 / 64.0;
+      }
+      f.step(k * kBinDt);
+      if (f.pd.telemetry(kElbowJoint).clamped) {
+        if (k < kTrkHomeEndK) {
+          ++capped_home;
+        } else if (k < kRestDecideK) {
+          ++capped_in_rest;
+        }
+      }
+      REQUIRE(f.pd.trackState() != TrackState::kHeld);
+    }
+    // the case is the one meant: at the cap long enough over the two
+    // together for a watch that was carried over to have fired
+    CHECK(capped_home > 0);
+    CHECK(capped_in_rest > 0);
+    CHECK(f.pd.trackStall().joint == -1);
+    CHECK(f.pd.trackArrival().joint == -1);
+    CHECK(f.pd.trackState() == TrackState::kTracking);
+  }
+}
+
+TEST_CASE("JointPd's track stall watch: the feedback of an update whose "
+          "reading is not finite is no push",
+          "[joint_pd]") {
+  // Such an update's feedback is not finite and is flagged as capped; the
+  // next update must not take it for the cap acting on one side: the watch
+  // starts with the cap's first finite update, as without the bad reading.
+  const TrackOptions o = stallOptions(kStallTime, kStallProgress);
+  const double inf = std::numeric_limits<double>::infinity();
+  for (const int j : {kElbowJoint, kWrist}) {
+    const StallRun stand = stallRun(j, o, standing(j));
+    const int a = stand.k_cap;
+    REQUIRE(stand.stall.joint == j);
+    for (const double bad : {std::nan(""), inf, -inf}) {
+      INFO("joint " << j << ", reading " << bad << " in the cap's first "
+                    << "update");
+      const double first = firstOf(j);
+      const StallRun r =
+          stallRun(j, o, [&](int k, double) { return k == a ? bad : first; });
+      if (r.stall.joint >= 0) CHECK(r.stall.since >= (a + 2) * kBinDt);
+    }
+  }
+}
+
+TEST_CASE("JointPd's track: the loss watch is decided before the stall "
+          "watch in the same update",
+          "[joint_pd]") {
+  // The standing elbow with a loss error of 1/32 rad, the cap's reach: the
+  // cap and the loss watch start in the same update (kStandCapK) and the
+  // stall watch in the next. With a loss time of 257 updates both end the
+  // track in kStandCapK + 257: the loss is kept, and there is no stall.
+  // With one update more, the stall alone.
+  for (const bool same : {true, false}) {
+    INFO("same update " << same);
+    TrackOptions o = stallOptions(kStallTime, kStallProgress);
+    o.loss_error = kStallReach;
+    o.loss_time_s = (same ? 257 : 258) * kBinDt;
+    const StallRun r = stallRun(kElbowJoint, o, standing(kElbowJoint));
+    CHECK(r.k_cap == kStandCapK);
+    CHECK(r.k_held == kStandCapK + 257);
+    CHECK(r.state == TrackState::kHeld);
+    if (same) {
+      CHECK(r.loss.joint == kElbowJoint);
+      CHECK(r.loss.since == kStandCapK * kBinDt);
+      CHECK(r.loss.t == (kStandCapK + 257) * kBinDt);
+      CHECK(r.stall.joint == -1);
+    } else {
+      CHECK(r.stall.joint == kElbowJoint);
+      CHECK(r.stall.t == (kStandCapK + 257) * kBinDt);
+      CHECK(r.loss.joint == -1);
+    }
+  }
+}
+
+TEST_CASE("JointPd's track stall watch: a reading that is not finite neither "
+          "starts nor advances it",
+          "[joint_pd]") {
+  const double nan = std::nan("");
+  const double inf = std::numeric_limits<double>::infinity();
+  const TrackOptions o = stallOptions(kStallTime, kStallProgress);
+  // the standing elbow's hold, without anything that is not finite
+  const int k_fire = kStandCapK + 1 + kStallUpdates;
+  for (const double bad : {nan, inf, -inf}) {
+    INFO("reading " << bad);
+    // In the update that would hold: no hold there; the watch starts again
+    // after it, from a finite reading at the cap, and holds 256 updates
+    // after that start. The loss watch sees one update beyond its error.
+    const StallRun at_fire = stallRun(kElbowJoint, o, [&](int k, double) {
+      return k == k_fire ? bad : kElbowFirst;
+    });
+    // In the update in which the cap would act first: no watch starts
+    // there (it starts after it, and holds 256 updates after its start).
+    const StallRun at_cap = stallRun(kElbowJoint, o, [&](int k, double) {
+      return k == kStandCapK ? bad : kElbowFirst;
+    });
+    CHECK(at_fire.loss.joint == -1);
+    CHECK(at_cap.loss.joint == -1);
+    if (std::isinf(bad)) {
+      // An infinite reading leaves the velocity estimate, and with it the
+      // feedback, not finite for good (the estimator's, older than the
+      // watch; a reading comes from an integer count, so the bus cannot
+      // give one). Such a feedback is flagged as capped and is no push:
+      // no watch runs on it, and the track is not held as stalled.
+      CHECK(at_fire.k_held == -1);
+      CHECK(at_fire.stall.joint == -1);
+      CHECK(at_cap.k_held == -1);
+      CHECK(at_cap.stall.joint == -1);
+      continue;
+    }
+    CHECK(at_fire.k_held > k_fire + kStallUpdates);
+    CHECK(at_fire.stall.joint == kElbowJoint);
+    CHECK(at_fire.stall.since > k_fire * kBinDt);
+    CHECK(at_fire.stall.t - at_fire.stall.since == kStallTime);
+    CHECK(at_cap.stall.joint == kElbowJoint);
+    CHECK(at_cap.stall.since > kStandCapK * kBinDt);
+    CHECK(at_cap.stall.t - at_cap.stall.since == kStallTime);
+  }
+  // Not finite for longer than both watches' times, from inside the
+  // stretch at the cap: the loss watch ends the track (a reading that is
+  // not finite is beyond any error), and the stall watch does not.
+  const int k_from = kStandCapK + 100;
+  const StallRun r = stallRun(kElbowJoint, o, [&](int k, double) {
+    return k >= k_from ? nan : kElbowFirst;
+  });
+  CHECK(r.k_held == k_from + 256);
+  CHECK(r.loss.joint == kElbowJoint);
+  CHECK(r.loss.since == k_from * kBinDt);
+  CHECK(r.stall.joint == -1);
+}
+
+TEST_CASE("JointPd's track stall watch changes nothing until it holds: the "
+          "same commands and telemetry bit for bit",
+          "[joint_pd]") {
+  // Two controllers on the same readings through a whole track, one with
+  // no stall watch and one with a watch too long to hold (1000 s), with
+  // every term of the law in play: Kd, the feedforward with the model's
+  // term, the effort limit. The elbow stands on its anchor for the first
+  // half of its home move (at its cap from about a quarter on), follows,
+  // then stands on its first frame through the motion; the wrist follows,
+  // then goes to +cap, -cap and back on its reference.
+  Fixture a;
+  Fixture b;
+  TrackFeedforward ff;
+  ff.rotor = 0.02;
+  ff.friction = 0.3;
+  ff.limit = 0.4;
+  for (Fixture* f : {&a, &b}) {
+    trackJoints(*f, kStallKp, 0.1, kStallCap);
+    for (int i : kTrkJoints) {
+      f->pd.setTrackFeedforward(i, ff);
+      f->pd.setTrackEffortLimit(i, 0.6);
+    }
+    f->pd.setTrackModelFeedforward(true);
+    f->step(0.0);
+  }
+  const StallMotion motion;
+  REQUIRE(a.pd.startTrack(motion, kTrkStart, lossOptions()));
+  REQUIRE(b.pd.startTrack(motion, kTrkStart, stallOptions(1000.0, 1e-9)));
+  for (int k = 1; k <= kStallEndK + 300; ++k) {
+    followReference(a);
+    if (k > kTrkStartK && k < kTrkMidK) a.state.q[kElbowJoint] = kElbowAnchor;
+    if (k > kTrkDecideK) {
+      a.state.q[kElbowJoint] = kElbowFirst;
+      const int n = k - kTrkDecideK;
+      const double ref = a.pd.telemetry(kWrist).q_ref;
+      a.state.q[kWrist] = n > 600 && n <= 1100    ? ref - 0.05
+                          : n > 1100 && n <= 1600 ? ref + 0.05
+                                                  : ref;
+    }
+    for (int i = 0; i < kCanonicalDof; ++i) b.state.q[i] = a.state.q[i];
+    a.step(k * kBinDt);
+    b.step(k * kBinDt);
+    INFO("k " << k);
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      REQUIRE(bitsOf(a.cmd.tau[i]) == bitsOf(b.cmd.tau[i]));
+      requireSameTelemetry(a.pd.telemetry(i), b.pd.telemetry(i));
+    }
+    for (int i : kTrkJoints) {
+      REQUIRE(a.pd.clampedUpdates(i) == b.pd.clampedUpdates(i));
+      REQUIRE(a.pd.ffClampedUpdates(i) == b.pd.ffClampedUpdates(i));
+      REQUIRE(a.pd.effortClampedUpdates(i) == b.pd.effortClampedUpdates(i));
+    }
+    REQUIRE(a.pd.trackState() == b.pd.trackState());
+  }
+  CHECK(a.pd.trackState() == TrackState::kDone);
+  CHECK(b.pd.trackStall().joint == -1);
+  CHECK(b.pd.trackLoss().joint == -1);
+  // the watch had work: both joints at their caps, the bounds acting
+  CHECK(b.pd.clampedUpdates(kElbowJoint) > 2500);
+  CHECK(b.pd.clampedUpdates(kWrist) > 500);
+  CHECK(b.pd.ffClampedUpdates(kElbowJoint) > 0);
+  CHECK(b.pd.effortClampedUpdates(kElbowJoint) > 0);
 }
 
 // --- references at rest on the encoder grid (setReferenceGrid) ------------

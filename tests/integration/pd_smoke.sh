@@ -425,20 +425,49 @@
 #         with their table figures, every joint is held on its engaging
 #         reading, "# pd:" says motion=hold, seven "# pd_joint:" lines with
 #         gains=table, 119 fields per row, no track column or line;
-#     W2. a track of a small motion of every joint's column (all_fixture:
-#         -22.5 degrees, the elbow -90, each joint 4 to 10 degrees out and
-#         back over 3 s), every servo placed on its first frame, with
-#         --gains on five joints (the pan's and the twist's Kd, the tilt's
-#         Kp, Kd, cap and effort, the forearm's and the flex's friction
-#         level), --velocity-hysteresis and --speed-stop 2: followed to its
-#         end (state 5), RUN OVER; the console's per-joint figures marking
-#         the five, the track lines with "arm" and the shortest home move,
-#         148 fields per row, the "# pd_joint:" lines with the figures in
-#         force, the flags consistent with the per-joint summaries;
-#     W3. the same track, table figures, the tilt placed 8 degrees off its
+#     W2. a track of a quiet motion of every joint's column (all_fixture
+#         quiet: -22.5 degrees, the elbow -90, each joint 1.5 to 3 degrees
+#         out and back over 3 s: on the emulator's still servos no joint's
+#         feedback reaches its cap, which the stall watch would end), every
+#         servo placed on its first frame, with --gains on five joints (the
+#         pan's and the twist's Kd, the tilt's Kp, Kd, cap and effort, the
+#         forearm's and the flex's friction level), --velocity-hysteresis
+#         and --speed-stop 2: followed to its end (state 5, stall_joint=-1),
+#         RUN OVER; the console's per-joint figures marking the five, the
+#         instructions with the TRACK STALLED sentence, the track lines with
+#         "arm" and the shortest home move, 148 fields per row, the
+#         "# track:" line with the stall watch's figures, the
+#         "# pd_joint:" lines with the figures in force, every
+#         "# pd_joint_summary:" with clamped_updates=0;
+#     W3. the small track (all_fixture small: each joint 4 to 10 degrees
+#         out and back), table figures, the tilt placed 8 degrees off its
 #         first frame: the home move set by the tilt, NOT ARRIVED naming the
-#         tilt (state 6, arrival_joint=1), every joint held, the operator's
-#         end and RUN OVER.
+#         tilt (state 6, arrival_joint=1, stall_joint=-1), every joint held,
+#         the operator's end and RUN OVER;
+#     W4. the stall watch in the motion: every column still but one joint's,
+#         which goes out over 1 s, stays 2 s and comes back (all_fixture
+#         stall_tilt: the tilt 14 degrees down; stall_flex: the flex 12
+#         degrees up). On its still emulated servo that joint's feedback
+#         sits at its cap for more than 1 s, less than 20 degrees off its
+#         reference (the loss watch cannot see it): TRACK STALLED naming the
+#         joint and the degrees, the summary's headline, state 7 with
+#         loss_joint=-1 and stall_joint naming it, stall_t - stall_since at
+#         least 1 s and |stall_progress| below 0.5 degrees, every arm joint
+#         held where it reads, powered until the operator's end, RUN OVER.
+#         From the rows: the joint's cap in every row from the one before
+#         stall_since (where the stretch at the cap began) through the one
+#         before stall_t, the hold in the first row at or after stall_since +
+#         1 s, every joint's reference constant on its reading from then on,
+#         and no other joint at its cap;
+#     W5. the stall watch in the home move: the elbow placed off its first
+#         frame, every other servo on it, the quiet motion. W5a, 12 degrees
+#         (a 1.58 s home move): the elbow's feedback reaches its cap past
+#         the move's middle, for less than 1 s of the move, and stays there
+#         through the rest, where the watch does not run: NOT ARRIVED first
+#         (state 6, stall_joint=-1) although the stretch at the cap lasts
+#         more than 1 s in all. W5b, 18 degrees (a 2.36 s home move): at the
+#         cap for more than 1 s within the move: TRACK STALLED in the home
+#         move (states 0 1 2 7, no motion), before any arrival decision.
 # The reply-paced phases run alone (RUN_SERIAL in ctest), as the float's do.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
@@ -1858,17 +1887,28 @@ if [ "$MODE" = all ]; then
   # odd ones, and the gripper at 0: at least 47 degrees from every joint's
   # limits, at most 0.19 rad/s. KIND: small (that motion), near (the flex
   # held at 82 degrees, 8 from its limit), fast (the twist 60 degrees up
-  # over 0.6 s, minimum jerk, then held: about 3.3 rad/s).
+  # over 0.6 s, minimum jerk, then held: about 3.3 rad/s), quiet (each
+  # joint J 1.5 + J/4 degrees, so at most 3: the feedback of a still
+  # servo stays well inside every cap, 0.1 rad at the least), stall_tilt
+  # and stall_flex (501 frames, 5 s: every column still on the first
+  # frame but the tilt's, 14 degrees down, or the flex's, 12 degrees up,
+  # each out over 1 s from 0.5 s, minimum jerk, held, and back over 1 s
+  # from 3.5 s: about 0.46 and 0.39 rad/s at the most).
   all_fixture() {
     python3 - "$1" "$2" <<'EOF'
 import math
 import sys
 
 path, kind = sys.argv[1], sys.argv[2]
-DT, FRAMES = 0.01, 301
+OUT = {"stall_tilt": (1, -14.0), "stall_flex": (5, 12.0)}
+DT, FRAMES = 0.01, 501 if kind in OUT else 301
 Q0 = [-math.pi / 8] * 7 + [0.0]
 Q0[3] = -math.pi / 2
 AMP = [4.0 + j for j in range(7)]
+if kind == "quiet":
+    AMP = [1.5 + 0.25 * j for j in range(7)]
+elif kind in OUT:
+    AMP = [0.0] * 7
 SIGN = [1 if j % 2 == 0 else -1 for j in range(7)]
 
 
@@ -1888,15 +1928,20 @@ with open(path, "w") as out:
             q[5] = math.radians(82.0)
         elif kind == "fast":
             q[2] = Q0[2] + math.radians(60.0) * min_jerk(t / 0.6)
-        elif kind != "small":
+        elif kind in OUT:
+            j, deg = OUT[kind]
+            q[j] = Q0[j] + math.radians(deg) * (
+                min_jerk(t - 0.5) - min_jerk(t - 3.5))
+        elif kind not in ("small", "quiet"):
             raise SystemExit(f"unknown fixture kind {kind}")
         out.write(f"{DT} 8 ( " + " ".join(repr(v) for v in q) + " )\n")
 EOF
   }
-  for kind in small near fast; do
+  for kind in small near fast quiet stall_tilt stall_flex; do
     all_fixture "$OUT/all_$kind.zvs" "$kind"
   done
   ALL_TRACK="$OUT/all_small.zvs"
+  ALL_QUIET="$OUT/all_quiet.zvs"
   # place_all LINK [OFF_ID OFF_PULSES]: every arm servo on the fixture's
   # first frame (IDs 2..8), but OFF_ID at OFF_PULSES when given.
   place_all() {
@@ -2019,7 +2064,7 @@ EOF
     "$PD" "${A[@]}" --track "$ALL_TRACK" --evaluation-time 8 20
   # what W1 and W2 run passes every check before the bus
   all_reaches_port "$PD" "${A[@]}"
-  all_reaches_port "$PD" "${A[@]}" --track "$ALL_TRACK" \
+  all_reaches_port "$PD" "${A[@]}" --track "$ALL_QUIET" \
     --gains pan:kd=0.375 --gains tilt:kp=12,kd=0.5,cap=2,effort=2.5 \
     --gains twist:kd=0.3125 --gains forearm:ff_friction=0.02 \
     --gains flex:ff_friction=0.08 --velocity-hysteresis --speed-stop 2 \
@@ -2086,26 +2131,35 @@ EOF
     }
     echo "$timing" | sed "s/^/$log timing: /"
   }
-  # all_log_checked LOG KIND [FIXTURE]: the log's header (every line with
-  # its keys and values: the seven "# pd_joint:" lines with the figures in
-  # force), its column header exactly, every row's field count, the
-  # references (each joint on its own reading until the engagement; a hold
-  # on the engaging reading after it; NOT ARRIVED on the deciding reading),
-  # the track's states in order and the common home move recomputed from
-  # the engaging readings, the flags against the per-joint summaries, and
-  # the summary lines. KIND: hold (W1), track (W2: its --gains,
-  # --velocity-hysteresis, --speed-stop 2, completed) or track_off (W3:
-  # table figures, NOT ARRIVED on the tilt).
+  # all_log_checked LOG KIND [FIXTURE JOINT]: the log's header (every line
+  # with its keys and values: the seven "# pd_joint:" lines with the figures
+  # in force and the fixture's columns), its column header exactly, every
+  # row's field count, the references (each joint on its own reading until
+  # the engagement; a hold on the engaging reading after it; NOT ARRIVED
+  # and a stall on the deciding reading), the track's states in order and
+  # the common home move recomputed from the engaging readings, the flags
+  # against the per-joint summaries, and the summary lines. KIND: hold
+  # (W1), track (W2: its --gains, --velocity-hysteresis, --speed-stop 2,
+  # completed, no joint ever at its cap), track_off (W3, W5a: table
+  # figures, NOT ARRIVED on JOINT; W5a's home_off also checks the stretch
+  # at JOINT's cap, less than 1 s in the home move, more in all), stall
+  # (W4: TRACK STALLED on JOINT in the motion) or home_stall (W5b: in the
+  # home move).
   all_log_checked() {
-    python3 - "$OUT/$1.csv" "$2" "${3:-}" <<'EOF'
+    python3 - "$OUT/$1.csv" "$2" "${3:-}" "${4:-}" <<'EOF'
 import csv
 import hashlib
 import math
 import re
 import sys
 
-path, kind, fixture = sys.argv[1], sys.argv[2], sys.argv[3]
+path, kind, fixture, joint = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 track = kind != "hold"
+J = int(joint) if joint else -1
+assert kind in ("hold", "track", "track_off", "home_off", "stall",
+                "home_stall"), kind
+assert (J >= 0) == (kind not in ("hold", "track")), (kind, joint)
+stalled = kind in ("stall", "home_stall")
 NAMES = ["pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist"]
 # arm_pd::kJoints as the log prints it (%.9g): kp, kd, cap_nm,
 # ff_rotor_kgm2, ff_friction_nm, ff_limit_nm, effort_limit_nm
@@ -2127,11 +2181,16 @@ OWN = {
     "flex": ("5", "0.25", "0.5", "0.01", "0.08", "0.5", "1"),
 }
 own = OWN if kind == "track" else {}
-# all_fixture's small motion
-Q0 = [-math.pi / 8] * 7
-Q0[3] = -math.pi / 2
-AMP = [math.radians(4.0 + j) for j in range(7)]
-SIGN = [1 if j % 2 == 0 else -1 for j in range(7)]
+# the fixture's frames as written ("0.01 8 ( ... )"): each column's first,
+# last, least and largest value and its largest step over 0.01 s
+frames = []
+if track:
+    with open(fixture) as f:
+        for ln in f:
+            m = re.fullmatch(r"0\.01 8 \( (.*) \)\n", ln)
+            assert m, ln
+            frames.append([float(v) for v in m.group(1).split(" ")])
+    assert len(frames) > 1, fixture
 
 with open(path) as f:
     text = f.read()
@@ -2182,11 +2241,13 @@ for j, name in enumerate(NAMES):
                     f"ff_limit_nm={fig[5]} effort_limit_nm={fig[6]}"), ln)
     assert m, ln
     f0, f1, lo, hi, speed, _ = (float(v) for v in m.groups())
-    a = SIGN[j] * AMP[j]
-    assert abs(f0 - Q0[j]) < 1e-8 and abs(f1 - Q0[j]) < 1e-8, ln
-    assert abs(lo - min(Q0[j], Q0[j] + a)) < 2e-3, ln
-    assert abs(hi - max(Q0[j], Q0[j] + a)) < 2e-3, ln
-    assert abs(speed - AMP[j] * math.pi / 3.0) < 0.05 * AMP[j], ln
+    col = [fr[j] for fr in frames]
+    amp = max(col) - min(col)
+    peak = max(abs(b - a) for a, b in zip(col, col[1:])) / 0.01
+    assert abs(f0 - col[0]) < 1e-8 and abs(f1 - col[-1]) < 1e-8, ln
+    assert abs(lo - min(col)) < 2e-3, ln
+    assert abs(hi - max(col)) < 2e-3, ln
+    assert abs(speed - peak) <= 0.05 * amp + 1e-9, ln
     first[j] = f0
 if track:
     tr = one("# track: ")
@@ -2197,12 +2258,13 @@ if track:
         "smooth_window", "smooth_passes", "rest_frames", "start_delay_s",
         "home_peak_speed_rad_s", "home_peak_accel_rad_s2", "home_rest_s",
         "arrival_tol_rad", "arrival_dwell_s", "arrival_speed_rad_s",
-        "loss_error_rad", "loss_time_s", "ff_model", "ff_blend_rad_s",
-        "speed_stop_rad_s", "tail_s"], keys
+        "loss_error_rad", "loss_time_s", "stall_time_s", "stall_progress_rad",
+        "ff_model", "ff_blend_rad_s", "speed_stop_rad_s", "tail_s"], keys
     with open(fixture, "rb") as f:
         assert kv["file_sha256"] == hashlib.sha256(f.read()).hexdigest(), tr
-    assert kv["frames"] == "301" and kv["frame_dt_s"] == "0.01", tr
-    assert abs(float(kv["duration_s"]) - 3.4) < 1e-9, tr
+    assert kv["frames"] == str(len(frames)) and kv["frame_dt_s"] == "0.01", tr
+    # the frames' span and the spline's two rests of 0.2 s
+    assert abs(float(kv["duration_s"]) - ((len(frames) - 1) * 0.01 + 0.4)) < 1e-9, tr
     assert kv["start_delay_s"] == "3" and kv["home_rest_s"] == "1", tr
     assert kv["home_peak_speed_rad_s"] == "0.25", tr
     assert kv["home_peak_accel_rad_s2"] == "1", tr
@@ -2210,6 +2272,9 @@ if track:
     assert kv["arrival_speed_rad_s"] == "0.5" and kv["loss_time_s"] == "0.5"
     assert abs(float(kv["arrival_tol_rad"]) - math.radians(5.0)) < 1e-9, tr
     assert abs(float(kv["loss_error_rad"]) - math.radians(20.0)) < 1e-9, tr
+    # the stall watch: 1 s at the cap without coming 0.5 degrees closer
+    assert kv["stall_time_s"] == "1", tr
+    assert kv["stall_progress_rad"] == "0.00872664626", tr
     assert kv["ff_model"] == "1" and kv["ff_blend_rad_s"] == "0.02", tr
     assert kv["tail_s"] == "1", tr
     stop = "2" if kind == "track" else "4"
@@ -2290,13 +2355,27 @@ for j in range(7):
         assert tau <= capnm + tol, (r["t"], j, tau)
         if int(r[f"pd_flags{j}"]) & 1:
             assert abs(tau - capnm) <= tol, (r["t"], j, tau)
+    # W2's motion keeps every still servo inside its cap; in W4 and W5 no
+    # joint but the one off its reference reaches it
+    if kind == "track" or (J >= 0 and kind != "track_off" and j != J):
+        assert cap == 0, (j, cap)
     print(f"  joint {j} ({NAMES[j]}): cap acted in {cap} updates, ff bound "
           f"{ff}, effort limit {effort}; limiter {lim_c} clamped, {lim_g} "
           "gated rows")
 rest = tail[10:]
 if track:
     ts = rest[0]
-    assert ts.startswith("# track_summary: set=1 refused=0 state="), ts
+    assert ts.startswith("# track_summary: "), ts
+    items = ts[len("# track_summary: "):].split(" ")
+    assert [it.split("=", 1)[0] for it in items] == [
+        "set", "refused", "state", "t_start", "home_T", "motion_t0",
+        "arrival_joint", "arrival_by_speed", "arrival_value", "arrival_t",
+        "loss_joint", "loss_error", "loss_since", "loss_t", "stall_joint",
+        "stall_progress", "stall_error", "stall_since", "stall_t",
+        "bad_sample"], ts
+    sv = dict(it.split("=", 1) for it in items)
+    assert sv["set"] == "1" and sv["refused"] == "0", ts
+    assert sv["bad_sample"] == "0", ts
     rest = rest[1:]
 assert len(rest) == 1 and rest[0].startswith(
     "# motion_stop_summary: stopped=0 kind=none joint=-1 value=0.000000 "
@@ -2305,10 +2384,21 @@ assert len(rest) == 1 and rest[0].startswith(
 if track:
     states = [int(r["pd_track_state"]) for r in rows]
     seq = [s for n, s in enumerate(states) if n == 0 or s != states[n - 1]]
-    want = [0, 1, 2, 3, 4, 5] if kind == "track" else [0, 1, 2, 3, 6]
+    want = {"track": [0, 1, 2, 3, 4, 5], "track_off": [0, 1, 2, 3, 6],
+            "home_off": [0, 1, 2, 3, 6], "stall": [0, 1, 2, 3, 4, 7],
+            "home_stall": [0, 1, 2, 7]}[kind]
     assert seq == want, seq
     assert int(rows[engage]["pd_track_state"]) == 0
     assert f" state={want[-1]} " in ts, ts
+    assert sv["loss_joint"] == "-1" and sv["loss_since"] == "-1", ts
+    assert (sv["motion_t0"] == "-1") == (4 not in want), ts
+    if stalled:
+        assert sv["arrival_joint"] == "-1", ts
+    else:
+        # no stall: every stall key says none
+        assert (sv["stall_joint"], sv["stall_progress"], sv["stall_error"],
+                sv["stall_since"], sv["stall_t"]) == (
+                    "-1", "0.000000", "0.000000", "-1", "-1"), ts
     # the common home move from the engaging readings, as JointPd and
     # decideCommonTrackStart compute it (the readings as logged, %.6f)
     home = 0.2
@@ -2318,19 +2408,80 @@ if track:
                    math.sqrt((10.0 / math.sqrt(3.0)) * d / 1.0))
     home_T = float(re.search(r" home_T=([0-9.]+) ", ts).group(1))
     assert abs(home_T - home) < 1e-4, (home_T, home)
+    tr_t = [float(r["t"]) for r in rows]
     if kind == "track":
         assert " arrival_joint=-1 " in ts and " loss_joint=-1 " in ts, ts
         assert abs(home_T - 0.2) < 1e-9, ts
         for r in rows[states.index(5):]:
             for j in range(7):
                 assert abs(float(r[f"pd_q_ref{j}"]) - first[j]) < 1e-6
-    else:
-        assert " arrival_joint=1 arrival_by_speed=0 " in ts, ts
-        assert " loss_joint=-1 " in ts, ts
+    elif not stalled:
+        assert f" arrival_joint={J} arrival_by_speed=0 " in ts, ts
         held = states.index(6)
         for r in rows[held:]:
             for j in range(7):
                 assert r[f"pd_q_ref{j}"] == rows[held][f"q{j}"], (r["t"], j)
+        if kind == "home_off":
+            # JOINT at its cap from part-way through the home move through
+            # the last update of the rest (the deciding one holds it where
+            # it reads): less than 1 s of that in the home move, where the
+            # stall watch runs, more than 1 s in all
+            bit = [int(r[f"pd_flags{J}"]) & 1 for r in rows]
+            moving = [n for n, s in enumerate(states) if s == 2]
+            resting = [n for n, s in enumerate(states) if s == 3]
+            start = next(n for n in moving if bit[n])
+            assert not bit[start - 1], rows[start - 1]["t"]
+            assert all(bit[start:resting[-1] + 1]), rows[start]["t"]
+            assert not bit[held], rows[held]["t"]
+            in_move = tr_t[moving[-1]] - tr_t[start]
+            in_all = tr_t[resting[-1]] - tr_t[start]
+            assert in_move < 1.0 and in_all > 1.0, (in_move, in_all)
+            print(f"  joint {J} at its cap from t={rows[start]['t']}: "
+                  f"{in_move:.4f} s of the home move, {in_all:.4f} s up to "
+                  "the deciding update; NOT ARRIVED, no stall")
+    else:
+        assert sv["stall_joint"] == str(J), ts
+        since, t_st = float(sv["stall_since"]), float(sv["stall_t"])
+        progress = float(sv["stall_progress"])
+        error = float(sv["stall_error"])
+        # (the summary's times have six decimals, the rows' four)
+        assert t_st - since >= 1.0 - 1e-6, ts
+        assert abs(progress) < 0.00872664626, ts
+        held = states.index(7)
+        assert abs(tr_t[held] - t_st) <= 5.1e-5, (rows[held]["t"], t_st)
+        start = min(range(len(rows)), key=lambda n: abs(tr_t[n] - since))
+        assert abs(tr_t[start] - since) <= 5.1e-5, (rows[start]["t"], since)
+        # the first update at or after the watch's start plus 1 s holds
+        assert tr_t[held - 1] - since < 1.0 + 5.1e-5, (rows[held - 1]["t"], ts)
+        # the watch started in the update after the stretch's first at the
+        # cap, and the cap acted in every update from there to the hold's
+        bit = [int(r[f"pd_flags{J}"]) & 1 for r in rows]
+        assert not bit[start - 2], rows[start - 2]["t"]
+        gaps = [rows[n]["t"] for n in range(start - 1, held) if not bit[n]]
+        assert not gaps, gaps[:5]
+        # (the hold's update: on its reading, nothing for the cap to act on)
+        assert not bit[held], rows[held]["t"]
+        # the reading of that update less that update's moving reference
+        # (not in the row, which shows the hold): the row before's, which
+        # W4's motion holds still there and W5b's home move moves less
+        # than 0.25 rad/s from
+        before = float(rows[held - 1][f"pd_q_ref{J}"])
+        assert abs(error - (float(rows[held][f"q{J}"]) - before)) < 1e-3, ts
+        assert 0.1 < abs(error) < math.radians(20.0), ts
+        # every joint from then on: its reading, at rest, for good, and
+        # powered until the operator's end (more than 2 s of rows after)
+        assert tr_t[-1] - tr_t[held] > 2.0, (rows[-1]["t"], t_st)
+        for r in rows[held:]:
+            for j in range(7):
+                assert r[f"pd_q_ref{j}"] == rows[held][f"q{j}"], (r["t"], j)
+                assert r[f"pd_q_ref{j}"] == r[f"q{j}"], (r["t"], j)
+                assert float(r[f"pd_dq_ref{j}"]) == 0.0, (r["t"], j)
+                assert float(r[f"pd_ddq_ref{j}"]) == 0.0, (r["t"], j)
+        print(f"  joint {J} at its cap from t={rows[start - 1]['t']} (row), "
+              f"watched from {since:.6f}, held at {t_st:.6f} "
+              f"({t_st - since:.6f} s later), {held - start + 1} rows at "
+              f"the cap; progress {progress:+.6f} rad, error {error:+.6f} rad; "
+              f"{len(rows) - held} rows held")
     print(f"  states {' '.join(str(s) for s in seq)}; home move {home_T:.6f} s "
           f"(from the engaging readings {home:.6f} s)")
 print(f"{path}: {len(rows)} rows of {len(cols)} fields, "
@@ -2373,14 +2524,17 @@ EOF
   all_log_checked all_hold hold
   echo "W1: every arm joint held on its engaging reading, its log as specified"
 
-  # W2: the small motion on every joint's column, every servo placed on its
+  # W2: the quiet motion on every joint's column, every servo placed on its
   # first frame, with the figures of the all-joint design (--gains on five
-  # joints), the hysteresis and the 2 rad/s speed stop: followed to its end,
-  # the operator's end 10 s after the first ENTER.
+  # joints), the hysteresis and the 2 rad/s speed stop: followed to its end
+  # with no joint's feedback ever at its cap (the emulated servos do not
+  # move: on the small motion's 8 to 10 degrees the small joints' feedback
+  # sat at the cap for more than 1 s, which the stall watch ends), the
+  # operator's end 10 s after the first ENTER.
   start_emu "$OUT/tty_all_track" "$OUT/emu_all_track.log"
   place_all "$OUT/tty_all_track"
   all_run all_track "$OUT/tty_all_track" "sleep 4; echo; sleep 10; echo" \
-    --track "$ALL_TRACK" --gains pan:kd=0.375 \
+    --track "$ALL_QUIET" --gains pan:kd=0.375 \
     --gains tilt:kp=12,kd=0.5,cap=2,effort=2.5 --gains twist:kd=0.3125 \
     --gains forearm:ff_friction=0.02 --gains flex:ff_friction=0.08 \
     --velocity-hysteresis --speed-stop 2 --evaluation-time 12 25
@@ -2400,12 +2554,13 @@ EOF
     "Keep your hands off the arm from the first ENTER on." \
     "NOT ARRIVED: if in the last 0.5 s of that rest any arm joint is more than 5 degrees from its first posture, or moves faster than 0.5 rad/s, the motion does not start; every arm joint stays powered and holds where it is." \
     "TRACK LOST: if on the way to the first posture or during the motion any arm joint stays more than 20 degrees off its moving reference for 0.5 s, the track ends there; every arm joint stays powered and holds where it is." \
+    "TRACK STALLED: if on the way to the first posture or during the motion any arm joint's feedback stays at its cap for 1 s without the joint coming 0.5 degrees closer to its moving reference, the track ends there; every arm joint stays powered and holds where it is." \
     "On each joint the motion's feedforward adds up to its bound outside the feedback's cap, and the two together are bounded at the joint's effort limit." \
     "With any arm joint outside its limits at your first ENTER, or a move to the first posture too long for the window, the track is refused and every arm joint just holds." \
     "The run ends by itself, arm limp, if any arm joint moves faster than 2.0 rad/s averaged over 50 ms; nothing in this run stops it on how far a joint moves from where it is at your first ENTER." \
     "To end the run, do NOT take hold of the arm first. Every arm joint may still be pushing, with up to its effort limit (towards a posture it could not reach), and a touch can set the arm moving." \
     "all-joint PD, candidate A on all seven arm joints, some with their own gains (velocity hysteresis on): recorded motion followed from t=$(echo "$RUN" | sed -n 's/^all-joint PD, .*recorded motion followed from t=\([0-9.]*\) s to its end.*/\1/p') s to its end, then its last posture held"
-  all_said "^Then they follow the recorded motion for 3.4 s (the fastest joint, the wrist rotation joint (joint 6, servo ID 8), at up to 0.18 rad/s) and hold the motion's last posture until the run ends.$" \
+  all_said "^Then they follow the recorded motion for 3.4 s (the fastest joint, the wrist rotation joint (joint 6, servo ID 8), at up to 0.05 rad/s) and hold the motion's last posture until the run ends.$" \
     "^track: 301 frames 0.01 s apart (3.400 s with its rests), every arm joint's column; sha256 [0-9a-f]\{64\}$" \
     "^arm track set (t=[0-9.]* s): one home move of all seven arm joints to the motion's first posture, over 0.20 s from t=[0-9.]* s, the shortest move (the farthest joint, the .* (joint [0-6], servo ID [2-8]), is 0.0 degrees from its first posture); the motion would start at t=[0-9.]* s$" \
     "^arm home move started at t=[0-9.]* s: all seven arm joints to the motion's first posture over 0.20 s (the farthest, the .* (joint [0-6], servo ID [2-8]), 0.0 degrees)$" \
@@ -2413,21 +2568,27 @@ EOF
     "^arm motion started at t=[0-9.]* s (the farthest from its first posture, the .* (joint [0-6], servo ID [2-8]), read [-+]0.00 degrees from it): all seven arm joints follow the recorded motion for 3.40 s$" \
     "^arm motion over at t=[0-9.]* s: all seven arm joints hold the motion's last posture$" \
     "^  track: one home move of 0.20 s from t=[0-9.]* s for all seven arm joints, the shortest move (the farthest, the .* (joint [0-6], servo ID [2-8]), 0.0 degrees from its first posture)$" \
-    "^  the shoulder tilt joint (joint 1, servo ID 3), own gains: the 2.00 Nm cap acted in [0-9]* updates, the feedforward's 1.00 Nm bound in [0-9]*, the 2.50 Nm effort limit in [0-9]*; limiter (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$" \
-    "^  the elbow (joint 3, servo ID 5): the 1.00 Nm cap acted in [0-9]* updates, the feedforward's 1.00 Nm bound in [0-9]*, the 1.50 Nm effort limit in [0-9]*; limiter (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$"
-  [ "$(echo "$RUN" | grep -c "^  the .* (joint [0-6], servo ID [2-8])\(, own gains\)\?: the [0-9.]* Nm cap acted in [0-9]* updates, the feedforward's [0-9.]* Nm bound in [0-9]*, the [0-9.]* Nm effort limit in [0-9]*; limiter (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$")" -eq 7 ] || {
-    echo "all_track: not seven per-joint summary lines"; exit 1;
+    "^  the shoulder tilt joint (joint 1, servo ID 3), own gains: the 2.00 Nm cap acted in 0 updates, the feedforward's 1.00 Nm bound in [0-9]*, the 2.50 Nm effort limit in [0-9]*; limiter (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$" \
+    "^  the elbow (joint 3, servo ID 5): the 1.00 Nm cap acted in 0 updates, the feedforward's 1.00 Nm bound in [0-9]*, the 1.50 Nm effort limit in [0-9]*; limiter (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$"
+  # no joint's feedback at its cap in any update
+  [ "$(echo "$RUN" | grep -c "^  the .* (joint [0-6], servo ID [2-8])\(, own gains\)\?: the [0-9.]* Nm cap acted in 0 updates, the feedforward's [0-9.]* Nm bound in [0-9]*, the [0-9.]* Nm effort limit in [0-9]*; limiter (not the PD cap): command clamped on 0 rows, soft-limit gate on 0 rows$")" -eq 7 ] || {
+    echo "all_track: not seven per-joint summary lines with the cap never acting"; exit 1;
   }
+  if echo "$RUN" | grep -q "^arm TRACK STALLED at\|^arm TRACK LOST at\|^arm NOT ARRIVED at"; then
+    echo "all_track: the track did not complete"; exit 1
+  fi
   [ "$(echo "$RUN" | grep -c "^  the .*, own gains: ")" -eq 5 ] || {
     echo "all_track: not five joints marked with their own gains"; exit 1;
   }
-  all_log_checked all_track track "$ALL_TRACK"
-  echo "W2: every arm joint follows the motion to its end with the design's figures, its log as specified"
+  all_log_checked all_track track "$ALL_QUIET"
+  echo "W2: every arm joint follows the motion to its end with the design's figures, never at its cap, its log as specified"
 
-  # W3: the same motion with the table's figures, the tilt placed 8 degrees
+  # W3: the small motion with the table's figures, the tilt placed 8 degrees
   # off its first frame (1883 pulses, +91 counts): the common home move is
   # the tilt's (1.05 s), the emulated tilt stays, NOT ARRIVED names it, and
-  # every joint holds where it is until the operator's end.
+  # every joint holds where it is until the operator's end. (The tilt's
+  # feedback reaches its cap only near the move's end, then stays there
+  # through the rest, where the stall watch does not run.)
   start_emu "$OUT/tty_all_off" "$OUT/emu_all_off.log"
   place_all "$OUT/tty_all_off" 3 1883
   all_run all_track_off "$OUT/tty_all_off" "sleep 4; echo; sleep 10; echo" \
@@ -2444,8 +2605,114 @@ EOF
   if echo "$RUN" | grep -q "^arm motion started\|^arm motion over\|own gains"; then
     echo "all_track_off: a motion line after NOT ARRIVED, or own gains"; exit 1
   fi
-  all_log_checked all_track_off track_off "$ALL_TRACK"
+  all_log_checked all_track_off track_off "$ALL_TRACK" 1
   echo "W3: NOT ARRIVED on the tilt names it, every arm joint held where it was, the operator's end, RUN OVER"
+
+  # all_stall_said LOG JOINT TITLE DEGREES: the console of a run that the
+  # stall watch ended on JOINT (TITLE, as the app names it) DEGREES off its
+  # reference: the live line and the summary's headline, each with the
+  # times the log's summary records (to the console's 0.01 s, the log's
+  # six decimals rounded once more), no motion's end after it, no loss, no
+  # arrival failure and no own gains.
+  all_stall_said() {
+    local log="$1" joint="$2" title="$3" deg="$4" ts line head
+    ts=$(grep "^# track_summary: " "$OUT/$log.csv")
+    echo "$ts" | grep -q " stall_joint=$joint " || {
+      echo "$log: no stall on joint $joint in the log's summary: $ts"; exit 1;
+    }
+    line="^arm TRACK STALLED at t=\([0-9.]*\) s: $title pushed at its feedback cap since t=\([0-9.]*\) s without coming 0.5 degrees closer to its moving reference ($deg degrees off it); the track ends, and every arm joint keeps holding where it is, powered$"
+    head="^all-joint PD, candidate A on all seven arm joints: TRACK STALLED at t=\([0-9.]*\) s ($title, at its feedback cap since t=\([0-9.]*\) s without coming closer, $deg degrees off its reference); every arm joint was held where it was$"
+    all_said "$line" "$head"
+    python3 - "$ts" "$(echo "$RUN" | sed -n "s/$line/\1 \2/p")" \
+      "$(echo "$RUN" | sed -n "s/$head/\1 \2/p")" <<'EOF'
+import sys
+
+ts, said = sys.argv[1], sys.argv[2:]
+sv = dict(it.split("=", 1) for it in ts.split(" ")[2:])
+t_st, since = float(sv["stall_t"]), float(sv["stall_since"])
+for s in said:
+    t, s0 = (float(v) for v in s.split(" "))
+    assert abs(t - t_st) <= 0.005 + 1e-6 and abs(s0 - since) <= 0.005 + 1e-6, (
+        s, t_st, since)
+EOF
+    if echo "$RUN" | grep -q "^arm motion over\|^arm TRACK LOST at\|^arm NOT ARRIVED at\|own gains"; then
+      echo "$log: a motion's end, a loss or NOT ARRIVED after the stall, or own gains"; exit 1
+    fi
+  }
+
+  # W4: the stall watch in the motion. Every servo on its first frame, the
+  # table's figures; one joint's column goes out over 1 s and stays 2 s,
+  # its still emulated servo does not follow: its feedback reaches the cap
+  # part-way out (the tilt's 1 Nm at about 7 degrees, the flex's 0.5 Nm at
+  # about 5) and stays there, 14 or 12 degrees off (less than the loss
+  # watch's 20), without coming any closer: TRACK STALLED 1 s after the
+  # watch starts, every arm joint held where it reads until the operator's
+  # end. The tilt's push is negative (its reference goes down), the flex's
+  # positive.
+  for stall in "tilt 1 3 the shoulder tilt joint (joint 1, servo ID 3) 14.0" \
+               "flex 5 7 the wrist flex joint (joint 5, servo ID 7) 12.0"; do
+    read -r name joint sid title_and_deg <<<"$stall"
+    deg=${title_and_deg##* }
+    title=${title_and_deg% *}
+    start_emu "$OUT/tty_all_st_$name" "$OUT/emu_all_st_$name.log"
+    place_all "$OUT/tty_all_st_$name"
+    all_run "all_stall_$name" "$OUT/tty_all_st_$name" \
+      "sleep 4; echo; sleep 10; echo" \
+      --track "$OUT/all_stall_$name.zvs" --evaluation-time 12 25
+    all_clean "all_stall_$name"
+    all_said_exactly \
+      "all-joint PD DEMONSTRATION on the reply-paced loop, candidate A on all seven arm joints, following a recorded motion (outer deadline 25 s)." \
+      "TRACK STALLED: if on the way to the first posture or during the motion any arm joint's feedback stays at its cap for 1 s without the joint coming 0.5 degrees closer to its moving reference, the track ends there; every arm joint stays powered and holds where it is."
+    all_said "^track: 501 frames 0.01 s apart (5.400 s with its rests), every arm joint's column; sha256 [0-9a-f]\{64\}$" \
+      "^arm motion started at t=[0-9.]* s (the farthest from its first posture, the .* (joint [0-6], servo ID [2-8]), read [-+]0.00 degrees from it): all seven arm joints follow the recorded motion for 5.40 s$"
+    all_stall_said "all_stall_$name" "$joint" "$title" "$deg"
+    all_log_checked "all_stall_$name" stall "$OUT/all_stall_$name.zvs" "$joint"
+    echo "W4 ($name, servo ID $sid): TRACK STALLED in the motion names it, every arm joint held where it was, powered until the operator's end, RUN OVER"
+  done
+
+  # W5: the stall watch in the home move, the elbow (servo ID 5) placed off
+  # its first frame (-90 degrees, 1024 pulses), every other servo on it,
+  # the quiet motion and the table's figures. Its still servo leaves the
+  # elbow's error growing with the home move's progress; the 1 Nm cap
+  # acts from about 7 degrees on (less with the reference's rate).
+  #  W5a, 137 pulses up (12.04 degrees): a 1.58 s home move, the cap from
+  #   about 0.84 s into it, so about 0.74 s at the cap while the watch
+  #   runs; the rest (1 s), where it does not, keeps it there. NOT
+  #   ARRIVED comes first: 1.74 s at the cap in all, no stall.
+  #  W5b, 205 pulses up (18.02 degrees): a 2.36 s home move, the cap from
+  #   about 1.02 s into it: TRACK STALLED about 2.02 s into the move, 17.6
+  #   degrees off (the loss watch's 20 are never reached), before the rest.
+  start_emu "$OUT/tty_all_home_off" "$OUT/emu_all_home_off.log"
+  place_all "$OUT/tty_all_home_off" 5 1161
+  all_run all_home_off "$OUT/tty_all_home_off" "sleep 4; echo; sleep 10; echo" \
+    --track "$ALL_QUIET" --evaluation-time 12 25
+  all_clean all_home_off
+  all_said "^arm track set (t=[0-9.]* s): one home move of all seven arm joints to the motion's first posture, over 1.58 s from t=[0-9.]* s, as long as the elbow (joint 3, servo ID 5) needs for its 12.0 degrees; the motion would start at t=[0-9.]* s$" \
+    "^arm references on the motion's first posture at t=[0-9.]* s: all seven arm joints wait 1 s at rest before the motion$" \
+    "^arm NOT ARRIVED at t=[0-9.]* s: the elbow (joint 3, servo ID 5) read +12.04 degrees from the motion's first posture at t=[0-9.]* s (more than the 5 degrees allowed); there is no motion, and every arm joint keeps holding where it is, powered$" \
+    "^all-joint PD, candidate A on all seven arm joints: NOT ARRIVED (the elbow (joint 3, servo ID 5), too far from its first posture at t=[0-9.]* s), no motion; every arm joint was held where it was$"
+  if echo "$RUN" | grep -q "^arm motion started\|^arm TRACK STALLED at\|^arm TRACK LOST at"; then
+    echo "all_home_off: a motion, a stall or a loss before or after NOT ARRIVED"; exit 1
+  fi
+  all_log_checked all_home_off home_off "$ALL_QUIET" 3
+  echo "W5a: the elbow 12 degrees off: at its cap for less than 1 s of the home move, NOT ARRIVED first, no stall, RUN OVER"
+
+  start_emu "$OUT/tty_all_home_st" "$OUT/emu_all_home_st.log"
+  place_all "$OUT/tty_all_home_st" 5 1229
+  all_run all_home_stall "$OUT/tty_all_home_st" "sleep 4; echo; sleep 10; echo" \
+    --track "$ALL_QUIET" --evaluation-time 12 25
+  all_clean all_home_stall
+  all_said "^arm track set (t=[0-9.]* s): one home move of all seven arm joints to the motion's first posture, over 2.36 s from t=[0-9.]* s, as long as the elbow (joint 3, servo ID 5) needs for its 18.0 degrees; the motion would start at t=[0-9.]* s$"
+  if echo "$RUN" | grep -q "^arm references on the motion's first posture\|^arm motion started"; then
+    echo "all_home_stall: the rest or the motion after a stall in the home move"; exit 1
+  fi
+  # (the degrees off: the log's stall_error, which the log's check below
+  # recomputes from the rows)
+  deg=$(grep "^# track_summary: " "$OUT/all_home_stall.csv" | sed -n 's/.* stall_error=\([-0-9.]*\) .*/\1/p')
+  deg=$(awk -v e="$deg" 'BEGIN { if (e < 0) e = -e; printf "%.1f", e * 180 / 3.14159265358979 }')
+  all_stall_said all_home_stall 3 "the elbow (joint 3, servo ID 5)" "$deg"
+  all_log_checked all_home_stall home_stall "$ALL_QUIET" 3
+  echo "W5b: the elbow 18 degrees off: TRACK STALLED in the home move, before the rest, every arm joint held where it was, RUN OVER"
 
   echo "phase W took $(( $(date +%s) - ALL_T0 )) s"
   echo "pd smoke OK ($MODE)"

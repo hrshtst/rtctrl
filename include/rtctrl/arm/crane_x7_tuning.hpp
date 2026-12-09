@@ -213,6 +213,22 @@ inline constexpr double kTrackArrivalTolRad = 0.0872664625997164788;  // 5 deg
 inline constexpr double kTrackArrivalSpeed = 0.5;  // [rad/s]
 inline constexpr double kTrackLossErrorRad = 0.349065850398865915;  // 20 deg
 inline constexpr double kTrackLossTimeS = 0.5;
+// The stall watch, with every arm joint under the PD (x7_pd --joint all)
+// only: while the reference moves, a joint whose feedback stays at its cap
+// for kTrackStallTimeS without its reading coming kTrackStallProgressRad
+// closer to the reference ends the track in the same powered hold. It is
+// for the joint the loss watch cannot see: the tilt's column of the taught
+// motion spans 19 degrees, so a tilt that stands never gets 20 degrees
+// off, and in simulation the motion ended DONE with the tilt's feedback at
+// its cap for 4.4 s (the reviewer's finding on the all-joint design,
+// 2026-12-09). The figures stand between that and what the arm has shown:
+// in the twelve track logs of sittings 11 to 18 the cap acted in one run
+// only, for 0.64 s (the tilt at the table's gains, sitting 14), and never
+// with the gains of sitting 18; in the healthy all-joint simulations it
+// never acts. A single joint's track runs without this watch, as it was
+// qualified.
+inline constexpr double kTrackStallTimeS = 1.0;
+inline constexpr double kTrackStallProgressRad = 0.00872664625997164788;  // 0.5 deg
 inline constexpr double kTrackFfFrictionNm = 0.2;
 inline constexpr double kTrackFfRotor = 0.02;  // [kg m^2]
 inline constexpr double kTrackFfLimitNm = 1.0;
