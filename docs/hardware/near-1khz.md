@@ -7048,7 +7048,58 @@ closed, and corrections of wording:
   `bad_sample=0`, both read from the log. Its rule passes 44 cases,
   and the script gives the expected decision on the emulator's logs.
 
-**State.** No sheet is cleared. The sheet (`RUNSHEET-ALLJOINT.md`: a
-hold, the home move with a dwell, the taught motion, and that once
-more only if the first track's check allows it) is drafted for the
-owner, then for the reviewer.
+### The reviewer's reading of the sheet: the decision between two runs (2026-12-10)
+
+He closed both findings of the implementation (the checker refused his
+one-field change; the time standing gave sitting 18's 3.87, 2.71, 2.85
+and 3.67 s) and found the sequence of runs appropriate: no further
+powered stage, no change to the controller. Three points on how the
+sheet reads its logs, each as he read the code, and two edits:
+
+- **The dwell was judged as motion.** `pd_osc.py` put the whole
+  recorded motion into its moving stretch, where a swing needs twelve
+  reversals in a second; a joint could swing through the dwell, settle
+  before the motion's end and raise nothing. A track whose motion asks
+  nothing (every PD joint's logged reference rate 0 on all its rows)
+  is now a dwell: a quiet stretch of its own, to one second after the
+  motion's end, with the rules of rest. His case is in the tool's
+  tests (the tilt swinging through 3 s of the dwell, quiet
+  afterwards). The tool's results on the arm's twelve single-joint
+  track logs did not change.
+- **The cap rule did not match the sheet.** The sheet said that a
+  joint at its cap pauses; the tool's flag needs 500 capped rows in
+  one second of a moving stretch. The decision now reads every joint's
+  three bound counts from the log and pauses on one update (the
+  feedforward bound and the effort limit beside the feedback cap,
+  which is more than he asked).
+- **The off-reference exception was too wide** (any joint, any size).
+  It is now the tilt alone, at most 5 degrees off (the tolerance the
+  motion starts within), at rest in the dwell or after the motion. On
+  the arm the tilt rested +1.5 and +2.6 degrees off after the motion
+  with these gains and +4.1 with the table's; the other six joints at
+  most 0.8 degree in their seven single-joint tracks. The simulation
+  leaves the elbow 2.5 degrees short on arriving, so the elbow may
+  pause the dwell run; the sheet says so. Every joint's signed error
+  over the log's last second is printed with each decision.
+- **The timing is read before the taught motion.** The hold's log row
+  has 119 fields and the track's 148, so the dwell run is the arm's
+  first with the full row. The decision judges the loop's timing on
+  every run: at least 997 Hz, no interval over 5 periods, at most
+  three over 1.5, reply to write at most 20 us on average and 200 us
+  at the most. The arm's 53 reply-paced logs of sittings 13 to 18:
+  999.8 to 1000.1 Hz, an interval over 1.5 ms in 9 logs (3 at most in
+  one), over 5 ms only with a failed read, reply to write 4.8 us on
+  average and 41 us at the most.
+- **"The joints do not push hard" is withdrawn** from the sheet: a
+  held arm is powered, its gravity compensation on and its feedback
+  pushing back up to the cap.
+
+Tests: the tool's own with six dwell cases; the 66 tests that use the
+tool or the PD app on the development build, all passed; the
+decision's rule in 74 cases; the script on the emulator's logs and on
+two changed copies of the dwell log (one update at the pan's cap; the
+tilt swinging in the dwell), each paused for the reason put in.
+
+**State.** No sheet is cleared. The sheet's second version and the
+reply to the reviewer are drafted for the owner, then for the
+reviewer.
