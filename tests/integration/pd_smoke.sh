@@ -278,10 +278,12 @@
 #     without a value, with an empty list, an item without '=' or an empty
 #     one, an unknown key, a key twice, a value that is not a finite number
 #     or outside the joint's bounds (kp, kd and cap on a large and a small
-#     joint, ff_friction and effort in a track), at a gain level (the
-#     elbow's and the wrist's on the grid loop), with --breakaway,
-#     ff_friction or effort without --track, a track's effort limit below
-#     the cap (not given, and given), and a list that changes nothing;
+#     joint, ff_friction and effort in a track, ff_lift on the tilt's
+#     track), at a gain level (the elbow's and the wrist's on the grid
+#     loop), with --breakaway, ff_friction, effort, ff_lift or ff_lower
+#     without --track, ff_lift on a small joint's track (not offered), a
+#     track's effort limit below the cap (not given, and given), and a list
+#     that changes nothing;
 #     --lift-only without --step (a hold, a move, a gain level), on the
 #     elbow and the pan, with --track, with --breakaway, with a gain
 #     level's step, or twice; x7_float with --level, --move, --joint,
@@ -324,7 +326,16 @@
 #         kp=16,cap=2,ff_friction=0.4,effort=3: as J2c, the effort limit the
 #         console quotes the run's, "# track:" carrying the friction level
 #         and the effort limit in force, the checker replaying them, and
-#         pd_track.py reading the log (COMPLETED).
+#         pd_track.py reading the log (COMPLETED);
+#     J3c. on the tilt only, J3's track with --gains
+#         ff_friction=0.05,ff_lift=0.4,ff_lower=0.27 (the friction level
+#         that follows the load): the emulated tilt stays on its first
+#         frame, so its gravity term stays far from 0 while the reference
+#         goes up and back and both shares act; the console names the
+#         shares, "# track:" ends with them, the checker recomputes every
+#         row's level from its gravity term (tau_request1 - pd_tau_applied)
+#         and names them, and a check of the rows here finds both shares
+#         acting (COMPLETED).
 #     Each run's console names the joint (its part, and its servo ID but
 #     on the wrist, whose texts never named it), its candidate A's gains
 #     and cap, and what a step does; "# run_mode:" is <name>-pd, "# pd:"
@@ -369,7 +380,14 @@
 #         forearm has no ladder); and of the pan's: J2c's log without
 #         gains=own, J1's with it (nothing changed), J2c's with kd=1.5
 #         (beyond the bounds), J3b's with effort_limit_nm=1.5 (below its
-#         cap), and J2c's with gains=own not the line's last key; and with
+#         cap), and J2c's with gains=own not the line's last key; of the
+#         load shares: J3c's with the two shares swapped and with both
+#         removed (its rows then not the level the header says), with one
+#         removed, with ff_load_lift=0.65 (beyond the bounds), J3's tilt log
+#         (no --gains) with a share of 0.4, and the forearm's J3 log made
+#         gains=own with a share (not offered), while J3's tilt log and
+#         J3b's pan log without the two keys (as before 2026-12-09) are
+#         accepted with the shares 0; and with
 #         lift_only: on J2's pan step, on J1's tilt hold, after gains=own
 #         and with another value on J6's forward log; J6's forward log with
 #         the engaging row and its recorded reading moved to the other side
@@ -1022,7 +1040,7 @@ GRIDEOF
       "$OUT/${name}_track.csv" || {
       echo "${name}_track: not the joint's \"# pd:\" line"; exit 1;
     }
-    grep -q "^# track: .* first_rad=-0.392699082 last_rad=-0.392699082 .* ff_model=1 ff_rotor_kgm2=$J_ROTOR ff_friction_nm=$J_FRICTION ff_blend_rad_s=0.02 ff_limit_nm=$J_FFL effort_limit_nm=$J_EFF speed_stop_rad_s=4 tail_s=1$" \
+    grep -q "^# track: .* first_rad=-0.392699082 last_rad=-0.392699082 .* ff_model=1 ff_rotor_kgm2=$J_ROTOR ff_friction_nm=$J_FRICTION ff_blend_rad_s=0.02 ff_limit_nm=$J_FFL effort_limit_nm=$J_EFF speed_stop_rad_s=4 tail_s=1 ff_load_lift=0 ff_load_lower=0$" \
       "$OUT/${name}_track.csv" || {
       echo "${name}_track: not the joint's \"# track:\" line"; exit 1;
     }
@@ -1068,12 +1086,12 @@ GRIDEOF
         "$OUT/${name}_gains_track.csv" || {
         echo "${name}_gains_track: not the joint's \"# pd:\" line with gains=own"; exit 1;
       }
-      grep -q "^# track: .* first_rad=-0.392699082 last_rad=-0.392699082 .* ff_model=1 ff_rotor_kgm2=$J_ROTOR ff_friction_nm=0.4 ff_blend_rad_s=0.02 ff_limit_nm=$J_FFL effort_limit_nm=3 speed_stop_rad_s=4 tail_s=1$" \
+      grep -q "^# track: .* first_rad=-0.392699082 last_rad=-0.392699082 .* ff_model=1 ff_rotor_kgm2=$J_ROTOR ff_friction_nm=0.4 ff_blend_rad_s=0.02 ff_limit_nm=$J_FFL effort_limit_nm=3 speed_stop_rad_s=4 tail_s=1 ff_load_lift=0 ff_load_lower=0$" \
         "$OUT/${name}_gains_track.csv" || {
         echo "${name}_gains_track: not the \"# track:\" line in force"; exit 1;
       }
       joint_checked "${name}_gains_track" \
-        "^$name-PD log ok: .*, ended by the operator [0-9.]* s later, .*, $name PD with its own gains (kp=16 kd=0.25 cap_nm=2 ff_friction_nm=0.4 effort_limit_nm=3; candidate A: kp=$J_KP kd=0.25 cap_nm=$J_CAP ff_friction_nm=$J_FRICTION effort_limit_nm=$J_EFF) verified (anchor at release, .*; motion followed from t=[0-9.]* s to its end, its last posture held;"
+        "^$name-PD log ok: .*, ended by the operator [0-9.]* s later, .*, $name PD with its own gains (kp=16 kd=0.25 cap_nm=2 ff_friction_nm=0.4 effort_limit_nm=3 ff_load_lift=0 ff_load_lower=0; candidate A: kp=$J_KP kd=0.25 cap_nm=$J_CAP ff_friction_nm=$J_FRICTION effort_limit_nm=$J_EFF ff_load_lift=0 ff_load_lower=0) verified (anchor at release, .*; motion followed from t=[0-9.]* s to its end, its last posture held;"
       if grep -q "candidate A verified" "$OUT/${name}_gains_track.check"; then
         echo "${name}_gains_track: the checker called it candidate A's"; exit 1
       fi
@@ -1084,6 +1102,74 @@ GRIDEOF
         ": x7_pd --track on the $name (q$J); " \
         "the $name's peak 10 ms encoder speed "
       echo "$name: the track with its own gains, friction level and effort limit says so, its log validates as its own"
+    fi
+
+    # J3c (the tilt only): J3's track with --gains
+    # ff_friction=0.05,ff_lift=0.4,ff_lower=0.27, the same setup: the
+    # friction level 0.05 Nm plus 0.4 of the tilt's gravity term while the
+    # reference lifts and 0.27 of it while it lowers. The emulated tilt
+    # stays on its first frame (-22.5 degrees, the other joints at 0), its
+    # gravity term far from 0, while the reference goes 8 degrees up and
+    # back: both shares act. The console names them, "# track:" ends with
+    # them, the checker recomputes each row's level from the row's gravity
+    # term and names them, and the rows show both shares at work.
+    if [ "$name" = tilt ]; then
+      start_emu "$OUT/tty_${name}_load_track" "$OUT/emu_${name}_load_track.log"
+      place_servo "$OUT/tty_${name}_load_track" "$J_ID" "$J_FIRST_PULSES"
+      joint_run "${name}_load_track" "$OUT/tty_${name}_load_track" \
+        "sleep 4; echo; sleep 10; echo" --track "$OUT/track_$name.zvs" \
+        --gains ff_friction=0.05,ff_lift=0.4,ff_lower=0.27 \
+        --evaluation-time 12 25
+      joint_clean "${name}_load_track"
+      J_OWN="friction feedforward 0.05 Nm, friction load share lifting 0.4, friction load share lowering 0.27 in place of candidate A's friction feedforward $J_FRICTION Nm, friction load share lifting 0, friction load share lowering 0"
+      joint_said "^These gains were set for this run with --gains: $J_OWN.$" \
+        "^$name motion over at t=[0-9.]* s: the $name holds the motion's last posture$" \
+        "^$name PD with its own gains ($J_OWN): the $J_CAP2 Nm cap acted in [0-9]* updates; recorded motion followed from t=[0-9.]* s to its end, then its last posture held$"
+      grep -q "^# pd: joint=$J level=A kp=$J_KP kd=0.25 cap_nm=$J_CAP vel_tau_s=0.003 vel_hyst_rad=0 vel_res_tau_s=0 ramp_s=0.5 motion=track amplitude_rad=[0-9.e-]* peak_speed_rad_s=[0-9.e-]* move_delay_s=3 anchor=release gains=own$" \
+        "$OUT/${name}_load_track.csv" || {
+        echo "${name}_load_track: not the joint's \"# pd:\" line with gains=own"; exit 1;
+      }
+      grep -q "^# track: .* first_rad=-0.392699082 last_rad=-0.392699082 .* ff_model=1 ff_rotor_kgm2=$J_ROTOR ff_friction_nm=0.05 ff_blend_rad_s=0.02 ff_limit_nm=$J_FFL effort_limit_nm=$J_EFF speed_stop_rad_s=4 tail_s=1 ff_load_lift=0.4 ff_load_lower=0.27$" \
+        "$OUT/${name}_load_track.csv" || {
+        echo "${name}_load_track: not the \"# track:\" line in force"; exit 1;
+      }
+      joint_checked "${name}_load_track" \
+        "^$name-PD log ok: .*, ended by the operator [0-9.]* s later, .*, $name PD with its own gains (kp=$J_KP kd=0.25 cap_nm=$J_CAP ff_friction_nm=0.05 effort_limit_nm=$J_EFF ff_load_lift=0.4 ff_load_lower=0.27; candidate A: kp=$J_KP kd=0.25 cap_nm=$J_CAP ff_friction_nm=$J_FRICTION effort_limit_nm=$J_EFF ff_load_lift=0 ff_load_lower=0) verified (anchor at release, .*; motion followed from t=[0-9.]* s to its end, its last posture held;"
+      # Both shares at work: the motion's rows with the reference moving
+      # (|pd_dq_ref| > 0.05 rad/s) both lift and lower, the gravity term
+      # (tau_request1 - pd_tau_applied) at least 0.3 Nm in size on each,
+      # and pd_ff_friction the level of the row's direction times
+      # tanh(pd_dq_ref / 0.02), within the prints.
+      python3 - "$OUT/${name}_load_track.csv" "$J" <<'EOF'
+import csv
+import math
+import sys
+
+path, j = sys.argv[1], int(sys.argv[2])
+with open(path) as f:
+    rows = list(csv.DictReader(ln for ln in f if not ln.startswith("#")))
+lifting = lowering = 0
+for r in rows:
+    dq = float(r["pd_dq_ref"])
+    if r["pd_track_state"] != "4" or abs(dq) <= 0.05:
+        continue
+    g = float(r[f"tau_request{j}"]) - float(r["pd_tau_applied"])
+    assert abs(g) >= 0.3, (r["t"], g)
+    share = 0.4 if dq * g > 0.0 else 0.27
+    if dq * g > 0.0:
+        lifting += 1
+    else:
+        lowering += 1
+    want = (0.05 + share * abs(g)) * math.tanh(dq / 0.02)
+    assert abs(float(r["pd_ff_friction"]) - want) <= 1e-4, (
+        r["t"], r["pd_ff_friction"], want)
+assert lifting > 500 and lowering > 500, (lifting, lowering)
+print(f"the tilt's load shares: {lifting} lifting and {lowering} lowering "
+      "rows, each at its level")
+EOF
+      tool_status pd_track "${name}_load_track" 0 "^outcome: COMPLETED$" \
+        ": x7_pd --track on the $name (q$J); "
+      echo "$name: the track with the friction level following the load says so, its log validates with both shares at work"
     fi
   done
 
@@ -1482,6 +1568,73 @@ DROPEOF
     -e 's/^\(# pd: .*\) gains=own$/\1/' \
     -e 's/^# pd: joint=0 level=A /# pd: joint=0 level=A gains=own /'
   echo "tampered logs of the pan's runs with their own gains correctly refused, each for its own reason"
+  # The friction level's load shares (the "# track:" line's last two keys):
+  # tampered copies of J3c's log, of J3's tilt log and of the forearm's,
+  # each refused for its own reason; a row's message holds the row's
+  # numbers, so PART (a fixed string) is looked for in it.
+  # joint_refused_part NAME SOURCE PART SED-EXPRESSION...: as
+  # joint_refused, PART somewhere in the refusal's last line.
+  joint_refused_part() {
+    local name="$1" src="$2" part="$3" why
+    shift 3
+    sed "$@" "$OUT/$src.csv" >"$OUT/$name.csv"
+    if cmp -s "$OUT/$src.csv" "$OUT/$name.csv"; then
+      echo "$name.csv: the tampering changed nothing"; exit 1
+    fi
+    if why=$(python3 "$CHECK" --pd "$OUT/$name.csv" 2>&1); then
+      echo "$name.csv validated with --pd"; exit 1
+    fi
+    echo "$name.csv refused: $(echo "$why" | tail -n 1)"
+    echo "$why" | tail -n 1 | grep -qF -- "$part" || {
+      echo "$name.csv refused for another reason than: $part"; exit 1;
+    }
+  }
+  joint_refused_part joints_load_swapped tilt_load_track \
+    " is not the level (0.05 + ff_load_" \
+    's/^\(# track: .*\) ff_load_lift=0\.4 ff_load_lower=0\.27$/\1 ff_load_lift=0.27 ff_load_lower=0.4/'
+  joint_refused_part joints_load_removed tilt_load_track \
+    " is not 0.05 x tanh(pd_dq_ref " \
+    's/^\(# track: .*\) ff_load_lift=0\.4 ff_load_lower=0\.27$/\1/'
+  joint_refused_part joints_load_one tilt_load_track \
+    "in that order (or, in a log before 2026-12-09, without the last two)" \
+    's/^\(# track: .*\) ff_load_lower=0\.27$/\1/'
+  joint_refused joints_load_beyond tilt_load_track \
+    "--pd: track ff_load_lift=0.65, outside the tilt's bounds for --gains, 0 to 0.6" \
+    's/^\(# track: .*\) ff_load_lift=0\.4 /\1 ff_load_lift=0.65 /'
+  joint_refused joints_load_no_gains tilt_track \
+    "--pd: track ff_load_lift=0.4, the setting is 0 (only --gains sets a load share)" \
+    's/^\(# track: .*\) ff_load_lift=0 /\1 ff_load_lift=0.4 /'
+  joint_refused joints_load_small forearm_track \
+    "--pd: track ff_load_lower=0.1, outside the forearm's bounds for --gains, 0 to 0 (the load shares are not offered on this joint)" \
+    -e 's/^\(# pd: .*\)$/\1 gains=own/' \
+    -e 's/^\(# track: .*\) ff_load_lower=0$/\1 ff_load_lower=0.1/'
+  # ... and logs without the two keys (as x7_pd wrote them before
+  # 2026-12-09) accepted, the shares 0: J3's tilt log, and J3b's pan log
+  # with its own gains (the verdict naming no share).
+  # joint_older NAME SOURCE PATTERN: SOURCE.csv without the "# track:"
+  # line's two load shares (both 0) as NAME.csv, accepted by --pd with
+  # PATTERN in its verdict.
+  joint_older() {
+    local name="$1" src="$2" said="$3"
+    sed 's/^\(# track: .*\) ff_load_lift=0 ff_load_lower=0$/\1/' \
+      "$OUT/$src.csv" >"$OUT/$name.csv"
+    if cmp -s "$OUT/$src.csv" "$OUT/$name.csv"; then
+      echo "$name.csv: the edit changed nothing"; exit 1
+    fi
+    python3 "$CHECK" --pd "$OUT/$name.csv" >"$OUT/$name.check" 2>&1 || {
+      cat "$OUT/$name.check"
+      echo "check_float_log.py --pd refused $name.csv (a log before the load shares)"; exit 1;
+    }
+    grep -q -- "$said" "$OUT/$name.check" || {
+      cat "$OUT/$name.check"
+      echo "check_float_log.py --pd on $name.csv: no \"$said\""; exit 1;
+    }
+  }
+  joint_older joints_load_older_tilt tilt_track \
+    "^tilt-PD log ok: .*, tilt PD candidate A verified (anchor at release, .*; motion followed from t=[0-9.]* s to its end, its last posture held;"
+  joint_older joints_load_older_pan pan_gains_track \
+    "^pan-PD log ok: .*, pan PD with its own gains (kp=16 kd=0.25 cap_nm=2 ff_friction_nm=0.4 effort_limit_nm=3; candidate A: kp=8 kd=0.25 cap_nm=1 ff_friction_nm=0.1 effort_limit_nm=1.5) verified (anchor at release, .*; motion followed from t=[0-9.]* s to its end, its last posture held;"
+  echo "tampered logs with the friction level's load shares correctly refused, each for its own reason; logs without the shares accepted as before"
   # x7_pd --lift-only, tampered copies: lift_only=1 on another joint's step
   # log (J2's pan step), on the tilt's hold log, after gains=own, with
   # another value; then the "# pd_lift:" line's (below).
@@ -3641,7 +3794,7 @@ assert list(hdr) == (
     "home_peak_accel_rad_s2 home_rest_s arrival_tol_rad arrival_dwell_s "
     "arrival_speed_rad_s loss_error_rad loss_time_s ff_model ff_rotor_kgm2 "
     "ff_friction_nm ff_blend_rad_s ff_limit_nm effort_limit_nm "
-    "speed_stop_rad_s tail_s").split(), list(hdr)
+    "speed_stop_rad_s tail_s ff_load_lift ff_load_lower").split(), list(hdr)
 assert hdr["file_sha256"] == hashlib.sha256(open(fixture, "rb").read()) \
     .hexdigest(), hdr["file_sha256"]
 name = os.path.basename(fixture)
@@ -3656,7 +3809,8 @@ want = {"frames": 301, "frame_dt_s": 0.01, "duration_s": DURATION,
         "loss_time_s": 0.5, "ff_model": 1, "ff_rotor_kgm2": FF_ROTOR,
         "ff_friction_nm": FF_FRICTION, "ff_blend_rad_s": FF_BLEND,
         "ff_limit_nm": FF_LIMIT, "effort_limit_nm": EFFORT,
-        "speed_stop_rad_s": SPEED_STOP, "tail_s": 1}
+        "speed_stop_rad_s": SPEED_STOP, "tail_s": 1, "ff_load_lift": 0,
+        "ff_load_lower": 0}
 for key, value in want.items():
     assert abs(float(hdr[key]) - value) <= 1e-8, (key, hdr[key], value)
 first, last = float(hdr["first_rad"]), float(hdr["last_rad"])
@@ -5109,17 +5263,17 @@ if [ "$MODE" = grid ]; then
   # gravity/pd_gains_option.hpp's (unit tested there too).
   refuse "--gains given more than once" \
     "$PD" --joint pan --loop reply --level A --gains kp=12 --gains kd=0.3
-  refuse "--gains requires a value (KEY=VALUE\[,KEY=VALUE...\]; the keys are kp, kd, cap, ff_friction and effort)" \
+  refuse "--gains requires a value (KEY=VALUE\[,KEY=VALUE...\]; the keys are kp, kd, cap, ff_friction, effort, ff_lift and ff_lower)" \
     "$PD" --joint pan --loop reply --level A --gains
   refuse "--gains requires a value (KEY=VALUE" \
     "$PD" --joint pan --loop reply --level A --gains --velocity-hysteresis
-  refuse "x7_pd --gains: the list is empty (give KEY=VALUE\[,KEY=VALUE...\]; the keys are kp, kd, cap, ff_friction and effort)" \
+  refuse "x7_pd --gains: the list is empty (give KEY=VALUE\[,KEY=VALUE...\]; the keys are kp, kd, cap, ff_friction, effort, ff_lift and ff_lower)" \
     "$PD" --joint pan --loop reply --level A --gains ""
   refuse "x7_pd --gains: the item \"kd0.3\" is not KEY=VALUE (no '=')" \
     "$PD" --joint pan --loop reply --level A --gains kp=12,kd0.3
   refuse "x7_pd --gains: the item \"\" is not KEY=VALUE (no '=')" \
     "$PD" --joint pan --loop reply --level A --gains kp=12,
-  refuse "x7_pd --gains: unknown key \"ki\" (the keys are kp, kd, cap, ff_friction and effort)" \
+  refuse "x7_pd --gains: unknown key \"ki\" (the keys are kp, kd, cap, ff_friction, effort, ff_lift and ff_lower)" \
     "$PD" --joint pan --loop reply --level A --gains ki=1
   refuse "x7_pd --gains: the key kd is given more than once" \
     "$PD" --joint pan --loop reply --level A --gains kd=0.3,kd=0.2
@@ -5150,6 +5304,17 @@ if [ "$MODE" = grid ]; then
   refuse "x7_pd --gains: effort applies to --track only (the track's bound on feedback and feedforward together)" \
     "$PD" --joint pan --loop reply --level A --step positive \
     --gains kp=12,effort=3
+  refuse "x7_pd --gains: ff_lift applies to --track only (the track feedforward friction level's share of the gravity term while the reference lifts)" \
+    "$PD" --joint tilt --loop reply --level A --gains ff_lift=0.4
+  refuse "x7_pd --gains: ff_lower applies to --track only (the track feedforward friction level's share of the gravity term while the reference lowers)" \
+    "$PD" --joint tilt --loop reply --level A --step positive \
+    --gains kp=12,ff_lower=0.27
+  refuse "x7_pd --gains: ff_lift is not offered on the wrist (the friction level's share of the gravity term is offered on the shoulder pan, the shoulder tilt, the upper-arm twist and the elbow only)" \
+    "$PD" --joint wrist --loop reply --level A --track "$TRACK" \
+    --gains ff_lift=0.1
+  refuse "x7_pd --gains: ff_lift=0.61 is outside the tilt's allowed range, 0 to 0.6" \
+    "$PD" --joint tilt --loop reply --level A --track "$TRACK" \
+    --gains ff_lift=0.61
   refuse "x7_pd --gains: the track's effort limit 1.5 Nm (candidate A's) is below the cap 2 Nm (given); give effort too, at least the cap and at most 4 Nm" \
     "$PD" --joint pan --loop reply --level A --track "$TRACK" --gains cap=2
   refuse "x7_pd --gains: the track's effort limit 1.8 Nm (given) is below the cap 2 Nm (given); give an effort, at least the cap and at most 4 Nm" \

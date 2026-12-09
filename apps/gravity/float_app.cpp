@@ -350,8 +350,10 @@
 //      column's range in amplitude_rad, its peak reference speed in
 //      peak_speed_rad_s, kTrackStartDelayS in move_delay_s), a "# track:"
 //      line follows it (the file's SHA-256, its frames and spacing, the
-//      spline's options, the column, every kTrack* in force and the speed
-//      stop), "# motion_stop:" says displacement_rad=none, each row appends
+//      spline's options, the column, every kTrack* in force, the speed stop
+//      and, as its last keys, the friction level's load shares
+//      ff_load_lift and ff_load_lower: 0 unless --gains sets them),
+//      "# motion_stop:" says displacement_rad=none, each row appends
 //      nine columns after pd_clamped (pd_tau then has nine decimals), and a
 //      "# track_summary:" line comes before "# motion_stop_summary:".
 //    * --loop grid|reply is REQUIRED (x7_float keeps its default), and
@@ -415,8 +417,12 @@
 //      hold, with --step and with --track; refused with --breakaway and at
 //      a ladder level) sets candidate A's figures for one run: kp, kd, cap
 //      (the feedback's cap) and, with --track only, ff_friction (the track
-//      feedforward's friction level) and effort (the track's effort limit);
-//      a key not given keeps the joint's row of arm_pd::kJoints. The
+//      feedforward's friction level), effort (the track's effort limit) and
+//      ff_lift and ff_lower (the friction level's share of the joint's
+//      gravity term while the reference lifts and while it lowers,
+//      JointPd::TrackFeedforward's load_lift and load_lower; on the four
+//      large joints only); a key not given keeps the joint's row of
+//      arm_pd::kJoints, which has no load share (0). The
 //      parsing, the option's bounds (arm_pd::kGainLimits: a safety gate,
 //      not recommendations) and the refusals of the list are
 //      gravity/pd_gains_option.hpp's; each refusal comes before the log is
@@ -425,9 +431,11 @@
 //      the track's feedforward and effort limit), the console says that the
 //      joint runs with its own gains and names candidate A's figures they
 //      replace, and the "# pd:" line (level=A, kp, kd and cap_nm in force)
-//      ends with gains=own; the "# track:" line carries the friction level
-//      and the effort limit in force. Without the option every text and
-//      every log line is as before.
+//      ends with gains=own; the "# track:" line carries the friction level,
+//      the effort limit and the two load shares in force. Without the
+//      option every text and every log line is as before, but for the
+//      "# track:" line's two load shares, which every track log declares
+//      (0 without the keys) since 2026-12-09.
 //    * --lift-only (with --joint tilt --step only; reviewer, 2026-12-08:
 //      a positive step from a release leaning back went with gravity and
 //      the arm dropped 13.8 degrees) takes the step only when it lifts the
@@ -1040,6 +1048,16 @@ struct PdRun {
   double trackEffortLimitNm() const {
     return own_gains ? gains.effortNm() : spec->figures->track_effort_limit_nm;
   }
+  // --track: the friction level's shares of the gravity term while the
+  // reference lifts and while it lowers [-] (JointPd::TrackFeedforward's
+  // load_lift and load_lower): 0, as arm_pd::kJoints has none, or with
+  // --gains the run's own (ff_lift, ff_lower; the four large joints only).
+  double trackFfLoadLift() const {
+    return own_gains ? gains.ffLoadLift() : 0.0;
+  }
+  double trackFfLoadLower() const {
+    return own_gains ? gains.ffLoadLower() : 0.0;
+  }
   bool move = false;
   // --step: candidate A's reference step, its direction on the joint, +1 or
   // -1 (the operator's choice, never swapped); 0 without it.
@@ -1134,13 +1152,16 @@ void configurePd(arm::JointPd& pd, const PdRun& run) {
     // joint's row of arm_pd::kJoints, as tests/integration/
     // elbow_track_sim_test.cpp (the elbow) and joint_track_sim_test.cpp (any
     // arm joint) set them.
-    // The friction level and the effort limit are the run's own with
-    // --gains (PdRun::trackFfFrictionNm, trackEffortLimitNm).
+    // The friction level, its load shares and the effort limit are the
+    // run's own with --gains (PdRun::trackFfFrictionNm, trackFfLoadLift,
+    // trackFfLoadLower, trackEffortLimitNm); without it the shares are 0.
     const arm::tuning::arm_pd::Joint& f = *spec.figures;
     arm::JointPd::TrackFeedforward ff;
     ff.rotor = f.track_ff_rotor;
     ff.friction = run.trackFfFrictionNm();
     ff.limit = f.track_ff_limit_nm;
+    ff.load_lift = run.trackFfLoadLift();
+    ff.load_lower = run.trackFfLoadLower();
     pd.setTrackFeedforward(spec.joint, ff);
     pd.setTrackModelFeedforward(true);
     pd.setTrackEffortLimit(spec.joint, run.trackEffortLimitNm());
@@ -4234,7 +4255,8 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
       // grid, and every track setting in force (the shared elbow_pd::kTrack*
       // and the joint's arm_pd feedforward and effort limit; with --gains
       // the run's own friction level and effort limit) with the run's speed
-      // stop.
+      // stop, and last the friction level's load shares (0 unless --gains
+      // sets them; a log without the two keys predates them and means 0).
       const x7::gravity::TrackColumn& c = track.column;
       const arm::JointPd::TrackFeedforward ff_defaults;
       log.appendf(
@@ -4248,7 +4270,8 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
           "arrival_speed_rad_s=%.9g loss_error_rad=%.9g loss_time_s=%.9g "
           "ff_model=1 ff_rotor_kgm2=%.9g ff_friction_nm=%.9g "
           "ff_blend_rad_s=%.9g ff_limit_nm=%.9g effort_limit_nm=%.9g "
-          "speed_stop_rad_s=%.9g tail_s=%.9g\n",
+          "speed_stop_rad_s=%.9g tail_s=%.9g ff_load_lift=%.9g "
+          "ff_load_lower=%.9g\n",
           track.sha256.c_str(), track.file_frames, track.frame_dt_s,
           c.duration_s, track.options.speed, track.options.smooth_window,
           track.options.smooth_passes, track.rest_frames, c.first_rad,
@@ -4261,7 +4284,8 @@ void writeFloatLogHeader(rtctrl::util::AsyncWriter& log,
           spec.figures->track_ff_rotor, pd->trackFfFrictionNm(),
           ff_defaults.blend, spec.figures->track_ff_limit_nm,
           pd->trackEffortLimitNm(), track.speed_stop_rad_s,
-          elbow_pd::kTrackTailS);
+          elbow_pd::kTrackTailS, pd->trackFfLoadLift(),
+          pd->trackFfLoadLower());
     }
     // The motion stop's limits (gravity/motion_envelope.hpp), measured on
     // the arm joints from the release posture (the engaging sample). Its
@@ -4659,7 +4683,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
           std::strncmp(rest[i + 1], "--", 2) == 0) {
         std::fprintf(stderr,
                      "--gains requires a value (KEY=VALUE[,KEY=VALUE...]; the "
-                     "keys are kp, kd, cap, ff_friction and effort)\n");
+                     "keys are kp, kd, cap, ff_friction, effort, ff_lift and "
+                     "ff_lower)\n");
         return 1;
       }
       if (pd_gains_given) {
@@ -4751,7 +4776,8 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
                              "--rest-on-grid: with --level A only, in a hold "
                              "or with --step; --gains: with --level A only, "
                              "sets candidate A's kp, kd and cap for the run "
-                             "(and with --track ff_friction and effort); "
+                             "(and with --track ff_friction, effort and, on "
+                             "the four large joints, ff_lift and ff_lower); "
                              "--step "
                              "positive|negative: with --level A only; "
                              "--lift-only: with --joint tilt --step only, "

@@ -348,7 +348,15 @@ inline constexpr Joint kJoints[kJointCount] = {
 //  * ff_friction [Nm]: the track feedforward's friction level (--track only);
 //  * effort [Nm]: the track's bound on feedback and feedforward together
 //    (track_effort_limit_nm, --track only), at most effort_max_nm and never
-//    below the cap in force.
+//    below the cap in force;
+//  * ff_lift and ff_lower [-]: the friction level's share of the joint's
+//    gravity term while the reference lifts and while it lowers
+//    (JointPd::TrackFeedforward's load_lift and load_lower; --track only),
+//    0 to ff_load_max where ff_load_offered, the four large joints, and not
+//    offered on the three small ones. Offered since 2026-12-09 for the
+//    shoulder tilt, whose resistance grows with the load it carries
+//    (docs/hardware/near-1khz.md). kJoints has no such share: without the
+//    keys both are 0 and the level is the row's.
 // The track's rotor inertia and feedforward bound, the step's size and every
 // shared setting are not offered.
 struct GainLimits {
@@ -357,14 +365,16 @@ struct GainLimits {
   double cap_min_nm, cap_max_nm;
   double ff_friction_min_nm, ff_friction_max_nm;
   double effort_max_nm;
+  bool ff_load_offered;  // ff_lift and ff_lower offered on the joint
+  double ff_load_max;    // their largest value [-] (the smallest is 0)
 };
 // The four large joints (shoulder pan, shoulder tilt, upper-arm twist, the
 // elbow) and the three small ones (forearm twist, wrist flex, wrist
 // rotation).
 inline constexpr GainLimits kLargeJointGainLimits = {
-    1.0, 40.0, 0.05, 1.0, 0.1, 3.0, 0.0, 1.0, 4.0};
+    1.0, 40.0, 0.05, 1.0, 0.1, 3.0, 0.0, 1.0, 4.0, true, 0.6};
 inline constexpr GainLimits kSmallJointGainLimits = {
-    1.0, 20.0, 0.05, 0.5, 0.1, 1.0, 0.0, 0.2, 1.5};
+    1.0, 20.0, 0.05, 0.5, 0.1, 1.0, 0.0, 0.2, 1.5, false, 0.0};
 // Indexed by the canonical arm joint, as kJoints.
 inline constexpr GainLimits kGainLimits[kJointCount] = {
     kLargeJointGainLimits, kLargeJointGainLimits, kLargeJointGainLimits,

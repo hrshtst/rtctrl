@@ -155,14 +155,17 @@ ends with gains=own (its last key, after ref_grid_rad and lift_only when
 they are there; absent without the option, and such logs are checked
 exactly as before):
 accepted at level=A only. The joint ran with its own gains: kp, kd and
-cap_nm, and in a track log the "# track:" line's ff_friction_nm and
-effort_limit_nm, need not be the row's but must lie within the option's
+cap_nm, and in a track log the "# track:" line's ff_friction_nm,
+effort_limit_nm and (when the line declares them) ff_load_lift and
+ff_load_lower, need not be the row's but must lie within the option's
 bounds (PD_GAIN_LIMITS, mirroring arm_pd::kGainLimits: on the four large
-joints kp 1 to 40, kd 0.05 to 1, cap 0.1 to 3, friction 0 to 1 and an
-effort limit of at most 4 Nm; on the three small ones 1 to 20, 0.05 to
-0.5, 0.1 to 1, 0 to 0.2 and 1.5), a track log's effort limit at least its
+joints kp 1 to 40, kd 0.05 to 1, cap 0.1 to 3, friction 0 to 1, an
+effort limit of at most 4 Nm and load shares 0 to 0.6; on the three small
+ones 1 to 20, 0.05 to 0.5, 0.1 to 1, 0 to 0.2 and 1.5, and the load
+shares not offered: 0), a track log's effort limit at least its
 cap, and at least one of them must differ from the row (refused
-otherwise). Every check and replay then uses the declared values, and the
+otherwise; the row's load shares are 0). Every check and replay then uses
+the declared values, and the
 summary line says "pan PD with its own gains (kp=8 kd=0.125 cap_nm=1;
 candidate A: kp=8 kd=0.25 cap_nm=1) verified" in place of "candidate A
 verified".
@@ -282,6 +285,13 @@ law on every row):
     PD_GAIN_LIMITS, the effort limit at least the cap); speed_stop_rad_s (the
     run's) within [0.5, 4] with peak_speed_rad_s at most half of it; and
     the window at least the CLI's shortest (3 + 0.2 + 1 + duration_s + 1 s).
+    The line's last two keys, ff_load_lift and ff_load_lower (the friction
+    level's shares of the gravity term while the reference lifts and while
+    it lowers, JointPd::TrackFeedforward's load_lift and load_lower), are
+    declared by logs since 2026-12-09: both or neither (a log without them
+    predates them and means 0 for both), each 0 without gains=own and
+    within PD_GAIN_LIMITS with it (0 to 0.6 on the four large joints, 0 on
+    the three small ones).
     On the "# pd:" line amplitude_rad is max_rad - min_rad, peak_speed_rad_s
     the track's and move_delay_s 3; the "# pd_summary:" line's move keys stay
     at their no-motion values. The "# motion_stop:" line follows the track's
@@ -307,7 +317,14 @@ law on every row):
   * the torques: pd_tau the law within the positions' and speeds' print
     times the gains; the feedforward 0 in states 0 and 1 and its three terms
     0 in states 3, 5, 6 and 7; pd_ff_rotor = ff_rotor_kgm2 x pd_ddq_ref,
-    pd_ff_friction = ff_friction_nm x tanh(pd_dq_ref / ff_blend_rad_s),
+    pd_ff_friction = level x tanh(pd_dq_ref / ff_blend_rad_s) with the
+    level ff_friction_nm (a log without the load shares, or with both 0:
+    checked exactly as before them) or ff_friction_nm + share x |gravity|,
+    the gravity term the row's tau_request<j> - pd_tau_applied (one %.4f
+    and one %.9f rounding) and the share ff_load_lift when pd_dq_ref x
+    gravity > 0 (the reference lifts), else ff_load_lower; where the print
+    cannot decide that sign (pd_dq_ref printed 0, or the gravity term
+    within its rounding of 0), either share is accepted;
     pd_tau_ff the three terms' sum bounded at ff_limit_nm, times the gain
     ramp, with pd_ff_clamped when the bound acted; pd_tau_applied = pd_tau +
     pd_tau_ff bounded at effort_limit_nm while a track exists, with
@@ -1072,16 +1089,21 @@ def arm_pd_track_figures(joint):
 # bounds per arm joint, mirroring rtctrl::arm::tuning::arm_pd::kGainLimits
 # (crane_x7_tuning.hpp) field by field: a safety gate on what may be typed
 # for a run, NOT recommendations. Each figure by the key the log declares
-# it under ("# pd:" kp, kd and cap_nm; "# track:" ff_friction_nm and
-# effort_limit_nm), as (lowest, highest) [the key's unit], inclusive; the
-# effort limit's lowest is the log's cap (None here). No test reads the
-# header to compare: keep the two in step by hand, as ARM_PD_JOINTS.
+# it under ("# pd:" kp, kd and cap_nm; "# track:" ff_friction_nm,
+# effort_limit_nm, ff_load_lift and ff_load_lower), as (lowest, highest)
+# [the key's unit], inclusive; the effort limit's lowest is the log's cap
+# (None here); the load shares (dimensionless) are not offered on the small
+# joints (ff_load_offered false: (0, 0) here, the shares must be 0). No
+# test reads the header to compare: keep the two in step by hand, as
+# ARM_PD_JOINTS.
 _LARGE_JOINT_GAIN_LIMITS = {
     "kp": (1.0, 40.0), "kd": (0.05, 1.0), "cap_nm": (0.1, 3.0),
-    "ff_friction_nm": (0.0, 1.0), "effort_limit_nm": (None, 4.0)}
+    "ff_friction_nm": (0.0, 1.0), "effort_limit_nm": (None, 4.0),
+    "ff_load_lift": (0.0, 0.6), "ff_load_lower": (0.0, 0.6)}
 _SMALL_JOINT_GAIN_LIMITS = {
     "kp": (1.0, 20.0), "kd": (0.05, 0.5), "cap_nm": (0.1, 1.0),
-    "ff_friction_nm": (0.0, 0.2), "effort_limit_nm": (None, 1.5)}
+    "ff_friction_nm": (0.0, 0.2), "effort_limit_nm": (None, 1.5),
+    "ff_load_lift": (0.0, 0.0), "ff_load_lower": (0.0, 0.0)}
 # The four large joints (shoulder pan, shoulder tilt, upper-arm twist, the
 # elbow), then the three small ones (forearm twist, wrist flex, wrist
 # rotation), as kGainLimits.
@@ -1373,6 +1395,11 @@ TRACK_KEYS = ("file_sha256", "frames", "frame_dt_s", "duration_s", "speed",
               "loss_time_s", "ff_model", "ff_rotor_kgm2", "ff_friction_nm",
               "ff_blend_rad_s", "ff_limit_nm", "effort_limit_nm",
               "speed_stop_rad_s", "tail_s")
+# The friction level's load shares (JointPd::TrackFeedforward's load_lift
+# and load_lower), the "# track:" line's last two keys since 2026-12-09; a
+# log without them predates them and means 0 for both. kJoints has none:
+# 0 unless --gains sets them.
+TRACK_LOAD_KEYS = ("ff_load_lift", "ff_load_lower")
 TRACK_SUMMARY_KEYS = ("set", "refused", "state", "t_start", "home_T",
                       "motion_t0", "arrival_joint", "arrival_by_speed",
                       "arrival_value", "arrival_t", "loss_joint", "loss_error",
@@ -1465,6 +1492,9 @@ TRACK_EPS = 1e-12
 # whole encoder counts, so equal text is the same reading and the same
 # gravity term.
 TRACK_GRAVITY_SPREAD_TOL = 2 * 5e-5 + 2 * TRACK_F9_TOL + TRACK_EPS
+# One row's gravity term, tau_request<j> - pd_tau_applied: one %.4f and one
+# %.9f rounding (the friction level that follows the load).
+TRACK_GRAVITY_TOL = 5e-5 + TRACK_F9_TOL + TRACK_EPS
 
 pd_params = {}
 pd_fields = {}
@@ -1797,9 +1827,15 @@ if pd:
         assert comments[k_pd_line + 1:k_pd_line + 2] == track_lines, (
             "--pd: the '# track:' line does not follow the '# pd:' line")
         raw_track = key_values(track_lines[0])
-        assert tuple(raw_track) == TRACK_KEYS, (
+        # Since 2026-12-09 the line ends with the two load shares; a log
+        # without them predates them (both 0).
+        track_load_keys = (TRACK_LOAD_KEYS
+                           if tuple(raw_track) == TRACK_KEYS + TRACK_LOAD_KEYS
+                           else ())
+        assert tuple(raw_track) == TRACK_KEYS + track_load_keys, (
             f"--pd: '# track:' keys {list(raw_track)}, expected "
-            f"{list(TRACK_KEYS)} in that order")
+            f"{list(TRACK_KEYS + TRACK_LOAD_KEYS)} in that order (or, in a "
+            f"log before 2026-12-09, without the last two)")
         sha = raw_track["file_sha256"]
         assert len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha), (
             f"--pd: track file_sha256={sha} is not 64 lowercase hex digits")
@@ -1807,12 +1843,14 @@ if pd:
             assert raw_track[key].isascii() and raw_track[key].isdigit(), (
                 f"--pd: track {key}={raw_track[key]} is not a whole number")
             track[key] = int(raw_track[key])
-        for key in TRACK_KEYS:
+        for key in TRACK_KEYS + track_load_keys:
             if key == "file_sha256" or key in track:
                 continue
             track[key] = float(raw_track[key])
             assert math.isfinite(track[key]), (
                 f"--pd: track {key}={raw_track[key]} is not finite")
+        for key in TRACK_LOAD_KEYS:
+            track.setdefault(key, 0.0)
         for key, value in TRACK_INTEGER_SETTINGS.items():
             assert track[key] == value, (
                 f"--pd: track {key}={raw_track[key]}, the setting is {value}")
@@ -1839,6 +1877,19 @@ if pd:
                 "cap)")
             for key in PD_OWN_TRACK_KEYS:
                 pd_track_settings[key] = track[key]
+        # The load shares: 0 (kJoints has none) unless gains=own sets them,
+        # then within the joint's bounds (0 on a joint that does not offer
+        # them). A log without them: 0.
+        for key in track_load_keys:
+            low, high = (pd_limits[key] if pd_own_gains else (0.0, 0.0))
+            assert low <= track[key] <= high, (
+                f"--pd: track {key}={raw_track[key]}, "
+                + (f"outside the {pd_table['name']}'s bounds for --gains, "
+                   f"{low:g} to {high:g}"
+                   + ("" if high > 0.0 else
+                      " (the load shares are not offered on this joint)")
+                   if pd_own_gains else
+                   "the setting is 0 (only --gains sets a load share)"))
         earlier = TRACK_EARLIER_SETTINGS.get(pd_joint, {})
         for key, value in pd_track_settings.items():
             allowed = (value,) + earlier.get(key, ())
@@ -1895,7 +1946,8 @@ if pd:
     if pd_own_gains:
         # x7_pd --gains must change something: at least one of the figures
         # the log declares (kp, kd, cap_nm; a track's ff_friction_nm and
-        # effort_limit_nm too) differs from candidate A's (ARM_PD_JOINTS).
+        # effort_limit_nm too, and its load shares when it declares them)
+        # differs from candidate A's (ARM_PD_JOINTS; the load shares 0).
         # The verdict then names the run's own figures and candidate A's.
         own_text = {key: pd_params[key] for key in PD_OWN_KEYS}
         table_a = dict(zip(PD_OWN_KEYS, (*pd_table["candidate_a"],
@@ -1904,6 +1956,8 @@ if pd:
             own_text.update((key, raw_track[key]) for key in PD_OWN_TRACK_KEYS)
             figures = arm_pd_track_figures(pd_joint)
             table_a.update((key, figures[key]) for key in PD_OWN_TRACK_KEYS)
+            own_text.update((key, raw_track[key]) for key in track_load_keys)
+            table_a.update((key, 0.0) for key in track_load_keys)
         own_words = " ".join(f"{key}={text}" for key, text in own_text.items())
         table_words = " ".join(f"{key}={value:g}"
                                for key, value in table_a.items())
@@ -3733,6 +3787,42 @@ class TrackHome:
                 self.d * acc / (self.T * self.T))
 
 
+def track_load_friction(friction, load_lift, load_lower, blend, dq_ref,
+                        gravity):
+    """The friction term JointPd's track feedforward gives a row whose
+    printed reference rate is dq_ref (%.6f) and whose gravity term,
+    tau_request<j> - pd_tau_applied, is gravity (TRACK_GRAVITY_TOL): the
+    level friction + share x |g| (share load_lift when dq_ref x g > 0, the
+    reference lifting, else load_lower) times tanh(dq_ref / blend), as the
+    range (lowest, highest) those prints allow, with words naming the
+    share(s) taken. Where the prints cannot decide the sign of dq_ref x g
+    (dq_ref printed 0, or g within its rounding of 0) both shares are
+    taken."""
+    g_lo = max(0.0, abs(gravity) - TRACK_GRAVITY_TOL)
+    g_hi = abs(gravity) + TRACK_GRAVITY_TOL
+    dq_sign = (0 if abs(dq_ref) <= TRACK_F6_TOL
+               else 1 if dq_ref > 0.0 else -1)
+    g_sign = (0 if abs(gravity) <= TRACK_GRAVITY_TOL
+              else 1 if gravity > 0.0 else -1)
+    if dq_sign == 0 or g_sign == 0:
+        shares = {"ff_load_lift": load_lift, "ff_load_lower": load_lower}
+    elif dq_sign * g_sign > 0:
+        shares = {"ff_load_lift": load_lift}
+    else:
+        shares = {"ff_load_lower": load_lower}
+    level_lo = friction + min(shares.values()) * g_lo
+    level_hi = friction + max(shares.values()) * g_hi
+    # level x tanh(rate / blend) is bilinear in the level and the tanh, so
+    # its range over the two intervals lies at their corners
+    corners = [level * math.tanh(rate / blend)
+               for level in (level_lo, level_hi)
+               for rate in (dq_ref - TRACK_F6_TOL, dq_ref + TRACK_F6_TOL)]
+    words = (f"{friction:g} + " + " or ".join(
+        f"{key} {value:g}" for key, value in shares.items())
+        + f" x |gravity {gravity:.9f}|")
+    return min(corners), max(corners), words
+
+
 def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
                 window):
     """x7_pd --track: the rows' track columns and the "# track_summary:"
@@ -3873,6 +3963,11 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
     rotor = pd_track_settings["ff_rotor_kgm2"]
     friction = track["ff_friction_nm"]  # as declared (TRACK_EARLIER_SETTINGS)
     blend = TRACK_SETTINGS["ff_blend_rad_s"]
+    # The level's load shares (0 in a log without them: the level is then
+    # friction on every row, checked as before them).
+    load_lift = track["ff_load_lift"]
+    load_lower = track["ff_load_lower"]
+    load_following = load_lift > 0.0 or load_lower > 0.0
     law_tol = 2 * TRACK_F6_TOL * (kp + kd)
     ff_rows = effort_rows = 0
     for k in range(quiet_to + 1, n):
@@ -3908,13 +4003,23 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
                     <= TRACK_F9_TOL * (1.0 + rotor) + TRACK_EPS, (
                 f"{where(k)}: pd_ff_rotor {r['pd_ff_rotor']} is not "
                 f"{rotor:g} x pd_ddq_ref {r['pd_ddq_ref']}")
-            lo = friction * math.tanh((dqref[k] - TRACK_F6_TOL) / blend)
-            hi = friction * math.tanh((dqref[k] + TRACK_F6_TOL) / blend)
-            assert lo - TRACK_F9_TOL - TRACK_EPS <= terms[2] \
-                    <= hi + TRACK_F9_TOL + TRACK_EPS, (
-                f"{where(k)}: pd_ff_friction {r['pd_ff_friction']} is not "
-                f"{friction:g} x tanh(pd_dq_ref {r['pd_dq_ref']} / "
-                f"{blend:g}) ({lo:.9f}..{hi:.9f})")
+            if not load_following:
+                lo = friction * math.tanh((dqref[k] - TRACK_F6_TOL) / blend)
+                hi = friction * math.tanh((dqref[k] + TRACK_F6_TOL) / blend)
+                assert lo - TRACK_F9_TOL - TRACK_EPS <= terms[2] \
+                        <= hi + TRACK_F9_TOL + TRACK_EPS, (
+                    f"{where(k)}: pd_ff_friction {r['pd_ff_friction']} is "
+                    f"not {friction:g} x tanh(pd_dq_ref {r['pd_dq_ref']} / "
+                    f"{blend:g}) ({lo:.9f}..{hi:.9f})")
+            else:
+                lo, hi, words = track_load_friction(
+                    friction, load_lift, load_lower, blend, dqref[k],
+                    float(r[f"tau_request{j}"]) - applied[k])
+                assert lo - TRACK_F9_TOL - TRACK_EPS <= terms[2] \
+                        <= hi + TRACK_F9_TOL + TRACK_EPS, (
+                    f"{where(k)}: pd_ff_friction {r['pd_ff_friction']} is "
+                    f"not the level ({words}) x tanh(pd_dq_ref "
+                    f"{r['pd_dq_ref']} / {blend:g}) ({lo:.9f}..{hi:.9f})")
             if c in (T_REST, T_DONE, T_NOT_ARRIVED, T_HELD):
                 # at rest: the model's term too (its inverse dynamics less
                 # gravity at zero rate and acceleration)

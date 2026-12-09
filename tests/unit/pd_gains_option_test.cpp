@@ -63,6 +63,11 @@ TEST_CASE("x7_pd --gains bounds hold every joint's candidate A figures",
     CHECK(row.track_ff_friction_nm <= lim.ff_friction_max_nm);
     CHECK(row.track_effort_limit_nm <= lim.effort_max_nm);
     CHECK(row.track_effort_limit_nm >= row.candidate_a_cap_nm);
+    // the table has no load share: 0, within any joint's bounds
+    const gravity::PdGains table = gravity::pdTableGains(j);
+    CHECK(table.ffLoadLift() == 0.0);
+    CHECK(table.ffLoadLower() == 0.0);
+    CHECK(lim.ff_load_max >= 0.0);
   }
   // The four large joints share one set of bounds and the three small ones
   // another (the brief of 2026-12-08).
@@ -77,6 +82,8 @@ TEST_CASE("x7_pd --gains bounds hold every joint's candidate A figures",
     CHECK(lim.ff_friction_min_nm == 0.0);
     CHECK(lim.ff_friction_max_nm == 1.0);
     CHECK(lim.effort_max_nm == 4.0);
+    CHECK(lim.ff_load_offered);
+    CHECK(lim.ff_load_max == 0.6);
   }
   for (int j = 4; j < arm_pd::kJointCount; ++j) {
     const arm_pd::GainLimits& lim = arm_pd::kGainLimits[j];
@@ -89,6 +96,7 @@ TEST_CASE("x7_pd --gains bounds hold every joint's candidate A figures",
     CHECK(lim.ff_friction_min_nm == 0.0);
     CHECK(lim.ff_friction_max_nm == 0.2);
     CHECK(lim.effort_max_nm == 1.5);
+    CHECK_FALSE(lim.ff_load_offered);
   }
 }
 
@@ -184,7 +192,8 @@ TEST_CASE("x7_pd --gains takes several keys in any order",
 
 TEST_CASE("x7_pd --gains refuses a list that is not KEY=VALUE items",
           "[gravity][pd_gains]") {
-  const std::string keys = "the keys are kp, kd, cap, ff_friction and effort";
+  const std::string keys =
+      "the keys are kp, kd, cap, ff_friction, effort, ff_lift and ff_lower";
   CHECK(refused("", 0, "pan", false) ==
         "x7_pd --gains: the list is empty (give KEY=VALUE[,KEY=VALUE...]; " +
             keys + ")");
@@ -434,4 +443,183 @@ TEST_CASE("x7_pd --gains text names the given keys only",
   CHECK(gravity::pdGainsText(table, table).empty());
   const gravity::PdGains d = accepted("kd=0.125", 0, "pan", false);
   CHECK(gravity::pdGainsText(d, d) == "Kd 0.125 Nm s/rad");
+}
+
+TEST_CASE("x7_pd --gains takes the load shares in a track run on a large "
+          "joint",
+          "[gravity][pd_gains]") {
+  // alone each: the other figures stay the table's, the other share 0
+  gravity::PdGains g = accepted("ff_lift=0.33", 1, "tilt", true);
+  CHECK(g.ffLoadLift() == 0.33);
+  CHECK(g.ffLoadLower() == 0.0);
+  CHECK(g.ffFrictionNm() == 0.2);
+  CHECK(g.effortNm() == 1.5);
+  CHECK(g.kp() == 8.0);
+  CHECK(g.given[gravity::kGainFfLift]);
+  CHECK_FALSE(g.given[gravity::kGainFfLower]);
+  CHECK_FALSE(g.given[gravity::kGainFfFriction]);
+
+  g = accepted("ff_lower=0.27", 3, "elbow", true);
+  CHECK(g.ffLoadLift() == 0.0);
+  CHECK(g.ffLoadLower() == 0.27);
+  CHECK(g.given[gravity::kGainFfLower]);
+  CHECK_FALSE(g.given[gravity::kGainFfLift]);
+
+  // the reviewer's tilt settings of 2026-12-09, in any order
+  g = accepted("kp=12,kd=0.5,cap=2,ff_friction=0.05,effort=2.5,ff_lift=0.4,"
+               "ff_lower=0.27",
+               1, "tilt", true);
+  CHECK(g.kp() == 12.0);
+  CHECK(g.kd() == 0.5);
+  CHECK(g.capNm() == 2.0);
+  CHECK(g.ffFrictionNm() == 0.05);
+  CHECK(g.effortNm() == 2.5);
+  CHECK(g.ffLoadLift() == 0.4);
+  CHECK(g.ffLoadLower() == 0.27);
+  const gravity::PdGains h = accepted(
+      "ff_lower=0.27,ff_lift=0.4,effort=2.5,ff_friction=0.05,cap=2,kd=0.5,"
+      "kp=12",
+      1, "tilt", true);
+  for (int k = 0; k < gravity::kGainKeyCount; ++k) {
+    CHECK(h.value[k] == g.value[k]);
+    CHECK(h.given[k] == g.given[k]);
+  }
+  // on the pan and the twist too
+  CHECK(accepted("ff_lift=0.33,ff_lower=0.33", 0, "pan", true).ffLoadLift() ==
+        0.33);
+  CHECK(accepted("ff_lower=0.1", 2, "twist", true).ffLoadLower() == 0.1);
+  // a value to the log's nine digits
+  CHECK(accepted("ff_lift=0.330000000001", 1, "tilt", true).ffLoadLift() ==
+        0.33);
+}
+
+TEST_CASE("x7_pd --gains refuses the load shares outside a track run",
+          "[gravity][pd_gains]") {
+  CHECK(refused("ff_lift=0.33", 1, "tilt", false) ==
+        "x7_pd --gains: ff_lift applies to --track only (the track "
+        "feedforward friction level's share of the gravity term while the "
+        "reference lifts)");
+  CHECK(refused("kp=12,ff_lower=0.27", 1, "tilt", false) ==
+        "x7_pd --gains: ff_lower applies to --track only (the track "
+        "feedforward friction level's share of the gravity term while the "
+        "reference lowers)");
+  // whatever the value (the table's 0, one out of bounds), and on a small
+  // joint the run's kind is named first
+  CHECK(refused("ff_lift=0", 0, "pan", false) ==
+        "x7_pd --gains: ff_lift applies to --track only (the track "
+        "feedforward friction level's share of the gravity term while the "
+        "reference lifts)");
+  CHECK(refused("ff_lower=9", 6, "wrist", false) ==
+        "x7_pd --gains: ff_lower applies to --track only (the track "
+        "feedforward friction level's share of the gravity term while the "
+        "reference lowers)");
+  // ff_friction keeps its place before them
+  CHECK(refused("ff_lift=0.33,ff_friction=0.1", 1, "tilt", false) ==
+        "x7_pd --gains: ff_friction applies to --track only (the track "
+        "feedforward's friction level)");
+}
+
+TEST_CASE("x7_pd --gains does not offer the load shares on the small joints",
+          "[gravity][pd_gains]") {
+  struct Small {
+    int joint;
+    const char* name;
+  };
+  const Small smalls[] = {{4, "forearm"}, {5, "flex"}, {6, "wrist"}};
+  for (const Small& small : smalls) {
+    const int joint = small.joint;
+    const char* name = small.name;
+    INFO(name);
+    // whatever the value, 0 too, alone or with other keys
+    for (const char* list : {"ff_lift=0.1", "ff_lift=0", "kp=6,ff_lift=0.6"}) {
+      CHECK(refused(list, joint, name, true) ==
+            std::string("x7_pd --gains: ff_lift is not offered on the ") +
+                name +
+                " (the friction level's share of the gravity term is offered "
+                "on the shoulder pan, the shoulder tilt, the upper-arm twist "
+                "and the elbow only)");
+    }
+    CHECK(refused("ff_lower=0.27", joint, name, true) ==
+          std::string("x7_pd --gains: ff_lower is not offered on the ") +
+              name +
+              " (the friction level's share of the gravity term is offered "
+              "on the shoulder pan, the shoulder tilt, the upper-arm twist "
+              "and the elbow only)");
+    // both given: ff_lift is named
+    CHECK(refused("ff_lower=0.1,ff_lift=0.1", joint, name, true) ==
+          std::string("x7_pd --gains: ff_lift is not offered on the ") +
+              name +
+              " (the friction level's share of the gravity term is offered "
+              "on the shoulder pan, the shoulder tilt, the upper-arm twist "
+              "and the elbow only)");
+    // before the bounds: an out-of-range value elsewhere is not reached
+    CHECK(refused("kp=99,ff_lower=0.1", joint, name, true).find(
+              "ff_lower is not offered") != std::string::npos);
+  }
+}
+
+TEST_CASE("x7_pd --gains bounds the load shares inclusively on a large "
+          "joint",
+          "[gravity][pd_gains]") {
+  const char* names[] = {"pan", "tilt", "twist", "elbow"};
+  for (int joint = 0; joint < 4; ++joint) {
+    for (const char* list :
+         {"ff_lift=0.6", "ff_lower=0.6", "ff_lift=0,ff_lower=0.6",
+          "ff_lift=0.6,ff_lower=0", "ff_lift=0.000001"}) {
+      accepted(list, joint, names[joint], true);
+    }
+  }
+  // no unit after the range: the shares are dimensionless
+  CHECK(refused("ff_lift=-0.001", 1, "tilt", true) ==
+        "x7_pd --gains: ff_lift=-0.001 is outside the tilt's allowed range, 0 "
+        "to 0.6");
+  CHECK(refused("ff_lift=0.601", 1, "tilt", true) ==
+        "x7_pd --gains: ff_lift=0.601 is outside the tilt's allowed range, 0 "
+        "to 0.6");
+  CHECK(refused("ff_lower=-0.001", 3, "elbow", true) ==
+        "x7_pd --gains: ff_lower=-0.001 is outside the elbow's allowed range, "
+        "0 to 0.6");
+  CHECK(refused("ff_lift=0.4,ff_lower=1", 0, "pan", true) ==
+        "x7_pd --gains: ff_lower=1 is outside the pan's allowed range, 0 to "
+        "0.6");
+  // the other keys keep their order before the shares
+  CHECK(refused("ff_lift=0.7,kp=41", 1, "tilt", true) ==
+        "x7_pd --gains: kp=41 is outside the tilt's allowed range, 1 to 40 "
+        "Nm/rad");
+  // the effort check comes after the bounds, as before
+  CHECK(refused("cap=2,ff_lift=0.33", 1, "tilt", true) ==
+        "x7_pd --gains: the track's effort limit 1.5 Nm (candidate A's) is "
+        "below the cap 2 Nm (given); give effort too, at least the cap and at "
+        "most 4 Nm");
+}
+
+TEST_CASE("x7_pd --gains with load shares of 0 alone changes nothing",
+          "[gravity][pd_gains]") {
+  CHECK(refused("ff_lift=0", 1, "tilt", true) ==
+        "x7_pd --gains: every value given is candidate A's on the tilt "
+        "(ff_lift=0): the option must change something");
+  CHECK(refused("ff_lower=0,ff_lift=0,ff_friction=0.2", 1, "tilt", true) ==
+        "x7_pd --gains: every value given is candidate A's on the tilt "
+        "(ff_friction=0.2, ff_lift=0, ff_lower=0): the option must change "
+        "something");
+  // a share however small is a change (the log prints 1e-12 as such)
+  CHECK(accepted("ff_lift=1e-12", 1, "tilt", true).ffLoadLift() == 1e-12);
+}
+
+TEST_CASE("x7_pd --gains text names the load shares without a unit",
+          "[gravity][pd_gains]") {
+  const gravity::PdGains g =
+      accepted("kp=12,ff_friction=0.05,ff_lift=0.4,ff_lower=0.27,cap=2,"
+               "effort=2.5",
+               1, "tilt", true);
+  CHECK(gravity::pdGainsText(g, g) ==
+        "Kp 12 Nm/rad, cap 2 Nm, friction feedforward 0.05 Nm, effort limit "
+        "2.5 Nm, friction load share lifting 0.4, friction load share "
+        "lowering 0.27");
+  CHECK(gravity::pdGainsText(g, gravity::pdTableGains(1)) ==
+        "Kp 8 Nm/rad, cap 1 Nm, friction feedforward 0.2 Nm, effort limit "
+        "1.5 Nm, friction load share lifting 0, friction load share lowering "
+        "0");
+  const gravity::PdGains l = accepted("ff_lower=0.33", 1, "tilt", true);
+  CHECK(gravity::pdGainsText(l, l) == "friction load share lowering 0.33");
 }
