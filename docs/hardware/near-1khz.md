@@ -6965,3 +6965,90 @@ operator's `build/` is not rebuilt yet.
 
 **State.** No sheet is cleared. The implementation goes to the
 reviewer next (`MESSAGE-53.md`); the sheet follows his reading.
+
+### The reviewer's reading of the implementation: a false report the checker passed, and two figures for a stall (2026-12-10)
+
+He read the four commits offline on the development build (the checker
+on the relabelled pair, the port's comparison on all six generated
+motions, 17 unit cases and the three `[arm_track]` cases; not the full
+suite, not the arm). **The controller is ready for the sheet's
+drafting.** He keeps 1.0 s, 0.5 degree and the powered hold, and
+agrees to leave a joint that sticks below its cap to observation and to
+the reading after the run. Two findings, both reproduced here and
+closed, and corrections of wording:
+
+- **The checker accepted a false `bad_sample` report.** With
+  `bad_sample=0` changed to `bad_sample=1` in a copy of a completed
+  all-joint log, the checker exited 0: that key relaxes the check of
+  the motion's length, and the last check asked for the state `DONE`
+  alone. The replay now samples the recorded motion where the track
+  ended and at its end, and refuses the report when every arm joint's
+  value there is finite (`JointPd` ends a track on a bad sample only on
+  a value that is not finite). His one-field change is a seventeenth
+  tampered copy in the smoke (`f9f0723`). For the sheet a completed
+  track is `DONE` and `bad_sample=0`, both.
+- **The tool's "stalled" was not sitting 18's.** The all-joint
+  `pd_track.py` reported under that word the longest time on the stall
+  watch (at the cap without progress). Sitting 18's figure and the
+  simulation's is the encoder's: the time in which the reference moves
+  faster than 0.05 rad/s while the readings of the 0.2 s before stay
+  within one count. A tilt held by its friction below its cap has
+  seconds of the second and none of the first. The tool now reports
+  both, as the time standing and the time on the stall watch, for the
+  home move and the motion (`a7d6175`). On sitting 18's four logs the
+  time standing is 3.87, 2.71, 2.85 and 3.67 s, what that sitting's
+  scoring script gave.
+- **What the 0.5 degree measures:** the reading's travel in the
+  direction the capped feedback pushes, since the watch began. It is
+  not the error shrinking: a reference that moves faster can leave the
+  joint farther off while it travels. The section above and the
+  console said "closer to the reference"; the console, the
+  instructions, the checker's and the tool's texts and the comments
+  now say "the way it is pushed" (`96b3f96`, no behaviour changed).
+- **Where the watch runs:** in the home move and through the whole
+  motion, a dwell on one frame included (the two states, not only the
+  updates in which the reference moves, as the section above put it).
+- **1.0 s is an initial setting** supported by the recorded runs, no
+  more. The screens' "at most 923 capped updates in one run" is a count
+  of updates and bounds no elapsed time on a reply-paced loop.
+
+**The operator's build and the sheet's commands** (2026-12-10):
+
+- **`build/` rebuilt at `96b3f96`.** Its full suite in the parallel
+  run (twelve jobs): 919 of 921. The two failures are timing smokes
+  outside the all-joint mode: `x7_pd_log_smoke` (a single joint's run
+  on the timer, aborted without a release marker 12 s into the suite)
+  and `x7_float_reply_smoke` (one read timeout of the emulator where
+  the phase asks for none). Both passed alone three times of three
+  afterwards; their cause under load was not established.
+- **The three commands** (hold, dwell, taught motion) parse and reach
+  the port on that build. The track's 40 s window needs the outer
+  deadline given as 50 s.
+- **On the emulator with standing servos** every track ends `TRACK
+  STALLED` on the pan a second after the home move leaves it, 15
+  degrees off.
+- **On the emulator with all seven joints carried** along the home
+  move and the motion (`dxl_emu --ramp`, 624 ramps), the taught motion
+  is followed to its end with no bound acting, and the checker
+  replays all seven joints' references on its rows: the first log of
+  a moving all-joint track through the checker and the tools. Two
+  facts of the emulator had to be found for it: its ramp clock counts
+  1 ms per pass of its loop, which on a reply-paced run is 0.949 of
+  the run's time; and a ramp of less than half a count moves nothing,
+  so the ramps go between whole counts.
+- **Read timeouts on the emulator in the long runs:** four of the six
+  40 s track runs had one or two (of 37 000 reads each), the dwell
+  and hold runs none. The emulator under ordinary scheduling; the arm
+  has shown none in its tracking runs so far. A run with a failed
+  read pauses the sitting by the sheet's rule.
+- **The check between two runs of the sitting**
+  (`~/rtctrl-dev-scratch/s19/between.py`, outside the repository as in
+  sitting 18): the checker with the motion's replay, the three tools,
+  and one decision line. A completed track is `DONE` and
+  `bad_sample=0`, both read from the log. Its rule passes 44 cases,
+  and the script gives the expected decision on the emulator's logs.
+
+**State.** No sheet is cleared. The sheet (`RUNSHEET-ALLJOINT.md`: a
+hold, the home move with a dwell, the taught motion, and that once
+more only if the first track's check allows it) is drafted for the
+owner, then for the reviewer.
