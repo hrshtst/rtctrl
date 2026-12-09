@@ -6386,3 +6386,91 @@ tree had two failures under the parallel load, each passing alone:
 `gravity_demo_smoke` (the known silent failure) and `x7_pd_log_smoke`
 (a wake 4.9 ms late in the wrist's hold). The operator's `build/` is
 still the build of `26d7a95`. No sheet is cleared.
+
+### The reviewer's reading of the implementation, and what the tilt sheet takes from it (2026-12-09)
+
+The reviewer read `9b85972`, reproduced the nine rows of the comparison,
+ran the controller's and the option's unit tests (99 passed) and the
+checker on the track logs of sittings 12 and 14, and found no blocker
+in the law. His review was offline. He supports preparing a sheet with
+two runs of the tilt on the taught motion: the fixed 0.2 Nm level
+first, then 0.05 Nm + 0.33 of the load in both directions, with
+identical gains and the 2.5 Nm effort limit. Three findings, each
+checked here:
+
+- **One fixed-level run does not show "which plant the arm is".** The
+  note to him said it would; that is withdrawn. A single run cannot
+  tell friction from a different release posture, an error of the
+  gravity model or a floating joint that moved. The first run is a
+  measured baseline. How the runs are judged is fixed before the
+  sitting, and less stalling alone does not count as better tracking:
+  on the plant with half the friction the load-following level cuts
+  the stall from 2.47 s to 0.81 s and raises the rms error from 0.80
+  to 1.65 degrees.
+- **The two models were compared over different windows.** The full
+  simulation scores the rows of the motion whose reference moves; the
+  one-joint study also counted the home move. On `t4h-track.csv` that
+  is 2070 more rows, and the rms error is 3.74 degrees over the motion
+  against 3.58 with the home move (reproduced). Scored over the
+  motion alone (`~/rtctrl-dev-scratch/ffwd/matrix_window.py`), the
+  one-joint model's nine cells are within 0.43 degree of the full
+  simulation's in the largest error and within 0.25 degree in the rms
+  error, so the earlier sentence holds over one window as well; its
+  figures above are the study's own window.
+- **The speed stop of a tracking run is 4 rad/s by default;** the
+  simulation checks every joint against 2 rad/s. The sheet's commands
+  carry `--speed-stop 2`, as the earlier tracking runs did.
+- **The feedforward's 1.0 Nm bound and the shared level:** no update at
+  the bound on the nominal plant and four on the one with half the
+  friction, as the table says. "Not with 0.33" above was too short.
+
+**For the sheet** (sitting 18, `RUNSHEET-TILT-FF.md` in the review
+notes):
+
+- **The scoring** (`~/rtctrl-dev-scratch/s18/track_assess.py`) takes
+  its windows from the log's own track state: the motion's rows with a
+  moving reference for the largest and the rms error and the time
+  stalled (the simulation's definitions), and the 0.2 s from 1.8 s to
+  2.0 s after the motion's end for the final error. It prints the
+  release posture and the tilt's gravity term of each run. Tested in
+  32 cases on `t4h-track.csv` and rewritten copies of it.
+- **The verdict's rule,** fixed beforehand: better when the rms error
+  is at most three quarters of the fixed run's and the largest error
+  no larger; worse from one and a quarter times; otherwise no clear
+  difference. The final error and the time stalled are printed beside
+  it and decide nothing. No verdict when a run did not complete, when
+  two runs differ in a setting other than the friction level, or when
+  their gravity terms on the first posture are more than 0.3 Nm apart.
+- **A third run** repeats the fixed level after the load-following one
+  (an addition to the reviewer's two, offered to him and to the owner):
+  it shows how far two runs with the same setting differ.
+- **The posture** is set by plumb and level (the upper arm upright,
+  the forearm level), not from memory. The elbow's bend sets the
+  tilt's load on the motion; by one fit of the gravity terms of nine
+  tilt logs (0.02 Nm rms) the load on the first posture stays between
+  1.66 and 1.91 Nm for a bend of 60 to 110 degrees.
+- **Less friction than the logs suggest** (printed rows of the
+  comparison, `RTCTRL_TILT_LOAD_SCALES`): with a tenth of the plant's
+  friction the load-following level errs by up to 5.6 degrees and
+  reaches 0.96 rad/s (the fixed level: 1.4 degrees, 0.27 rad/s); with
+  a quarter, 5.1 degrees and 0.84 rad/s. Under the motion stop in
+  every case.
+- **From the upright release** (the sheet's; the table above is
+  released on the first posture) the largest error, the rms error and
+  the time stalled are: on the nominal plant 4.20 degrees, 1.85, 3.9 s
+  with the fixed level and 2.41, 0.87, 2.9 s with the shared one; with
+  half the friction 1.89, 0.81, 2.6 s and 3.51, 1.67, 0.8 s; with 1.3
+  times 6.26, 2.79, 5.1 s and 4.14, 1.15, 3.8 s. The rule would say
+  better, worse, better. The error at the end of the shared level on
+  the nominal plant is -0.89 degrees here and -1.48 released on the
+  first posture.
+- **Both commands** were started on the operator's build against a
+  port that does not exist and run on the emulator, from the upright
+  release (the emulated arm stands, so the run ends as not arrived)
+  and from the motion's first posture (followed to its end); the logs
+  pass the checker and the scoring.
+
+**State.** The operator's `build/` is rebuilt at `9b85972`: no
+warnings, full suite 889 of 889. The commit after it adds the printed
+rows to a hidden simulation case and changes no program. No sheet is
+cleared.
