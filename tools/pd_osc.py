@@ -100,6 +100,20 @@ flags; it does not count as the evidence no-quiet-window asks for.
 The log does not record contact: a hand on the arm in a quiet stretch
 raises the same flags as the controller would.
 
+EVERY ARM JOINT. A log of x7_pd --joint all (run_mode arm-pd: the "# pd:"
+line's joints=0-6 in place of joint, a hold or a track) is cut into the
+same spans and stretches, and each arm joint is traced on its own: one
+block per joint, named by its --joint name and number ("pan (joint 0)",
+with its cap_nm from its "# pd_joint:" line), with the table and the
+stretches as above, read from its own columns (q<j>, pd_q_ref<j>,
+pd_tau<j>, and for the capped rows bit 0 of pd_flags<j>). The five flags
+judged on a joint's stretches (capped-at-rest, swinging-at-rest,
+off-reference, rings, at-the-cap) name every joint that raised them, on
+one line per flag; the others are the run's, raised once. Every arm joint
+is a PD joint there, so passive-travel has no joint to watch (the gripper
+is not an arm joint). The JSON has the joints' traces as a list, joints,
+in place of the single joint's joint, cap_nm, stretches and windows.
+
 usage: pd_osc.py LOG.csv [--json]
 exit: 0 no flag, 1 a flag, 2 usage or not an x7_pd log, 3 no release
 marker (the PD never engaged: nothing to trace)
@@ -134,6 +148,14 @@ TRACK_PHASES = ("waiting", "waiting", "home", "rest", "motion", "after",
                 "held", "held")
 MOVING_PHASES = ("home", "rest", "motion")
 TIME_SLACK_S = 1e-6
+# The flags judged on one PD joint's stretches, in their order; the rest
+# are the run's.
+STRETCH_FLAGS = ("capped-at-rest", "swinging-at-rest", "off-reference",
+                 "rings", "at-the-cap")
+# x7_pd --joint's names, canonical arm joints 0..6; x7_pd --joint all puts
+# every one of them under the PD, its PD cap as bit 0 of pd_flags<j>.
+JOINT_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
+CAP_BIT = 1
 
 
 def key_values(line):
@@ -147,18 +169,27 @@ def key_values(line):
 
 def read_log(path):
     """The header's records by name (the last of a name wins, the pd and
-    track summaries apart) and the rows as dicts."""
+    track summaries apart), every "# pd_joint:" record in the log's order
+    (x7_pd --joint all's, one per arm joint) and the rows as dicts."""
     records = {}
+    joint_records = []
     lines = []
     with open(path, newline="") as f:
         for line in f:
             if line.startswith("#"):
                 name, _, rest = line[1:].partition(":")
                 records[name.strip()] = rest.strip()
+                if name.strip() == "pd_joint":
+                    joint_records.append(rest.strip())
             else:
                 lines.append(line)
     rows = list(csv.DictReader(lines))
-    return records, rows
+    return records, joint_records, rows
+
+
+def joint_label(joint):
+    """An arm joint by its --joint name and number: "pan (joint 0)"."""
+    return f"{JOINT_NAMES[joint]} (joint {joint})"
 
 
 def reversals(e, h):
@@ -309,10 +340,12 @@ def judge(t, e, cap, c, name, a, b):
 
 
 def analyse(path):
-    records, rows = read_log(path)
+    records, joint_records, rows = read_log(path)
     if "pd" not in records or not rows:
         raise ValueError("not an x7_pd log with rows")
     pd = key_values(records["pd"])
+    if "joints" in pd:
+        return analyse_arm(path, records, joint_records, rows, pd)
     joint = int(pd["joint"])
     kind = pd.get("motion", "hold")
     need = ["t", "released", f"q{joint}", "pd_q_ref", "pd_tau", "pd_clamped"]
@@ -342,11 +375,24 @@ def analyse(path):
     result.update(released=True, release_t=t_rel, end_t=t[-1],
                   step_t=t[step_row] if step_row is not None else None)
 
-    e_all = [(q[k] - ref[k]) / LSB for k in range(len(t))]
-    stretches = [judge(t, e_all, cap, *s)
-                 for s in stretches_of(kind, track_set, t, spans, step_row,
-                                       i0)]
+    stretches, windows = trace(
+        t, q, ref, tau, cap, spans,
+        stretches_of(kind, track_set, t, spans, step_row, i0), t_rel)
     result["stretches"] = stretches
+    result["windows"] = windows
+    result["passive_travel"] = passive_of(rows, t, i0, spans, (joint,))
+    run_records(result, records, track)
+    result["flags"] = flags_of(result, kind, track_set, step_row)
+    return result
+
+
+def trace(t, q, ref, tau, cap, spans, stretch_list, t_rel):
+    """One PD joint's trace from its reading q, reference ref, feedback
+    torque tau and capped rows cap: its stretches judged for the flags
+    (stretch_list: stretches_of's) and the table's windows over the
+    spans."""
+    e_all = [(q[k] - ref[k]) / LSB for k in range(len(t))]
+    stretches = [judge(t, e_all, cap, *s) for s in stretch_list]
 
     windows = []
     for name, a, b in spans:
@@ -380,13 +426,16 @@ def analyse(path):
                 and j <= s["end_row"] for s in stretches)
             windows.append(w)
             i = j
-    result["windows"] = windows
+    return stretches, windows
 
-    # the other arm joints' travel from their reading on the marker's row
+
+def passive_of(rows, t, i0, spans, pd_joints):
+    """The travel of the arm joints other than the PD joints (pd_joints)
+    from their reading on the marker's row."""
     passive = []
     for j in range(ARM_JOINTS):
         column = f"q{j}"
-        if j == joint or column not in rows[0]:
+        if j in pd_joints or column not in rows[0]:
             continue
         q0 = float(rows[i0][column])
         largest, largest_row, first = 0.0, i0, None
@@ -404,8 +453,13 @@ def analyse(path):
             entry["first_beyond_span"] = next(
                 (name for name, a, b in spans if a <= first < b), None)
         passive.append(entry)
-    result["passive_travel"] = passive
+    return passive
 
+
+def run_records(result, records, track):
+    """The run's own records into result: the program's largest speeds
+    and the stop's limit, whether the stop ended the run, the track's
+    state and its bad sample."""
     stop = key_values(records.get("motion_stop", ""))
     stopped = key_values(records.get("motion_stop_summary", ""))
     speeds = None
@@ -420,49 +474,125 @@ def analyse(path):
     result["track_state"] = (int(track["state"]) if "state" in track
                              else None)
     result["track_bad_sample"] = track.get("bad_sample", "0") != "0"
+
+
+def analyse_arm(path, records, joint_records, rows, pd):
+    """analyse's account of an x7_pd --joint all log: the run's spans,
+    stretches and records as a single joint's, and every arm joint traced
+    from its own columns."""
+    kind = pd.get("motion", "hold")
+    if kind not in ("hold", "track"):
+        raise ValueError(f"an x7_pd --joint all log of motion={kind}, not "
+                         "a hold or a track")
+    need = ["t", "released"] + [
+        c for j in range(ARM_JOINTS)
+        for c in (f"q{j}", f"pd_q_ref{j}", f"pd_tau{j}", f"pd_flags{j}")]
+    missing = [c for c in need if c not in rows[0]]
+    if missing:
+        raise ValueError("columns missing: " + ", ".join(missing))
+    caps = {}
+    for line in joint_records:
+        x = key_values(line)
+        if "joint" in x and "cap_nm" in x:
+            caps[int(x["joint"])] = float(x["cap_nm"])
+    t = [float(r["t"]) for r in rows]
+    rel = [int(float(r["released"])) for r in rows]
+    state = None
+    if "pd_track_state" in rows[0]:
+        state = [int(float(r["pd_track_state"])) for r in rows]
+    joints = [{"joint": j, "name": JOINT_NAMES[j], "cap_nm": caps.get(j)}
+              for j in range(ARM_JOINTS)]
+    result = {"log": path, "joints": joints, "motion": kind,
+              "rows": len(t)}
+    if 1 not in rel:
+        result["released"] = False
+        return result
+    i0 = rel.index(1)
+    t_rel = t[i0]
+    track = key_values(records.get("track_summary", ""))
+    track_set = kind == "track" and track.get("set") == "1"
+    # (the spans need no reference: there is no step run of every joint)
+    spans, step_row = spans_of(kind if kind != "track" or track_set
+                               else "hold", t, None, state, i0)
+    result.update(released=True, release_t=t_rel, end_t=t[-1],
+                  step_t=t[step_row] if step_row is not None else None)
+    stretch_list = stretches_of(kind, track_set, t, spans, step_row, i0)
+    for x in joints:
+        j = x["joint"]
+        x["stretches"], x["windows"] = trace(
+            t, [float(r[f"q{j}"]) for r in rows],
+            [float(r[f"pd_q_ref{j}"]) for r in rows],
+            [float(r[f"pd_tau{j}"]) for r in rows],
+            [int(float(r[f"pd_flags{j}"])) & CAP_BIT for r in rows],
+            spans, stretch_list, t_rel)
+    result["passive_travel"] = passive_of(rows, t, i0, spans,
+                                          range(ARM_JOINTS))
+    run_records(result, records, track)
     result["flags"] = flags_of(result, kind, track_set, step_row)
     return result
 
 
-def flags_of(r, kind, track_set, step_row):
-    """[(flag, what raised it)] in a fixed order."""
-    out = []
+def stretch_flags(stretches):
+    """{flag: what raised it} of the flags judged on one PD joint's
+    stretches (STRETCH_FLAGS)."""
+    out = {}
 
     def at(s, key):
         return f"in the second from t={s[key][1]:.2f} s"
 
-    quiet = [s for s in r["stretches"] if s["class"] == "quiet"]
-    stepped = [s for s in r["stretches"] if s["class"] == "step"]
-    moving = [s for s in r["stretches"] if s["class"] == "moving"]
+    quiet = [s for s in stretches if s["class"] == "quiet"]
+    stepped = [s for s in stretches if s["class"] == "step"]
+    moving = [s for s in stretches if s["class"] == "moving"]
     hit = [s for s in quiet if s["capped_rows_total"] > 0]
     if hit:
-        out.append(("capped-at-rest", ", ".join(
-            f"{s['span']}: {s['capped_rows_total']} rows" for s in hit)))
+        out["capped-at-rest"] = ", ".join(
+            f"{s['span']}: {s['capped_rows_total']} rows" for s in hit)
     hit = [s for s in quiet if s["reversals"][0] >= REST_REVERSALS]
     if hit:
-        out.append(("swinging-at-rest", ", ".join(
+        out["swinging-at-rest"] = ", ".join(
             f"{s['span']}: {s['reversals'][0]} reversals "
-            f"{at(s, 'reversals')}" for s in hit)))
+            f"{at(s, 'reversals')}" for s in hit)
     hit = [s for s in quiet
            if abs(s["mean_error_deg"][0]) > OFF_REFERENCE_DEG]
     if hit:
-        out.append(("off-reference", ", ".join(
+        out["off-reference"] = ", ".join(
             f"{s['span']}: {s['mean_error_deg'][0]:+.2f} deg "
-            f"{at(s, 'mean_error_deg')}" for s in hit)))
+            f"{at(s, 'mean_error_deg')}" for s in hit)
     hit = ([s for s in stepped if s["reversals"][0] >= RING_REVERSALS]
            + [s for s in moving
               if s["reversals"][0] >= TRACK_RING_REVERSALS])
     if hit:
-        out.append(("rings", ", ".join(
+        out["rings"] = ", ".join(
             f"{s['span']}: {s['reversals'][0]} reversals "
-            f"{at(s, 'reversals')}" for s in hit)))
+            f"{at(s, 'reversals')}" for s in hit)
     hit = ([s for s in stepped if s["capped_rows"][0] > STEP_CAPPED_ROWS]
            + [s for s in moving
               if s["capped_rows"][0] > TRACK_CAPPED_ROWS])
     if hit:
-        out.append(("at-the-cap", ", ".join(
+        out["at-the-cap"] = ", ".join(
             f"{s['span']}: {s['capped_rows'][0]} rows "
-            f"{at(s, 'capped_rows')}" for s in hit)))
+            f"{at(s, 'capped_rows')}" for s in hit)
+    return out
+
+
+def flags_of(r, kind, track_set, step_row):
+    """[(flag, what raised it)] in a fixed order. Of every arm joint's
+    log (joints), a flag judged on the joints' stretches names each joint
+    that raised it."""
+    if "joints" in r:
+        found = [(joint_label(x["joint"]), stretch_flags(x["stretches"]))
+                 for x in r["joints"]]
+        out = [(flag, "; ".join(f"{who}: {hits[flag]}"
+                                for who, hits in found if flag in hits))
+               for flag in STRETCH_FLAGS
+               if any(flag in hits for _, hits in found)]
+        # (the stretches' rows are the run's, the same for every joint)
+        quiet = [s for s in r["joints"][0]["stretches"]
+                 if s["class"] == "quiet"]
+    else:
+        hits = stretch_flags(r["stretches"])
+        out = [(flag, hits[flag]) for flag in STRETCH_FLAGS if flag in hits]
+        quiet = [s for s in r["stretches"] if s["class"] == "quiet"]
     speeds, limit = r["largest_speed_rad_s"], r["speed_limit_rad_s"]
     if speeds and limit:
         fast = [(j, v) for j, v in enumerate(speeds)
@@ -506,20 +636,11 @@ def flags_of(r, kind, track_set, step_row):
     return out
 
 
-def render(r):
-    name = r["log"].rsplit("/", 1)[-1]
-    head = f"{name}: joint {r['joint']}, {r['motion']}, {r['rows']} rows"
-    if not r["released"]:
-        return head + "\nno release marker: the PD never engaged"
-    lines = [head + f", release at {r['release_t']:.2f} s, last row at "
-             f"{r['end_t']:.2f} s"]
-    if r["step_t"] is not None:
-        lines.append(f"step row at {r['step_t']:.2f} s "
-                     f"({r['step_t'] - r['release_t']:.2f} s after the "
-                     "marker)")
-    lines.append("span      +s  len s | ref deg | swing cnt | mean err deg "
-                 "| rev | |tau| max | tau ripple rms | capped | quiet")
-    for w in r["windows"]:
+def trace_lines(windows, stretches):
+    """One PD joint's table and its stretches, in lines."""
+    lines = ["span      +s  len s | ref deg | swing cnt | mean err deg "
+             "| rev | |tau| max | tau ripple rms | capped | quiet"]
+    for w in windows:
         lines.append(
             f"{w['span']:<8} {w['from_span_s']:3.0f}  {w['length_s']:5.2f} "
             f"| {w['ref_deg']:7.2f} | {w['swing_counts']:9.1f} "
@@ -530,13 +651,38 @@ def render(r):
                  "reversals in a sampled second | most capped rows in any "
                  "one second | capped rows in all | largest mean error "
                  "over a sampled second [deg]")
-    for st in r["stretches"]:
+    for st in stretches:
         lines.append(
             f"  {st['class']:<6} {st['span']:<8} {st['from_t']:7.2f}.."
             f"{st['to_t']:7.2f} | {st['reversals'][0]:3d} "
             f"| {st['capped_rows'][0]:4d} | {st['capped_rows_total']:5d} "
             f"| {st['mean_error_deg'][0]:+6.2f}"
             + ("" if st["full_second"] else " | shorter than a second"))
+    return lines
+
+
+def render(r):
+    name = r["log"].rsplit("/", 1)[-1]
+    arm = "joints" in r
+    head = (f"{name}: joints 0-6 (x7_pd --joint all)" if arm
+            else f"{name}: joint {r['joint']}") \
+        + f", {r['motion']}, {r['rows']} rows"
+    if not r["released"]:
+        return head + "\nno release marker: the PD never engaged"
+    lines = [head + f", release at {r['release_t']:.2f} s, last row at "
+             f"{r['end_t']:.2f} s"]
+    if r["step_t"] is not None:
+        lines.append(f"step row at {r['step_t']:.2f} s "
+                     f"({r['step_t'] - r['release_t']:.2f} s after the "
+                     "marker)")
+    if arm:
+        # one block per arm joint: its name, its cap and its trace
+        for x in r["joints"]:
+            lines.append(joint_label(x["joint"]) + (
+                "" if x["cap_nm"] is None else f", cap {x['cap_nm']:g} Nm"))
+            lines += trace_lines(x["windows"], x["stretches"])
+    else:
+        lines += trace_lines(r["windows"], r["stretches"])
     if r["largest_speed_rad_s"]:
         limit = r["speed_limit_rad_s"]
         lines.append(

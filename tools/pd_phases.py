@@ -60,6 +60,18 @@ stop ended the run (stopped=1), one more line says so (JSON key
 motion_stop: its kind, joint, value, limit and time); otherwise there is no
 such line or key.
 
+A log of x7_pd --joint all (run_mode arm-pd: the "# pd:" line's joints=0-6
+in place of joint, every arm joint under the PD at once, as a hold or a
+track) has the phases of a hold or of a track as above, the same table,
+and the PD's figures for every arm joint: one block per joint, named by
+its --joint name and number ("pan (joint 0)"), each phase on a line of
+the single joint's words, read from that joint's columns (q<j> and
+pd_q_ref<j>, the PD cap from bit 0 of pd_flags<j>, the limiter's from
+clamped<j> and gated<j>). The first line says every arm joint is under
+the PD. In the JSON each phase carries the joints' figures as pd_joints
+(a list, joint 0 to 6) in place of the single joint's keys, and pd_joints
+(0 to 6) stands in place of pd_joint.
+
 usage: pd_phases.py LOG.csv [--json]
 """
 
@@ -78,6 +90,11 @@ NAMED_BY_NUMBER_ONLY = (3, 6)
 # A track's phase per pd_track_state (JointPd::TrackState 0..7).
 TRACK_PHASES = ("waiting", "waiting", "home", "rest", "motion", "after",
                 "held", "held")
+# x7_pd --joint all (run_mode arm-pd): every arm joint under the PD, its
+# columns suffixed by the joint (pd_q_ref0 ..), the PD cap as bit 0 of its
+# pd_flags column.
+ARM_JOINTS = range(7)
+CAP_BIT = 1
 
 
 def key_values(line):
@@ -177,49 +194,103 @@ def phases_of(t, released, q_ref, pd, summary, states=None):
     return out
 
 
+def is_arm(pd):
+    """An x7_pd --joint all log (run_mode arm-pd): its "# pd:" line names
+    the joints (joints=0-6) in place of the joint."""
+    return "joints" in pd
+
+
+def pd_figures(rows, col, q, q_ref, joint, a, b, cap):
+    """The PD joint's figures over rows a..b (inclusive): its largest
+    |q - q_ref| and the rows with its PD cap (cap(row): 1 or 0) and with
+    the limiter's current clamp and position gate."""
+    span = range(a, b + 1)
+    error = max(abs(q[joint][i] - q_ref[i]) for i in span)
+    return {"pd_max_error_deg": math.degrees(error),
+            "pd_cap_rows": sum(cap(rows[i]) for i in span),
+            "limiter_clamped_rows": sum(int(rows[i][col[f"clamped{joint}"]])
+                                        for i in span),
+            "limiter_gated_rows": sum(int(rows[i][col[f"gated{joint}"]])
+                                      for i in span)}
+
+
 def analyse(path):
     header, rows, pd, summary, stop = read_log(path)
     col = {name: i for i, name in enumerate(header)}
     t = [float(r[col["t"]]) for r in rows]
     released = [int(r[col["released"]]) for r in rows]
     q = [[float(r[col[f"q{j}"]]) for r in rows] for j in range(DOF)]
+    if is_arm(pd):
+        return analyse_arm(path, rows, col, pd, summary, stop, t, released,
+                           q)
     pd_joint = int(pd["joint"])
     q_ref = [float(r[col["pd_q_ref"]]) for r in rows]
-    states = None
-    if pd.get("motion") == "track":
-        if "pd_track_state" not in col or "track_set" not in summary:
-            raise SystemExit(f"{path}: a track log (motion=track) without "
-                             "its pd_track_state column or its "
-                             "track_summary line")
-        states = [int(r[col["pd_track_state"]]) for r in rows]
+    states = track_states(path, rows, col, pd, summary)
     result = {"log": path, "pd_joint": pd_joint, "phases": []}
     for name, a, b in phases_of(t, released, q_ref, pd, summary, states):
-        joints = []
-        for j in range(DOF):
-            seg = q[j][a:b + 1]
-            peak = max(seg, key=lambda x: abs(x - seg[0])) - seg[0]
-            joints.append({"joint": j,
-                           "peak_deg": math.degrees(peak),
-                           "final_deg": math.degrees(seg[-1] - seg[0])})
-        error = max(abs(q[pd_joint][i] - q_ref[i]) for i in range(a, b + 1))
         result["phases"].append({
             "phase": name, "t_start": t[a], "t_end": t[b],
-            "joints": joints,
-            "pd_max_error_deg": math.degrees(error),
-            "pd_cap_rows": sum(int(rows[i][col["pd_clamped"]])
-                               for i in range(a, b + 1)),
-            "limiter_clamped_rows": sum(
-                int(rows[i][col[f"clamped{pd_joint}"]])
-                for i in range(a, b + 1)),
-            "limiter_gated_rows": sum(
-                int(rows[i][col[f"gated{pd_joint}"]])
-                for i in range(a, b + 1)),
+            "joints": displacements(q, a, b),
+            **pd_figures(rows, col, q, q_ref, pd_joint, a, b,
+                         lambda r: int(r[col["pd_clamped"]])),
         })
+    add_motion_stop(result, stop)
+    return result
+
+
+def track_states(path, rows, col, pd, summary):
+    """A track's pd_track_state per row (motion=track), else None."""
+    if pd.get("motion") != "track":
+        return None
+    if "pd_track_state" not in col or "track_set" not in summary:
+        raise SystemExit(f"{path}: a track log (motion=track) without "
+                         "its pd_track_state column or its "
+                         "track_summary line")
+    return [int(r[col["pd_track_state"]]) for r in rows]
+
+
+def displacements(q, a, b):
+    """Every joint's peak and final displacement over rows a..b from its
+    reading on row a [deg]."""
+    joints = []
+    for j in range(DOF):
+        seg = q[j][a:b + 1]
+        peak = max(seg, key=lambda x: abs(x - seg[0])) - seg[0]
+        joints.append({"joint": j,
+                       "peak_deg": math.degrees(peak),
+                       "final_deg": math.degrees(seg[-1] - seg[0])})
+    return joints
+
+
+def add_motion_stop(result, stop):
     if stop.get("stopped") == "1":
         result["motion_stop"] = {
             "kind": stop["kind"], "joint": int(stop["joint"]),
             "value": float(stop["value"]), "limit": float(stop["limit"]),
             "t": float(stop["t"])}
+
+
+def analyse_arm(path, rows, col, pd, summary, stop, t, released, q):
+    """analyse's account of an x7_pd --joint all log: the same phases and
+    displacements, and the PD's figures per arm joint from its own
+    columns (pd_q_ref<j>, the cap bit of pd_flags<j>, clamped<j>,
+    gated<j>)."""
+    q_ref = {j: [float(r[col[f"pd_q_ref{j}"]]) for r in rows]
+             for j in ARM_JOINTS}
+    states = track_states(path, rows, col, pd, summary)
+    result = {"log": path, "pd_joints": list(ARM_JOINTS), "phases": []}
+
+    def cap_of(j):
+        return lambda r: int(r[col[f"pd_flags{j}"]]) & CAP_BIT
+    for name, a, b in phases_of(t, released, q_ref[0], pd, summary, states):
+        result["phases"].append({
+            "phase": name, "t_start": t[a], "t_end": t[b],
+            "joints": displacements(q, a, b),
+            "pd_joints": [{"joint": j, "name": JOINT_NAMES[j],
+                           **pd_figures(rows, col, q, q_ref[j], j, a, b,
+                                        cap_of(j))}
+                          for j in ARM_JOINTS]})
+    add_motion_stop(result, stop)
     return result
 
 
@@ -231,9 +302,20 @@ def joint_label(joint):
     return f"joint {joint} ({JOINT_NAMES[joint]})"
 
 
+def pd_text(x):
+    """A PD joint's figures over a phase, in words."""
+    return (f"largest |q - q_ref| {x['pd_max_error_deg']:.2f} deg; rows with "
+            f"the PD cap {x['pd_cap_rows']}, current clamp "
+            f"{x['limiter_clamped_rows']}, position gate "
+            f"{x['limiter_gated_rows']}")
+
+
 def render(result):
-    lines = [f"{result['log']}: PD on {joint_label(result['pd_joint'])}; "
-             "peak / final displacement per phase [deg]"]
+    arm = "pd_joints" in result
+    lines = [f"{result['log']}: PD on "
+             + ("every arm joint (joints 0-6, x7_pd --joint all)" if arm
+                else joint_label(result['pd_joint']))
+             + "; peak / final displacement per phase [deg]"]
     lines.append("  phase      t [s]            " + "  ".join(
         f"      j{j}      " for j in range(DOF)))
     for ph in result["phases"]:
@@ -241,13 +323,17 @@ def render(result):
                           for x in ph["joints"])
         lines.append(f"  {ph['phase']:<9}  {ph['t_start']:6.2f}..{ph['t_end']:6.2f}"
                      f"  {cells}")
-    for ph in result["phases"]:
-        lines.append(
-            f"  {ph['phase']:<9}  PD joint: largest |q - q_ref| "
-            f"{ph['pd_max_error_deg']:.2f} deg; rows with the PD cap "
-            f"{ph['pd_cap_rows']}, current clamp "
-            f"{ph['limiter_clamped_rows']}, position gate "
-            f"{ph['limiter_gated_rows']}")
+    if arm:
+        # one block per arm joint, a line per phase in the single joint's
+        # words
+        for j in result["pd_joints"]:
+            lines.append(f"  {JOINT_NAMES[j]} (joint {j})")
+            for ph in result["phases"]:
+                lines.append(f"    {ph['phase']:<9}  "
+                             + pd_text(ph["pd_joints"][j]))
+    else:
+        for ph in result["phases"]:
+            lines.append(f"  {ph['phase']:<9}  PD joint: " + pd_text(ph))
     stop = result.get("motion_stop")
     if stop is not None:
         if stop["kind"] == "displacement":

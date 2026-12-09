@@ -401,8 +401,8 @@
 //      pd_track_state last; after the footer "# pd_summary:" (engaged,
 //      engage_t), one "# pd_joint_summary:" line per joint, with a track
 //      "# track_summary:" (without the per-joint counts), then
-//      "# motion_stop_summary:". check_float_log.py does not read such a
-//      log yet.
+//      "# motion_stop_summary:". check_float_log.py --pd reads such a log
+//      (a track's against its recorded motion, --track-motion FILE.zvs).
 //    * --loop grid|reply is REQUIRED (x7_float keeps its default), and
 //      --loop grid runs the wrist at --level 1 only, without
 //      --velocity-hysteresis: levels 2 and 3 and the hysteresis are

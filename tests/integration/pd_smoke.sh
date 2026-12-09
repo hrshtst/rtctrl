@@ -404,11 +404,12 @@
 #         not a lift.
 #  W. (all only: nothing above runs in this mode) x7_pd --joint all: every
 #     arm joint under candidate A at once, on the reply-paced loop, each run
-#     on a fresh emulator whose servos do not move under current. The logs
-#     are NOT given to check_float_log.py, which does not read run_mode
-#     arm-pd yet (a later change): the checks are this phase's own
-#     (all_log_checked), and they print the console's loop timing lines
-#     (the wider row's cost) into the test's output.
+#     on a fresh emulator whose servos do not move under current. Each log
+#     is checked twice: by this phase's own checks (all_log_checked), and
+#     by check_float_log.py --pd (all_verified: run_mode arm-pd, a track's
+#     against its recorded motion with --track-motion, the verdict naming
+#     the outcome and its joint). The runs print the console's loop timing
+#     lines (the wider row's cost) into the test's output.
 #     W0. refused before any bus contact (--port /nonexistent-rtctrl-port,
 #         no log created), each with its own line naming the option:
 #         --breakaway, --breakaway-ceiling, --step, --lift-only, --move,
@@ -467,7 +468,27 @@
 #         (state 6, stall_joint=-1) although the stretch at the cap lasts
 #         more than 1 s in all. W5b, 18 degrees (a 2.36 s home move): at the
 #         cap for more than 1 s within the move: TRACK STALLED in the home
-#         move (states 0 1 2 7, no motion), before any arrival decision.
+#         move (states 0 1 2 7, no motion), before any arrival decision;
+#     W6. the swapped pair: all_fixture pair_a and pair_b, the quiet motion
+#         but the pan's column out faster than back and the twist's that
+#         column run backwards, B the two exchanged (each column's figures
+#         alike in both). B with the table's figures, every servo on its
+#         first frame: followed to its end, its log accepted against B;
+#     W7. tampered copies, each refused by check_float_log.py --pd with the
+#         joint or the key at fault in its message: the elbow's references
+#         10 ms early and the forearm's 2e-4 rad off on the motion's rows
+#         (W2), the tilt's cap flag cleared on a rest row and its
+#         clamped_updates one more (W3), the forearm's "# pd_joint:" line
+#         removed, gains=own taken off "# pd:", the elbow's table kd changed
+#         (W2), the stall recorded on the twist, its start 0.1 s late, the
+#         stall rewritten as the motion's end, the tilt's cap flag cleared
+#         halfway through its stretch (W4 tilt), the gripper's request
+#         changed on the last row, a field removed from one row (W2); W2's
+#         log against the small motion and without --track-motion; and W6's
+#         log given A's identity (file_sha256 and the two columns' figures):
+#         every check but the replay passes (--test-skip-replay, exit 3: no
+#         verdict), and the replay against A refuses it on the pan and the
+#         twist.
 # The reply-paced phases run alone (RUN_SERIAL in ctest), as the float's do.
 # Run from the repo root (models/ and config/ by relative path).
 set -eu
@@ -1874,9 +1895,10 @@ fi
 
 # Phase W (all mode only, phase W in the header): x7_pd --joint all, every
 # arm joint under candidate A at once, on the reply-paced loop; the run is
-# over after it (nothing else runs in this mode). check_float_log.py is NOT
-# called on these logs: it does not read run_mode arm-pd yet (a later
-# change), so the checks are this phase's own (all_log_checked).
+# over after it (nothing else runs in this mode). Each log is checked by
+# this phase's own checks (all_log_checked) and by check_float_log.py --pd
+# (all_verified, a track's against its recorded motion); W7's tampered
+# copies are refused by the latter.
 if [ "$MODE" = all ]; then
   ALL_T0=$(date +%s)
   # all_fixture FILE KIND: a recorded motion of every arm joint's column,
@@ -1893,7 +1915,12 @@ if [ "$MODE" = all ]; then
   # and stall_flex (501 frames, 5 s: every column still on the first
   # frame but the tilt's, 14 degrees down, or the flex's, 12 degrees up,
   # each out over 1 s from 0.5 s, minimum jerk, held, and back over 1 s
-  # from 3.5 s: about 0.46 and 0.39 rad/s at the most).
+  # from 3.5 s: about 0.46 and 0.39 rad/s at the most), pair_a and pair_b
+  # (quiet, but the pan's column out faster than back, 1.5 degrees with a
+  # lopsided (1 - cos)(1 + sin/2)/2, and the twist's that column run
+  # backwards; pair_b the two exchanged: each column has the same first and
+  # last frame, range, peak speed and peak acceleration in both, so only
+  # the motion itself tells the pair apart).
   all_fixture() {
     python3 - "$1" "$2" <<'EOF'
 import math
@@ -1901,11 +1928,12 @@ import sys
 
 path, kind = sys.argv[1], sys.argv[2]
 OUT = {"stall_tilt": (1, -14.0), "stall_flex": (5, 12.0)}
+PAIR = ("pair_a", "pair_b")
 DT, FRAMES = 0.01, 501 if kind in OUT else 301
 Q0 = [-math.pi / 8] * 7 + [0.0]
 Q0[3] = -math.pi / 2
 AMP = [4.0 + j for j in range(7)]
-if kind == "quiet":
+if kind == "quiet" or kind in PAIR:
     AMP = [1.5 + 0.25 * j for j in range(7)]
 elif kind in OUT:
     AMP = [0.0] * 7
@@ -1917,6 +1945,17 @@ def min_jerk(u):
     return u ** 3 * (10.0 - 15.0 * u + 6.0 * u * u)
 
 
+def lopsided(u):
+    c, s = math.cos(2.0 * math.pi * u), math.sin(2.0 * math.pi * u)
+    return (1.0 - c) / 2.0 * (1.0 + 0.5 * s)
+
+
+if kind in PAIR:
+    pan = [Q0[0] + math.radians(AMP[0]) * lopsided(k / (FRAMES - 1))
+           for k in range(FRAMES)]
+    twist = pan[::-1]
+    if kind == "pair_b":
+        pan, twist = twist, pan
 with open(path, "w") as out:
     for k in range(FRAMES):
         t = k * DT
@@ -1932,12 +1971,14 @@ with open(path, "w") as out:
             j, deg = OUT[kind]
             q[j] = Q0[j] + math.radians(deg) * (
                 min_jerk(t - 0.5) - min_jerk(t - 3.5))
+        elif kind in PAIR:
+            q[0], q[2] = pan[k], twist[k]
         elif kind not in ("small", "quiet"):
             raise SystemExit(f"unknown fixture kind {kind}")
         out.write(f"{DT} 8 ( " + " ".join(repr(v) for v in q) + " )\n")
 EOF
   }
-  for kind in small near fast quiet stall_tilt stall_flex; do
+  for kind in small near fast quiet stall_tilt stall_flex pair_a pair_b; do
     all_fixture "$OUT/all_$kind.zvs" "$kind"
   done
   ALL_TRACK="$OUT/all_small.zvs"
@@ -2489,6 +2530,28 @@ print(f"{path}: {len(rows)} rows of {len(cols)} fields, "
       f"t={rows[engage]['t']}")
 EOF
   }
+  # all_verified LOG MOTION SAID...: check_float_log.py --pd accepts the
+  # log (a track's against its recorded motion MOTION, --track-motion; a
+  # hold with MOTION empty), its verdict line with each SAID (a fixed
+  # string).
+  all_verified() {
+    local log="$1" motion="$2" said verdict
+    local with=()
+    shift 2
+    [ -n "$motion" ] && with=(--track-motion "$motion")
+    verdict=$(python3 "$CHECK" --pd "$OUT/$log.csv" "${with[@]}" 2>&1) || {
+      echo "check_float_log.py --pd refused $log.csv"; echo "$verdict"; exit 1;
+    }
+    echo "$verdict"
+    echo "$verdict" | grep -q "^arm-PD log ok: " || {
+      echo "check_float_log.py --pd on $log.csv: no arm-PD verdict"; exit 1;
+    }
+    for said in "$@"; do
+      echo "$verdict" | grep -qF -- "$said" || {
+        echo "check_float_log.py --pd on $log.csv: no \"$said\""; exit 1;
+      }
+    done
+  }
 
   # W1: a hold of every arm joint, the elbow placed at -90 degrees (off its
   # upper limit), ended by the operator 8 s after the first ENTER.
@@ -2522,6 +2585,7 @@ EOF
     echo "all_hold: a track line in a hold"; exit 1
   fi
   all_log_checked all_hold hold
+  all_verified all_hold "" "arm PD candidate A verified (anchor at release, engaged at t=" "; hold; "
   echo "W1: every arm joint held on its engaging reading, its log as specified"
 
   # W2: the quiet motion on every joint's column, every servo placed on its
@@ -2581,6 +2645,9 @@ EOF
     echo "all_track: not five joints marked with their own gains"; exit 1;
   }
   all_log_checked all_track track "$ALL_QUIET"
+  all_verified all_track "$ALL_QUIET" \
+    "arm PD candidate A, some joints with their own gains verified" \
+    " to its end, its last posture held; every joint's references on the "
   echo "W2: every arm joint follows the motion to its end with the design's figures, never at its cap, its log as specified"
 
   # W3: the small motion with the table's figures, the tilt placed 8 degrees
@@ -2606,6 +2673,7 @@ EOF
     echo "all_track_off: a motion line after NOT ARRIVED, or own gains"; exit 1
   fi
   all_log_checked all_track_off track_off "$ALL_TRACK" 1
+  all_verified all_track_off "$ALL_TRACK" "; NOT ARRIVED (the tilt (joint 1)'s position "
   echo "W3: NOT ARRIVED on the tilt names it, every arm joint held where it was, the operator's end, RUN OVER"
 
   # all_stall_said LOG JOINT TITLE DEGREES: the console of a run that the
@@ -2667,6 +2735,8 @@ EOF
       "^arm motion started at t=[0-9.]* s (the farthest from its first posture, the .* (joint [0-6], servo ID [2-8]), read [-+]0.00 degrees from it): all seven arm joints follow the recorded motion for 5.40 s$"
     all_stall_said "all_stall_$name" "$joint" "$title" "$deg"
     all_log_checked "all_stall_$name" stall "$OUT/all_stall_$name.zvs" "$joint"
+    all_verified "all_stall_$name" "$OUT/all_stall_$name.zvs" \
+      " during the motion (the $name (joint $joint) at its cap since t="
     echo "W4 ($name, servo ID $sid): TRACK STALLED in the motion names it, every arm joint held where it was, powered until the operator's end, RUN OVER"
   done
 
@@ -2695,6 +2765,7 @@ EOF
     echo "all_home_off: a motion, a stall or a loss before or after NOT ARRIVED"; exit 1
   fi
   all_log_checked all_home_off home_off "$ALL_QUIET" 3
+  all_verified all_home_off "$ALL_QUIET" "; NOT ARRIVED (the elbow (joint 3)'s position "
   echo "W5a: the elbow 12 degrees off: at its cap for less than 1 s of the home move, NOT ARRIVED first, no stall, RUN OVER"
 
   start_emu "$OUT/tty_all_home_st" "$OUT/emu_all_home_st.log"
@@ -2712,7 +2783,266 @@ EOF
   deg=$(awk -v e="$deg" 'BEGIN { if (e < 0) e = -e; printf "%.1f", e * 180 / 3.14159265358979 }')
   all_stall_said all_home_stall 3 "the elbow (joint 3, servo ID 5)" "$deg"
   all_log_checked all_home_stall home_stall "$ALL_QUIET" 3
+  all_verified all_home_stall "$ALL_QUIET" \
+    " during the home move (the elbow (joint 3) at its cap since t="
   echo "W5b: the elbow 18 degrees off: TRACK STALLED in the home move, before the rest, every arm joint held where it was, RUN OVER"
+
+  # W6: the swapped pair (all_fixture's pair_a and pair_b). B runs with the
+  # table's figures, every servo on its first frame, and is followed to its
+  # end; its log is accepted against B. W7 gives a copy A's identity and
+  # finds that only the replay tells it from A.
+  start_emu "$OUT/tty_all_pair" "$OUT/emu_all_pair.log"
+  place_all "$OUT/tty_all_pair"
+  all_run all_pair_b "$OUT/tty_all_pair" "sleep 4; echo; sleep 10; echo" \
+    --track "$OUT/all_pair_b.zvs" --evaluation-time 12 25
+  all_clean all_pair_b
+  if echo "$RUN" | grep -q "^arm TRACK STALLED at\|^arm TRACK LOST at\|^arm NOT ARRIVED at"; then
+    echo "all_pair_b: the track did not complete"; exit 1
+  fi
+  all_verified all_pair_b "$OUT/all_pair_b.zvs" \
+    " to its end, its last posture held; every joint's references on the "
+  echo "W6: pair B followed to its end, its log accepted against B"
+
+  # W7: tampered copies of W2's, W3's, W4's (the tilt) and W6's logs, each
+  # refused by --pd with the joint or the key at fault named: the elbow's
+  # references 10 ms early on the motion's rows, the forearm's 2e-4 rad
+  # off, the tilt's cap flag cleared on a rest row where its feedback is at
+  # the cap, the tilt's clamped_updates one more, the forearm's "# pd_joint:"
+  # line removed, gains=own taken off the "# pd:" line, the elbow's table
+  # kd changed, the stall recorded on the twist, its start 0.1 s late, the
+  # stall rewritten as the motion's end (every held row done, the summary's
+  # stall keys cleared), the tilt's cap flag cleared halfway through its
+  # stretch, the gripper's request changed on the last row, one field
+  # removed from one row; W2's log against another motion and without one;
+  # and the swapped pair: W6's log given A's identity (file_sha256, and the
+  # pan's and the twist's column figures recomputed from A as the app prints
+  # them, which B's equal) passes every check but the replay
+  # (--test-skip-replay: exit 3, no verdict) and is refused by the replay
+  # against A on the pan and the twist.
+  # all_tamper SRC DST WHAT [ARGS]: an edit of $OUT/SRC.csv as $OUT/DST.csv.
+  all_tamper() {
+    python3 - "$OUT/$1.csv" "$OUT/$2.csv" "${@:3}" <<'EOF'
+import hashlib
+import sys
+
+src, dst, what, args = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+lines = open(src).read().splitlines()
+head = next(i for i, ln in enumerate(lines) if not ln.startswith("#"))
+col = {c: i for i, c in enumerate(lines[head].split(","))}
+body = [i for i in range(head + 1, len(lines))
+        if not lines[i].startswith("#")]
+cells = {i: lines[i].split(",") for i in body}
+edited = []
+
+
+def line_of(prefix):
+    return next(i for i, ln in enumerate(lines) if ln.startswith(prefix))
+
+
+def key_of(i, key):
+    return next(w.split("=", 1)[1] for w in lines[i].split(" ")
+                if w.startswith(key + "="))
+
+
+def set_key(i, key, value):
+    words = lines[i].split(" ")
+    k = next(n for n, w in enumerate(words) if w.startswith(key + "="))
+    words[k] = f"{key}={value}"
+    lines[i] = " ".join(words)
+
+
+def state(i):
+    return cells[i][col["pd_track_state"]]
+
+
+if what == "shift":
+    # joint J's references on the motion's rows taken from the row 10 ms
+    # later (by the feedback stamps)
+    j = args[0]
+    fb = {i: float(cells[i][col["feedback_time"]]) for i in body}
+    motion = [i for i in body if state(i) == "4"]
+    for i in motion:
+        m = next((m for m in motion if fb[m] >= fb[i] + 0.01), None)
+        if m is not None:
+            for name in (f"pd_q_ref{j}", f"pd_dq_ref{j}", f"pd_ddq_ref{j}"):
+                cells[i][col[name]] = cells[m][col[name]]
+            edited.append(i)
+elif what == "offset":
+    # joint J's reference on the motion's rows D rad off
+    c, d = col[f"pd_q_ref{args[0]}"], float(args[1])
+    for i in body:
+        if state(i) == "4":
+            cells[i][c] = f"{float(cells[i][c]) + d:.6f}"
+            edited.append(i)
+elif what in ("flag", "flag_stretch"):
+    # bit 0 of joint J's flags cleared: on the middle row of those in state
+    # S with it set, or on the row halfway through the stall's stretch
+    # (track_summary stall_since..stall_t, run times)
+    c = col[f"pd_flags{args[0]}"]
+    if what == "flag":
+        capped = [i for i in body
+                  if state(i) == args[1] and int(cells[i][c]) & 1]
+        i = capped[len(capped) // 2]
+    else:
+        k = line_of("# track_summary: ")
+        mid = (float(key_of(k, "stall_since"))
+               + float(key_of(k, "stall_t"))) / 2
+        i = min(body, key=lambda i: abs(float(cells[i][col["t"]]) - mid))
+    assert int(cells[i][c]) & 1, (i, cells[i][c])
+    cells[i][c] = str(int(cells[i][c]) & ~1)
+    edited.append(i)
+elif what == "count":
+    # a "# pd_joint_summary:" count of joint J moved by D
+    k = line_of(f"# pd_joint_summary: joint={args[0]} ")
+    set_key(k, args[1], int(key_of(k, args[1])) + int(args[2]))
+elif what == "drop_joint":
+    del lines[line_of(f"# pd_joint: joint={args[0]} ")]
+elif what == "no_own":
+    k = line_of("# pd: ")
+    assert lines[k].endswith(" gains=own"), lines[k]
+    lines[k] = lines[k][:-len(" gains=own")]
+elif what == "joint_key":
+    set_key(line_of(f"# pd_joint: joint={args[0]} "), args[1], args[2])
+elif what == "summary":
+    set_key(line_of("# track_summary: "), args[0], args[1])
+elif what == "summary_add":
+    k = line_of("# track_summary: ")
+    set_key(k, args[0], f"{float(key_of(k, args[0])) + float(args[1]):.6f}")
+elif what == "done":
+    # the stall rewritten as the motion's end
+    for i in body:
+        if state(i) == "7":
+            cells[i][col["pd_track_state"]] = "5"
+            edited.append(i)
+    k = line_of("# track_summary: ")
+    for key, value in (("state", "5"), ("stall_joint", "-1"),
+                       ("stall_progress", "0.000000"),
+                       ("stall_error", "0.000000"), ("stall_since", "-1"),
+                       ("stall_t", "-1")):
+        set_key(k, key, value)
+elif what == "gripper":
+    # the gripper's request on the last row D Nm off
+    i, c = body[-1], col["tau_request7"]
+    cells[i][c] = f"{float(cells[i][c]) + float(args[0]):.4f}"
+    edited.append(i)
+elif what == "drop_field":
+    i = body[len(body) // 2]
+    cells[i].pop()
+    edited.append(i)
+elif what == "as_motion":
+    # another motion's identity (args: its file, track_motion.py's
+    # directory): its file_sha256, and the pan's and the twist's column
+    # figures recomputed with the track's settings, printed as the app
+    # prints them (%.9g)
+    motion, here = args
+    sys.path.insert(0, here)
+    import track_motion
+    k = line_of("# track: ")
+    spline, _, _ = track_motion.from_zvs(
+        motion, float(key_of(k, "speed")), int(key_of(k, "smooth_window")),
+        int(key_of(k, "smooth_passes")), int(key_of(k, "rest_frames")))
+    with open(motion, "rb") as f:
+        set_key(k, "file_sha256", hashlib.sha256(f.read()).hexdigest())
+    for j in (0, 2):
+        for key, value in spline.column(j).items():
+            set_key(line_of(f"# pd_joint: joint={j} "), key, f"{value:.9g}")
+else:
+    raise SystemExit(f"unknown tampering {what}")
+for i in edited:
+    lines[i] = ",".join(cells[i])
+open(dst, "w").write("\n".join(lines) + "\n")
+EOF
+  }
+  # all_refused LOG SRC MOTION SAID...: the copy LOG differs from SRC (no
+  # comparison with SRC empty) and check_float_log.py --pd (against MOTION,
+  # --track-motion, unless empty) refuses it (exit 1), its message with
+  # each SAID (a fixed string).
+  all_refused() {
+    local log="$1" src="$2" motion="$3" said why rc
+    local with=()
+    shift 3
+    if [ -n "$src" ] && cmp -s "$OUT/$src.csv" "$OUT/$log.csv"; then
+      echo "$log.csv: the tampering changed nothing"; exit 1
+    fi
+    [ -n "$motion" ] && with=(--track-motion "$motion")
+    set +e
+    why=$(python3 "$CHECK" --pd "$OUT/$log.csv" "${with[@]}" 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || {
+      echo "$log.csv: exit $rc, not refused (1)"; echo "$why"; exit 1;
+    }
+    why=$(echo "$why" | tail -n 1)
+    echo "$log.csv refused: $why"
+    for said in "$@"; do
+      echo "$why" | grep -qF -- "$said" || {
+        echo "$log.csv refused for another reason than: $said"; exit 1;
+      }
+    done
+  }
+  REPLAYED="the recorded motion (--track-motion) replayed "
+  all_tamper all_track all_bad_shift shift 3
+  all_refused all_bad_shift all_track "$ALL_QUIET" "$REPLAYED" \
+    "the elbow (joint 3)'s pd_q_ref3 "
+  all_tamper all_track all_bad_offset offset 4 2e-4
+  all_refused all_bad_offset all_track "$ALL_QUIET" "$REPLAYED" \
+    "the forearm (joint 4)'s pd_q_ref4 "
+  all_tamper all_track_off all_bad_flag flag 1 3
+  all_refused all_bad_flag all_track_off "$ALL_TRACK" \
+    "pd_track_state 3): the tilt (joint 1)'s cap acted, pd_flags1 0 says not (bit 0)"
+  all_tamper all_track_off all_bad_count count 1 clamped_updates 1
+  all_refused all_bad_count all_track_off "$ALL_TRACK" \
+    "pd_joint_summary of the tilt (joint 1): clamped_updates="
+  all_tamper all_track all_bad_no_joint drop_joint 4
+  all_refused all_bad_no_joint all_track "$ALL_QUIET" \
+    "--pd: 6 '# pd_joint:' lines, 7 expected (one per arm joint); none for the forearm (joint 4)"
+  all_tamper all_track all_bad_no_own no_own
+  all_refused all_bad_no_own all_track "$ALL_QUIET" \
+    "--pd: the pan (joint 0), the tilt (joint 1), the twist (joint 2), the forearm (joint 4), the flex (joint 5) gains=own on its '# pd_joint:' line, but the '# pd:' line does not end with gains=own"
+  all_tamper all_track all_bad_table_kd joint_key 3 kd 0.3
+  all_refused all_bad_table_kd all_track "$ALL_QUIET" \
+    "--pd: the elbow (joint 3) has gains=table with kd=0.3, the table says 0.25"
+  STALLED="$OUT/all_stall_tilt.zvs"
+  all_tamper all_stall_tilt all_bad_stall_joint summary stall_joint 2
+  all_refused all_bad_stall_joint all_stall_tilt "$STALLED" \
+    "the tilt (joint 1)'s feedback has been at its cap" \
+    "before the twist (joint 2), which track_summary records (stall_joint=2)"
+  all_tamper all_stall_tilt all_bad_stall_since summary_add stall_since 0.1
+  all_refused all_bad_stall_since all_stall_tilt "$STALLED" \
+    "track_summary stall_since=" \
+    ", the stall watch that fires on the tilt (joint 1) in row "
+  all_tamper all_stall_tilt all_bad_stall_done done
+  all_refused all_bad_stall_done all_stall_tilt "$STALLED" \
+    "pd_track_state 5): the tilt (joint 1)'s feedback has been at its cap" \
+    "JointPd's stall watch holds the track here (7)"
+  all_tamper all_stall_tilt all_bad_stall_flag flag_stretch 1
+  all_refused all_bad_stall_flag all_stall_tilt "$STALLED" \
+    "the track held (7) as stalled on the tilt (joint 1) (track_summary stall_joint=1), but JointPd's stall watch does not fire on it here"
+  all_tamper all_track all_bad_gripper gripper 0.01
+  all_refused all_bad_gripper all_track "$ALL_QUIET" \
+    "the gripper's request (joint 7, no PD) is not its gravity term alone"
+  all_tamper all_track all_bad_field drop_field
+  all_refused all_bad_field all_track "$ALL_QUIET" \
+    " fields, 148 expected (a field missing or added)"
+  all_refused all_track "" "$ALL_TRACK" "--pd: --track-motion " \
+    "(not the motion this run followed)"
+  all_refused all_track "" "" \
+    "--pd: an arm-PD track log is checked only against its recorded motion"
+  all_tamper all_pair_b all_pair_as_a as_motion "$OUT/all_pair_a.zvs" \
+    "$(dirname "$0")"
+  set +e
+  RUN=$(python3 "$CHECK" --pd "$OUT/all_pair_as_a.csv" \
+    --track-motion "$OUT/all_pair_a.zvs" --test-skip-replay 2>&1)
+  RC=$?
+  set -e
+  if [ "$RC" -ne 3 ] || ! echo "$RUN" | grep -q "^arm-PD log checked WITHOUT the replay of its references (--test-skip-replay): every other check passed; NOT a verdict, "; then
+    echo "all_pair_as_a.csv without the replay: exit $RC, not every other check passed (3)"
+    echo "$RUN"; exit 1
+  fi
+  echo "all_pair_as_a.csv without the replay (exit 3): $RUN"
+  all_refused all_pair_as_a all_pair_b "$OUT/all_pair_a.zvs" "$REPLAYED" \
+    "the pan (joint 0)'s pd_q_ref0 " "the twist (joint 2)'s pd_q_ref2 "
+  echo "W7: every tampered copy refused, the joint or the key at fault named; the swapped pair told apart by the replay alone"
 
   echo "phase W took $(( $(date +%s) - ALL_T0 )) s"
   echo "pd smoke OK ($MODE)"

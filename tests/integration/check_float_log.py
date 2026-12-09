@@ -540,6 +540,7 @@ and ends with "NEVER acceptance evidence"."""
 import csv
 import hashlib
 import math
+import os
 import sys
 
 DOF = 8
@@ -561,6 +562,17 @@ TRACK_COLUMNS = ("pd_ddq_ref", "pd_ff_model", "pd_ff_rotor", "pd_ff_friction",
                  "pd_effort_clamped", "pd_track_state")
 # x7_pd --breakaway's, after the PD's.
 PROBE_COLUMNS = ("probe_gravity", "probe_bias", "probe_level", "probe_state")
+# x7_pd --joint all (run_mode arm-pd): after every per-joint column, each arm
+# joint J's (0..6) PD columns with J appended, a track's four after them,
+# then its flags (pd_flagsJ: bit 0 its cap acted, bit 1 its feedforward's
+# bound, bit 2 its effort limit; the rotor's and the friction's terms are
+# not logged), and with a track pd_track_state last (apps/gravity/
+# float_app.cpp's row writer and appendPdAllEventsText).
+ARM_JOINTS = 7
+ARM_PD_COLUMNS = ("pd_q_ref", "pd_dq_ref", "pd_v", "pd_tau")
+ARM_TRACK_COLUMNS = ("pd_ddq_ref", "pd_ff_model", "pd_tau_ff",
+                     "pd_tau_applied")
+ARM_FLAG_CAP, ARM_FLAG_FF, ARM_FLAG_EFFORT = 1, 2, 4
 BOOLEAN = {"accepted", "applied_valid", "released"} | {
     f"{c}{i}" for i in range(DOF) for c in ("clamped", "gated")}
 INTEGER = {"feedback_seq", "submitted_seq", "applied_seq"}
@@ -589,6 +601,22 @@ LEGACY_EVIDENCE = {
 }
 
 args = sys.argv[1:]
+# x7_pd --joint all --track (run_mode arm-pd, motion=track): the recorded
+# motion's file, --track-motion FILE.zvs, which the rows' references are
+# replayed against (its value is not the log's path). An arm-pd track log
+# is checked only with it; no other log takes it.
+track_motion_path = None
+if "--track-motion" in args:
+    _k = args.index("--track-motion")
+    assert _k + 1 < len(args) and not args[_k + 1].startswith("--"), (
+        "--track-motion needs the recorded motion's file (FILE.zvs)")
+    track_motion_path = args[_k + 1]
+    args = args[:_k] + args[_k + 2:]
+    assert "--track-motion" not in args, "--track-motion given more than once"
+# TEST ONLY (pd_smoke.sh's swapped columns): every check of an arm-pd track
+# log but the replay of its references against the recorded motion; the
+# checker then exits 3 with a line that is NOT a verdict.
+test_skip_replay = "--test-skip-replay" in args
 vendor = "--vendor" in args
 demo = "--demo" in args
 feel = "--feel" in args
@@ -632,8 +660,9 @@ declared_modes = [c.split(":", 1)[1].strip() for c in comments
 # x7_pd --joint's values, canonical arm joints 0..6 (apps/gravity/
 # float_app.cpp's kPdJointSpecs): each run mode is "<name>-pd".
 PD_JOINT_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
+# x7_pd --joint all: every arm joint under the PD at once (run_mode arm-pd).
 PD_RUN_MODES = tuple(f"{name}-pd" for name in PD_JOINT_NAMES) + (
-    "elbow-breakaway",)
+    "elbow-breakaway", "arm-pd")
 # The newest PD header generation (the motion stop) carries this line.
 pd_motion_stop_gen = any(c.startswith("# motion_stop:") for c in comments)
 pd_probe = False  # x7_pd --breakaway: the breakaway probe's log
@@ -653,11 +682,24 @@ PD_LIFT_LINE_TAG = "# pd_lift:"
 # x7_pd --track: the "# pd:" line says motion=track (read here for the
 # columns and the footer's shape; the line is checked in full below).
 pd_track = False
+# x7_pd --joint all (run_mode arm-pd): every arm joint's PD in one log.
+pd_arm = False
+assert pd or track_motion_path is None, (
+    "--track-motion goes with --pd (an arm-pd track log's recorded motion)")
+assert pd or not test_skip_replay, "--test-skip-replay goes with --pd"
 if pd:
     assert len(declared_modes) == 1 and declared_modes[0] in PD_RUN_MODES, (
         f"--pd: not an x7_pd log (run_mode {declared_modes})")
     pd_run_mode = declared_modes[0]
     pd_probe = pd_run_mode == "elbow-breakaway"
+    pd_arm = pd_run_mode == "arm-pd"
+    assert pd_arm or track_motion_path is None, (
+        f"--pd: --track-motion with a {pd_run_mode} log (the replay of a "
+        "recorded motion is an arm-pd track log's: x7_pd --joint all "
+        "--track)")
+    assert pd_arm or not test_skip_replay, (
+        f"--pd: --test-skip-replay with a {pd_run_mode} log (an arm-pd "
+        "track log's test switch)")
     pd_track = any(token == "motion=track"
                    for c in comments if c.startswith("# pd:")
                    for token in c.split())
@@ -726,6 +768,13 @@ if pd:
             "--pd: the '# track_summary:' line (motion=track) does not come "
             "right before the '# motion_stop_summary:' line")
         track_summary_line = footer.pop()
+    if pd_arm:
+        # x7_pd --joint all: the arm joints' summaries, right after the PD's
+        # (before the track's or the motion stop's); their number and order
+        # are checked with the header below.
+        pd_joint_summary_lines = []
+        while footer and footer[-1].startswith("# pd_joint_summary:"):
+            pd_joint_summary_lines.insert(0, footer.pop())
     # x7_pd --lift-only: the lift's line, right after the PD's summary (taken
     # off here where it stands; whether it belongs is checked with the
     # "# pd:" line below, and so is a line elsewhere).
@@ -763,6 +812,11 @@ else:
             f"a {name}-PD log (x7_pd --joint {name}, run_mode: {name}-pd) "
             "is never float evidence (acceptance, demonstration, feel-check "
             "or reply-paced): validate it with --pd")
+    # ... nor the log of every arm joint's PD at once (x7_pd --joint all).
+    assert "arm-pd" not in declared_modes, (
+        "an arm-PD log (x7_pd --joint all, run_mode: arm-pd) is never float "
+        "evidence (acceptance, demonstration, feel-check or reply-paced): "
+        "validate it with --pd")
 if reply:
     assert reply_loop, "--reply: not a reply-paced log (no '# loop: reply')"
 else:
@@ -854,7 +908,27 @@ expected_v1 = list(SHARED) + [
 expected_v2 = list(SHARED_V2) + [
     f"{c}{i}" for i in range(DOF) for c in PER_JOINT_V2]
 header_row = list(rows[0].keys())
-if pd:
+if pd and pd_arm:
+    # x7_pd --joint all: the float's v2 columns, then each arm joint's
+    # (ARM_PD_COLUMNS, a track's ARM_TRACK_COLUMNS, pd_flags), and a
+    # track's state.
+    expected = expected_v2 + [
+        f"{c}{j}" for j in range(ARM_JOINTS)
+        for c in ARM_PD_COLUMNS + (ARM_TRACK_COLUMNS if pd_track else ())
+        + ("pd_flags",)] + (["pd_track_state"] if pd_track else [])
+    assert header_row == expected, (
+        "x7_pd column contract violated (run_mode arm-pd"
+        + (", motion=track)" if pd_track else ", motion=hold)"))
+    v2 = True
+    # Every row has every field (a short or long row would shift the
+    # columns: refused here, before any value is read).
+    for k, r in enumerate(rows):
+        count = len(expected) - list(r.values()).count(None) + len(
+            r.get(None, ()))
+        assert count == len(expected), (
+            f"row {k} (t={r['t']}): {count} fields, {len(expected)} expected "
+            "(a field missing or added)")
+elif pd:
     # x7_pd: the float's v2 columns, then the wrist PD's five (and a
     # track's nine, or the breakaway probe's four, and since the legs key
     # probe_leg).
@@ -876,7 +950,8 @@ integers = INTEGER | (
     if v2 else set()) | (
     {"pd_track_state"} if pd_track else set()) | (
     {"probe_level", "probe_state"} if pd_probe else set()) | (
-    {"probe_leg"} if pd_probe and probe_legs_key is not None else set())
+    {"probe_leg"} if pd_probe and probe_legs_key is not None else set()) | (
+    {f"pd_flags{j}" for j in range(ARM_JOINTS)} if pd_arm else set())
 assert len(rows) >= 100, f"only {len(rows)} rows"
 
 STARTUP_ROWS = 2  # applied telemetry may lag activation briefly
@@ -1194,6 +1269,7 @@ PD_TABLES["elbow-breakaway"] = dict(PD_TABLES["elbow-pd"], probe=True)
 # The summary line's first words, per run mode.
 PD_LABELS = {f"{name}-pd": f"{name}-PD" for name in PD_JOINT_NAMES}
 PD_LABELS["elbow-breakaway"] = "elbow breakaway-probe"
+PD_LABELS["arm-pd"] = "arm-PD"
 # The breakaway probe (x7_pd --breakaway), mirroring
 # apps/gravity/breakaway_probe.hpp: its constants, the motion stop's limit
 # on the probed joint, and its states by their log code (probe_state).
@@ -1496,6 +1572,71 @@ TRACK_GRAVITY_SPREAD_TOL = 2 * 5e-5 + 2 * TRACK_F9_TOL + TRACK_EPS
 # %.9f rounding (the friction level that follows the load).
 TRACK_GRAVITY_TOL = 5e-5 + TRACK_F9_TOL + TRACK_EPS
 
+# x7_pd --joint all (run_mode arm-pd), mirroring apps/gravity/float_app.cpp's
+# appendPdAllHeaderLines, appendPdSummaryAll and appendTrackSummaryAll: the
+# "# pd:" line's keys (in order; gains=own last, when any joint set its own
+# figures), each arm joint's "# pd_joint:" line's (in order; a track's
+# column on the app's 1 ms grid and its feedforward and effort figures
+# after them), the shared "# track:" line's (the single joint's keys but
+# the joint's own figures, with the stall watch's two), the summary lines'.
+ARM_PD_KEYS = ("joints", "level", "vel_tau_s", "vel_hyst_rad",
+               "vel_res_tau_s", "ramp_s", "motion", "move_delay_s", "anchor")
+ARM_JOINT_KEYS = ("joint", "name", "kp", "kd", "cap_nm", "gains")
+ARM_JOINT_COLUMN_KEYS = ("first_rad", "last_rad", "min_rad", "max_rad",
+                         "peak_speed_rad_s", "peak_accel_rad_s2")
+ARM_JOINT_TRACK_KEYS = ARM_JOINT_COLUMN_KEYS + (
+    "ff_rotor_kgm2", "ff_friction_nm", "ff_limit_nm", "effort_limit_nm")
+ARM_TRACK_KEYS = ("file_sha256", "frames", "frame_dt_s", "duration_s", "speed",
+                  "smooth_window", "smooth_passes", "rest_frames",
+                  "start_delay_s", "home_peak_speed_rad_s",
+                  "home_peak_accel_rad_s2", "home_rest_s", "arrival_tol_rad",
+                  "arrival_dwell_s", "arrival_speed_rad_s", "loss_error_rad",
+                  "loss_time_s", "stall_time_s", "stall_progress_rad",
+                  "ff_model", "ff_blend_rad_s", "speed_stop_rad_s", "tail_s")
+# The stall watch's settings (elbow_pd's kTrackStallTimeS and
+# kTrackStallProgressRad, 0.5 degrees): the all-joint track's alone.
+ARM_STALL_SETTINGS = {"stall_time_s": 1.0,
+                      "stall_progress_rad": 0.00872664625997164788}
+# The shared settings an arm-pd track log must declare: TRACK_SETTINGS but
+# the joint's own figures (TRACK_JOINT_KEYS, on the "# pd_joint:" lines),
+# and the stall watch's.
+ARM_TRACK_SETTINGS = dict(
+    {key: value for key, value in TRACK_SETTINGS.items()
+     if key not in TRACK_JOINT_KEYS}, **ARM_STALL_SETTINGS)
+ARM_PD_SUMMARY_KEYS = ("engaged", "engage_t")
+ARM_JOINT_SUMMARY_KEYS = ("joint", "clamped_updates", "ff_clamped_updates",
+                          "effort_clamped_updates", "limiter_clamped_rows",
+                          "limiter_gated_rows")
+ARM_TRACK_SUMMARY_KEYS = ("set", "refused", "state", "t_start", "home_T",
+                          "motion_t0", "arrival_joint", "arrival_by_speed",
+                          "arrival_value", "arrival_t", "loss_joint",
+                          "loss_error", "loss_since", "loss_t", "stall_joint",
+                          "stall_progress", "stall_error", "stall_since",
+                          "stall_t", "bad_sample")
+# The joints' names in the messages (the "# pd_joint:" lines' and --joint's).
+ARM_TITLES = tuple(f"the {name} (joint {j})"
+                   for j, name in enumerate(PD_JOINT_NAMES))
+# The replay of an arm-pd track's references against the recorded motion
+# (--track-motion; tests/integration/track_motion.py, which gives the
+# app's doubles: track_motion_port_test.py finds no difference at all from
+# the C++). A tracking row's motion time is its feedback stamp less the
+# motion's first row's (JointPd: t - trk_t0_, both run times of the same
+# origin): two %.6f stamps, so within TRACK_RUN_T_TOL of the app's, and
+# ARM_REPLAY_T_TOL with the run times' own double rounding (stamps near
+# 1e6 s: an ulp of 1.2e-10 s). The reference at a time off by dt is off by
+# at most (|rate| + |acceleration|_max dt) dt, its rate by (|acceleration|
+# + jerk_max dt) dt and its acceleration by jerk_max dt (the spline's
+# acceleration is linear between knots: its largest magnitude is at a
+# knot, its slope the jerk; Spline.jerk_bound), each plus its own print:
+# %.6f for the reference and its rate, %.9f for the acceleration. With the
+# motions x7_pd accepts (peak speed at most 2 rad/s) the reference's
+# tolerance is at most 2.5e-6 rad: a column of another joint, a reference
+# 10 ms early or late, or one 2e-4 rad off is far outside it.
+ARM_REPLAY_T_TOL = TRACK_RUN_T_TOL + 1e-9
+# The stall watch's hypotheses (comparisons within print rounding of their
+# bound, each way): far fewer than this in practice.
+ARM_MAX_HYPOTHESES = 256
+
 pd_params = {}
 pd_fields = {}
 pd_anchor_release = False
@@ -1527,7 +1668,360 @@ track_fields = {}
 pd_track_settings = {}
 # The motion stop's speed limit: the constant, or a track's own.
 stop_speed_limit = STOP_SPEED_RAD_S
-if pd:
+# x7_pd --joint all: each arm joint's figures in force (its "# pd_joint:"
+# line's, checked against the table or the bounds of --gains), the
+# recorded motion rebuilt from --track-motion, and whether the rows'
+# references are replayed against it (all but --test-skip-replay).
+arm = []
+arm_motion = None
+arm_replay = False
+if pd and pd_arm:
+    pd_lines = [c for c in comments if c.startswith("# pd:")]
+    assert len(pd_lines) == 1, "--pd: one '# pd:' line expected"
+    pd_params = key_values(pd_lines[0])
+    pd_own_gains = PD_GAINS_KEY in pd_params
+    pd_expected_keys = ARM_PD_KEYS + ((PD_GAINS_KEY,) if pd_own_gains else ())
+    assert tuple(pd_params) == pd_expected_keys, (
+        f"--pd: '# pd:' keys {list(pd_params)}, expected "
+        f"{list(pd_expected_keys)} in that order (run_mode arm-pd)")
+    # Every arm joint at candidate A, on the reply-paced loop, in the newest
+    # header generation (the motion stop), engaged at the release marker.
+    assert reply_loop and pd_motion_stop_gen, (
+        "--pd: an arm-PD log on the grid loop or without the "
+        "'# motion_stop:' line (x7_pd --joint all runs on the reply-paced "
+        "loop only, in the newest header generation)")
+    assert pd_params["joints"] == f"0-{ARM_JOINTS - 1}", (
+        f"--pd: joints={pd_params['joints']}, not 0-{ARM_JOINTS - 1} (every "
+        "arm joint)")
+    assert pd_params["level"] == "A", (
+        f"--pd: level={pd_params['level']} in an arm-PD log (x7_pd --joint "
+        "all runs candidate A only: level=A)")
+    assert pd_params["anchor"] == "release", (
+        f"--pd: anchor={pd_params['anchor']}, not release")
+    pd_anchor_release = True
+    pd_motion = pd_params["motion"]
+    assert pd_motion in ("hold", "track"), (
+        f"--pd: motion={pd_motion} in an arm-PD log (a hold, or a recorded "
+        "motion: track)")
+    assert pd_track == (pd_motion == "track")
+    if pd_own_gains:
+        assert pd_params[PD_GAINS_KEY] == "own", (
+            f"--pd: {PD_GAINS_KEY}={pd_params[PD_GAINS_KEY]} (own is the only "
+            "value; without --gains the key is absent)")
+    declared = {k: float(pd_params[k]) for k in
+                ("vel_tau_s", "vel_hyst_rad", "vel_res_tau_s", "ramp_s",
+                 "move_delay_s")}
+    for key, value in declared.items():
+        assert math.isfinite(value), f"--pd: {key} is not finite"
+    # The shared settings: the first joint's spec's (the joints without a
+    # ladder take elbow_pd's velocity filter and ramp), the move delay the
+    # track's or, in a hold, kMoveDelayS as a single joint's hold logs it.
+    pd_move_delay = (TRACK_SETTINGS["start_delay_s"] if pd_track
+                     else WRIST_PD_MOVE_DELAY_S)
+    for key, value in (("vel_tau_s", ELBOW_PD_VEL_TAU_S),
+                       ("ramp_s", ELBOW_PD_RAMP_S),
+                       ("move_delay_s", pd_move_delay)):
+        assert abs(declared[key] - value) <= 1e-12, (
+            f"--pd: an arm-PD log declares {key}={pd_params[key]}, the tuning "
+            f"table says {value:g}")
+    hyst, res_tau = declared["vel_hyst_rad"], declared["vel_res_tau_s"]
+    pd_hysteresis = not (hyst == 0.0 and res_tau == 0.0)
+    if pd_hysteresis:
+        assert (abs(hyst - WRIST_PD_VEL_HYST_RAD) <= 1e-11
+                and abs(res_tau - WRIST_PD_VEL_RES_TAU_S) <= 1e-12), (
+            f"--pd: velocity estimate vel_hyst_rad={pd_params['vel_hyst_rad']}"
+            f" vel_res_tau_s={pd_params['vel_res_tau_s']}: neither the "
+            f"default (both 0) nor the tuning table's hysteresis "
+            f"({WRIST_PD_VEL_HYST_RAD:.9g}, {WRIST_PD_VEL_RES_TAU_S:g})")
+    # One "# pd_joint:" line per arm joint, right after the "# pd:" line, in
+    # canonical order: its name, the figures in force (the table's, or its
+    # own within the bounds of --gains, changing at least one), and with a
+    # track its column and its feedforward and effort figures.
+    k_pd_line = comments.index(pd_lines[0])
+    joint_lines = [c for c in comments if c.startswith("# pd_joint:")]
+    assert len(joint_lines) == ARM_JOINTS, (
+        f"--pd: {len(joint_lines)} '# pd_joint:' lines, {ARM_JOINTS} expected "
+        "(one per arm joint)"
+        + "".join(f"; none for {ARM_TITLES[j]}" for j in range(ARM_JOINTS)
+                  if not any(c.startswith(f"# pd_joint: joint={j} ")
+                             for c in joint_lines)))
+    assert comments[k_pd_line + 1:k_pd_line + 1 + ARM_JOINTS] == joint_lines, (
+        "--pd: the '# pd_joint:' lines do not follow the '# pd:' line")
+    joint_keys = ARM_JOINT_KEYS + (ARM_JOINT_TRACK_KEYS if pd_track else ())
+    for j, line in enumerate(joint_lines):
+        title = ARM_TITLES[j]
+        raw = key_values(line)
+        assert raw.get("joint") == str(j), (
+            f"--pd: '# pd_joint:' line {j + 1} is joint={raw.get('joint')}, "
+            f"not {title} (canonical order)")
+        assert tuple(raw) == joint_keys, (
+            f"--pd: {title}'s '# pd_joint:' keys {list(raw)}, expected "
+            f"{list(joint_keys)} in that order")
+        assert raw["name"] == PD_JOINT_NAMES[j], (
+            f"--pd: joint {j}'s '# pd_joint:' line names it {raw['name']}, "
+            f"not {PD_JOINT_NAMES[j]}")
+        assert raw["gains"] in ("own", "table"), (
+            f"--pd: {title}'s gains={raw['gains']}, not own or table")
+        figures = {}
+        for key in joint_keys[2:]:
+            if key == "gains":
+                continue
+            figures[key] = float(raw[key])
+            assert math.isfinite(figures[key]), (
+                f"--pd: {title}'s {key}={raw[key]} is not finite")
+        table = ARM_PD_JOINTS[j]
+        table_figures = {"kp": table[1][0], "kd": table[1][1],
+                         "cap_nm": table[2]}
+        own_keys = PD_OWN_KEYS
+        if pd_track:
+            table_figures.update(arm_pd_track_figures(j))
+            own_keys = PD_OWN_KEYS + PD_OWN_TRACK_KEYS
+            # the rotor's inertia and the feedforward's bound are always the
+            # table's (--gains offers neither)
+            for key in ("ff_rotor_kgm2", "ff_limit_nm"):
+                assert abs(figures[key] - table_figures[key]) \
+                        <= TRACK_G9_REL * abs(table_figures[key]) + TRACK_EPS, (
+                    f"--pd: {title}'s {key}={raw[key]}, the table says "
+                    f"{table_figures[key]:g}")
+        own = raw["gains"] == "own"
+        if own:
+            # --gains on the joint: its figures within the option's bounds
+            # (PD_GAIN_LIMITS), the effort limit at least the cap, and at
+            # least one of them not the table's (parsePdGains refuses a
+            # --gains that changes nothing).
+            limits = PD_GAIN_LIMITS[j]
+            for key in own_keys:
+                low, high = limits[key]
+                low = figures["cap_nm"] if low is None else low
+                assert low <= figures[key] <= high, (
+                    f"--pd: {title} has gains=own with {key}={raw[key]}, "
+                    f"outside its bounds for --gains, {low:g} to {high:g}")
+            assert any(abs(figures[key] - table_figures[key]) > 1e-12
+                       for key in own_keys), (
+                f"--pd: {title} has gains=own but every figure is candidate "
+                f"A's ({' '.join(f'{key}={raw[key]}' for key in own_keys)}):"
+                " --gains must change something")
+        else:
+            # the table's figures, exactly as printed
+            for key in own_keys:
+                assert abs(figures[key] - table_figures[key]) \
+                        <= TRACK_G9_REL * abs(table_figures[key]) + 1e-12, (
+                    f"--pd: {title} has gains=table with {key}={raw[key]}, "
+                    f"the table says {table_figures[key]:g}")
+        joint = {"j": j, "name": PD_JOINT_NAMES[j], "title": title,
+                 "own": own, "kp": figures["kp"], "kd": figures["kd"],
+                 "cap": figures["cap_nm"], "text": raw}
+        if pd_track:
+            joint.update(
+                rotor=figures["ff_rotor_kgm2"],
+                friction=figures["ff_friction_nm"],
+                ff_limit=figures["ff_limit_nm"],
+                effort=figures["effort_limit_nm"],
+                **{key: figures[key] for key in ARM_JOINT_COLUMN_KEYS})
+            # the column (the %.9g print keeps the order of the values it
+            # rounds, so these compare exactly)
+            assert joint["min_rad"] <= joint["first_rad"] <= joint["max_rad"] \
+                and joint["min_rad"] <= joint["last_rad"] <= joint["max_rad"], (
+                f"--pd: {title}'s first_rad={raw['first_rad']} or last_rad="
+                f"{raw['last_rad']} outside min_rad={raw['min_rad']}.."
+                f"max_rad={raw['max_rad']}")
+            assert joint["peak_speed_rad_s"] >= 0.0 \
+                and joint["peak_accel_rad_s2"] >= 0.0, (
+                f"--pd: {title}'s peak_speed_rad_s or peak_accel_rad_s2 "
+                "negative")
+        arm.append(joint)
+    # gains=own on the "# pd:" line if and only if some joint has its own.
+    own_joints = [a["title"] for a in arm if a["own"]]
+    assert pd_own_gains == bool(own_joints), (
+        f"--pd: {', '.join(own_joints)} gains=own on its '# pd_joint:' line, "
+        f"but the '# pd:' line does not end with {PD_GAINS_KEY}=own"
+        if own_joints else
+        f"--pd: the '# pd:' line ends with {PD_GAINS_KEY}=own, but every "
+        "'# pd_joint:' line says gains=table")
+    pd_setting = ("candidate A, some joints with their own gains"
+                  if pd_own_gains else "candidate A")
+    if pd_track:
+        # The shared "# track:" line, right after the last "# pd_joint:"
+        # line (the motion stop's follows it).
+        track_lines = [c for c in comments if c.startswith("# track:")]
+        assert len(track_lines) == 1, (
+            "--pd: one '# track:' line expected (motion=track)")
+        k_last = k_pd_line + ARM_JOINTS
+        assert comments[k_last + 1:k_last + 2] == track_lines, (
+            "--pd: the '# track:' line does not follow the last "
+            "'# pd_joint:' line")
+        raw_track = key_values(track_lines[0])
+        assert tuple(raw_track) == ARM_TRACK_KEYS, (
+            f"--pd: '# track:' keys {list(raw_track)}, expected "
+            f"{list(ARM_TRACK_KEYS)} in that order (run_mode arm-pd)")
+        sha = raw_track["file_sha256"]
+        assert len(sha) == 64 and all(ch in "0123456789abcdef" for ch in sha), (
+            f"--pd: track file_sha256={sha} is not 64 lowercase hex digits")
+        for key in ("frames",) + tuple(TRACK_INTEGER_SETTINGS):
+            assert raw_track[key].isascii() and raw_track[key].isdigit(), (
+                f"--pd: track {key}={raw_track[key]} is not a whole number")
+            track[key] = int(raw_track[key])
+        for key in ARM_TRACK_KEYS:
+            if key == "file_sha256" or key in track:
+                continue
+            track[key] = float(raw_track[key])
+            assert math.isfinite(track[key]), (
+                f"--pd: track {key}={raw_track[key]} is not finite")
+        for key, value in TRACK_INTEGER_SETTINGS.items():
+            assert track[key] == value, (
+                f"--pd: track {key}={raw_track[key]}, the setting is {value}")
+        for key, value in ARM_TRACK_SETTINGS.items():
+            assert abs(track[key] - value) <= TRACK_G9_REL * abs(value) \
+                    + TRACK_EPS, (
+                f"--pd: track {key}={raw_track[key]}, the setting is "
+                f"{value:.9g}")
+        assert track["frames"] >= 2, (
+            f"--pd: track frames={track['frames']} (at least 2)")
+        assert track["frame_dt_s"] > 0.0 and track["duration_s"] > 0.0, (
+            "--pd: track frame_dt_s or duration_s not positive")
+        spline_s = (track["frame_dt_s"]
+                    * (track["frames"] - 1 + 2 * track["rest_frames"])
+                    / track["speed"])
+        assert abs(track["duration_s"] - spline_s) <= TRACK_G9_REL * (
+                track["duration_s"] + spline_s) + TRACK_EPS, (
+            f"--pd: track duration_s={raw_track['duration_s']}, the spline "
+            f"of {track['frames']} frames {raw_track['frame_dt_s']} s apart "
+            f"with {track['rest_frames']} rest frames at each end lasts "
+            f"{spline_s:.9g} s")
+        # The run's speed stop, within the CLI's range, every joint's peak
+        # reference speed at most half of it (trackSpeedRefusal); the window
+        # at least the CLI's shortest.
+        speed_stop = track["speed_stop_rad_s"]
+        assert TRACK_SPEED_STOP_MIN <= speed_stop <= TRACK_SPEED_STOP_MAX, (
+            f"--pd: track speed_stop_rad_s={raw_track['speed_stop_rad_s']}, "
+            f"outside [{TRACK_SPEED_STOP_MIN:g}, {TRACK_SPEED_STOP_MAX:g}]")
+        for a in arm:
+            assert a["peak_speed_rad_s"] <= 0.5 * speed_stop \
+                    + TRACK_G9_REL * speed_stop + TRACK_EPS, (
+                f"--pd: {a['title']}'s peak_speed_rad_s="
+                f"{a['text']['peak_speed_rad_s']} above half the speed stop "
+                f"{raw_track['speed_stop_rad_s']}")
+        cli_needed = (TRACK_SETTINGS["start_delay_s"] + TRACK_HOME_MIN_S
+                      + TRACK_SETTINGS["home_rest_s"] + track["duration_s"]
+                      + TRACK_SETTINGS["tail_s"])
+        assert evaluation_window_s >= cli_needed \
+                - TRACK_G9_REL * track["duration_s"] - TRACK_EPS, (
+            f"--pd: evaluation_window_s {evaluation_window_s:g} is shorter "
+            f"than the {cli_needed:.9g} s the track needs at the least")
+        # The recorded motion (--track-motion): its file's SHA-256 the
+        # log's, and rebuilt as the app builds it (track_motion.py, the
+        # header's speed and smoothing): its frames, spacing and duration
+        # the line's, and every joint's column on the app's 1 ms grid its
+        # "# pd_joint:" figures, each within its %.9g print.
+        assert track_motion_path is not None, (
+            "--pd: an arm-PD track log is checked only against its recorded "
+            "motion: give the motion's file with --track-motion FILE.zvs "
+            "(every joint's reference is replayed against it)")
+        with open(track_motion_path, "rb") as f:
+            motion_sha = hashlib.sha256(f.read()).hexdigest()
+        assert motion_sha == sha, (
+            f"--pd: --track-motion {track_motion_path} has SHA-256 "
+            f"{motion_sha}, the log's file_sha256 is {sha} (not the motion "
+            "this run followed)")
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import track_motion
+        try:
+            arm_motion, motion_frames, motion_dt = track_motion.from_zvs(
+                track_motion_path, track["speed"], track["smooth_window"],
+                track["smooth_passes"], track["rest_frames"])
+        except track_motion.MotionError as e:
+            raise AssertionError(
+                f"--pd: the recorded motion cannot be rebuilt as the app "
+                f"builds it: {e}") from None
+        assert motion_frames == track["frames"], (
+            f"--pd: track frames={track['frames']}, the motion's file has "
+            f"{motion_frames}")
+        for key, value in (("frame_dt_s", motion_dt),
+                           ("duration_s", arm_motion.duration())):
+            assert abs(track[key] - value) <= TRACK_G9_REL * abs(value) \
+                    + TRACK_EPS, (
+                f"--pd: track {key}={raw_track[key]}, the motion gives "
+                f"{value:.9g}")
+        arm_replay = not test_skip_replay
+        if arm_replay:
+            for a in arm:
+                column = arm_motion.column(a["j"])
+                for key in ARM_JOINT_COLUMN_KEYS:
+                    assert abs(a[key] - column[key]) \
+                            <= TRACK_G9_REL * abs(column[key]) + TRACK_EPS, (
+                        f"--pd: {a['title']}'s {key}={a['text'][key]}, the "
+                        f"recorded motion's column gives {column[key]:.9g}")
+    else:
+        assert track_motion_path is None, (
+            "--pd: --track-motion with an arm-PD hold log (only a track "
+            "follows a recorded motion)")
+        assert not test_skip_replay, (
+            "--pd: --test-skip-replay with an arm-PD hold log")
+    # x7_pd --lift-only is the tilt's step's: never in an arm-PD log.
+    assert not pd_lift_lines, (
+        f"--pd: a '{PD_LIFT_LINE_TAG}' line in an arm-PD log")
+    # The summaries: "# pd_summary:" with the engagement only, then one
+    # "# pd_joint_summary:" per arm joint in order (each a count), against
+    # the rows below.
+    raw_fields = key_values(pd_summary_line)
+    assert tuple(raw_fields) == ARM_PD_SUMMARY_KEYS, (
+        f"--pd: '# pd_summary:' keys {list(raw_fields)}, expected "
+        f"{list(ARM_PD_SUMMARY_KEYS)} in that order (run_mode arm-pd)")
+    assert raw_fields["engaged"] in ("0", "1"), (
+        "--pd: engaged is not 0 or 1")
+    pd_fields = {"engaged": int(raw_fields["engaged"]),
+                 "engage_t": float(raw_fields["engage_t"])}
+    assert math.isfinite(pd_fields["engage_t"]), "--pd: engage_t not finite"
+    summary_lines = [c for c in comments + footer + pd_joint_summary_lines
+                     if c.startswith("# pd_joint_summary:")]
+    assert len(pd_joint_summary_lines) == ARM_JOINTS \
+        and len(summary_lines) == ARM_JOINTS, (
+        f"--pd: {len(pd_joint_summary_lines)} '# pd_joint_summary:' lines "
+        f"right after the '# pd_summary:' line ({len(summary_lines)} in "
+        f"all), {ARM_JOINTS} expected (one per arm joint)")
+    for j, line in enumerate(pd_joint_summary_lines):
+        raw = key_values(line)
+        assert tuple(raw) == ARM_JOINT_SUMMARY_KEYS, (
+            f"--pd: '# pd_joint_summary:' keys {list(raw)}, expected "
+            f"{list(ARM_JOINT_SUMMARY_KEYS)} in that order")
+        assert raw["joint"] == str(j), (
+            f"--pd: '# pd_joint_summary:' line {j + 1} is joint="
+            f"{raw['joint']}, not {ARM_TITLES[j]} (canonical order)")
+        for key in ARM_JOINT_SUMMARY_KEYS[1:]:
+            assert raw[key].isascii() and raw[key].isdigit(), (
+                f"--pd: {ARM_TITLES[j]}'s pd_joint_summary {key}={raw[key]} "
+                "is not a count")
+            arm[j][key] = int(raw[key])
+    if pd_track:
+        raw_track_fields = key_values(track_summary_line)
+        assert tuple(raw_track_fields) == ARM_TRACK_SUMMARY_KEYS, (
+            f"--pd: '# track_summary:' keys {list(raw_track_fields)}, "
+            f"expected {list(ARM_TRACK_SUMMARY_KEYS)} in that order (run_mode "
+            "arm-pd)")
+        joints_allowed = ("-1",) + tuple(str(j) for j in range(ARM_JOINTS))
+        for key, allowed in (("set", ("0", "1")), ("refused", ("0", "1", "2")),
+                             ("state", tuple(str(s) for s in
+                                             range(len(TRACK_STATES)))),
+                             ("arrival_joint", joints_allowed),
+                             ("arrival_by_speed", ("0", "1")),
+                             ("loss_joint", joints_allowed),
+                             ("stall_joint", joints_allowed),
+                             ("bad_sample", ("0", "1"))):
+            assert raw_track_fields[key] in allowed, (
+                f"--pd: track_summary {key}={raw_track_fields[key]}, not one "
+                f"of {', '.join(allowed)}")
+            track_fields[key] = int(raw_track_fields[key])
+        for key in ("t_start", "home_T", "motion_t0", "arrival_value",
+                    "arrival_t", "loss_error", "loss_since", "loss_t",
+                    "stall_progress", "stall_error", "stall_since",
+                    "stall_t"):
+            track_fields[key] = float(raw_track_fields[key])
+            assert math.isfinite(track_fields[key]), (
+                f"--pd: track_summary {key} is not finite")
+        assert not (track_fields["set"] and track_fields["refused"]), (
+            "--pd: track_summary set=1 together with refused="
+            f"{track_fields['refused']}")
+elif pd:
     pd_table = PD_TABLES[pd_run_mode]
     pd_joint = pd_table["joint"]
     pd_lines = [c for c in comments if c.startswith("# pd:")]
@@ -2088,6 +2582,10 @@ if pd:
         assert not (track_fields["set"] and track_fields["refused"]), (
             "--pd: track_summary set=1 together with refused="
             f"{track_fields['refused']}")
+# Every x7_pd log of the newest generation, one joint's or every arm
+# joint's (arm-pd: the line after the last "# pd_joint:" line, or a track's
+# after its "# track:" line).
+if pd:
     if pd_motion_stop_gen:
         # The motion stop's header line, right after the "# pd:" line (a
         # track's after its "# track:" line): the limits are
@@ -2096,11 +2594,14 @@ if pd:
         ms_lines = [c for c in comments if c.startswith("# motion_stop:")]
         assert len(ms_lines) == 1, "--pd: one '# motion_stop:' line expected"
         k_pd_line = comments.index(pd_lines[0])
+        if pd_arm:
+            k_pd_line += ARM_JOINTS
         if pd_track:
             k_pd_line += 1
         assert comments[k_pd_line + 1:k_pd_line + 2] == ms_lines, (
             "--pd: the '# motion_stop:' line does not follow the "
-            + ("'# track:' line" if pd_track else "'# pd:' line"))
+            + ("'# track:' line" if pd_track
+               else "last '# pd_joint:' line" if pd_arm else "'# pd:' line"))
         ms_params = key_values(ms_lines[0])
         ms_keys = MOTION_STOP_KEYS + (PROBE_STOP_KEYS if pd_probe else ())
         assert tuple(sorted(ms_params)) == tuple(sorted(ms_keys)), (
@@ -3823,6 +4324,42 @@ def track_load_friction(friction, load_lift, load_lower, blend, dq_ref,
     return min(corners), max(corners), words
 
 
+def posture_keys(rows):
+    """Each row's posture as printed (q0..q7: whole encoder counts, so
+    equal text is the same reading and the same gravity term)."""
+    return [tuple(r[f"q{i}"] for i in range(DOF)) for r in rows]
+
+
+def gravity_per_posture(rows, keys, gravity, tol, where, what, why):
+    """The gravity term (not logged) recovered as gravity[k] on every row,
+    one value per posture (keys[k], posture_keys) within tol; what names
+    the expression, why the failure. The repeated initial row (row 1,
+    held: it repeats row 0's request) is left out. Returns the number of
+    postures."""
+    held_row = len(rows) > 1 and float(rows[0]["t"]) == 0.0 \
+        and float(rows[1]["t"]) == 0.0
+    postures = {}
+    for k in range(len(rows)):
+        if k == 1 and held_row:
+            continue
+        key = keys[k]
+        g = gravity[k]
+        if key not in postures:
+            postures[key] = [g, k, g, k]
+        else:
+            seen = postures[key]
+            if g < seen[0]:
+                seen[0:2] = [g, k]
+            if g > seen[2]:
+                seen[2:4] = [g, k]
+    for key, (g_lo, k_lo, g_hi, k_hi) in postures.items():
+        assert g_hi - g_lo <= tol, (
+            f"{what} (the gravity term) is "
+            f"{g_lo:.6f} on {where(k_lo)} and {g_hi:.6f} on {where(k_hi)}, "
+            f"at the same posture q0..q7 = {','.join(key)}: {why}")
+    return len(postures)
+
+
 def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
                 window):
     """x7_pd --track: the rows' track columns and the "# track_summary:"
@@ -3866,30 +4403,12 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
     # The joint's request is the gravity term at the row's posture plus
     # pd_tau_applied (JointPd adds it to chain_.gravityTorque of the
     # readings). The gravity term is not logged: on rows with the same
-    # posture it must be one value. The repeated initial row (row 1, held:
-    # it repeats row 0's request) is left out.
-    held_row = n > 1 and float(rows[0]["t"]) == 0.0 \
-        and float(rows[1]["t"]) == 0.0
-    postures = {}
-    for k in range(n):
-        if k == 1 and held_row:
-            continue
-        key = tuple(rows[k][f"q{i}"] for i in range(DOF))
-        g = float(rows[k][f"tau_request{j}"]) - applied[k]
-        if key not in postures:
-            postures[key] = [g, k, g, k]
-        else:
-            seen = postures[key]
-            if g < seen[0]:
-                seen[0:2] = [g, k]
-            if g > seen[2]:
-                seen[2:4] = [g, k]
-    for key, (g_lo, k_lo, g_hi, k_hi) in postures.items():
-        assert g_hi - g_lo <= TRACK_GRAVITY_SPREAD_TOL, (
-            f"tau_request{j} - pd_tau_applied (the gravity term) is "
-            f"{g_lo:.6f} on {where(k_lo)} and {g_hi:.6f} on {where(k_hi)}, "
-            f"at the same posture q0..q7 = {','.join(key)}: the {name}'s "
-            "request is not the gravity term + pd_tau_applied")
+    # posture it must be one value (gravity_per_posture).
+    postures = gravity_per_posture(
+        rows, posture_keys(rows),
+        [float(rows[k][f"tau_request{j}"]) - applied[k] for k in range(n)],
+        TRACK_GRAVITY_SPREAD_TOL, where, f"tau_request{j} - pd_tau_applied",
+        f"the {name}'s request is not the gravity term + pd_tau_applied")
     # Through the engaging row (every row without one): no track, and every
     # column of the track's 0 (startTrack runs after the engaging update).
     quiet_to = n - 1 if k_engage is None else k_engage
@@ -4475,7 +4994,7 @@ def check_track(rows, j, k_marker, k_engage, engage_t, gains, rowless,
     return (f"{track_phrase}{outcome}; feedforward bound on {ff_rows} rows, "
             f"effort limit on {effort_rows} rows, {len(watched)} arrival-"
             f"watch rows, gravity term one value per posture over "
-            f"{len(postures)} postures")
+            f"{postures} postures")
 
 
 reply_summary = ""
@@ -4704,8 +5223,9 @@ if reply:
     # marker + the step's delay, by the feedback stamps; none when the run
     # ended before it or the motion stop tripped on that row), or its
     # refusal at the engaging row (move_refused=1; a move's refusal too).
-    started_written = pd_fields["move_started"] if pd else 0
-    refused_written = (1 if pd and pd_anchor_release
+    # (x7_pd --joint all has neither: no move, no step)
+    started_written = pd_fields["move_started"] if pd and not pd_arm else 0
+    refused_written = (1 if pd and not pd_arm and pd_anchor_release
                        and pd_fields["move_refused"] == 1 else 0)
     if pd and pd_motion == "step" and (
             started_written
@@ -4927,8 +5447,1215 @@ else:
     assert legacy or t_marker is None, \
         "unexpected release marker in phase 1"
 
+def pd_release_engagement(rows):
+    """x7_pd's engagement at release (anchor=release): the marker row's
+    observer asks the PD to engage, and the next sample (the engaging row)
+    anchors it. Returns the release marker's row (None without one), the
+    engaging row (None when the PD never engaged on a logged row) and the
+    verdict's words, against the "# pd_summary:" line's engaged and
+    engage_t."""
+    engaged = pd_fields["engaged"] == 1
+    engage_t = pd_fields["engage_t"]
+    k_marker = next((k for k, r in enumerate(rows)
+                     if r["released"] == "1"), None)
+    k_engage = None
+    if k_marker is None:
+        assert not engaged and engage_t == -1.0, (
+            f"pd_summary: the PD engaged (engaged="
+            f"{pd_fields['engaged']}, engage_t={engage_t}) without a "
+            "release marker")
+        engagement = "anchor at release, never engaged (no marker)"
+    elif k_marker + 1 < len(rows):
+        k_engage = k_marker + 1
+        t_engage_row = float(rows[k_engage]["t"])
+        assert engaged, (
+            "pd_summary: engaged=0, but the release marker has a next "
+            f"row (t={t_engage_row}), whose sample engages the PD")
+        assert abs(engage_t - t_engage_row) <= PD_TIME_TOL, (
+            f"pd_summary engage_t={engage_t} is not the engaging row's "
+            f"t={t_engage_row} (the row after the marker)")
+        engagement = f"anchor at release, engaged at t={engage_t:g} s"
+    elif engaged:
+        # The marker on the last row: its successor engaged the PD
+        # without a row only when the arm refused that cycle's command
+        # (the run ends there, before the observer).
+        assert reply and fields["end"] == "command_rejected", (
+            "pd_summary: the PD engaged after a marker on the last row, "
+            "and the run did not end on a refused command")
+        assert engage_t > t_marker, (
+            f"pd_summary engage_t={engage_t} is not after the marker "
+            f"at {t_marker}")
+        engagement = (f"anchor at release, engaged at t={engage_t:g} s "
+                      "with no row (command rejected)")
+    else:
+        assert engage_t == -1.0, (
+            f"pd_summary: engaged=0 with engage_t={engage_t}")
+        engagement = "anchor at release, never engaged (marker on the " \
+            "last row)"
+    return k_marker, k_engage, engagement
+
+
+def check_unengaged_rows(rows, law_from, joints):
+    """Every row up to and including law_from (the engaging one; every row,
+    when the PD never engaged on a logged row): no feedback, and each PD
+    joint's reference is the row's own position. One row is held instead,
+    the runner's duplicate initial control time (arm/runner.hpp): the very
+    first read and the first fresh sample are both controlled at t = 0,
+    JointPd takes the second for a repeated sample and holds its state and
+    its output, so row 1 carries row 0's reference and repeats row 0's
+    request on every joint, whatever its own position (the sitting of
+    2026-12-01, b7-pos-08: the operator was still placing the arm). Only
+    that row, and only at t = 0 on both. joints: per PD joint its position
+    column, its PD columns' suffix ("" for one joint's), its flag column
+    and its words ("" for one joint's; an arm-pd log's ARM_TITLES)."""
+    held_row = (len(rows) > 1 and float(rows[0]["t"]) == 0.0
+                and float(rows[1]["t"]) == 0.0)
+    for k in range(min(len(rows), law_from + 1)):
+        r = rows[k]
+        for _, sfx, flag, title in joints:
+            assert float(r[f"pd_tau{sfx}"]) == 0.0 and r[flag] == "0" \
+                and float(r[f"pd_dq_ref{sfx}"]) == 0.0, (
+                    f"row {k} (t={r['t']}): PD feedback before it engaged "
+                    + (f"on {title} " if title else "")
+                    + f"(pd_tau{sfx} {r[f'pd_tau{sfx}']}, {flag} {r[flag]}, "
+                    f"pd_dq_ref{sfx} {r[f'pd_dq_ref{sfx}']})")
+        if k == 1 and held_row:
+            for _, sfx, _, title in joints:
+                assert r[f"pd_q_ref{sfx}"] == rows[0][f"pd_q_ref{sfx}"], (
+                    f"row 1 (t={r['t']}, the repeated initial control "
+                    "time): the reference "
+                    + (f"of {title} " if title else "")
+                    + f"{r[f'pd_q_ref{sfx}']} is not row 0's "
+                    f"{rows[0][f'pd_q_ref{sfx}']} (held)")
+            for i in range(DOF):
+                assert r[f"tau_request{i}"] == \
+                    rows[0][f"tau_request{i}"], (
+                        f"row 1 (t={r['t']}, the repeated initial "
+                        f"control time): tau_request{i} "
+                        f"{r[f'tau_request{i}']} is not row 0's "
+                        f"{rows[0][f'tau_request{i}']} (held)")
+            continue
+        for q_col, sfx, _, title in joints:
+            assert abs(float(r[f"pd_q_ref{sfx}"]) - float(r[q_col])) <= 1e-9, (
+                f"row {k} (t={r['t']}): the reference "
+                + (f"of {title} " if title else "")
+                + f"{r[f'pd_q_ref{sfx}']} is "
+                f"not that row's {q_col} {r[q_col]} before the PD engaged")
+
+
+def check_arm_track(rows, st, k_marker, k_engage, rowless, window, fb, q,
+                    qref, dqref, ddqref, vel, tau, flags):
+    """x7_pd --joint all --track: the rows' states, references and watches
+    and the "# track_summary:" line recomputed as JointPd and the app make
+    them for every arm joint at once (check_track's for one joint, with
+    the arm's differences: one state for all seven joints, the common home
+    move, the arrival watch over every joint, the loss watch and the stall
+    watch over every joint, the first in index order recorded, and the
+    motion's references replayed against --track-motion); a phrase for the
+    summary line. st, fb, q (every DOF), qref, dqref, ddqref, vel, tau and
+    flags are the rows' columns (per arm joint where per joint), rowless
+    whether the run's last update has no row (a refused command), window
+    the evaluation window."""
+    n = len(rows)
+    f = track_fields
+    J = range(ARM_JOINTS)
+    engage_t = pd_fields["engage_t"]
+
+    def where(k):
+        return f"row {k} (t={rows[k]['t']}, pd_track_state {st[k]})"
+
+    # Through the engaging row (every row without one): no track (it is set
+    # after the engaging update).
+    quiet_to = n - 1 if k_engage is None else k_engage
+    early = next((k for k in range(quiet_to + 1) if st[k] != T_NONE), None)
+    assert early is None, (
+        f"{where(early)}: a track state "
+        + ("up to and including the engaging row (the track is set after "
+           "its update)" if k_engage is not None
+           else "(the PD never engaged on a logged row)"))
+    # Each joint's first and last frame: the motion's own (the replay's
+    # doubles, JointPd's motion.sample(0) and sample(duration)), or without
+    # the replay the "# pd_joint:" line's %.9g figures.
+    if arm_replay:
+        m_dur = arm_motion.duration()
+        first = arm_motion.sample(0.0)[0][:ARM_JOINTS]
+        last = arm_motion.sample(m_dur)[0][:ARM_JOINTS]
+        unc_first = unc_last = [0.0] * ARM_JOINTS
+    else:
+        first = [arm[j]["first_rad"] for j in J]
+        last = [arm[j]["last_rad"] for j in J]
+        unc_first = [TRACK_G9_REL * abs(v) for v in first]
+        unc_last = [TRACK_G9_REL * abs(v) for v in last]
+    tol_first = [TRACK_F6_TOL + unc_first[j] + TRACK_EPS for j in J]
+    tol_last = [TRACK_F6_TOL + unc_last[j] + TRACK_EPS for j in J]
+
+    def rt(k):
+        return engage_t + fb[k] - fb[k_engage]
+
+    def since_marker(k):
+        return fb[k] - fb[k_marker]
+
+    def near(value, k):
+        return abs(value - rt(k)) <= TRACK_SUMMARY_T_TOL
+
+    set_, refused = f["set"], f["refused"]
+    dur = track["duration_s"]
+    dur_tol = TRACK_G9_REL * dur
+    if k_engage is None:
+        assert not set_ and not refused, (
+            f"track_summary set={set_} refused={refused}, but the PD never "
+            "engaged on a logged row (the track is decided in the engaging "
+            "cycle)")
+        anchor = None
+    else:
+        # The decision in the engaging cycle (decideCommonTrackStart): the
+        # common home move, the longest of the joints' own from the
+        # anchors just taken; refused 2 when the track does not fit in the
+        # window with it. Refused 1 (a joint's anchor outside its soft
+        # limits) cannot be recomputed: the limits are not logged.
+        anchor = [q[j][k_engage] for j in J]
+        d = [first[j] - anchor[j] for j in J]
+        dd = [TRACK_F6_TOL + unc_first[j] for j in J]
+        home_lo = max(track_home_duration(max(0.0, abs(d[j]) - dd[j]))
+                      for j in J)
+        home_hi = max(track_home_duration(abs(d[j]) + dd[j]) for j in J)
+        need_lo = track_needed_window(home_lo, dur - dur_tol) - TRACK_EPS
+        need_hi = track_needed_window(home_hi, dur + dur_tol) + TRACK_EPS
+        farthest = max(J, key=lambda j: abs(d[j]))
+        if refused == 2:
+            assert need_hi > window, (
+                "track_summary refused=2 (the track does not fit in the "
+                "window), but from the anchors (the engaging row's readings)"
+                f" the common home move takes at most {home_hi:.6f} s and "
+                f"the track needs at most {need_hi:.6f} s, within the "
+                f"{window:g} s window")
+        elif refused == 0:
+            assert need_lo <= window, (
+                "track_summary refused=0, but from the anchors (the engaging "
+                f"row's readings) the common home move takes at least "
+                f"{home_lo:.6f} s and the track needs at least "
+                f"{need_lo:.6f} s, more than the {window:g} s window (the "
+                "app refuses it there: refused=2)")
+
+    if not set_:
+        # No track: state 0 on every row, every reference its anchor at rest
+        # (a hold), and every summary key at its default.
+        moved = next((k for k in range(n) if st[k] != T_NONE), None)
+        assert moved is None, (
+            f"{where(moved)}: a track state, but track_summary says set=0")
+        for k in range(quiet_to + 1, n):
+            for j in J:
+                assert abs(qref[j][k] - anchor[j]) <= 1e-9 \
+                    and dqref[j][k] == 0.0 and ddqref[j][k] == 0.0, (
+                    f"{where(k)}: {ARM_TITLES[j]}'s reference "
+                    f"{rows[k][f'pd_q_ref{j}']} (rate "
+                    f"{rows[k][f'pd_dq_ref{j}']}) is not its anchor "
+                    f"{rows[k_engage][f'q{j}']} at rest (no track)")
+        for key, value in (("state", T_NONE), ("t_start", -1.0),
+                           ("home_T", -1.0), ("motion_t0", -1.0),
+                           ("arrival_joint", -1), ("arrival_by_speed", 0),
+                           ("arrival_value", 0.0), ("arrival_t", -1.0),
+                           ("loss_joint", -1), ("loss_error", 0.0),
+                           ("loss_since", -1.0), ("loss_t", -1.0),
+                           ("stall_joint", -1), ("stall_progress", 0.0),
+                           ("stall_error", 0.0), ("stall_since", -1.0),
+                           ("stall_t", -1.0), ("bad_sample", 0)):
+            assert f[key] == value, (
+                f"track_summary {key}={f[key]}, but the track was never set "
+                f"({value:g} expected)")
+        if k_engage is None:
+            return "track never set (no engaging row)"
+        if refused == 1:
+            return ("track refused at the engaging row (an anchor outside "
+                    "its soft limits: not recomputed, the limits are not "
+                    "logged), every arm joint held at its anchor")
+        if refused == 2:
+            return (f"track refused at the engaging row (from the anchors "
+                    f"the track needs {need_lo:.3f}..{need_hi:.3f} s, more "
+                    f"than the {window:g} s window), every arm joint held "
+                    "at its anchor")
+        return ("track NOT set (the controller refused it), every arm joint "
+                "held at its anchor")
+
+    # The track is set: pending from the row after the engaging one.
+    assert k_engage is not None
+    if k_engage + 1 < n:
+        assert st[k_engage + 1] == T_PENDING, (
+            f"{where(k_engage + 1)}: the row after the engaging one, with "
+            "the track set, is not pending (1)")
+    T = f["home_T"]
+    assert home_lo - TRACK_F6_TOL <= T <= home_hi + TRACK_F6_TOL, (
+        f"track_summary home_T={T:.6f}, JointPd's formula gives "
+        f"{home_lo:.6f}..{home_hi:.6f} s: the longest of the arm joints' "
+        "home moves from their anchors (the engaging row's readings) to "
+        f"the motion's first frame ({ARM_TITLES[farthest]} the farthest, "
+        f"{math.degrees(abs(d[farthest])):.2f} degrees)")
+    marker_rt = engage_t - (fb[k_engage] - fb[k_marker])
+    delay = TRACK_SETTINGS["start_delay_s"]
+    assert abs(f["t_start"] - delay - marker_rt) <= TRACK_SUMMARY_T_TOL, (
+        f"track_summary t_start={f['t_start']:.6f}, not the marker's run "
+        f"time {marker_rt:.6f} + {delay:g} s")
+    home = [TrackHome(anchor[j], first[j], T) for j in J]
+    rest = TRACK_SETTINGS["home_rest_s"]
+    home_end = delay + T  # after the marker
+    decide = home_end + rest
+    watch_from = decide - TRACK_SETTINGS["arrival_dwell_s"]
+    tol_T = TRACK_RUN_T_TOL + TRACK_F6_TOL + TRACK_EPS  # home_T's %.6f
+    tol_D = TRACK_RUN_T_TOL + TRACK_EPS
+    tol_M = TRACK_RUN_T_TOL + dur_tol + TRACK_EPS  # the duration's %.9g
+    # The motion's references without the replay: check_track's bounds per
+    # joint (its column's range and peak speed, which the app took on a
+    # 1 ms grid, and what the spline may pass between two grid points).
+    spacing = track["frame_dt_s"] / track["speed"]
+    bounds = []
+    for j in J:
+        a = arm[j]
+        if spacing > 2.0 * TRACK_GRID_S:
+            a_max = a["peak_accel_rad_s2"] / (1.0 - TRACK_GRID_S / spacing)
+            half = 0.5 * TRACK_GRID_S
+            over_q = a_max * half * half / 2.0
+            over_v = 2.0 * a_max / spacing * half * half / 2.0
+        else:
+            over_q = over_v = math.inf  # (no bound from the grid)
+        bounds.append({
+            "peak_v": a["peak_speed_rad_s"] * (1.0 + TRACK_G9_REL) + over_v,
+            "lo_q": a["min_rad"] - TRACK_G9_REL * abs(a["min_rad"]) - over_q
+            - TRACK_F6_TOL - TRACK_EPS,
+            "hi_q": a["max_rad"] + TRACK_G9_REL * abs(a["max_rad"]) + over_q
+            + TRACK_F6_TOL + TRACK_EPS})
+    # The replay (--track-motion): a tracking row's motion time is its
+    # stamp less the motion's first row's, within ARM_REPLAY_T_TOL of the
+    # app's (its own t - trk_t0_); the tolerances the module's constants
+    # explain, per joint from its spline's largest acceleration and jerk,
+    # and the step sample() makes to 0 just outside the motion.
+    dT = ARM_REPLAY_T_TOL
+    if arm_replay:
+        accel_max = [arm_motion.accel_bound(j) for j in J]
+        jerk_max = [arm_motion.jerk_bound(j) for j in J]
+        edge = [arm_motion.edge_accel(j) for j in J]
+
+    def replayed(k):
+        """The recorded motion at row k's motion time: (time, q, dq, ddq)
+        of every column, the time clamped into the motion."""
+        s_m = fb[k] - fb[k_track]
+        return (s_m,) + tuple(arm_motion.sample(min(max(s_m, 0.0), m_dur)))
+
+    def replay_tol(j, s_m, dq, ddq):
+        """The tolerances of joint j's reference, rate and acceleration at
+        motion time s_m, given the motion's rate dq and acceleration ddq
+        there."""
+        step = edge[j] if s_m < dT or s_m > m_dur - dT else 0.0
+        return ((abs(dq) + accel_max[j] * dT) * dT + TRACK_F6_TOL
+                + TRACK_EPS,
+                (abs(ddq) + jerk_max[j] * dT) * dT + TRACK_F6_TOL
+                + TRACK_EPS,
+                jerk_max[j] * dT + step + TRACK_F9_TOL + TRACK_EPS)
+
+    def at_rest(k, j, value, tol, what):
+        assert abs(qref[j][k] - value) <= tol and dqref[j][k] == 0.0 \
+            and ddqref[j][k] == 0.0, (
+            f"{where(k)}: {ARM_TITLES[j]}'s reference "
+            f"{rows[k][f'pd_q_ref{j}']} (rate {rows[k][f'pd_dq_ref{j}']}, "
+            f"acceleration {rows[k][f'pd_ddq_ref{j}']}) is not {what} "
+            f"{value:.9g} at rest")
+
+    def in_motion_range(k, j, value, extra=0.0):
+        b = bounds[j]
+        assert b["lo_q"] - extra <= value <= b["hi_q"] + extra, (
+            f"{where(k)}: {ARM_TITLES[j]}'s motion reference {value:.6f} "
+            f"outside its column's range [{arm[j]['min_rad']:.9g}, "
+            f"{arm[j]['max_rad']:.9g}]")
+
+    def motion_step_ok(k, j, k_prev, value, extra=0.0):
+        step = abs(value - qref[j][k_prev])
+        bound = bounds[j]["peak_v"] * (fb[k] - fb[k_prev] + TRACK_RUN_T_TOL) \
+            + 2 * TRACK_F6_TOL + TRACK_EPS + extra
+        assert step <= bound, (
+            f"{where(k)}: {ARM_TITLES[j]}'s motion reference moved "
+            f"{step:.6f} rad since {where(k_prev)}, more than its peak "
+            f"speed allows ({bound:.6f})")
+
+    # The watches that end the track in a hold (JointPd's trackUpdate,
+    # after the timed changes, while the state is the home move or the
+    # motion): the loss watch over every joint, then the stall watch over
+    # every joint, each recording the first joint in index order. Their
+    # comparisons are replayed with the rows' print: where one is within
+    # it of its bound both ways are kept (the loss watch's possible start
+    # rows, check_track's; the stall watch's (push, start row) pairs).
+    loss_limit = TRACK_SETTINGS["loss_error_rad"]
+    loss_time = TRACK_SETTINGS["loss_time_s"]
+    stall_time = ARM_STALL_SETTINGS["stall_time_s"]
+    stall_progress = ARM_STALL_SETTINGS["stall_progress_rad"]
+    # the progress: two readings' %.6f
+    prog_tol = 2 * TRACK_F6_TOL + TRACK_EPS
+    losses = [{None} for _ in J]
+    stalls = [{(0, None)} for _ in J]
+
+    def moving_ref(k, c0, j):
+        """The reference joint j had in row k's update before a hold ended
+        it (the row shows the hold) in state c0, the home move or the
+        motion: (value, tolerance)."""
+        if c0 == T_HOME:
+            return home[j].at(since_marker(k) - delay)[0], home[j].tol_q
+        if arm_replay:
+            s_m, mq, mdq, mddq = replayed(k)
+            return mq[j], replay_tol(j, s_m, mdq[j], mddq[j])[0]
+        # without the replay: next to the row before's, within the joint's
+        # peak speed
+        return qref[j][k - 1], bounds[j]["peak_v"] * (
+            fb[k] - fb[k - 1] + TRACK_RUN_T_TOL) + 2 * TRACK_F6_TOL \
+            + TRACK_EPS
+
+    def loss_options(k, j, err, err_tol):
+        """Joint j's loss watch in row k's update with the error err
+        (within err_tol): its possible start rows after the update without
+        firing, and those with which it fires."""
+        within = abs(err) <= loss_limit - err_tol
+        over = abs(err) > loss_limit + err_tol
+        after = set()
+        for h in losses[j]:
+            if not over:
+                after.add(None)
+            if not within:
+                after.add(k if h is None else h)
+        quiet = {h for h in after
+                 if h is None or fb[k] - fb[h] - loss_time < TRACK_RUN_T_TOL}
+        fires = {h for h in after if h is not None
+                 and fb[k] - fb[h] - loss_time > -TRACK_RUN_T_TOL}
+        return quiet, fires
+
+    def stall_options(k, j):
+        """Joint j's stall watch in row k's update: the push (the cap's
+        flag and the capped feedback's sign of the update before, its row),
+        its possible (push, start row) pairs after the update without
+        firing, and the start rows with which it fires (with the progress
+        then)."""
+        push = (0 if not flags[j][k - 1] & ARM_FLAG_CAP
+                else 1 if tau[j][k - 1] > 0.0 else -1)
+        quiet, fires = set(), {}
+        for sp, h in stalls[j]:
+            if push == 0:
+                quiet.add((0, None))
+            elif push != sp:
+                quiet.add((push, k))
+            else:
+                progress = push * (q[j][k] - q[j][h])
+                if progress + prog_tol >= stall_progress:
+                    quiet.add((push, k))  # closer: the watch starts again
+                if progress - prog_tol < stall_progress:
+                    dt = fb[k] - fb[h]
+                    if dt - stall_time < TRACK_RUN_T_TOL:
+                        quiet.add((sp, h))
+                    if dt - stall_time > -TRACK_RUN_T_TOL:
+                        fires[h] = progress
+        return push, quiet, fires
+
+    def watches(k, c0, from_row):
+        """Row k's watches in state c0: per joint the loss watch's
+        (quiet, fires) and the stall watch's (push, quiet, fires); the
+        errors against the row's own references (from_row: the row stays
+        in c0) or against the moving ones (moving_ref)."""
+        loss = []
+        for j in J:
+            if from_row:
+                err, err_tol = q[j][k] - qref[j][k], 2 * TRACK_F6_TOL \
+                    + TRACK_EPS
+            else:
+                ref, ref_tol = moving_ref(k, c0, j)
+                err, err_tol = q[j][k] - ref, TRACK_F6_TOL + ref_tol \
+                    + TRACK_EPS
+            loss.append(loss_options(k, j, err, err_tol))
+        return loss, [stall_options(k, j) for j in J]
+
+    def loss_said(k, j, fires):
+        return (f"{where(k)}: {ARM_TITLES[j]} has been more than "
+                f"{loss_limit:.6f} rad off its reference since "
+                f"{where(min(fires))}, for {loss_time:g} s: JointPd's loss "
+                "watch holds the track here (7)")
+
+    def stall_said(k, j, push, fires):
+        h = min(fires)
+        return (f"{where(k)}: {ARM_TITLES[j]}'s feedback has been at its cap "
+                f"({'positive' if push > 0 else 'negative'}; pd_flags{j} "
+                f"bit 0 in the update before) since {where(h)} without coming "
+                f"{stall_progress:.6f} rad closer to its reference (progress "
+                f"{fires[h]:+.6f} rad), for {stall_time:g} s: JointPd's stall "
+                "watch holds the track here (7)")
+
+    def must_hold(k, loss, stall):
+        """A watch that fires whatever the print's rounding: its words."""
+        for j in J:
+            if not loss[j][0]:
+                return loss_said(k, j, loss[j][1])
+        for j in J:
+            if not stall[j][1]:
+                return stall_said(k, j, stall[j][0], stall[j][2])
+        return None
+
+    # The states row by row: only JointPd's changes, each at its time (a
+    # boundary within the stamps' rounding may fall either way), the
+    # watches before the logged state is taken (a watch that fires in an
+    # update that stays in the home move or the motion holds the track
+    # there), and the references each state gives; the arrival watch
+    # alongside.
+    k_track = k_decide = k_done = k_hold = None
+    hold_watch = None  # the held row's watches, before its update
+    hold_stalls = None  # ... and the stall watch's pairs before it
+    watched = []  # (row, surely watched, per joint (position, speed) fails)
+    tol_a = TRACK_SETTINGS["arrival_tol_rad"]
+    spd_a = TRACK_SETTINGS["arrival_speed_rad_s"]
+    for k in range(k_engage + 1, n):
+        p, c = (st[k - 1] if k > k_engage + 1 else T_PENDING), st[k]
+        s = since_marker(k)
+        if c != p:
+            assert c in TRACK_NEXT[p], (
+                f"{where(k)}: pd_track_state {p} -> {c} "
+                f"({TRACK_STATES[p]} -> {TRACK_STATES[c]}), not a change "
+                "JointPd makes")
+        if p in (T_HOME, T_TRACKING) and c not in (p, T_HELD):
+            # The update left the home move or the motion by its time: when
+            # it could not (its time not yet come), it stayed, and a watch
+            # that fires there held the track.
+            timely = (s - home_end > -tol_T if p == T_HOME
+                      else f["bad_sample"]
+                      or fb[k] - fb[k_track] - dur > -tol_M)
+            if not timely:
+                said = must_hold(k, *watches(k, p, False))
+                assert said is None, said
+        if p == T_PENDING:
+            if c == p:
+                assert s - delay <= tol_D, (
+                    f"{where(k)}: still pending {s - delay:.6f} s after "
+                    "t_start")
+            else:
+                assert s - delay > -tol_D, (
+                    f"{where(k)}: the home move started "
+                    f"{delay - s:.6f} s before t_start")
+        elif p == T_HOME:
+            if c == T_REST:
+                assert s - home_end > -tol_T, (
+                    f"{where(k)}: at rest {home_end - s:.6f} s before the "
+                    "home move's end")
+            else:  # still in the home move (staying, or held there)
+                assert s - home_end < tol_T, (
+                    f"{where(k)}: still in the home move "
+                    f"{s - home_end:.6f} s after its end")
+        elif p == T_REST:
+            if c == p:
+                assert s - decide < tol_T, (
+                    f"{where(k)}: still at rest {s - decide:.6f} s after the "
+                    "deciding time")
+            else:
+                assert s - decide > -tol_T, (
+                    f"{where(k)}: decided {decide - s:.6f} s before the "
+                    "deciding time")
+        elif p == T_TRACKING:
+            elapsed = fb[k] - fb[k_track]
+            if c == T_DONE and not f["bad_sample"]:
+                assert elapsed - dur > -tol_M, (
+                    f"{where(k)}: the motion over {dur - elapsed:.6f} s "
+                    "before its duration")
+            elif c != T_DONE:
+                assert elapsed - dur < tol_M, (
+                    f"{where(k)}: still following the motion "
+                    f"{elapsed - dur:.6f} s after its duration")
+        if c != p:
+            if c in (T_TRACKING, T_NOT_ARRIVED):
+                k_decide = k
+            if c == T_TRACKING:
+                k_track = k
+            elif c == T_DONE:
+                k_done = k
+            elif c in (T_NOT_ARRIVED, T_HELD):
+                k_hold = k
+        # The arrival watch: the rest's rows from its start (dwell before
+        # the deciding time) and the deciding row; every joint, its
+        # position before its speed.
+        if c == T_REST or k == k_decide:
+            sure = k == k_decide or s - watch_from >= tol_T
+            if sure or s - watch_from > -tol_T:
+                per = []
+                for j in J:
+                    off = abs(q[j][k] - first[j])
+                    v = abs(vel[j][k])
+                    per.append(((off > tol_a + tol_first[j],
+                                 off > tol_a - tol_first[j]),
+                                (v > spd_a + TRACK_F6_TOL + TRACK_EPS,
+                                 v > spd_a - TRACK_F6_TOL - TRACK_EPS)))
+                watched.append((k, sure, per))
+        # The loss and the stall watch: in an update that stays in the home
+        # move or the motion (the row's references are the moving ones),
+        # neither fires; in the held row's, one did (checked with the
+        # summary below); in every other state the stall watch rests.
+        if c in (T_HOME, T_TRACKING):
+            loss, stall = watches(k, c, True)
+            said = must_hold(k, loss, stall)
+            assert said is None, said
+            losses = [entry[0] for entry in loss]
+            stalls = [entry[1] for entry in stall]
+            assert all(len(x) <= ARM_MAX_HYPOTHESES for x in losses) \
+                and all(len(x) <= ARM_MAX_HYPOTHESES for x in stalls), (
+                f"{where(k)}: more than {ARM_MAX_HYPOTHESES} ways the "
+                "watches' comparisons within the print may have gone (not "
+                "replayed)")
+        elif c == T_HELD and k == k_hold:
+            hold_stalls = [set(x) for x in stalls]
+            hold_watch = watches(k, p, False)
+            stalls = [{(0, None)} for _ in J]
+        else:
+            stalls = [{(0, None)} for _ in J]
+        # The reference each state gives, every joint.
+        if c in (T_NONE, T_PENDING):
+            for j in J:
+                at_rest(k, j, anchor[j], 1e-9, "its anchor")
+        elif c == T_HOME:
+            for j in J:
+                ref, dref, ddref = home[j].at(s - delay)
+                assert abs(qref[j][k] - ref) <= home[j].tol_q \
+                    and abs(dqref[j][k] - dref) <= home[j].tol_dq \
+                    and abs(ddqref[j][k] - ddref) <= home[j].tol_ddq, (
+                    f"{where(k)}: {ARM_TITLES[j]}'s reference "
+                    f"{rows[k][f'pd_q_ref{j}']} (rate "
+                    f"{rows[k][f'pd_dq_ref{j}']}, acceleration "
+                    f"{rows[k][f'pd_ddq_ref{j}']}) is not the home move's "
+                    f"{ref:.6f} ({dref:.6f}, {ddref:.9f}) "
+                    f"{s - delay:.6f} s after t_start")
+                assert abs(dqref[j][k]) \
+                    <= TRACK_SETTINGS["home_peak_speed_rad_s"] \
+                    + TRACK_F6_TOL + TRACK_EPS \
+                    and abs(ddqref[j][k]) \
+                    <= TRACK_SETTINGS["home_peak_accel_rad_s2"] \
+                    + TRACK_F9_TOL + TRACK_EPS, (
+                    f"{where(k)}: {ARM_TITLES[j]}'s home move rate "
+                    f"{rows[k][f'pd_dq_ref{j}']} or acceleration "
+                    f"{rows[k][f'pd_ddq_ref{j}']} past its peaks")
+        elif c == T_REST:
+            for j in J:
+                at_rest(k, j, first[j], tol_first[j], "its first frame")
+        elif c == T_TRACKING:
+            if arm_replay:
+                # every joint's reference, rate and acceleration against
+                # the recorded motion at the row's motion time
+                s_m, mq, mdq, mddq = replayed(k)
+                off = []
+                for j in J:
+                    t_q, t_dq, t_ddq = replay_tol(j, s_m, mdq[j], mddq[j])
+                    if not (abs(qref[j][k] - mq[j]) <= t_q
+                            and abs(dqref[j][k] - mdq[j]) <= t_dq
+                            and abs(ddqref[j][k] - mddq[j]) <= t_ddq):
+                        off.append(
+                            f"{ARM_TITLES[j]}'s pd_q_ref{j} "
+                            f"{rows[k][f'pd_q_ref{j}']} (pd_dq_ref{j} "
+                            f"{rows[k][f'pd_dq_ref{j}']}, pd_ddq_ref{j} "
+                            f"{rows[k][f'pd_ddq_ref{j}']}) is not the "
+                            f"motion's {mq[j]:.6f} ({mdq[j]:.6f}, "
+                            f"{mddq[j]:.9f}; within {t_q:.1e}, {t_dq:.1e}, "
+                            f"{t_ddq:.1e})")
+                assert not off, (
+                    f"{where(k)}: the recorded motion (--track-motion) "
+                    f"replayed {s_m:.6f} s after its start: "
+                    + "; ".join(off))
+            for j in J:
+                if k == k_track:
+                    # the motion's time 0: its first frame, at rest
+                    assert abs(qref[j][k] - first[j]) <= tol_first[j] \
+                        and abs(dqref[j][k]) <= TRACK_F6_TOL + TRACK_EPS, (
+                        f"{where(k)}: {ARM_TITLES[j]}'s first motion "
+                        f"reference {rows[k][f'pd_q_ref{j}']} (rate "
+                        f"{rows[k][f'pd_dq_ref{j}']}) is not its first frame "
+                        f"{first[j]:.9g} at rest")
+                else:
+                    motion_step_ok(k, j, k - 1, qref[j][k])
+                in_motion_range(k, j, qref[j][k])
+                assert abs(dqref[j][k]) <= bounds[j]["peak_v"] \
+                    + TRACK_F6_TOL + TRACK_EPS, (
+                    f"{where(k)}: {ARM_TITLES[j]}'s motion rate "
+                    f"{rows[k][f'pd_dq_ref{j}']} above its peak "
+                    f"{arm[j]['peak_speed_rad_s']:.9g}")
+        elif c == T_DONE:
+            for j in J:
+                if f["bad_sample"]:
+                    # the reference of the update before, at rest
+                    at_rest(k, j, qref[j][k_done - 1] if k == k_done
+                            else qref[j][k_done], 1e-9,
+                            "the last tracking row's reference")
+                else:
+                    at_rest(k, j, last[j], tol_last[j], "its last frame")
+        else:  # not arrived, or held: each joint's reading, at rest
+            for j in J:
+                at_rest(k, j, q[j][k_hold], 1e-9,
+                        "its reading in the row that held it")
+
+    # The arrival watch's outcome: the motion started (4) when no watched
+    # reading left its joint's first frame's band or read a velocity
+    # estimate past the arrival speed, not arrived (6) otherwise, with the
+    # first such reading recorded (in a row, the joints in index order,
+    # each its position before its speed).
+    def sure_break(entry):
+        """The first (joint, by speed) that surely broke the watch in the
+        entry's row, or None."""
+        _, sure, per = entry
+        if sure:
+            for j in J:
+                for by_speed in (False, True):
+                    if per[j][by_speed][0]:
+                        return j, by_speed
+        return None
+
+    def broke_words(k, j):
+        return (f"{ARM_TITLES[j]} read {rows[k][f'q{j}']} "
+                f"({q[j][k] - first[j]:+.6f} rad off its first frame), "
+                f"velocity estimate {rows[k][f'pd_v{j}']}")
+
+    last_state = T_PENDING if k_engage == n - 1 else st[-1]
+    last_rowless = rowless and f["state"] != last_state
+    A = f["arrival_joint"]
+    if A < 0:
+        assert f["arrival_by_speed"] == 0 and f["arrival_value"] == 0.0 \
+            and f["arrival_t"] == -1.0, (
+            "track_summary: no arrival joint, but an arrival kind, value or "
+            "time")
+        bad = next((e for e in watched if sure_break(e) is not None), None)
+        if bad is not None:
+            raise AssertionError(
+                f"{where(bad[0])}: {broke_words(bad[0], sure_break(bad)[0])},"
+                " in the arrival watch, but track_summary records no "
+                "arrival reading")
+        assert k_decide is None or st[k_decide] == T_TRACKING, (
+            f"{where(k_decide)}: not arrived, but track_summary records no "
+            "arrival reading")
+        arrival = ""
+    else:
+        k_a = next((e[0] for e in watched if near(f["arrival_t"], e[0])),
+                   None)
+        if k_a is None:
+            assert last_rowless and f["arrival_t"] > rt(n - 1) \
+                - TRACK_SUMMARY_T_TOL, (
+                f"track_summary arrival_t={f['arrival_t']:.6f}, no row of "
+                "the arrival watch has that run time")
+        else:
+            bad = next((e for e in watched
+                        if e[0] < k_a and sure_break(e) is not None), None)
+            assert bad is None, (
+                f"{where(bad[0])}: a reading that broke the arrival watch "
+                f"({broke_words(bad[0], sure_break(bad)[0])}) before the "
+                f"one track_summary records ({where(k_a)})")
+            per = next(e[2] for e in watched if e[0] == k_a)
+            by_speed = bool(f["arrival_by_speed"])
+            # every check before the recorded one in JointPd's order holds
+            # (within the print)
+            for j in J:
+                for kind in (False, True):
+                    if (j, kind) == (A, by_speed):
+                        break
+                    assert not per[j][kind][0], (
+                        f"track_summary arrival_joint={A} arrival_by_speed="
+                        f"{f['arrival_by_speed']}, but in {where(k_a)} "
+                        f"{broke_words(k_a, j)} broke the watch first (the "
+                        "joints in index order, each its position before "
+                        "its speed)")
+                else:
+                    continue
+                break
+            if by_speed:
+                ok = per[A][1][1] and abs(f["arrival_value"] - vel[A][k_a]) \
+                    <= 2 * TRACK_F6_TOL + TRACK_EPS
+            else:
+                ok = per[A][0][1] and abs(
+                    f["arrival_value"] - (q[A][k_a] - first[A])) \
+                    <= tol_first[A] + TRACK_F6_TOL
+            assert ok, (
+                f"track_summary arrival_joint={A} arrival_by_speed="
+                f"{f['arrival_by_speed']} arrival_value="
+                f"{f['arrival_value']:.6f}: in {where(k_a)} "
+                f"{broke_words(k_a, A)}")
+            assert k_decide is None or st[k_decide] == T_NOT_ARRIVED, (
+                f"{where(k_decide)}: the motion started although "
+                f"track_summary records an arrival reading ({where(k_a)})")
+        arrival = (f"{ARM_TITLES[A]}'s " + ("velocity estimate"
+                                            if f["arrival_by_speed"]
+                                            else "position")
+                   + f" {f['arrival_value']:+.6f} at t={f['arrival_t']:.3f} s")
+
+    # The hold: the loss watch's or the stall watch's (never both: the
+    # stall watch does not run once the loss watch held the track), its
+    # joint the first in index order that fired, its record against the
+    # held row: the start of its stretch, the moving reference the error
+    # was taken against (the row shows the hold), the progress.
+    L, S = f["loss_joint"], f["stall_joint"]
+    if L < 0:
+        assert f["loss_error"] == 0.0 and f["loss_since"] == -1.0 \
+            and f["loss_t"] == -1.0, (
+            "track_summary: no loss joint, but a loss error or time")
+    if S < 0:
+        assert f["stall_progress"] == 0.0 and f["stall_error"] == 0.0 \
+            and f["stall_since"] == -1.0 and f["stall_t"] == -1.0, (
+            "track_summary: no stall joint, but a stall's progress, error "
+            "or time")
+    assert L < 0 or S < 0, (
+        f"track_summary loss_joint={L} and stall_joint={S}: the stall watch "
+        "does not run once the loss watch held the track")
+    held = k_hold is not None and st[k_hold] == T_HELD
+    lost = ""
+    if not held:
+        assert (L < 0 and S < 0) or (
+            last_rowless and f["state"] == T_HELD
+            and f["loss_t" if L >= 0 else "stall_t"]
+            > rt(n - 1) - TRACK_SUMMARY_T_TOL), (
+            f"track_summary records a {'loss' if L >= 0 else 'stall'} "
+            f"({ARM_TITLES[max(L, S)]}), but no row is held by it (7)")
+        if L >= 0 or S >= 0:
+            lost = (f"; TRACK {'LOST' if L >= 0 else 'STALLED'} at t="
+                    f"{f['loss_t' if L >= 0 else 'stall_t']:.3f} s (no row)")
+    else:
+        k = k_hold
+        p = st[k - 1]
+        loss, stall = hold_watch
+        ref_err_tol = 2 * TRACK_F6_TOL + TRACK_EPS
+        if L >= 0:
+            for j in range(L):
+                assert loss[j][0], (
+                    f"{loss_said(k, j, loss[j][1])}, before {ARM_TITLES[L]}, "
+                    f"which track_summary records (loss_joint={L})")
+            assert loss[L][1], (
+                f"{where(k)}: the track held (7) as lost on {ARM_TITLES[L]} "
+                f"(track_summary loss_joint={L}), but it had not been more "
+                f"than {loss_limit:.6f} rad off its reference for "
+                f"{loss_time:g} s")
+            assert any(near(f["loss_since"], h) for h in loss[L][1]), (
+                f"track_summary loss_since={f['loss_since']:.6f}, the run of "
+                f"{ARM_TITLES[L]}'s errors over the limit may have started "
+                "at " + ", ".join(f"{rt(h):.6f}" for h in sorted(loss[L][1])))
+            assert near(f["loss_t"], k), (
+                f"track_summary loss_t={f['loss_t']:.6f}, the held row's run "
+                f"time is {rt(k):.6f}")
+            ref, ref_tol = moving_ref(k, p, L)
+            assert abs(f["loss_error"] - (q[L][k] - ref)) \
+                <= ref_tol + ref_err_tol, (
+                f"track_summary loss_error={f['loss_error']:.6f}: "
+                f"{ARM_TITLES[L]} read {rows[k][f'q{L}']} in {where(k)}, its "
+                f"moving reference there is {ref:.6f}")
+            assert abs(f["loss_error"]) \
+                > loss_limit - TRACK_F6_TOL - TRACK_EPS, (
+                f"track_summary loss_error={f['loss_error']:.6f}, within the "
+                f"{loss_limit:.6f} rad limit")
+            lost = (f"; TRACK LOST at t={f['loss_t']:.3f} s during the "
+                    + ("home move" if p == T_HOME else "motion")
+                    + f" ({ARM_TITLES[L]} {f['loss_error']:+.4f} rad off "
+                    f"since t={f['loss_since']:.3f} s)")
+        elif S >= 0:
+            for j in J:
+                assert loss[j][0], (
+                    f"{loss_said(k, j, loss[j][1])} (the loss watch runs "
+                    "before the stall watch: the track was lost, but "
+                    f"track_summary records a stall, stall_joint={S})")
+            for j in range(S):
+                assert stall[j][1], (
+                    f"{stall_said(k, j, stall[j][0], stall[j][2])}, before "
+                    f"{ARM_TITLES[S]}, which track_summary records "
+                    f"(stall_joint={S})")
+            push, _, fires = stall[S]
+            if not fires:
+                if push == 0:
+                    why = (f"its cap did not act in the update before "
+                           f"({where(k - 1)}: pd_flags{S} "
+                           f"{rows[k - 1][f'pd_flags{S}']})")
+                else:
+                    starts = sorted(h for sp, h in hold_stalls[S]
+                                    if sp == push)
+                    why = ("its feedback at its cap "
+                           + (" or ".join(
+                               f"since {where(h)} ({fb[k] - fb[h]:.6f} s)"
+                               for h in starts) if starts
+                              else "only from the update before")
+                           + f", without coming {stall_progress:.6f} rad "
+                           f"closer, less than {stall_time:g} s (or it came "
+                           "closer)")
+                raise AssertionError(
+                    f"{where(k)}: the track held (7) as stalled on "
+                    f"{ARM_TITLES[S]} (track_summary stall_joint={S}), but "
+                    f"JointPd's stall watch does not fire on it here: {why}")
+            h_s = next((h for h in sorted(fires)
+                        if near(f["stall_since"], h)), None)
+            assert h_s is not None, (
+                f"track_summary stall_since={f['stall_since']:.6f}, the "
+                f"stall watch that fires on {ARM_TITLES[S]} in {where(k)} "
+                "started at "
+                + ", ".join(f"{rt(h):.6f}" for h in sorted(fires)))
+            assert abs(f["stall_progress"] - fires[h_s]) \
+                <= prog_tol + TRACK_F6_TOL, (
+                f"track_summary stall_progress={f['stall_progress']:.6f}, "
+                f"{ARM_TITLES[S]}'s progress since {where(h_s)} is "
+                f"{fires[h_s]:+.6f} rad")
+            assert near(f["stall_t"], k), (
+                f"track_summary stall_t={f['stall_t']:.6f}, the held row's "
+                f"run time is {rt(k):.6f}")
+            ref, ref_tol = moving_ref(k, p, S)
+            assert abs(f["stall_error"] - (q[S][k] - ref)) \
+                <= ref_tol + ref_err_tol, (
+                f"track_summary stall_error={f['stall_error']:.6f}: "
+                f"{ARM_TITLES[S]} read {rows[k][f'q{S}']} in {where(k)}, its "
+                f"moving reference there is {ref:.6f}")
+            lost = (f"; TRACK STALLED at t={f['stall_t']:.3f} s during the "
+                    + ("home move" if p == T_HOME else "motion")
+                    + f" ({ARM_TITLES[S]} at its cap since "
+                    f"t={f['stall_since']:.3f} s, {f['stall_error']:+.4f} rad "
+                    "off)")
+        else:
+            said = must_hold(k, loss, stall)
+            raise AssertionError(
+                f"{where(k)}: the track held (7), but track_summary records "
+                "neither a loss nor a stall"
+                + (f" ({said})" if said else
+                   " (and neither watch fires here)"))
+    # The summary's state and times.
+    assert f["state"] == last_state or (
+        rowless and f["state"] in TRACK_NEXT[last_state]), (
+        f"track_summary state={f['state']}, the last row's is {last_state}")
+    if k_track is not None:
+        assert near(f["motion_t0"], k_track), (
+            f"track_summary motion_t0={f['motion_t0']:.6f}, the motion's "
+            f"first row's run time is {rt(k_track):.6f}")
+    else:
+        assert f["motion_t0"] == -1.0 or (
+            last_rowless and f["motion_t0"] > rt(n - 1)
+            - TRACK_SUMMARY_T_TOL), (
+            f"track_summary motion_t0={f['motion_t0']:.6f}, but no row "
+            "follows the motion (4)")
+    if f["bad_sample"]:
+        assert f["state"] == T_DONE, (
+            f"track_summary bad_sample=1 with state={f['state']} (a bad "
+            "sample ends the track as done, 5)")
+    track_phrase = (f"track set (t_start={f['t_start']:.3f} s, one home "
+                    f"move of every arm joint over {T:.3f} s, the farthest "
+                    f"{ARM_TITLES[farthest]}, "
+                    f"{math.degrees(abs(d[farthest])):.1f} degrees)")
+    final = f["state"]
+    if final == T_PENDING:
+        outcome = "; the run ended before its home move"
+    elif final in (T_HOME, T_REST):
+        outcome = "; the run ended before the motion" + (
+            f" (an arrival reading recorded: {arrival})" if arrival else "")
+    elif final == T_TRACKING:
+        outcome = (f"; motion from t={f['motion_t0']:.3f} s, the run ended "
+                   "during it")
+    elif final == T_DONE:
+        outcome = (f"; motion followed from t={f['motion_t0']:.3f} s to its "
+                   + ("end on a bad sample (held there)" if f["bad_sample"]
+                      else "end, its last posture held"))
+    elif final == T_NOT_ARRIVED:
+        outcome = f"; NOT ARRIVED ({arrival}), held at the deciding readings"
+    else:
+        outcome = lost + ", held there"
+    tracking_rows = sum(1 for k in range(n) if st[k] == T_TRACKING)
+    if not arm_replay:
+        replay = "references NOT replayed"
+    elif tracking_rows:
+        replay = (f"every joint's references on the {tracking_rows} motion "
+                  "rows replayed against --track-motion")
+    else:
+        replay = ("no motion row to replay (the first frames and the "
+                  "columns' figures from --track-motion)")
+    return (f"{track_phrase}{outcome}; {replay}, {len(watched)} arrival-"
+            "watch rows")
+
+
+def check_arm(rows):
+    """x7_pd --joint all (run_mode arm-pd): every arm joint's PD columns on
+    every row and the summaries, as JointPd and the app make them: the
+    engagement, a hold's references or a track's (check_arm_track), each
+    joint's law and cap, with a track its feedforward (the rotor's and the
+    friction's terms recomputed from its reference: the log has no column
+    for them) and its effort limit, its flags and its summary's counts;
+    each joint's request the gravity term plus what the PD added, the
+    gripper's the gravity term alone, one value per posture; the motion
+    stop. The references come first: a row's law is checked against them
+    after. Returns the verdict's phrase."""
+    n = len(rows)
+    rowless = reply and fields["end"] == "command_rejected"
+    J = range(ARM_JOINTS)
+    for j in J:
+        assert float(rows[0][f"pd_v{j}"]) == 0.0, (
+            f"row 0: a velocity estimate of {ARM_TITLES[j]} (pd_v{j} "
+            f"{rows[0][f'pd_v{j}']}) in the first update")
+    k_marker, k_engage, engagement = pd_release_engagement(rows)
+    law_from = n if k_engage is None else k_engage
+    check_unengaged_rows(rows, law_from, [
+        (f"q{j}", str(j), f"pd_flags{j}", ARM_TITLES[j]) for j in J])
+
+    def column(name, j):
+        return [float(r[f"{name}{j}"]) for r in rows]
+
+    fb = [float(r["feedback_time"]) for r in rows]
+    q = [column("q", i) for i in range(DOF)]
+    qref = [column("pd_q_ref", j) for j in J]
+    dqref = [column("pd_dq_ref", j) for j in J]
+    vel = [column("pd_v", j) for j in J]
+    tau = [column("pd_tau", j) for j in J]
+    flags = [[int(r[f"pd_flags{j}"]) for r in rows] for j in J]
+    st = [int(r["pd_track_state"]) for r in rows] if pd_track else None
+
+    def where(k):
+        return (f"row {k} (t={rows[k]['t']}"
+                + (f", pd_track_state {st[k]})" if pd_track else ")"))
+
+    for j in J:
+        for k in range(n):
+            fl = flags[j][k]
+            assert 0 <= fl <= 7, (
+                f"{where(k)}: pd_flags{j} {rows[k][f'pd_flags{j}']} of "
+                f"{ARM_TITLES[j]} is not 0..7 (bit 0 its cap, bit 1 its "
+                "feedforward's bound, bit 2 its effort limit)")
+            assert pd_track or not fl & (ARM_FLAG_FF | ARM_FLAG_EFFORT), (
+                f"{where(k)}: pd_flags{j} {fl} says {ARM_TITLES[j]}'s "
+                "feedforward bound or effort limit acted in a hold (bits 1 "
+                "and 2: a track's only)")
+    if pd_track:
+        for k in range(n):
+            assert 0 <= st[k] < len(TRACK_STATES), (
+                f"row {k}: pd_track_state {st[k]}, not "
+                f"0..{len(TRACK_STATES) - 1}")
+        ddqref = [column("pd_ddq_ref", j) for j in J]
+        model = [column("pd_ff_model", j) for j in J]
+        tau_ff = [column("pd_tau_ff", j) for j in J]
+        applied = [column("pd_tau_applied", j) for j in J]
+        # The references, the states and the watches (the summary line).
+        motion = check_arm_track(rows, st, k_marker, k_engage, rowless,
+                                 evaluation_window_s, fb, q, qref, dqref,
+                                 ddqref, vel, tau, flags)
+    else:
+        # A hold: from the engaging row on, every joint's reference its
+        # anchor (that row's reading), at rest.
+        for k in range(law_from, n):
+            for j in J:
+                assert abs(qref[j][k] - q[j][k_engage]) <= 1e-9 \
+                    and dqref[j][k] == 0.0, (
+                    f"{where(k)}: {ARM_TITLES[j]}'s reference "
+                    f"{rows[k][f'pd_q_ref{j}']} (speed "
+                    f"{rows[k][f'pd_dq_ref{j}']}) is not its anchor "
+                    f"{rows[k_engage][f'q{j}']} (the engaging row's reading)")
+        motion = "hold"
+
+    # Ramps by the feedback stamps (1 us; the t column has 0.1 ms): the
+    # gains ramp in over ramp_s from the engaging update.
+    ramp_s = ELBOW_PD_RAMP_S
+
+    def ramp_range(k):
+        since = fb[k] - fb[k_engage]
+        return (min(1.0, max(0.0, (since - TRACK_RUN_T_TOL) / ramp_s)),
+                min(1.0, max(0.0, (since + TRACK_RUN_T_TOL) / ramp_s)))
+
+    blend = TRACK_SETTINGS["ff_blend_rad_s"]
+    # pd_tau's print: %.9f in a track, %.4f in a hold
+    tau_tol = TRACK_F9_TOL if pd_track else PD_TAU_TOL
+    counts = []
+    for j in J:
+        a = arm[j]
+        title = a["title"]
+        kp, kd, cap = a["kp"], a["kd"], a["cap"]
+        # the figures as printed (%.9g): exact for the table's and for any
+        # --gains of nine significant digits or fewer, within half a unit
+        # of the ninth otherwise
+        cap_unc = TRACK_G9_REL * cap + TRACK_EPS
+        cap_tol = tau_tol + cap_unc
+        cap_rows = ff_rows = effort_rows = 0
+        top = 0.0
+        for k in range(n):
+            r = rows[k]
+            fl = flags[j][k]
+            t_k = tau[j][k]
+            top = max(top, abs(t_k))
+            # The cap bounds the feedback torque, and a capped update sits
+            # at it.
+            assert abs(t_k) <= cap + cap_tol, (
+                f"{where(k)}: pd_tau{j} {r[f'pd_tau{j}']} above "
+                f"{title}'s {cap:g} Nm cap")
+            if fl & ARM_FLAG_CAP:
+                cap_rows += 1
+                assert abs(abs(t_k) - cap) <= cap_tol, (
+                    f"{where(k)}: pd_flags{j} {fl} says {title}'s cap acted "
+                    f"(bit 0), with pd_tau{j} {r[f'pd_tau{j}']}, not at the "
+                    f"{cap:g} Nm cap")
+            ff_rows += bool(fl & ARM_FLAG_FF)
+            effort_rows += bool(fl & ARM_FLAG_EFFORT)
+            if pd_track and k <= law_from:
+                # through the engaging row: every track column 0
+                assert ddqref[j][k] == 0.0 and model[j][k] == 0.0 \
+                    and tau_ff[j][k] == 0.0 and applied[j][k] == 0.0, (
+                    f"{where(k)}: a track column of {title} is not 0 up to "
+                    "and including the engaging row")
+            if k < law_from:
+                continue
+            # The law, from the row's own values (nine decimals with a
+            # track, four in a hold; the positions' and the speeds' %.6f
+            # times the gains), the ramp from the stamps; the cap bounds
+            # the result, and bit 0 says when it acted.
+            r_lo, r_hi = ramp_range(k)
+            e_q = qref[j][k] - q[j][k]
+            e_v = dqref[j][k] - vel[j][k]
+            unramped = kp * e_q + kd * e_v
+            law_tol = 2 * TRACK_F6_TOL * (kp + kd) + TRACK_G9_REL * (
+                kp * abs(e_q) + kd * abs(e_v)) + TRACK_EPS
+            raw_lo = min(r_lo * unramped, r_hi * unramped) - r_hi * law_tol
+            raw_hi = max(r_lo * unramped, r_hi * unramped) + r_hi * law_tol
+            lo, hi = track_clamp(raw_lo, cap), track_clamp(raw_hi, cap)
+            assert lo - cap_tol <= t_k <= hi + cap_tol, (
+                f"{where(k)}: pd_tau{j} {r[f'pd_tau{j}']} of {title} is not "
+                f"the law's {lo:.9f}..{hi:.9f}")
+            if raw_lo > cap + cap_unc or raw_hi < -cap - cap_unc:
+                assert fl & ARM_FLAG_CAP, (
+                    f"{where(k)}: {title}'s cap acted, pd_flags{j} {fl} says "
+                    "not (bit 0)")
+            elif -cap + cap_unc < raw_lo and raw_hi < cap - cap_unc:
+                assert not fl & ARM_FLAG_CAP, (
+                    f"{where(k)}: pd_flags{j} {fl} says {title}'s cap acted "
+                    "(bit 0), but the law is within it")
+            if not pd_track or k == k_engage:
+                continue
+            # The feedforward (a track's, from the home move on): the
+            # model's term (logged) plus the rotor's and the friction's,
+            # recomputed from the reference's acceleration and rate
+            # (rotor x pd_ddq_ref, the friction level x tanh(pd_dq_ref /
+            # blend): no load shares with --joint all), bounded at the
+            # joint's ff_limit_nm and ramped; bit 1 says when the bound
+            # acted. At rest the model's term is 0 too.
+            c = st[k]
+            rotor, friction = a["rotor"], a["friction"]
+            limit, effort = a["ff_limit"], a["effort"]
+            if c in (T_NONE, T_PENDING):
+                assert ddqref[j][k] == 0.0 and model[j][k] == 0.0 \
+                    and tau_ff[j][k] == 0.0 and not fl & ARM_FLAG_FF, (
+                    f"{where(k)}: a feedforward or a reference acceleration "
+                    f"of {title} before the home move")
+            else:
+                if c in (T_REST, T_DONE, T_NOT_ARRIVED, T_HELD):
+                    assert abs(model[j][k]) <= TRACK_F9_TOL, (
+                        f"{where(k)}: {title}'s model term at rest "
+                        f"(pd_ff_model{j} {r[f'pd_ff_model{j}']})")
+                f_unc = TRACK_G9_REL * friction
+                total_lo = (model[j][k] - TRACK_F9_TOL
+                            + rotor * (ddqref[j][k] - TRACK_F9_TOL)
+                            + (friction - f_unc) * math.tanh(
+                                (dqref[j][k] - TRACK_F6_TOL) / blend)
+                            - f_unc - TRACK_EPS)
+                total_hi = (model[j][k] + TRACK_F9_TOL
+                            + rotor * (ddqref[j][k] + TRACK_F9_TOL)
+                            + (friction + f_unc) * math.tanh(
+                                (dqref[j][k] + TRACK_F6_TOL) / blend)
+                            + f_unc + TRACK_EPS)
+                b_lo = track_clamp(total_lo, limit)
+                b_hi = track_clamp(total_hi, limit)
+                ff_lo = min(r_lo * b_lo, r_hi * b_lo)
+                ff_hi = max(r_lo * b_hi, r_hi * b_hi)
+                assert ff_lo - TRACK_F9_TOL - TRACK_EPS <= tau_ff[j][k] \
+                    <= ff_hi + TRACK_F9_TOL + TRACK_EPS, (
+                    f"{where(k)}: pd_tau_ff{j} {r[f'pd_tau_ff{j}']} of {title}"
+                    f" is not its feedforward (pd_ff_model{j} "
+                    f"{r[f'pd_ff_model{j}']} + {rotor:g} x pd_ddq_ref{j} "
+                    f"{r[f'pd_ddq_ref{j}']} + {friction:g} x tanh("
+                    f"pd_dq_ref{j} {r[f'pd_dq_ref{j}']} / {blend:g})) bounded "
+                    f"at {limit:g} Nm and ramped ({ff_lo:.9f}..{ff_hi:.9f})")
+                if total_lo > limit or total_hi < -limit:
+                    assert fl & ARM_FLAG_FF, (
+                        f"{where(k)}: {title}'s feedforward sums to "
+                        f"{total_lo:.9f}..{total_hi:.9f}, past its "
+                        f"{limit:g} Nm bound, and pd_flags{j} {fl} says not "
+                        "(bit 1)")
+                elif -limit < total_lo and total_hi < limit:
+                    assert not fl & ARM_FLAG_FF, (
+                        f"{where(k)}: pd_flags{j} {fl} says {title}'s "
+                        "feedforward bound acted (bit 1), but it sums to "
+                        f"{total_lo:.9f}..{total_hi:.9f}, within the bound")
+            # The torque added to gravity: pd_tau + pd_tau_ff, bounded at
+            # the effort limit while a track exists (never in state 0);
+            # bit 2 says when the limit acted.
+            total = t_k + tau_ff[j][k]
+            sum_tol = 2 * TRACK_F9_TOL + TRACK_G9_REL * effort + TRACK_EPS
+            if c == T_NONE:
+                assert not fl & ARM_FLAG_EFFORT, (
+                    f"{where(k)}: pd_flags{j} {fl} says {title}'s effort "
+                    "limit acted (bit 2) with no track")
+                expected = total
+            else:
+                expected = track_clamp(total, effort)
+                if abs(total) > effort + sum_tol:
+                    assert fl & ARM_FLAG_EFFORT, (
+                        f"{where(k)}: pd_tau{j} + pd_tau_ff{j} = "
+                        f"{total:.9f}, past {title}'s {effort:g} Nm effort "
+                        f"limit, and pd_flags{j} {fl} says not (bit 2)")
+                elif abs(total) < effort - sum_tol:
+                    assert not fl & ARM_FLAG_EFFORT, (
+                        f"{where(k)}: pd_flags{j} {fl} says {title}'s effort "
+                        f"limit acted (bit 2), but pd_tau{j} + pd_tau_ff{j} "
+                        f"= {total:.9f} is within it")
+            assert abs(applied[j][k] - expected) <= sum_tol + TRACK_F9_TOL, (
+                f"{where(k)}: pd_tau_applied{j} {r[f'pd_tau_applied{j}']} of "
+                f"{title} is not pd_tau{j} + pd_tau_ff{j} = {total:.9f} "
+                f"bounded at {effort:g} Nm ({expected:.9f})")
+        # The joint's summary: its flags' counts (every update has its row,
+        # but a last one whose command the arm refused), the limiter's rows
+        # on it.
+        for key, flagged, bit in (("clamped_updates", cap_rows, 0),
+                                  ("ff_clamped_updates", ff_rows, 1),
+                                  ("effort_clamped_updates", effort_rows, 2)):
+            assert flagged <= a[key] <= flagged + (1 if rowless else 0), (
+                f"pd_joint_summary of {title}: {key}={a[key]}, "
+                f"{flagged} rows with pd_flags{j} bit {bit}")
+        for key, col in (("limiter_clamped_rows", "clamped"),
+                         ("limiter_gated_rows", "gated")):
+            flagged = sum(r[f"{col}{j}"] == "1" for r in rows)
+            assert a[key] == flagged, (
+                f"pd_joint_summary of {title}: {key}={a[key]}, "
+                f"{flagged} rows with {col}{j}=1")
+        counts.append((cap_rows, ff_rows, effort_rows, top))
+    # Each arm joint's request is the gravity term at the row's posture plus
+    # what its PD added (pd_tau_applied with a track, pd_tau in a hold), the
+    # gripper's (joint 7, no PD) the gravity term alone: on rows with the
+    # same posture each must be one value. Within two prints of each
+    # (tau_request %.4f; pd_tau_applied %.9f, pd_tau in a hold %.4f).
+    keys = posture_keys(rows)
+    added = "pd_tau_applied" if pd_track else "pd_tau"
+    spread = (TRACK_GRAVITY_SPREAD_TOL if pd_track
+              else 4 * PD_TAU_TOL + TRACK_EPS)
+    postures = 0
+    for j in J:
+        part = applied[j] if pd_track else tau[j]
+        postures = gravity_per_posture(
+            rows, keys,
+            [float(rows[k][f"tau_request{j}"]) - part[k] for k in range(n)],
+            spread, where, f"tau_request{j} - {added}{j}",
+            f"{ARM_TITLES[j]}'s request is not the gravity term + "
+            f"{added}{j}")
+    gravity_per_posture(
+        rows, keys, [float(r[f"tau_request{DOF - 1}"]) for r in rows],
+        2 * PD_TAU_TOL + TRACK_EPS, where, f"tau_request{DOF - 1}",
+        f"the gripper's request (joint {DOF - 1}, no PD) is not its gravity "
+        "term alone")
+    limiter = "; limiter: " + ", ".join(
+        f"{PD_JOINT_NAMES[j]} {arm[j]['limiter_clamped_rows']}/"
+        f"{arm[j]['limiter_gated_rows']}" for j in J) + \
+        " clamped/gated rows"
+    motion_stop = "; " + check_motion_stop(rows, k_engage, pd_stop)
+    flags_words = (
+        "cap/feedforward bound/effort limit rows: " + ", ".join(
+            f"{PD_JOINT_NAMES[j]} {c[0]}/{c[1]}/{c[2]}"
+            for j, c in enumerate(counts))
+        if pd_track else
+        "cap rows: " + ", ".join(f"{PD_JOINT_NAMES[j]} {c[0]}"
+                                 for j, c in enumerate(counts)))
+    return (f", arm PD {pd_setting} verified ({engagement}; {motion}; "
+            f"velocity estimate "
+            f"{'with hysteresis' if pd_hysteresis else 'default'}; "
+            f"max |pd_tau| {max(c[3] for c in counts):.4f} Nm; {flags_words}; "
+            f"gravity term one value per posture over {postures} postures on "
+            f"every arm joint and the gripper{limiter}{motion_stop}); NEVER "
+            "acceptance evidence")
+
+
 pd_summary = ""
-if pd:
+if pd and pd_arm:
+    pd_summary = check_arm(rows)
+elif pd:
     cap = pd_cap  # the run's: candidate A's own, or the ladder's
     q_col = f"q{pd_joint}"
     k_engage = None  # the engaging row (anchor at release)
@@ -4979,49 +6706,14 @@ if pd:
         engagement = "anchor at start"
     else:
         # Anchor at release: the marker row's observer asks the PD to
-        # engage, and the next sample (the engaging row) anchors it.
-        engaged = pd_fields["engaged"] == 1
+        # engage, and the next sample (the engaging row) anchors it
+        # (pd_release_engagement).
         engage_t = pd_fields["engage_t"]
         move_refused = pd_fields["move_refused"] == 1
         amplitude = pd_fields["move_amplitude"]  # signed, as started
         assert float(rows[0]["pd_v"]) == 0.0, (
             "row 0: a velocity estimate in the first update")
-        k_marker = next((k for k, r in enumerate(rows)
-                         if r["released"] == "1"), None)
-        k_engage = None
-        if k_marker is None:
-            assert not engaged and engage_t == -1.0, (
-                f"pd_summary: the PD engaged (engaged="
-                f"{pd_fields['engaged']}, engage_t={engage_t}) without a "
-                "release marker")
-            engagement = "anchor at release, never engaged (no marker)"
-        elif k_marker + 1 < len(rows):
-            k_engage = k_marker + 1
-            t_engage_row = float(rows[k_engage]["t"])
-            assert engaged, (
-                "pd_summary: engaged=0, but the release marker has a next "
-                f"row (t={t_engage_row}), whose sample engages the PD")
-            assert abs(engage_t - t_engage_row) <= PD_TIME_TOL, (
-                f"pd_summary engage_t={engage_t} is not the engaging row's "
-                f"t={t_engage_row} (the row after the marker)")
-            engagement = f"anchor at release, engaged at t={engage_t:g} s"
-        elif engaged:
-            # The marker on the last row: its successor engaged the PD
-            # without a row only when the arm refused that cycle's command
-            # (the run ends there, before the observer).
-            assert reply and fields["end"] == "command_rejected", (
-                "pd_summary: the PD engaged after a marker on the last row, "
-                "and the run did not end on a refused command")
-            assert engage_t > t_marker, (
-                f"pd_summary engage_t={engage_t} is not after the marker "
-                f"at {t_marker}")
-            engagement = (f"anchor at release, engaged at t={engage_t:g} s "
-                          "with no row (command rejected)")
-        else:
-            assert engage_t == -1.0, (
-                f"pd_summary: engaged=0 with engage_t={engage_t}")
-            engagement = "anchor at release, never engaged (marker on the " \
-                "last row)"
+        k_marker, k_engage, engagement = pd_release_engagement(rows)
         # The motion: decided once, by the engaging row's observer, from
         # the anchor: started kMoveDelayS after the marker, or refused. The
         # step (x7_pd --step) is set or refused the same way, its delay
@@ -5181,32 +6873,8 @@ if pd:
         # repeats row 0's request on every joint, whatever its own position
         # (the sitting of 2026-12-01, b7-pos-08: the operator was still
         # placing the arm). Only that row, and only at t = 0 on both.
-        held_row = (len(rows) > 1 and float(rows[0]["t"]) == 0.0
-                    and float(rows[1]["t"]) == 0.0)
         law_from = len(rows) if k_engage is None else k_engage
-        for k in range(min(len(rows), law_from + 1)):
-            r = rows[k]
-            assert float(r["pd_tau"]) == 0.0 and r["pd_clamped"] == "0" \
-                and float(r["pd_dq_ref"]) == 0.0, (
-                    f"row {k} (t={r['t']}): PD feedback before it engaged "
-                    f"(pd_tau {r['pd_tau']}, pd_clamped {r['pd_clamped']}, "
-                    f"pd_dq_ref {r['pd_dq_ref']})")
-            if k == 1 and held_row:
-                assert r["pd_q_ref"] == rows[0]["pd_q_ref"], (
-                    f"row 1 (t={r['t']}, the repeated initial control "
-                    f"time): the reference {r['pd_q_ref']} is not row 0's "
-                    f"{rows[0]['pd_q_ref']} (held)")
-                for i in range(DOF):
-                    assert r[f"tau_request{i}"] == \
-                        rows[0][f"tau_request{i}"], (
-                            f"row 1 (t={r['t']}, the repeated initial "
-                            f"control time): tau_request{i} "
-                            f"{r[f'tau_request{i}']} is not row 0's "
-                            f"{rows[0][f'tau_request{i}']} (held)")
-                continue
-            assert abs(float(r["pd_q_ref"]) - float(r[q_col])) <= 1e-9, (
-                f"row {k} (t={r['t']}): the reference {r['pd_q_ref']} is "
-                f"not that row's {q_col} {r[q_col]} before the PD engaged")
+        check_unengaged_rows(rows, law_from, [(q_col, "", "pd_clamped", "")])
         anchor = (float(rows[k_engage][q_col]) if k_engage is not None
                   else None)
         if step_set:
@@ -5643,6 +7311,13 @@ if operator_end:
         ", operator-ended run verified (ended "
         f"{float(rows[-1]['t']) - t_marker:.2f} s after the marker; NEVER "
         "acceptance evidence)")
+if test_skip_replay:
+    # (a test's switch: every check passed but the replay, which did not
+    # run; no verdict, and an exit status no verdict has)
+    print(f"arm-PD log checked WITHOUT the replay of its references "
+          f"(--test-skip-replay): every other check passed; NOT a verdict"
+          f"{pd_summary}")
+    sys.exit(3)
 print(
     f"{PD_LABELS[pd_run_mode] if pd else 'float'} log ok: {len(rows)} rows, "
     f"{len(expected)} columns, "

@@ -45,6 +45,35 @@ and the refusals (exit 1: a hold
 log, not an x7_pd log, no "# track:" line, no pd_track_state column, a
 summary value that is not a number, no rows, a missing file; exit 2:
 wrong arguments).
+
+Logs of x7_pd --joint all --track (run_mode arm-pd), on the same rows and
+states: every arm joint j on its own column, its first frame
+-1.5 + 0.1 j and its anchor 0.1 above it, the home move straight down to
+it, reading first_rad + j + 1 counts at rest and on the deciding row, its
+reference a triangle up 0.1 rad at row 7751 in the motion (pd_dq_ref
++-0.08 rad/s, 0 on the motion's first row and the apex) but the twist's,
+which rests on its first frame (no moving row); the joint trails the home
+move by 0.002 rad (0.005 on row 5250), leads the motion by 0.01 rad
+(-0.03 - 0.001 j on row 8000 + 10 j) and its last frame by 0.002 rad.
+The pan's cap acts on rows 5300..5309 (pd_tau0 -0.7, its reading coming
+0.2 mrad a row closer: a 9 ms watch in the home move), the wrist's
+feedforward bound on rows 7300..7302 and its effort limit on row 8500.
+Checked: a completed run (COMPLETED; every joint's block named, its home
+move's largest error and time stalled, the deciding row's counts, the
+motion's largest error with where and when, its RMS over every row and
+over the moving rows, the mean, the end error, the time stalled and the
+fastest 50 ms speed on the motion's rows, the reference's range, the
+bounds from the flag bits, the residual; the run's fastest 50 ms speed,
+the watches naming no joint); a stalled run (the tilt at its cap with
+pd_tau1 +1 from row 7000 and its reading still, held from row 8001: TRACK
+STALLED naming it, its time stalled the watch's 1 s, the flex at its cap
+from row 7200 coming 0.01 rad closer every 0.3 s: 0.299 s, the others 0,
+the watches line with the stall's figures); a run the loss watch held,
+the tilt capped as in the stalled run (TRACK LOST naming the forearm, the
+tilt's time stalled ending a row before the hold: the loss watch decides
+first); NOT ARRIVED naming the elbow; and the refusals of an all-joint log
+(a hold, a missing "# pd_joint:" line, a missing pd_flags column, a
+summary without its stall keys).
 """
 
 import json
@@ -653,5 +682,380 @@ with tempfile.TemporaryDirectory() as d:
     assert r.returncode == 2 and "usage" in r.stderr, r.stderr
     r = run("a.csv", "b.csv")
     assert r.returncode == 2 and "usage" in r.stderr, r.stderr
+
+
+# x7_pd --joint all --track: every arm joint on its own column (the
+# docstring's all-joint logs).
+ARM_FIRST = [round(-1.5 + 0.1 * j, 6) for j in range(7)]
+STILL = 2  # the twist: its column rests on its first frame
+ARM_PD = ("pd_q_ref", "pd_dq_ref", "pd_v", "pd_tau", "pd_ddq_ref",
+          "pd_ff_model", "pd_tau_ff", "pd_tau_applied", "pd_flags")
+ARM_COLUMNS = (["t", "feedback_time", "released"]
+               + [f"q{j}" for j in range(8)]
+               + [f"{c}{j}" for j in range(7) for c in ARM_PD]
+               + ["pd_track_state"])
+ARM_SUMMARY = {
+    "set": "1", "refused": "0", "state": "5", "t_start": "5.000000",
+    "home_T": "0.500000", "motion_t0": "6.501000", "arrival_joint": "-1",
+    "arrival_by_speed": "0", "arrival_value": "0.000000", "arrival_t": "-1",
+    "loss_joint": "-1", "loss_error": "0.000000", "loss_since": "-1",
+    "loss_t": "-1", "stall_joint": "-1", "stall_progress": "0.000000",
+    "stall_error": "0.000000", "stall_since": "-1", "stall_t": "-1",
+    "bad_sample": "0"}
+PAN_CAP = {0: (range(5300, 5310), -0.7)}
+
+
+def arm_reference(j, k, state):
+    first = ARM_FIRST[j]
+    if state in (0, 1):
+        return first + 0.1
+    if state == 2:
+        return first + 0.1 - 0.1 * (k - HOME[0] + 1) / 500.0
+    if state == 4 and j != STILL:
+        return first + 0.1 * (1.0 - abs(k - 7751) / 1250.0)
+    return first  # rest, the twist's motion, after (last_rad = first_rad)
+
+
+def arm_dq_ref(j, k, state):
+    if state != 4 or j == STILL or k in (MOTION[0], 7751):
+        return 0.0
+    return 0.08 if k < 7751 else -0.08
+
+
+def arm_reading(j, k, state, ref):
+    first = ARM_FIRST[j]
+    if state in (0, 1):
+        return first + 0.1  # the anchor
+    if state == 2:
+        return ref + (0.005 if k == 5250 else 0.002)
+    if state == 3 or (state == 4 and k == MOTION[0]):
+        return first + (j + 1) * LSB
+    if state == 4:
+        return ref + (-0.03 - 0.001 * j if k == 8000 + 10 * j else 0.01)
+    return ref + 0.002  # after the motion
+
+
+def write_arm_log(d, name, *, state=default_state, summary=None,
+                  motion="track", readings=None, capped=PAN_CAP,
+                  pd_lines=range(7), columns=ARM_COLUMNS, end=10000):
+    """An x7_pd --joint all log (run_mode arm-pd) on the rows above. A held
+    row (state 6 or 7) reads, and is referenced at, each joint's reading
+    of the row before the first; readings: {joint: f(k, q) -> its reading
+    on row k, q the pattern's}; capped: {joint: (rows, pd_tau there)}, its
+    cap's rows (pd_tau 0 elsewhere); pd_lines: the joints given a
+    "# pd_joint:" line; summary: track_summary keys over ARM_SUMMARY's (a
+    None value drops the key)."""
+    readings = readings or {}
+    lines = ["# run_mode: arm-pd", "# loop: reply",
+             "# pd: joints=0-6 level=A vel_tau_s=0.003 vel_hyst_rad=0 "
+             f"vel_res_tau_s=0 ramp_s=0.5 motion={motion} move_delay_s=3 "
+             "anchor=release"]
+    for j in pd_lines:
+        first = ARM_FIRST[j]
+        top = first if j == STILL else round(first + 0.1, 6)
+        lines.append(f"# pd_joint: joint={j} name={JOINT_NAMES[j]} kp=8 "
+                     f"kd=0.25 cap_nm=1 gains=table first_rad={first:.9g} "
+                     f"last_rad={first:.9g} min_rad={first:.9g} "
+                     f"max_rad={top:.9g} peak_speed_rad_s=0.08 "
+                     "peak_accel_rad_s2=0 ff_rotor_kgm2=0.02 "
+                     "ff_friction_nm=0.1 ff_limit_nm=1 effort_limit_nm=1.5")
+    lines.append("# track: file_sha256=" + "0" * 64 + " frames=251 "
+                 "frame_dt_s=0.01 duration_s=2.5 speed=1 smooth_window=5 "
+                 "smooth_passes=3 rest_frames=20 start_delay_s=3 "
+                 "home_peak_speed_rad_s=0.25 home_peak_accel_rad_s2=1 "
+                 "home_rest_s=1 arrival_tol_rad=0.0872664626 "
+                 "arrival_dwell_s=0.5 arrival_speed_rad_s=0.5 "
+                 "loss_error_rad=0.34906585 loss_time_s=0.5 stall_time_s=1 "
+                 "stall_progress_rad=0.00872664626 ff_model=1 "
+                 "ff_blend_rad_s=0.02 speed_stop_rad_s=4 tail_s=1")
+    lines.append("# motion_stop: displacement_rad=none speed_rad_s=4 "
+                 "speed_window_s=0.05 joints=0-6 from=release")
+    lines.append(",".join(columns))
+    held, last = None, [0.0] * 7
+    for k in range(end + 1):
+        s = state(k)
+        q = [0.0] * 8
+        q[7] = 0.5 * math.sin(k / 300.0)
+        cell = {"t": f"{k / 1000:.4f}",
+                "feedback_time": f"{1000 + k / 1000:.6f}",
+                "released": str(int(k >= MARKER)),
+                "pd_track_state": str(s)}
+        if s in (6, 7) and held is None:
+            held = list(last)
+        for j in range(7):
+            if held is not None:
+                ref = q[j] = held[j]
+            else:
+                ref = arm_reference(j, k, s)
+                q[j] = arm_reading(j, k, s, ref)
+                if j in readings:
+                    q[j] = readings[j](k, q[j])
+            last[j] = q[j]
+            rows_capped, tau_capped = capped.get(j, ((), 0.0))
+            cap = k in rows_capped
+            flags = (int(cap) | (2 if j == 6 and 7300 <= k <= 7302 else 0)
+                     | (4 if j == 6 and k == 8500 else 0))
+            cell.update({
+                f"pd_q_ref{j}": f"{ref:.6f}",
+                f"pd_dq_ref{j}": "0.000000" if held is not None
+                else f"{arm_dq_ref(j, k, s):.6f}",
+                f"pd_v{j}": "0.000000",
+                f"pd_tau{j}": f"{tau_capped if cap else 0.0:.9f}",
+                f"pd_ddq_ref{j}": "0.000000000",
+                f"pd_ff_model{j}": "0.000000000",
+                f"pd_tau_ff{j}": "0.000000000",
+                f"pd_tau_applied{j}": "0.000000000",
+                f"pd_flags{j}": str(flags)})
+        cell.update({f"q{j}": f"{q[j]:.6f}" for j in range(8)})
+        if k not in MISSING:
+            lines.append(",".join(cell[c] for c in columns))
+    lines.append("# reply_paced: end=observer_veto rows=9997")
+    lines.append("# pd_summary: engaged=1 engage_t=2.001000")
+    for j in range(7):
+        lines.append(f"# pd_joint_summary: joint={j} clamped_updates=0 "
+                     "ff_clamped_updates=0 effort_clamped_updates=0 "
+                     "limiter_clamped_rows=0 limiter_gated_rows=0")
+    fields = dict(ARM_SUMMARY, **(summary or {}))
+    lines.append("# track_summary: " + " ".join(
+        f"{k}={v}" for k, v in fields.items() if v is not None))
+    lines.append(f"# motion_stop_summary: {STOP_NONE} armed=1 "
+                 "max_displacement_rad=0,0,0,0,0,0,0 "
+                 "max_speed_rad_s=0,0,0,0,0,0,0")
+    path = pathlib.Path(d) / name
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+def motion_figures(j):
+    """The hand figures of joint j's motion in the completed run: its
+    errors on rows 6501..9000 are (j + 1) counts on the first, the dip on
+    row 8000 + 10 j and 0.01 rad elsewhere; the moving rows leave out the
+    first and the apex (7751)."""
+    dip = -0.03 - 0.001 * j
+    first = (j + 1) * LSB
+    rms = math.sqrt((first ** 2 + dip ** 2 + 2498 * 0.01 ** 2) / 2500)
+    moving = math.sqrt((dip ** 2 + 2497 * 0.01 ** 2) / 2498)
+    mean = (first + dip + 2498 * 0.01) / 2500
+    # the fastest 50 ms: the dip's row against the row 50 ms before (the
+    # reference 4 mrad lower on a moving column)
+    fast = ((0.0 if j == STILL else -0.004) + dip - 0.01) / 0.05
+    return dip, rms, moving, mean, fast
+
+
+with tempfile.TemporaryDirectory() as d:
+    # COMPLETED: every joint's block.
+    path = write_arm_log(d, "arm_completed.csv")
+    r, out = report(path), text(path)
+    lines = out.splitlines()
+    assert lines[0] == (f"{path}: x7_pd --joint all --track on every arm "
+                        "joint (q0 to q6); a plain report, no verdict"), \
+        lines[0]
+    assert lines[1:3] == ["outcome: COMPLETED", "  the motion followed from "
+                          "t=6.501 s to its end, its last frame held"], \
+        lines[1:3]
+    assert r["outcome"] == "COMPLETED" and "joint" not in r, r["outcome"]
+    has(out, "home move: one for every arm joint over home_T 0.500000 s "
+             "(rows t=5.0010..5.5000 s)")
+    has(out, "motion: 2500 rows, t=6.5010..9.0000 s")
+    has(out, "watches (track_summary state=5, done):")
+    has(out, "  arrival  within 5.00 deg and 0.5 rad/s: no joint named")
+    has(out, "  loss     20.00 deg for 0.5 s: no joint named")
+    has(out, "  stall    0.50 deg closer in 1 s: no joint named")
+    # the run's fastest 50 ms: the wrist's dip (row 8060), 1.0 rad/s down
+    f50 = r["speed"]["fastest_50ms"]
+    assert f50["joint"] == 6, f50
+    near(f50["value"], -1.0, 1e-6)
+    near(f50["t"], 8.06)
+    has(out, "speed: fastest 50 ms mean speed after the marker -1.0000 rad/s "
+             "on joint 6 at t=8.0600 s, the stop limit 4 rad/s")
+    has(out, "residual (each joint's below): the log's last second, "
+             "t=9.0000..10.0000 s, 997 rows, tracking, done")
+    assert [x["joint"] for x in r["joints"]] == list(range(7))
+    for x in r["joints"]:
+        j = x["joint"]
+        assert x["name"] == JOINT_NAMES[j], x["name"]
+        assert f"{JOINT_NAMES[j]} (joint {j}): first frame " in out, j
+        h = x["home"]
+        near(h["anchor"], ARM_FIRST[j] + 0.1, 1e-9)
+        near(h["distance_rad"], -0.1, 1e-9)
+        near(h["largest_error_deg"], math.degrees(0.005), 1e-4)
+        near(h["largest_error_t"], 5.25)
+        # the pan's cap: rows 5300..5309 push down, the watch from row 5301
+        # to 5310 (its reading 1.8 mrad closer: never 0.5 deg)
+        near(h["stalled_s"], 0.009 if j == 0 else 0.0, 1e-9)
+        a = x["arrival"]
+        near(a["t"], 6.501)
+        near(a["counts"], j + 1, 2e-3)
+        assert a["state"] == "tracking", a
+        m = x["motion"]
+        dip, rms, moving, mean, fast = motion_figures(j)
+        assert m["rows"] == 2500, m["rows"]
+        near(m["largest_deg"], math.degrees(dip), 1e-4)
+        near(m["largest_t"], 8.0 + 0.01 * j)
+        near(m["rms_deg"], math.degrees(rms), 1e-4)
+        if j == STILL:
+            assert m["moving_rows"] == 0 and m["rms_moving_deg"] is None, m
+        else:
+            assert m["moving_rows"] == 2498, m["moving_rows"]
+            near(m["rms_moving_deg"], math.degrees(moving), 1e-4)
+        near(m["mean_deg"], math.degrees(mean), 1e-4)
+        near(m["end_deg"], math.degrees(0.01), 1e-4)
+        near(m["end_t"], 9.0)
+        near(m["stalled_s"], 0.0)
+        near(m["fastest_50ms"]["value"], fast, 1e-6)
+        near(m["fastest_50ms"]["t"], 8.0 + 0.01 * j)
+        near(m["ref_min_rad"], ARM_FIRST[j], 1e-9)
+        near(m["ref_max_rad"], ARM_FIRST[j] + (0 if j == STILL else 0.1),
+             1e-6)
+        assert x["bound_rows"] == {
+            "pd_clamped": 10 if j == 0 else 0,
+            "pd_ff_clamped": 3 if j == 6 else 0,
+            "pd_effort_clamped": 1 if j == 6 else 0}, (j, x["bound_rows"])
+        res = x["residual"]
+        assert res["rows"] == 997, res
+        near(res["mean_deg"], math.degrees((0.01 + 996 * 0.002) / 997), 1e-5)
+    # the pan's block, line by line (its motion's RMS, mean and fastest 50 ms
+    # those of motion_figures(0))
+    i = lines.index("pan (joint 0): first frame -1.500000 rad (-85.94 deg), "
+                    "last -1.500000 rad, range -1.500000..-1.400000 rad")
+    assert lines[i + 1:i + 7] == [
+        "  home move: from the anchor -1.400000 rad, -0.100000 rad (-5.73 "
+        "deg); largest q0 - pd_q_ref0 +0.286 deg at t=5.2500 s; stalled "
+        "0.0090 s",
+        "  arrival: on the deciding row (t=6.5010 s, tracking) q0 - "
+        "first_rad +0.088 deg (+1.00 counts)",
+        "  motion: q0 - pd_q_ref0 largest -1.719 deg at t=8.0000 s (1.499 s "
+        "into the motion; reference -1.419920 rad, reading -1.449920 rad); "
+        "RMS 0.574 deg over its 2500 rows, 0.574 deg over the 2498 moving "
+        "(pd_dq_ref0 not 0); mean +0.572 deg; at its end (t=9.0000 s) "
+        "+0.573 deg",
+        "  motion: stalled 0 s; fastest 50 ms mean speed -0.8800 rad/s at "
+        "t=8.0000 s; the reference's range -1.500000..-1.400000 rad (its "
+        "column's -1.500000..-1.400000)",
+        "  bounds acted: the PD's cap (pd_flags0 bit 0) on 10 rows, the "
+        "feedforward's bound (pd_flags0 bit 1) on 0 rows, the effort limit "
+        "(pd_flags0 bit 2) on 0 rows",
+        "  residual: mean q0 - pd_q_ref0 over the last second +0.115 deg "
+        "(+1.31 counts)"], lines[i + 1:i + 7]
+    assert lines[i + 7].startswith("tilt (joint 1): first frame -1.400000 "), \
+        lines[i + 7]
+    # the twist's still column: no moving row
+    assert any(line.startswith("  motion: q2 - pd_q_ref2 largest ")
+               and "; RMS 0.574 deg over its 2500 rows, no moving row "
+               "(pd_dq_ref2 not 0); " in line for line in lines), out
+    has(out, "  bounds acted: the PD's cap (pd_flags6 bit 0) on 0 rows, the "
+             "feedforward's bound (pd_flags6 bit 1) on 3 rows, the effort "
+             "limit (pd_flags6 bit 2) on 1 rows")
+    assert lines[-3:] == [
+        "row intervals (feedback_time stamps, from the marker's row): "
+        "largest 4.000 ms ending at t=9.5030 s, 1 over 2 ms of 7996",
+        "motion stop: did not fire",
+        "contact is not recorded: this reports the rows, not whether the "
+        "hands were off"], lines[-3:]
+
+    # TRACK STALLED: the tilt at its cap pushing up from row 7000, its
+    # reading still; held from row 8001 (its error there -0.03016 rad).
+    # The flex at its cap pushing down from row 7200, its reading 0.01 rad
+    # lower on rows 7500 and 7800 (the watch starts again each time).
+    tilt_still = ARM_FIRST[1] + 0.1 * (1.0 - abs(6999 - 7751) / 1250.0) + 0.01
+    flex_base = ARM_FIRST[5] + 0.1 * (1.0 - abs(7199 - 7751) / 1250.0) + 0.01
+
+    def tilt(k, q):
+        return tilt_still if k >= 7000 else q
+
+    def flex(k, q):
+        return flex_base - 0.01 * ((k - 7200) // 300) if k >= 7200 else q
+    caps = {**PAN_CAP, 1: (range(7000, 8001), 1.0),
+            5: (range(7200, 8000), -0.5)}
+    stall = {"state": "7", "stall_joint": "1", "stall_progress": "0.000000",
+             "stall_error": "-0.030160", "stall_since": "7.001000",
+             "stall_t": "8.001000"}
+    path = write_arm_log(d, "arm_stall.csv", state=states_until(8000, 7),
+                         summary=stall, readings={1: tilt, 5: flex},
+                         capped=caps)
+    r, out = report(path), text(path)
+    assert r["outcome"] == "TRACK STALLED", r["outcome"]
+    assert out.splitlines()[1:3] == [
+        "outcome: TRACK STALLED",
+        "  the tilt (joint 1) at its feedback cap from t=7.001 s without "
+        "coming closer: +0.000000 rad (+0.00 deg) closer, -0.0302 rad "
+        "(-1.73 deg) off its reference; every arm joint held at t=8.001 s "
+        "during the motion"], out.splitlines()[1:3]
+    has(out, "watches (track_summary state=7, held):")
+    has(out, "  stall    0.50 deg closer in 1 s: the tilt (joint 1), progress "
+             "+0.000000 rad (+0.00 deg), error -0.030160 rad (-1.73 deg), "
+             "since t=7.001 s, at t=8.001 s")
+    has(out, "motion: 1500 rows, t=6.5010..8.0000 s")
+    stalled = {x["joint"]: x["motion"]["stalled_s"] for x in r["joints"]}
+    near(stalled.pop(1), 1.0, 1e-9)   # rows 7001..8001
+    near(stalled.pop(5), 0.299, 1e-9)  # rows 7500..7799
+    assert all(v == 0.0 for v in stalled.values()), stalled
+    tilt_r = r["joints"][1]
+    near(tilt_r["motion"]["end_deg"], math.degrees(
+        tilt_still - (ARM_FIRST[1] + 0.1 * (1.0 - 249 / 1250.0))), 1e-4)
+    assert tilt_r["bound_rows"]["pd_clamped"] == 1001, tilt_r["bound_rows"]
+    assert r["joints"][5]["bound_rows"]["pd_clamped"] == 800
+    assert any(line.startswith("  motion: stalled 1.0000 s; ")
+               for line in out.splitlines()), out
+    assert any(line.startswith("  motion: stalled 0.2990 s; ")
+               for line in out.splitlines()), out
+    # every joint held on its reading of row 8000: no residual
+    for x in r["joints"]:
+        near(x["residual"]["mean_deg"], 0.0, 1e-9)
+
+    # TRACK LOST (the loss watch on the forearm, the tilt capped as above):
+    # the loss watch decides first, so the hold row did not run the stall
+    # watch: the tilt's time stalled ends on row 8000
+    path = write_arm_log(d, "arm_lost.csv", state=states_until(8000, 7),
+                         summary={"state": "7", "loss_joint": "4",
+                                  "loss_error": "-0.400000",
+                                  "loss_since": "7.500000",
+                                  "loss_t": "8.001000"},
+                         readings={1: tilt}, capped=caps)
+    r, out = report(path), text(path)
+    assert r["outcome"] == "TRACK LOST", r["outcome"]
+    has(out, "  the forearm (joint 4) -0.4000 rad (-22.92 deg) off its "
+             "reference since t=7.500 s, every arm joint held at t=8.001 s "
+             "during the motion")
+    has(out, "  loss     20.00 deg for 0.5 s: the forearm (joint 4), error "
+             "-0.400000 rad (-22.92 deg) since t=7.500 s, at t=8.001 s")
+    near(r["joints"][1]["motion"]["stalled_s"], 0.999, 1e-9)
+
+    # NOT ARRIVED on the elbow: every joint held at its deciding reading
+    path = write_arm_log(d, "arm_not_arrived.csv",
+                         state=states_until(REST[1], 6),
+                         summary={"state": "6", "motion_t0": "-1",
+                                  "arrival_joint": "3",
+                                  "arrival_value": "0.100000",
+                                  "arrival_t": "6.000000"})
+    r, out = report(path), text(path)
+    assert r["outcome"] == "NOT ARRIVED", r["outcome"]
+    has(out, "  the arrival watch broke at t=6.000 s on the elbow (joint 3): "
+             "position +0.100000 rad (+5.73 deg) off the first frame; every "
+             "arm joint held at its deciding reading")
+    has(out, "  arrival  within 5.00 deg and 0.5 rad/s: the elbow (joint 3), "
+             "position +0.100000 rad (+5.73 deg) off its first frame at "
+             "t=6.000 s")
+    has(out, "motion: not reached")
+    for x in r["joints"]:
+        assert x["motion"] is None and x["arrival"]["state"] == \
+            "not arrived", x
+        near(x["arrival"]["counts"], x["joint"] + 1, 2e-3)
+
+    # the refusals of an all-joint log (exit 1, nothing on stdout)
+    for path, words in (
+            (write_arm_log(d, "arm_hold.csv", motion="hold"),
+             "motion=hold, not a track run (x7_pd --track)"),
+            (write_arm_log(d, "arm_no_wrist.csv", pd_lines=range(6)),
+             "no \"# pd_joint:\" line for joint 6"),
+            (write_arm_log(d, "arm_no_flags.csv", columns=[
+                c for c in ARM_COLUMNS if c != "pd_flags3"]),
+             "no column pd_flags3"),
+            (write_arm_log(d, "arm_no_stall.csv",
+                           summary={"stall_joint": None}),
+             "the \"# track_summary:\" line has no stall_joint")):
+        r = run(path)
+        assert r.returncode == 1 and words in r.stderr, (path, r.stderr)
+        assert r.stdout == "", r.stdout
 
 print("pd track regressions OK")

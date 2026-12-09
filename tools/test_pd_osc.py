@@ -43,6 +43,20 @@ and at -31 (the direction); a hold too short for a quiet stretch
 and the quiet hold's JSON equal to the table's but for the header's cap; a
 log without a marker (exit 3); and the refusals (not an x7_pd log, wrong
 arguments: exit 2).
+
+Logs of x7_pd --joint all (run_mode arm-pd, every arm joint under the PD,
+its columns q<j>, pd_q_ref<j>, pd_tau<j>, pd_flags<j>): a quiet hold of
+every joint (no flag, one block per joint named with its cap, each with
+its ten quiet windows); the tilt swinging and capped (capped-at-rest and
+swinging-at-rest naming the tilt alone, the flex's feedforward and effort
+bits on every row no cap); the elbow and the wrist capped (one
+capped-at-rest line naming both); the forearm reading 40 degrees off its
+reference (off-reference for it, and no passive-travel: no arm joint is
+outside the PD); a completed track (no flag, the spans in every block); a
+stalled one, the tilt at its cap for a second of the motion and held
+(at-the-cap naming the tilt, track-incomplete); the JSON (a list of
+joints, each with its stretches and windows); a log without a marker
+(exit 3) and one without a joint's pd_flags column (exit 2).
 """
 
 import json
@@ -480,7 +494,165 @@ def main():
         code, _, err = run(str(pathlib.Path(d) / "absent.csv"))
         check(code == 2, f"absent log: {code}")
 
+    with tempfile.TemporaryDirectory() as d:
+        arm_cases(d)
+
     print("pd osc regressions OK")
+
+
+ARM_NAMES = ("pan", "tilt", "twist", "elbow", "forearm", "flex", "wrist")
+ARM_CAPS = (1, 1, 1, 1, 0.5, 0.5, 0.5)
+
+
+def write_arm_log(d, name, *, kind="hold", t_end=20.0, errors=None,
+                  capped=None, bits=None, states=None, final_state=5,
+                  columns_out=()):
+    """An x7_pd --joint all log (run_mode arm-pd), every arm joint j under
+    the PD on its reference 0.1 j rad. errors: {joint: f(t) -> its error
+    [counts]} after the marker; capped: {joint: f(t) -> bool}, the rows
+    its cap acted in (pd_flags bit 0, its pd_tau then 0.5, else 0.05);
+    bits: {joint: f(t) -> pd_flags' other bits}; states(t): a track's
+    pd_track_state; columns_out: columns left out of the log."""
+    errors, capped, bits = errors or {}, capped or {}, bits or {}
+    lines = ["# run_mode: arm-pd",
+             "# pd: joints=0-6 level=A vel_tau_s=0.003 vel_hyst_rad=0 "
+             f"vel_res_tau_s=0 ramp_s=0.5 motion={kind} move_delay_s=3 "
+             "anchor=release"]
+    for j in range(7):
+        lines.append(f"# pd_joint: joint={j} name={ARM_NAMES[j]} kp=5 "
+                     f"kd=0.25 cap_nm={ARM_CAPS[j]:g} gains=table")
+    lines.append("# motion_stop: displacement_rad=0.523599 speed_rad_s=2 "
+                 "speed_window_s=0.05 joints=0-6 from=release")
+    columns = (["t", "released"] + [f"q{j}" for j in range(7)]
+               + [f"{c}{j}" for j in range(7)
+                  for c in ("pd_q_ref", "pd_dq_ref", "pd_v", "pd_tau",
+                            "pd_flags")]
+               + (["pd_track_state"] if kind == "track" else []))
+    keep = [c not in columns_out for c in columns]
+    lines.append(",".join(c for c, k in zip(columns, keep) if k))
+    for i in range(int(round(t_end / DT)) + 1):
+        t = i * DT
+        released = int(t >= MARKER - 1e-9)
+        q, pd = [], []
+        for j in range(7):
+            ref = 0.1 * j
+            e = errors[j](t) if j in errors and released else 0.0
+            cap = int(bool(j in capped and released and capped[j](t)))
+            flags = cap | (bits[j](t) if j in bits and released else 0)
+            q.append(f"{ref + e * LSB:.6f}")
+            pd += [f"{ref:.6f}", "0.000000", "0.000000",
+                   f"{0.5 if cap else 0.05:.4f}", str(flags)]
+        cells = [f"{t:.4f}", str(released)] + q + pd
+        if kind == "track":
+            cells.append(str(states(t) if released else 0))
+        lines.append(",".join(c for c, k in zip(cells, keep) if k))
+    lines.append("# pd_summary: engaged=1 engage_t=3.001000")
+    for j in range(7):
+        lines.append(f"# pd_joint_summary: joint={j} clamped_updates=0 "
+                     "ff_clamped_updates=0 effort_clamped_updates=0 "
+                     "limiter_clamped_rows=0 limiter_gated_rows=0")
+    if kind == "track":
+        lines.append(f"# track_summary: set=1 refused=0 state={final_state} "
+                     f"stall_joint={1 if final_state == 7 else -1} "
+                     "bad_sample=0")
+    lines.append("# motion_stop_summary: stopped=0 kind=none armed=1 "
+                 "max_speed_rad_s=" + ",".join(["0.0307"] * 7))
+    path = pathlib.Path(d) / name
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+def arm_cases(d):
+    flicker = swing(0.6, 37.0, 0.0)
+    quiet = {j: flicker for j in range(7)}
+    code, out, _ = run(write_arm_log(d, "arm-hold.csv", errors=quiet))
+    lines = out.splitlines()
+    check(code == 0 and "no flag" in out and lines[0] == (
+        "arm-hold.csv: joints 0-6 (x7_pd --joint all), hold, 20001 rows, "
+        "release at 3.00 s, last row at 20.00 s"),
+        f"quiet hold of every joint: {code}\n{out}")
+    titles = [line for line in lines if " (joint " in line]
+    check(titles == [f"{n} (joint {j}), cap {ARM_CAPS[j]:g} Nm"
+                     for j, n in enumerate(ARM_NAMES)],
+          f"a block per joint: {titles}")
+    check(out.count("| yes") == 70, f"each joint's ten quiet windows\n{out}")
+
+    # the tilt swings at the cap; the flex's other bounds act on every row
+    code, out, _ = run(write_arm_log(
+        d, "arm-swing.csv", errors={**quiet, 1: swing(10.0, 5.0, 7.0)},
+        capped={1: lambda t: 7.0 - 1e-9 <= t < 9.0 - 1e-9
+                and round(t * 1000) % 10 == 0},
+        bits={5: lambda t: 6}))
+    found = [line for line in out.splitlines() if line.startswith("FLAG ")]
+    check(code == 1 and flags(out) == ["capped-at-rest", "swinging-at-rest"]
+          and all(line.split(": ", 1)[1].startswith("tilt (joint 1): ")
+                  and "; " not in line for line in found)
+          and "FLAG capped-at-rest: tilt (joint 1): released: 200 rows"
+          in found,
+          f"the tilt swinging: {code}\n{found}")
+
+    # two joints capped: one line names both
+    code, out, _ = run(write_arm_log(
+        d, "arm-two.csv", errors=quiet,
+        capped={3: lambda t: 5.0 - 1e-9 <= t < 5.003 - 1e-9,
+                6: lambda t: 8.0 - 1e-9 <= t < 8.01 - 1e-9}))
+    check(code == 1 and flags(out) == ["capped-at-rest"]
+          and "FLAG capped-at-rest: elbow (joint 3): released: 3 rows; wrist "
+          "(joint 6): released: 10 rows" in out.splitlines(),
+          f"two joints capped: {code}\n{out}")
+
+    # the forearm 40 degrees off its reference: off-reference for it, and
+    # no passive-travel (every arm joint is a PD joint)
+    off = math.radians(40.0) / LSB
+    code, out, _ = run(write_arm_log(
+        d, "arm-off.csv", errors={**quiet, 4: lambda t: off}))
+    check(code == 1 and flags(out) == ["off-reference"]
+          and "FLAG off-reference: forearm (joint 4): released: +40.00 deg "
+          "in the second from t=5.00 s" in out.splitlines()
+          and "largest travel" not in out,
+          f"the forearm off its reference: {code}\n{out}")
+
+    # a completed track, and a stalled one (the tilt at its cap for a
+    # second of the motion, then held)
+    code, out, _ = run(write_arm_log(d, "arm-track.csv", kind="track",
+                                     states=track_states, errors=quiet))
+    check(code == 0 and all(out.count(f"\n{name} ") == 7 * n for name, n in
+                            (("waiting", 3), ("home", 2), ("rest", 1),
+                             ("motion", 6))),
+          f"a completed track of every joint: {code}\n{out}")
+
+    def stalled(t):
+        return 7 if t >= MARKER + 10.0 else track_states(t)
+    code, out, _ = run(write_arm_log(
+        d, "arm-stall.csv", kind="track", states=stalled, final_state=7,
+        errors=quiet, capped={1: lambda t: MARKER + 9.0 <= t
+                              < MARKER + 10.0}))
+    check(code == 1 and flags(out) == ["at-the-cap", "track-incomplete"]
+          and "FLAG at-the-cap: tilt (joint 1): moving: 1000 rows in the "
+          "second from t=12.00 s" in out.splitlines()
+          and "FLAG track-incomplete: state 7" in out.splitlines(),
+          f"a stalled track: {code}\n{out}")
+    code, out, _ = run(str(pathlib.Path(d) / "arm-stall.csv"), "--json")
+    r = json.loads(out)
+    check("joint" not in r and [x["joint"] for x in r["joints"]]
+          == list(range(7))
+          and [x["cap_nm"] for x in r["joints"]] == list(ARM_CAPS)
+          and all(x["stretches"] and x["windows"] for x in r["joints"])
+          and r["joints"][1]["stretches"][1]["capped_rows_total"] == 1000
+          and r["passive_travel"] == []
+          and [f for f, _ in r["flags"]] == ["at-the-cap",
+                                              "track-incomplete"],
+          f"json of every joint: {code}")
+
+    code, out, _ = run(write_arm_log(d, "arm-nomarker.csv", t_end=2.0))
+    check(code == 3 and "no release marker" in out
+          and out.startswith("arm-nomarker.csv: joints 0-6 (x7_pd --joint "
+                             "all), hold, 2001 rows\n"),
+          f"no marker: {code}\n{out}")
+    code, _, err = run(write_arm_log(d, "arm-noflags.csv", t_end=4.0,
+                                     columns_out=("pd_flags3",)))
+    check(code == 2 and "columns missing: pd_flags3" in err,
+          f"no pd_flags3: {code} {err}")
 
 
 if __name__ == "__main__":

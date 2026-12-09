@@ -33,6 +33,21 @@ number only); a refused track of the pan and of the flex named alike. Logs
 of x7_pd --gains (gains=own, the run's own gains, friction level and effort
 limit): the twist's track and a refused track of the pan read as the
 table's logs, every phase and figure the same.
+
+Logs of x7_pd --joint all (run_mode arm-pd, every arm joint under the PD,
+its columns pd_q_ref<j> .. pd_flags<j>): a hold (the marker at 3 s, every
+joint j on its reference until the PD engages and 0.001 (j + 1) rad
+behind it after, the forearm on it but swinging 5 degrees out and back
+between 3.5 and 4.5 s; the twist's cap on 3 rows, the forearm's
+feedforward and effort bits on 5 rows and no cap, the wrist's three bits
+on 2 rows, the elbow's current clamp on 5 rows and the flex's position
+gate on 2): the phases of a hold, each joint's largest error and counts
+per phase (the cap from bit 0 alone), its block in the text named "pan
+(joint 0)" and so on with a line per phase, the first line, the motion
+stop's line and JSON key; a completed track (the phases from
+pd_track_state as a single joint's, each joint trailing its reference in
+the home move and the motion, the tilt's cap on 4 rows of the home move)
+and a stalled one (held from 9 s: the held phase in every block).
 """
 
 import json
@@ -516,5 +531,177 @@ with tempfile.TemporaryDirectory() as d:
     assert r.returncode != 0 and "not an x7_pd log" in r.stderr, r.stderr
     r = run()
     assert r.returncode == 2 and "usage" in r.stderr, r.stderr
+
+
+# x7_pd --joint all (the docstring's all-joint logs)
+def write_arm_log(d, name, *, states=None, t_end=10.0, motion_stop=None):
+    """An x7_pd --joint all log (run_mode arm-pd): a hold, or with states
+    ([(from t, pd_track_state)], as write_track_log's) a track. Joint j's
+    reference is -1.5 + 0.1 j; it reads its reference up to the marker's
+    row (3 s) and 0.001 (j + 1) rad below it after (a track's: in states 2
+    and 4 only), but the forearm (joint 4), on its reference, swings 5
+    degrees out and back between 3.5 and 4.5 s."""
+    track = states is not None
+    lines = ["# run_mode: arm-pd",
+             "# pd: joints=0-6 level=A vel_tau_s=0.003 vel_hyst_rad=0 "
+             "vel_res_tau_s=0 ramp_s=0.5 motion="
+             + ("track move_delay_s=3" if track else "hold move_delay_s=2")
+             + " anchor=release"]
+    for j in range(7):
+        lines.append(f"# pd_joint: joint={j} name={JOINT_NAMES[j]} kp=8 "
+                     "kd=0.25 cap_nm=1 gains=table")
+    per_joint = ["pd_q_ref", "pd_dq_ref", "pd_v", "pd_tau"] + (
+        ["pd_ddq_ref", "pd_ff_model", "pd_tau_ff", "pd_tau_applied"]
+        if track else []) + ["pd_flags"]
+    lines.append(",".join(list(COLUMNS[:-5])
+                          + [f"{c}{j}" for j in range(7) for c in per_joint]
+                          + (["pd_track_state"] if track else [])))
+    for i in range(int(round(t_end / DT)) + 1):
+        t = i * DT
+        state = 0
+        for t_from, s in states or ():
+            if t >= t_from - 1e-9:
+                state = s
+        engaged = t > 3.0 + 1e-9 and (not track or state in (2, 4))
+        cells = [f"{t:.4f}", str(int(t >= 3.0 - 1e-9))]
+        pd = []
+        for j in range(8):
+            ref = -1.5 + 0.1 * j
+            q = ref - (0.001 * (j + 1) if engaged and j not in (4, 7)
+                       else 0.0)
+            if j == 4 and 3.5 <= t <= 4.5:
+                q += math.radians(5.0) * math.sin(math.pi * (t - 3.5))
+            clamped = int(j == 3 and 6.0 - 1e-9 <= t < 6.05 - 1e-9)
+            gated = int(j == 5 and 9.0 - 1e-9 <= t < 9.02 - 1e-9)
+            cells += [f"{q:.6f}", str(clamped), str(gated)]
+            if j == 7:
+                continue
+            flags = 0
+            if j == 2 and 4.0 - 1e-9 <= t < 4.03 - 1e-9:
+                flags = 1                      # the twist's cap
+            if j == 4 and 4.0 - 1e-9 <= t < 4.05 - 1e-9:
+                flags = 2 | 4                  # the forearm's other bounds
+            if j == 6 and 6.0 - 1e-9 <= t < 6.02 - 1e-9:
+                flags = 7                      # the wrist's three
+            if track and j == 1 and 6.2 - 1e-9 <= t < 6.24 - 1e-9:
+                flags = 1                      # the tilt's cap (a track's)
+            pd += [f"{ref:.6f}", "0.000000", "0.000000", "0.000000000"] + (
+                ["0.000000000"] * 4 if track else []) + [str(flags)]
+        cells += pd + ([str(state)] if track else [])
+        lines.append(",".join(cells))
+    lines.append("# pd_summary: engaged=1 engage_t=3.010000")
+    for j in range(7):
+        lines.append(f"# pd_joint_summary: joint={j} clamped_updates=0 "
+                     "ff_clamped_updates=0 effort_clamped_updates=0 "
+                     "limiter_clamped_rows=0 limiter_gated_rows=0")
+    if track:
+        lines.append(f"# track_summary: set=1 refused=0 "
+                     f"state={states[-1][1]} stall_joint="
+                     f"{1 if states[-1][1] == 7 else -1} bad_sample=0")
+    if motion_stop is not None:
+        lines.append(f"# motion_stop_summary: {motion_stop} armed=1 "
+                     "max_displacement_rad=0,0,0,0,0,0,0 "
+                     "max_speed_rad_s=0,0,0,0,0,0,0")
+    path = pathlib.Path(d) / name
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+with tempfile.TemporaryDirectory() as d:
+    # an all-joint hold: two phases, the PD's figures per joint
+    stopped = ("stopped=1 kind=displacement joint=4 value=0.524621 "
+               "limit=0.523599 t=9.5000")
+    path = write_arm_log(d, "arm_hold.csv", motion_stop=stopped)
+    r = run(path, "--json")
+    assert r.returncode == 0, r.stderr
+    result = json.loads(r.stdout)
+    assert result["pd_joints"] == list(range(7)) and \
+        "pd_joint" not in result, result.keys()
+    ph = {p["phase"]: p for p in result["phases"]}
+    assert list(ph) == ["supported", "released"], list(ph)
+    near(ph["released"]["t_start"], 3.0)
+    near(ph["released"]["joints"][4]["peak_deg"], 5.0)
+    near(ph["released"]["joints"][4]["final_deg"], 0.0)
+    for name, p in ph.items():
+        pj = p["pd_joints"]
+        assert [x["joint"] for x in pj] == list(range(7)), pj
+        assert [x["name"] for x in pj] == list(JOINT_NAMES), pj
+        for x in pj:
+            j = x["joint"]
+            error = 0.0 if name == "supported" else (
+                5.0 if j == 4 else math.degrees(0.001 * (j + 1)))
+            near(x["pd_max_error_deg"], error, 1e-3)
+            assert "pd_max_error_deg" not in p, p.keys()
+        released = name == "released"
+        # the cap from bit 0 alone: the forearm's feedforward and effort
+        # bits are no cap; the wrist's three bits are
+        assert [x["pd_cap_rows"] for x in pj] == (
+            [0, 0, 3, 0, 0, 0, 2] if released else [0] * 7), (name, pj)
+        assert [x["limiter_clamped_rows"] for x in pj] == (
+            [0, 0, 0, 5, 0, 0, 0] if released else [0] * 7), (name, pj)
+        assert [x["limiter_gated_rows"] for x in pj] == (
+            [0, 0, 0, 0, 0, 2, 0] if released else [0] * 7), (name, pj)
+    assert result["motion_stop"]["joint"] == 4, result["motion_stop"]
+    r = run(path)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    assert lines[0] == (f"{path}: PD on every arm joint (joints 0-6, x7_pd "
+                        "--joint all); peak / final displacement per phase "
+                        "[deg]"), lines[0]
+    i = lines.index("  twist (joint 2)")
+    assert lines[i + 1:i + 3] == [
+        "    supported  largest |q - q_ref| 0.00 deg; rows with the PD cap 0, "
+        "current clamp 0, position gate 0",
+        "    released   largest |q - q_ref| 0.17 deg; rows with the PD cap 3, "
+        "current clamp 0, position gate 0"], lines[i + 1:i + 3]
+    assert [line.strip() for line in lines if "(joint " in line
+            and line.startswith("  ") and not line.startswith("   ")] == [
+        f"{n} (joint {j})" for j, n in enumerate(JOINT_NAMES)], lines
+    assert "PD joint:" not in r.stdout, r.stdout
+    assert ("  MOTION STOP ended the run at t=9.50 s: joint 4 moved 30.1 deg "
+            "from the release posture (limit 30 deg)") in lines, lines
+    assert lines[-1] == ("  contact is not recorded: this says when a joint "
+                         "moved, not why"), lines[-1]
+
+    # an all-joint track: the phases from pd_track_state, each joint 0.001
+    # (j + 1) rad behind its reference in the home move and the motion
+    full = [(3.01, 1), (6.01, 2), (6.5, 3), (7.5, 4), (10.0, 5)]
+    path = write_arm_log(d, "arm_track.csv", states=full, t_end=12.0)
+    ph = phases(path)
+    assert list(ph) == ["supported", "waiting", "home", "rest", "motion",
+                        "after"], list(ph)
+    bounds = {n: (round(p["t_start"], 2), round(p["t_end"], 2))
+              for n, p in ph.items()}
+    assert bounds == {"supported": (0.0, 3.0), "waiting": (3.0, 6.0),
+                      "home": (6.01, 6.49), "rest": (6.5, 7.49),
+                      "motion": (7.5, 9.99), "after": (10.0, 12.0)}, bounds
+    for name, p in ph.items():
+        for x in p["pd_joints"]:
+            j = x["joint"]
+            if j == 4:  # its swing is in the wait for the home move
+                error = 5.0 if name == "waiting" else 0.0
+            else:
+                error = math.degrees(0.001 * (j + 1)) if name in (
+                    "home", "motion") else 0.0
+            # (the swing's reading is logged to 1e-6 rad)
+            near(x["pd_max_error_deg"], error, 1e-3 if j == 4 else 1e-6)
+        assert p["pd_joints"][1]["pd_cap_rows"] == (4 if name == "home"
+                                                    else 0), (name, p)
+    out = run(path).stdout
+    lines = out.splitlines()
+    i = lines.index("  tilt (joint 1)")
+    assert lines[i + 3] == ("    home       largest |q - q_ref| 0.11 deg; "
+                            "rows with the PD cap 4, current clamp 0, "
+                            "position gate 0"), lines[i + 3]
+    assert "\n  motion       7.50..  9.99  " in out, out
+    # stalled (held from 9 s): the held phase in every joint's block
+    path = write_arm_log(d, "arm_stall.csv", states=full[:-1] + [(9.0, 7)],
+                         t_end=12.0)
+    ph = phases(path)
+    assert list(ph)[-2:] == ["motion", "held"], list(ph)
+    assert (round(ph["held"]["t_start"], 2), round(ph["held"]["t_end"], 2)) \
+        == (9.0, 12.0)
+    assert run(path).stdout.count("\n    held       largest |q - q_ref| "
+                                  "0.00 deg; ") == 7
 
 print("pd phases regressions OK")

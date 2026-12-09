@@ -303,6 +303,22 @@ catch_discover_tests(bounded_read_deadline_test
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PROPERTIES LABELS integration)
 
+# The recorded motion as check_float_log.py's arm-pd replay rebuilds it
+# (tests/integration/track_motion.py) against the C++ it ports
+# (track_motion_dump: model::ZvsTrajectory, SplineTrajectory::fromZvs and
+# gravity/track_support.hpp's trackColumn; no bus contact), double for
+# double on generated motions, and the files both refuse.
+add_executable(track_motion_dump integration/track_motion_dump.cpp)
+target_link_libraries(track_motion_dump PRIVATE rtctrl::rtctrl)
+target_include_directories(track_motion_dump PRIVATE ${CMAKE_SOURCE_DIR}/apps)
+add_test(NAME track_motion_port
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/integration/track_motion_port_test.py
+    $<TARGET_FILE:track_motion_dump> ${CMAKE_BINARY_DIR}/track_motion_port
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(track_motion_port PROPERTIES
+  PASS_REGULAR_EXPRESSION "track motion port OK"
+  LABELS unit)
+
 # Dataset-integrity regressions for the offline analysis (frozen vs
 # live-integrator merge refusal, frozen-bias record validity). The
 # build-local uv cache keeps the test hermetic — restricted
@@ -886,8 +902,11 @@ set_tests_properties(x7_pd_joints_smoke PROPERTIES
 # quiet track of every joint's column with --gains on five joints, the same
 # NOT ARRIVED on the tilt, and the stall watch (TRACK STALLED on the tilt
 # and on the wrist flex during the motion, on the elbow during the home
-# move, and NOT ARRIVED where that comes first); each log checked by the
-# script itself (check_float_log.py does not read run_mode arm-pd yet).
+# move, and NOT ARRIVED where that comes first), and the swapped pair (two
+# motions with alike column figures); each log checked by the script itself
+# and by check_float_log.py --pd (a track's against its recorded motion,
+# --track-motion), and tampered copies refused by the latter with the joint
+# or the key at fault named, the swapped pair by the replay alone.
 # RUN_SERIAL as the reply smoke.
 add_test(NAME x7_pd_all_smoke
   COMMAND ${CMAKE_COMMAND} -E env
