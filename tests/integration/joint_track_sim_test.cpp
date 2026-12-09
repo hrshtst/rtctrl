@@ -44,6 +44,9 @@
 //
 // The tilt's load-following friction comparison ("[.][tilt_load_ff]", at
 // the end) takes only RTCTRL_TRACK_REFERENCE; its settings are its own.
+// RTCTRL_TILT_LOAD_SCALES="a,b,..." adds printed rows on plants with the
+// friction scaled by each, released RTCTRL_TILT_LOAD_RELEASE degrees from
+// the first frame (default 0).
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -1479,4 +1482,31 @@ TEST_CASE("tilt load-following friction level: three levels on three "
   const Result r = runTrack(h);
   std::printf("historical (Kp 8, Kd 0.25, cap 1 Nm, effort limit 1.5 Nm):\n");
   printTilt("nominal", fixed, r);
+
+  // printed only: further scales of the plant's friction
+  // (RTCTRL_TILT_LOAD_SCALES="0.1,0.25"), released
+  // RTCTRL_TILT_LOAD_RELEASE degrees from the first frame (default 0)
+  const char* scales_text = std::getenv("RTCTRL_TILT_LOAD_SCALES");
+  if (scales_text != nullptr && *scales_text != '\0') {
+    std::vector<double> scales;
+    REQUIRE(parseNumbers(scales_text, ',', scales));
+    const double release = envNumber("RTCTRL_TILT_LOAD_RELEASE", 0.0);
+    std::printf("further scales, released %+.1f deg from the first frame:\n",
+                release);
+    for (const double scale : scales) {
+      char name[16];
+      std::snprintf(name, sizeof name, "x%.2f", scale);
+      for (const Level& level : levels) {
+        Scenario c = tiltCase(*motion, scale, level, 12.0, 0.5, 2.0, 2.5);
+        c.release_deg = release;
+        const Result x = runTrack(c);
+        printTilt(name, level, x);
+        std::printf("    others' largest travel %.2f deg (joint %d), home "
+                    "move's largest error %.2f deg\n",
+                    x.others_travel_deg, x.others_travel_joint,
+                    x.home_err_deg);
+        std::fflush(stdout);
+      }
+    }
+  }
 }
