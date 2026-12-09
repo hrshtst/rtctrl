@@ -5901,3 +5901,33 @@ swings (moving, 4 to 13 percent of the rows outside, runs of 10 to 35
 rows), the pan's quiet holds, slow creeps of 3 and 4 counts in 2 s
 (moving), runs of 2 and of 3 rows, and single rows at 0.95 and 1.2
 percent. Sitting 16's three answers stay as the earlier rule gave them.
+
+**The pan refitted, and a model with gear play** (after the section
+above was written; `~/rtctrl-dev-scratch/damping/`).
+
+- **The pan's steps need a viscous friction, not a dry one.** One
+  inertia of 0.018 kg m^2 with a viscous term of about 0.10 Nm s/rad
+  and under 15 mNm of dry friction, fitted to the pan's four steps,
+  gives 0.9 to 1.0 degree of overshoot at `kd=0.25` and 1.7 to 2.0 at
+  0.125 (the arm: 0.89 and 0.98; 1.86 and 1.94), and 0.2 to 0.35 at
+  0.375 (`pan-viscous-check.txt`). The table's pan row above (0.009 to
+  0.012 kg m^2, 0.07 to 0.10 Nm) is the dry-friction fit, which is
+  wrong for the pan. The twist's row may have the same fault.
+- **Play in the gears can produce the pan's swing at rest.** A model
+  with a motor side and an arm side coupled through a gap, the encoder
+  on the arm side (`gearplay.py`), searched over 6,000 parameter sets:
+  16 sets reproduce both the four steps and the swing's figures (0.8
+  count rms, 5 Hz, 22 mNm of ripple at `kd=0.25`). They share a gap of
+  1.4 to 3.5 counts, under 6 mNm of constant friction on the motor side
+  and none on the arm side. One inertia without play never swings, nor
+  does the same model with the encoder on the motor side. Whether the
+  pan is like those 16 sets is not known.
+- **In those sets more damping does not stop the swing** (at 0.375 and
+  at 0.5 the median set swings in every second and none is quiet, with
+  33 and 47 mNm of ripple against 22), and less damping makes it
+  larger.
+- **A dead zone on the position error** of 1 or 2 counts makes the
+  swing rarer and smaller, removes it in 3 or 4 of the 16 sets, and
+  costs a rest band of its own width. It is not proposed.
+- **Not in the model:** the swing's mean offset from the reference (0.1
+  to 0.6 count on the arm), and its stopping by itself.
