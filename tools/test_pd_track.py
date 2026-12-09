@@ -59,18 +59,21 @@ The pan's cap acts on rows 5300..5309 (pd_tau0 -0.7, its reading coming
 0.2 mrad a row closer: a 9 ms watch in the home move), the wrist's
 feedforward bound on rows 7300..7302 and its effort limit on row 8500.
 Checked: a completed run (COMPLETED; every joint's block named, its home
-move's largest error and time stalled, the deciding row's counts, the
+move's largest error and its two stall figures, the deciding row's counts, the
 motion's largest error with where and when, its RMS over every row and
-over the moving rows, the mean, the end error, the time stalled and the
+over the moving rows, the mean, the end error, the time standing, the
+time on the stall watch and the
 fastest 50 ms speed on the motion's rows, the reference's range, the
 bounds from the flag bits, the residual; the run's fastest 50 ms speed,
 the watches naming no joint); a stalled run (the tilt at its cap with
 pd_tau1 +1 from row 7000 and its reading still, held from row 8001: TRACK
-STALLED naming it, its time stalled the watch's 1 s, the flex at its cap
-from row 7200 coming 0.01 rad closer every 0.3 s: 0.299 s, the others 0,
+STALLED naming it, its time on the stall watch the watch's 1 s, the flex
+at its cap from row 7200 coming 0.01 rad closer every 0.3 s: 0.299 s, the
+others 0; the time standing a different figure, 0.81 s for the tilt and
+0.2 s for the flex; standing_time itself on made rows,
 the watches line with the stall's figures); a run the loss watch held,
 the tilt capped as in the stalled run (TRACK LOST naming the forearm, the
-tilt's time stalled ending a row before the hold: the loss watch decides
+tilt's time on the stall watch ending a row before the hold: the loss watch decides
 first); NOT ARRIVED naming the elbow; and the refusals of an all-joint log
 (a hold, a missing "# pd_joint:" line, a missing pd_flags column, a
 summary without its stall keys).
@@ -82,6 +85,8 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+
+import pd_track
 
 TOOL = "tools/pd_track.py"
 LSB = 2.0 * math.pi / 4096.0
@@ -882,7 +887,9 @@ with tempfile.TemporaryDirectory() as d:
         near(h["largest_error_t"], 5.25)
         # the pan's cap: rows 5300..5309 push down, the watch from row 5301
         # to 5310 (its reading 1.8 mrad closer: never 0.5 deg)
-        near(h["stalled_s"], 0.009 if j == 0 else 0.0, 1e-9)
+        near(h["stall_watch_s"], 0.009 if j == 0 else 0.0, 1e-9)
+        # every reading follows its reference: none stands
+        near(h["standing_s"], 0.0)
         a = x["arrival"]
         near(a["t"], 6.501)
         near(a["counts"], j + 1, 2e-3)
@@ -901,7 +908,17 @@ with tempfile.TemporaryDirectory() as d:
         near(m["mean_deg"], math.degrees(mean), 1e-4)
         near(m["end_deg"], math.degrees(0.01), 1e-4)
         near(m["end_t"], 9.0)
-        near(m["stalled_s"], 0.0)
+        near(m["stall_watch_s"], 0.0)
+        # The time standing: the made motion's reference leaves at 0.08
+        # rad/s on its second row with the rest's readings still behind
+        # it, so that row (1 ms) counts by the definition. The rest's
+        # reading is j + 1 counts off, the motion's 0.01 rad (6.5 counts):
+        # the forearm's step between them is under two counts and the
+        # flex's and the wrist's under one, so their readings stay within
+        # a rounded count for some more rows (the reference goes a count
+        # in 19 rows). Nothing later counts.
+        near(m["standing_s"], (0.001, 0.001, 0.0, 0.001, 0.002, 0.017,
+                               0.033)[j], 1e-9)
         near(m["fastest_50ms"]["value"], fast, 1e-6)
         near(m["fastest_50ms"]["t"], 8.0 + 0.01 * j)
         near(m["ref_min_rad"], ARM_FIRST[j], 1e-9)
@@ -920,8 +937,8 @@ with tempfile.TemporaryDirectory() as d:
                     "last -1.500000 rad, range -1.500000..-1.400000 rad")
     assert lines[i + 1:i + 7] == [
         "  home move: from the anchor -1.400000 rad, -0.100000 rad (-5.73 "
-        "deg); largest q0 - pd_q_ref0 +0.286 deg at t=5.2500 s; stalled "
-        "0.0090 s",
+        "deg); largest q0 - pd_q_ref0 +0.286 deg at t=5.2500 s; standing 0 "
+        "s; on the stall watch 0.0090 s",
         "  arrival: on the deciding row (t=6.5010 s, tracking) q0 - "
         "first_rad +0.088 deg (+1.00 counts)",
         "  motion: q0 - pd_q_ref0 largest -1.719 deg at t=8.0000 s (1.499 s "
@@ -929,8 +946,8 @@ with tempfile.TemporaryDirectory() as d:
         "RMS 0.574 deg over its 2500 rows, 0.574 deg over the 2498 moving "
         "(pd_dq_ref0 not 0); mean +0.572 deg; at its end (t=9.0000 s) "
         "+0.573 deg",
-        "  motion: stalled 0 s; fastest 50 ms mean speed -0.8800 rad/s at "
-        "t=8.0000 s; the reference's range -1.500000..-1.400000 rad (its "
+        "  motion: standing 0.0010 s; on the stall watch 0 s; fastest 50 ms mean "
+        "speed -0.8800 rad/s at t=8.0000 s; the reference's range -1.500000..-1.400000 rad (its "
         "column's -1.500000..-1.400000)",
         "  bounds acted: the PD's cap (pd_flags0 bit 0) on 10 rows, the "
         "feedforward's bound (pd_flags0 bit 1) on 0 rows, the effort limit "
@@ -986,18 +1003,57 @@ with tempfile.TemporaryDirectory() as d:
              "+0.000000 rad (+0.00 deg), error -0.030160 rad (-1.73 deg), "
              "since t=7.001 s, at t=8.001 s")
     has(out, "motion: 1500 rows, t=6.5010..8.0000 s")
-    stalled = {x["joint"]: x["motion"]["stalled_s"] for x in r["joints"]}
+    stalled = {x["joint"]: x["motion"]["stall_watch_s"] for x in r["joints"]}
     near(stalled.pop(1), 1.0, 1e-9)   # rows 7001..8001
     near(stalled.pop(5), 0.299, 1e-9)  # rows 7500..7799
     assert all(v == 0.0 for v in stalled.values()), stalled
+    # The time standing is another figure (the encoder's, the reference at
+    # 0.08 rad/s). The tilt's reading is still from row 7000, so the 0.2 s
+    # before a row are still from row 7200 to the motion's last row, 8000:
+    # 801 rows. The flex's reading is still for 0.3 s at a time between
+    # steps of 0.01 rad (6.5 counts): rows 7400..7500 and 7700..7800 and
+    # row 8000, 203 rows. To each: the completed run's rows at the motion's
+    # start (1 ms the tilt, 17 ms the flex), and, the made readings not
+    # being on the encoder's grid, the 19 to 38 rows in which the moving
+    # reading before the first still row stays within one rounded count
+    # (the stretch begins that much earlier). The exact figures are
+    # standing_time's on made rows below.
+    standing = {x["joint"]: x["motion"]["standing_s"] for x in r["joints"]}
+    tilt_standing, flex_standing = standing.pop(1), standing.pop(5)
+    assert 0.802 + 0.018 <= tilt_standing <= 0.802 + 0.039, tilt_standing
+    assert 0.220 + 0.018 <= flex_standing <= 0.220 + 0.039, flex_standing
+    for joint, v in standing.items():
+        near(v, (0.001, None, 0.0, 0.001, 0.002, None, 0.033)[joint], 1e-9)
+
+    # standing_time on made rows (1 ms apart; a count is 1.534 mrad): a
+    # still reading under a reference at 0.1 rad/s stands from the row 0.2 s
+    # after the first; a reference at exactly 0.05 rad/s gives none; one
+    # count of flicker changes nothing; a step of two counts on row 500
+    # ends it for the rows whose 0.2 s hold both levels, rows 501..699
+    # (500 looks back on the old level alone, 700 on the new).
+    tt = [0.001 * k for k in range(1001)]
+    every = range(1, 1001)
+    still, fast, slow = [0.3] * 1001, [0.1] * 1001, [0.05] * 1001
+    near(pd_track.standing_time(tt, still, fast, every), 0.801, 1.5e-3)
+    near(pd_track.standing_time(tt, still, slow, every), 0.0)
+    near(pd_track.standing_time(tt, still, [-0.1] * 1001, every), 0.801,
+         1.5e-3)
+    count = 2.0 * math.pi / 4096.0
+    flicker = [0.3 + count * (k % 2) for k in range(1001)]
+    near(pd_track.standing_time(tt, flicker, fast, every), 0.801, 1.5e-3)
+    step = [0.3 + (2.0 * count if k >= 500 else 0.0) for k in range(1001)]
+    near(pd_track.standing_time(tt, step, fast, every), 0.602, 1.5e-3)
+    near(pd_track.standing_time(tt, still, fast, range(300, 400)), 0.1,
+         1e-9)
     tilt_r = r["joints"][1]
     near(tilt_r["motion"]["end_deg"], math.degrees(
         tilt_still - (ARM_FIRST[1] + 0.1 * (1.0 - 249 / 1250.0))), 1e-4)
     assert tilt_r["bound_rows"]["pd_clamped"] == 1001, tilt_r["bound_rows"]
     assert r["joints"][5]["bound_rows"]["pd_clamped"] == 800
-    assert any(line.startswith("  motion: stalled 1.0000 s; ")
-               for line in out.splitlines()), out
-    assert any(line.startswith("  motion: stalled 0.2990 s; ")
+    assert any(line.startswith(
+        f"  motion: standing {tilt_r['motion']['standing_s']:.4f} s; on the "
+        "stall watch 1.0000 s; fastest ") for line in out.splitlines()), out
+    assert any("; on the stall watch 0.2990 s; " in line
                for line in out.splitlines()), out
     # every joint held on its reading of row 8000: no residual
     for x in r["joints"]:
@@ -1019,7 +1075,7 @@ with tempfile.TemporaryDirectory() as d:
              "during the motion")
     has(out, "  loss     20.00 deg for 0.5 s: the forearm (joint 4), error "
              "-0.400000 rad (-22.92 deg) since t=7.500 s, at t=8.001 s")
-    near(r["joints"][1]["motion"]["stalled_s"], 0.999, 1e-9)
+    near(r["joints"][1]["motion"]["stall_watch_s"], 0.999, 1e-9)
 
     # NOT ARRIVED on the elbow: every joint held at its deciding reading
     path = write_arm_log(d, "arm_not_arrived.csv",

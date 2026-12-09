@@ -127,22 +127,35 @@ arm joint, named by its --joint name and number ("pan (joint 0)"), its
 column's frames, and each figure from its own columns, the error being
 q<j> - pd_q_ref<j> as above:
 
-  home move     the distance from its anchor, the largest error, and the
-                time stalled (below);
+  home move     the distance from its anchor, the largest error, the
+                time standing and the time on the stall watch (both
+                below);
   arrival       its reading less its first_rad on the deciding row, in
                 degrees and counts;
   motion        over the motion's rows (state 4): the largest error with
                 where and when, the RMS over every row and over the moving
                 rows (pd_dq_ref<j> not 0 as logged, 6 decimals), the mean,
-                the error on its last row (at its end), the time stalled,
-                the joint's fastest 50 ms mean speed (the envelope's
+                the error on its last row (at its end), the time standing
+                and the time on the stall watch (two different figures,
+                below), the joint's fastest 50 ms mean speed (the envelope's
                 speeds above, on the motion's rows) and the reference's
                 range against its column's;
   bounds        the rows each bound acted in (pd_flags<j>'s bits);
   residual      the mean error over the log's last second.
 
-The time stalled is JointPd's stall watch re-run on the joint's rows, the
-rows as logged (t to 0.1 ms, readings to 1e-6 rad): on each row whose
+The time standing is the encoder's figure, whatever the feedback does: the
+sum of the row intervals (t less the row before's) of the phase's rows on
+which the reference moves faster than 0.05 rad/s (pd_dq_ref<j>) while the
+readings before that row, back to the newest one at least 0.2 s older,
+span at most one encoder count (q<j> in counts of 2 pi / 4096, rounded).
+It is the figure sitting 18's scoring and the simulation call the time
+stalled (the tilt's 3.7 to 3.9 s there), and the one to compare with
+them: a joint held by its friction below its cap has it and no time on
+the stall watch. A reference slower than 0.05 rad/s gives none (most
+joints' share of the common home move, every row of a dwell).
+
+The time on the stall watch is JointPd's stall watch re-run on the joint's
+rows, the rows as logged (t to 0.1 ms, readings to 1e-6 rad): on each row whose
 update ran the watch (the home move's and the motion's rows, states 2 and
 4, and the first held row when the stall watch ended the track, the loss
 watch being decided before it), the push is the row before's (its cap
@@ -157,7 +170,7 @@ clock, stall_time_s on the joint it named (its stall_t less stall_since,
 to the t column's 0.1 ms), less on any other. A reading within 1e-6 rad
 of the progress bound can come out the other way than the controller's.
 The stall watch is the all-joint track's alone: a single joint's log has
-no such figure.
+neither figure here.
 
 Contact is not recorded: this reports the rows, not whether the hands were
 off.
@@ -232,6 +245,9 @@ ARM_SUMMARY_FLOATS = SUMMARY_FLOATS + ("stall_progress", "stall_error",
                                        "stall_since", "stall_t")
 ARM_BOUND_BITS = (1, 2, 4)
 CAP_BIT = 1
+COUNT_RAD = 2.0 * math.pi / 4096.0   # one encoder count
+STAND_REF_RAD_S = 0.05   # the time standing: a reference faster than this,
+STAND_WINDOW_S = 0.2     # the readings within one count over this long
 
 
 class Refused(Exception):
@@ -718,7 +734,7 @@ def stall_ran(states, fields):
 
 def stall_watch(t, flags, tau, q, ran, progress_rad):
     """JointPd's stall watch re-run on one joint's rows (the docstring's
-    time stalled): {row: the time the watch had run on it}, the rows on
+    time on the stall watch): {row: the time it had run on it}, the rows on
     which it started (again) or did not run left out. flags: pd_flags<j>,
     tau: pd_tau<j>, q: q<j>, ran: stall_ran's."""
     out = {}
@@ -744,12 +760,30 @@ def stall_watch(t, flags, tau, q, ran, progress_rad):
 
 
 def longest_stall(stalled, states, phase):
-    """The longest time stalled on a row of the phase (T_HOME or
+    """The longest time on the stall watch on a row of the phase (T_HOME or
     T_TRACKING), the held row that ended it counted with it; 0 when the
     watch never ran there."""
     rows = [k for k in stalled if states[k] == phase
             or (states[k] == T_HELD and states[k - 1] == phase)]
     return max((stalled[k] for k in rows), default=0.0)
+
+
+def standing_time(t, q, dq_ref, rows):
+    """The time standing over the rows given (the docstring's: the
+    encoder's figure, sitting 18's and the simulation's time stalled): the
+    sum of t[i] - t[i - 1] over the rows i whose reference moves faster
+    than STAND_REF_RAD_S while the readings before row i, back to the
+    newest row at least STAND_WINDOW_S older, span at most one count."""
+    counts = [round(x / COUNT_RAD) for x in q]
+    total, k = 0.0, 0
+    for i in rows:
+        while k + 1 < i and t[k + 1] <= t[i] - STAND_WINDOW_S:
+            k += 1
+        if abs(dq_ref[i]) > STAND_REF_RAD_S \
+                and t[k] <= t[i] - STAND_WINDOW_S \
+                and max(counts[k:i]) - min(counts[k:i]) <= 1:
+            total += t[i] - t[i - 1]
+    return total
 
 
 def analyse_arm(path, header, rows, track, fields, stop, columns):
@@ -815,14 +849,16 @@ def analyse_arm(path, header, rows, track, fields, stop, columns):
             continue
         stalled = stall_watch(t, flags, c[f"pd_tau{j}"], qj, ran,
                               track["stall_progress_rad"])
+        dq_ref = c[f"pd_dq_ref{j}"]
         x["home"] = home_of(err, t, states, qj, engage, column["first_rad"],
                             fields["home_T"])
         if x["home"] is not None:
-            x["home"]["stalled_s"] = longest_stall(stalled, states, T_HOME)
+            x["home"]["standing_s"] = standing_time(t, qj, dq_ref, home)
+            x["home"]["stall_watch_s"] = longest_stall(stalled, states,
+                                                       T_HOME)
         x["arrival"] = arrival_of(qj, t, states, engage, column["first_rad"])
         x["motion"] = motion_of(err, t, ref, qj, motion)
         if x["motion"] is not None:
-            dq_ref = c[f"pd_dq_ref{j}"]
             moving = [k for k in motion if dq_ref[k] != 0.0]
             own = [(k, v) for k, jj, v in speeds
                    if jj == j and k in in_motion]
@@ -836,7 +872,8 @@ def analyse_arm(path, header, rows, track, fields, stop, columns):
                                          / len(motion)),
                 "end_deg": math.degrees(err[motion[-1]]),
                 "end_t": t[motion[-1]],
-                "stalled_s": longest_stall(stalled, states, T_TRACKING),
+                "standing_s": standing_time(t, qj, dq_ref, motion),
+                "stall_watch_s": longest_stall(stalled, states, T_TRACKING),
                 "fastest_50ms": None if fast is None else {
                     "value": fast[1], "t": t[fast[0]]}})
     return result
@@ -1043,7 +1080,8 @@ def joint_lines(x):
     h, a, m = x["home"], x["arrival"], x["motion"]
     lines.append("  home move: not reached" if h is None else
                  "  " + home_text(h, error, span=False)
-                 + f"; stalled {seconds(h['stalled_s'])}")
+                 + f"; standing {seconds(h['standing_s'])}; on the stall "
+                 f"watch {seconds(h['stall_watch_s'])}")
     lines.append("  arrival: not reached" if a is None else
                  "  " + arrival_text(a, f"q{j} - first_rad"))
     if m is None:
@@ -1059,8 +1097,8 @@ def joint_lines(x):
             + f" (pd_dq_ref{j} not 0); mean {m['mean_deg']:+.3f} deg; at "
             f"its end (t={m['end_t']:.4f} s) {m['end_deg']:+.3f} deg")
         lines.append(
-            f"  motion: stalled {seconds(m['stalled_s'])}; fastest 50 ms "
-            "mean speed "
+            f"  motion: standing {seconds(m['standing_s'])}; on the stall "
+            f"watch {seconds(m['stall_watch_s'])}; fastest 50 ms mean speed "
             + ("none" if fast is None else
                "0 (it never moved)" if fast["value"] == 0.0 else
                f"{fast['value']:+.4f} rad/s at t={fast['t']:.4f} s")
