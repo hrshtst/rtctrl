@@ -6474,3 +6474,57 @@ notes):
 warnings, full suite 889 of 889. The commit after it adds the printed
 rows to a hidden simulation case and changes no program. No sheet is
 cleared.
+
+### The reviewer's reading of the tilt sheet: two things closed before clearance (2026-12-09)
+
+The reviewer supports the three runs (the fixed level, the
+load-following level, the fixed level again), found the three commands
+as designed, and reran the checker on the four saved emulator logs
+(all passed). He held clearance until the between-run decision and the
+comparison enforce what the sheet says. Both were closed on saved
+logs; nothing ran on the arm.
+
+- **The between-run report could end in "next run allowed: yes" while a
+  flag asked for a pause** (reproduced: the emulator's log of the
+  load-following run raised three flags and ended so). The check now
+  ends in one line, `DECISION: NEXT RUN ALLOWED` or `DECISION: PAUSE
+  FOR REVIEW` (`~/rtctrl-dev-scratch/s18/between.py`). Allowed needs
+  all of:
+    - **the log's checker passing;**
+    - **no flag, or exactly one,** the tilt's offset at rest after the
+      motion (`off-reference: after`);
+    - **the track completed** and none of the scores' vetoes;
+    - **an ordinary end on the bus:** no failed read or write, no stop;
+    - **the shutdown confirmed** by the operator's console text (its
+      `RUN OVER` line, no `SHUTDOWN FAULT`, and the log's own engage
+      time in it). The log does not record the shutdown, so without
+      the text the decision is a pause.
+
+  Tested on the rule in 38 cases and on seven saved logs: that emulator
+  log now pauses, an emulator run carried along the motion that ends
+  2.8 degrees off is allowed, and `t4h-track.csv` pauses (it also had
+  the feedback at its cap).
+- **The comparison trusted the order of its arguments** (reproduced:
+  the two emulator logs the wrong way round got a verdict). It now
+  checks the roles: the first and third log must declare the fixed
+  level (0.2 Nm, both shares 0), the second 0.05 Nm with 0.33 and
+  0.33, and the three must be different files of different runs (their
+  first feedback stamps differ). Swapped logs, one log given twice or
+  three fixed runs give no verdict. 45 cases.
+- **Three runs, decided before the first.** If the third is not made or
+  is vetoed, the first two are reported as figures and the planned
+  comparison has no verdict.
+- **"Better" is better tracking during the taught motion** and is
+  labelled so: the rule allows a larger offset at rest. The limits
+  (0.75 and 1.25 of the rms error, with the largest error no larger)
+  stand as prespecified engineering thresholds.
+- **A figure corrected:** on `t4h-track.csv` the script's diagnostic
+  for the home move and the motion together printed 3.55 degrees,
+  because it counted the home move's resting rows; over the
+  moving-reference rows of both it is 3.58 (the figure quoted to the
+  reviewer, which came from a separate computation). The script now
+  prints 3.58. The score itself, 3.74 degrees over the motion, and the
+  +4.13 degrees at the end were right.
+
+**State.** The sheet's second version and its cover note are with the
+owner for confirmation. No sheet is cleared.
