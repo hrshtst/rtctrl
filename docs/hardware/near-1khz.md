@@ -5714,9 +5714,10 @@ after a refused step. The owner and the developer decided both repeats
 between the runs, each after the log check:
 
 - **After the first run:** the floating forearm twist (servo ID 6) was
-  still rolling at the release (26 degrees in all, at about 5 degrees a
-  second, at rest about 4 s before the step), and the lean was 24.7 degrees
-  where the sheet asks for 30 to 40.
+  still rolling at the release, against the sheet, which asks for an
+  arm at rest (26 degrees in all at about 5 degrees a second: 14 before
+  the release and 11.6 after it, at rest about 4 s before the step),
+  and the lean was 24.7 degrees where the sheet asks for 30 to 40.
 - **After the second:** every joint was still at the release, but the
   lean was 22.0 degrees. Between `READY` and the release the tilt had
   come up in the operator's hand, by 8.8 degrees in the first run and by
@@ -5749,7 +5750,7 @@ all.
 **The third run's `UNDECIDED` comes from the encoder, not from a
 motion.** The rule calls the tilt at rest when its reading spans at
 most 2 counts from 2 s to 4 s after the step. There it reads one count
-on 1,992 of 2,000 rows, two counts lower on 5 single rows and one count
+on 1,993 of 2,001 rows, two counts lower on 5 single rows and one count
 higher on 3 single rows. The count between is never read in the whole
 run, although the lift passed it at about 140 counts a second (7 rows on
 the count below, then the count above). The same single rows
@@ -5787,3 +5788,37 @@ has five or more.
 **The completion rule stays as it was for these runs.** Its answers
 above are the rule's, unchanged. Its rest test counts a skipped count
 as travel and has to be corrected before the rule is used again.
+
+**The reviewer's reading of the sitting (2026-12-09).** He verified the
+five checksums, reran the checker on the three powered logs and
+reproduced the three `UNDECIDED` answers, and agrees with closing the
+sitting without T7. What his reading corrected or added:
+
+- **The window's rows.** The script anchors its window to the first row
+  that carries the stepped reference (12.5176 s), which gives 2,001
+  rows: 1,993 on the resting count, 5 two counts lower, 3 one count
+  higher. The section first said 1,992 of 2,000 (a window from the
+  scheduled step time); it is corrected in place. Every scored reading
+  is between 0.97 and 0.70 degree short of the reference.
+- **The forearm's roll in the first run.** 11.6 of its 26 degrees came
+  after the release and before the step; the rest came before the
+  release. The sheet asks for an arm at rest at the release, so the
+  first run was not released as the sheet asks. Corrected in place.
+- **The empty first scan was a stop condition of the sheet** ("the scan
+  does not list all eight servos: stop"). The operator scanned again,
+  found all eight, and the 60,002-cycle probe after it was clean; that
+  documents the recovery, not the cause, which is unknown. The section
+  had reported the scan without naming it a departure from the sheet.
+- **The two repeats are exploratory.** Both earlier steps were taken
+  and both scored `UNDECIDED`, where the sheet repeats only a refused
+  step. The three runs are three observations at different release
+  conditions, not one planned run and its repeats.
+- **What the runs support:** studying the braking offline. The effects
+  of damping, stiffness, torque cap and posture are unresolved.
+- **The rest test** is to be revised for later use, with the three
+  verdicts kept: distances stay in physical encoder counts (a jump
+  across a skipped count is two counts), a persistence criterion says
+  how long or how often an excursion must occur to count as motion, the
+  raw span stays visible, and the new rule is tested against this tilt
+  trace, the pan's sustained swings and a slow creep before it is
+  adopted.
