@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <string>
+#include <vector>
 
 #include "gravity/pd_gains_option.hpp"
 #include "rtctrl/arm/crane_x7_tuning.hpp"
@@ -622,4 +623,378 @@ TEST_CASE("x7_pd --gains text names the load shares without a unit",
         "0");
   const gravity::PdGains l = accepted("ff_lower=0.33", 1, "tilt", true);
   CHECK(gravity::pdGainsText(l, l) == "friction load share lowering 0.33");
+}
+
+TEST_CASE("x7_pd --gains with one joint refuses a NAME: prefix",
+          "[gravity][pd_gains][pd_gains_prefix]") {
+  // The value's form with --joint all; before, the first key was unknown
+  // ("pan:kd") or an item had no '=' ("pan:").
+  CHECK(refused("pan:kd=0.375", 0, "pan", false) ==
+        "x7_pd --gains: \"pan:kd=0.375\" starts with \"pan:\", a NAME: "
+        "prefix, which belongs to --joint all; with --joint pan give "
+        "KEY=VALUE[,KEY=VALUE...] for the pan alone");
+  CHECK(refused("tilt:kp=12,kd=0.5,cap=2,effort=2.5", 1, "tilt", true) ==
+        "x7_pd --gains: \"tilt:kp=12,kd=0.5,cap=2,effort=2.5\" starts with "
+        "\"tilt:\", a NAME: prefix, which belongs to --joint all; with "
+        "--joint tilt give KEY=VALUE[,KEY=VALUE...] for the tilt alone");
+  // another joint's name, a name that is no joint's, no name at all, and
+  // nothing after the ':'
+  CHECK(refused("pan:kd=0.375", 6, "wrist", false) ==
+        "x7_pd --gains: \"pan:kd=0.375\" starts with \"pan:\", a NAME: "
+        "prefix, which belongs to --joint all; with --joint wrist give "
+        "KEY=VALUE[,KEY=VALUE...] for the wrist alone");
+  CHECK(refused("hand:kd=0.3", 3, "elbow", false) ==
+        "x7_pd --gains: \"hand:kd=0.3\" starts with \"hand:\", a NAME: "
+        "prefix, which belongs to --joint all; with --joint elbow give "
+        "KEY=VALUE[,KEY=VALUE...] for the elbow alone");
+  CHECK(refused(":kd=0.3", 0, "pan", false) ==
+        "x7_pd --gains: \":kd=0.3\" starts with \":\", a NAME: prefix, which "
+        "belongs to --joint all; with --joint pan give "
+        "KEY=VALUE[,KEY=VALUE...] for the pan alone");
+  CHECK(refused("pan:", 0, "pan", true) ==
+        "x7_pd --gains: \"pan:\" starts with \"pan:\", a NAME: prefix, which "
+        "belongs to --joint all; with --joint pan give "
+        "KEY=VALUE[,KEY=VALUE...] for the pan alone");
+  // a ':' after the first '=' or ',' is no prefix: refused with its item
+  // as before
+  CHECK(refused("kp=1:2", 0, "pan", false) ==
+        "x7_pd --gains: kp=1:2 is not a finite number");
+  CHECK(refused("kp=12,pan:kd=0.3", 0, "pan", false) ==
+        "x7_pd --gains: unknown key \"pan:kd\" (the keys are kp, kd, cap, "
+        "ff_friction, effort, ff_lift and ff_lower)");
+  CHECK(gravity::pdGainsPrefixEnd("pan:kd=0.375") == 3);
+  CHECK(gravity::pdGainsPrefixEnd("pan:") == 3);
+  CHECK(gravity::pdGainsPrefixEnd(":kd=1") == 0);
+  CHECK(gravity::pdGainsPrefixEnd("pan:tilt:kd=1") == 3);
+  CHECK(gravity::pdGainsPrefixEnd("kd=0.375") == std::string::npos);
+  CHECK(gravity::pdGainsPrefixEnd("kp=1:2") == std::string::npos);
+  CHECK(gravity::pdGainsPrefixEnd("kp,pan:kd=1") == std::string::npos);
+  CHECK(gravity::pdGainsPrefixEnd("") == std::string::npos);
+}
+
+namespace {
+
+// --joint's values and their canonical joints, as x7_pd's kPdJointSpecs
+// has them (apps/gravity/float_app.cpp).
+const gravity::PdJointName kJointNames[] = {
+    {"pan", 0},     {"tilt", 1}, {"twist", 2}, {"elbow", 3},
+    {"forearm", 4}, {"flex", 5}, {"wrist", 6}};
+constexpr int kJointNameCount =
+    static_cast<int>(sizeof kJointNames / sizeof kJointNames[0]);
+
+std::string valuesText(const std::vector<std::string>& values) {
+  std::string out;
+  for (const std::string& v : values) out += " --gains " + v;
+  return out;
+}
+
+// parsePdGainsAll with the app's names: accepted, the figures in force.
+gravity::PdGainsAll acceptedAll(const std::vector<std::string>& values,
+                                bool track) {
+  gravity::PdGainsAll all;
+  std::string why;
+  INFO("--joint all" << valuesText(values) << (track ? " (track)" : ""));
+  const bool ok = gravity::parsePdGainsAll(values, kJointNames,
+                                           kJointNameCount, track, &all, &why);
+  INFO(why);
+  REQUIRE(ok);
+  CHECK(why.empty());
+  return all;
+}
+
+// parsePdGainsAll with the app's names: refused, the reason; *out is left
+// as it was.
+std::string refusedAll(const std::vector<std::string>& values, bool track) {
+  gravity::PdGainsAll all;
+  for (int j = 0; j < arm_pd::kJointCount; ++j) {
+    all.gains[j].value[gravity::kGainKp] = -1.0;
+  }
+  std::string why;
+  INFO("--joint all" << valuesText(values) << (track ? " (track)" : ""));
+  REQUIRE_FALSE(gravity::parsePdGainsAll(values, kJointNames, kJointNameCount,
+                                         track, &all, &why));
+  for (int j = 0; j < arm_pd::kJointCount; ++j) {
+    CHECK(all.gains[j].value[gravity::kGainKp] == -1.0);
+    CHECK_FALSE(all.own[j]);
+  }
+  CHECK_FALSE(why.empty());
+  return why;
+}
+
+// Joint j of a --joint all run keeps its table row: every figure, no key
+// given, not the run's own.
+void requireTableRow(const gravity::PdGainsAll& all, int j) {
+  INFO("joint " << j);
+  const gravity::PdGains table = gravity::pdTableGains(j);
+  for (int k = 0; k < gravity::kGainKeyCount; ++k) {
+    INFO("key " << gravity::kPdGainKeyNames[k]);
+    CHECK(all.gains[j].value[k] == table.value[k]);
+    CHECK_FALSE(all.gains[j].given[k]);
+  }
+  CHECK_FALSE(all.own[j]);
+}
+
+// Joint j's figures are exactly what parsePdGains gives for `list` on it.
+void requireSingleJoint(const gravity::PdGainsAll& all, int j,
+                        const std::string& list, bool track) {
+  const gravity::PdGains one =
+      accepted(list, j, kJointNames[j].name, track);
+  INFO("joint " << j << ": " << list);
+  for (int k = 0; k < gravity::kGainKeyCount; ++k) {
+    INFO("key " << gravity::kPdGainKeyNames[k]);
+    CHECK(all.gains[j].value[k] == one.value[k]);
+    CHECK(all.gains[j].given[k] == one.given[k]);
+  }
+  CHECK(all.own[j]);
+}
+
+const std::string kAllForm =
+    "with --joint all each --gains is NAME:KEY=VALUE[,KEY=VALUE...]";
+const std::string kAllNames =
+    "NAME one of pan, tilt, twist, elbow, forearm, flex or wrist";
+const std::string kNoShares =
+    " is not offered with --joint all (the friction level's share of the "
+    "gravity term, ff_lift and ff_lower, is offered with one joint under the "
+    "PD, --joint NAME, only)";
+
+}  // namespace
+
+TEST_CASE("x7_pd --joint all --gains with no value keeps every table row",
+          "[gravity][pd_gains][pd_gains_all]") {
+  for (const bool track : {false, true}) {
+    const gravity::PdGainsAll all = acceptedAll({}, track);
+    for (int j = 0; j < arm_pd::kJointCount; ++j) requireTableRow(all, j);
+  }
+}
+
+TEST_CASE("x7_pd --joint all --gains sets one joint and keeps the others",
+          "[gravity][pd_gains][pd_gains_all]") {
+  const gravity::PdGainsAll all = acceptedAll({"pan:kd=0.375"}, false);
+  // the pan's row with its own damping
+  CHECK(all.gains[0].kp() == 8.0);
+  CHECK(all.gains[0].kd() == 0.375);
+  CHECK(all.gains[0].capNm() == 1.0);
+  CHECK(all.gains[0].ffFrictionNm() == 0.1);
+  CHECK(all.gains[0].effortNm() == 1.5);
+  CHECK(all.gains[0].ffLoadLift() == 0.0);
+  CHECK(all.gains[0].ffLoadLower() == 0.0);
+  CHECK(all.own[0]);
+  for (int k = 0; k < gravity::kGainKeyCount; ++k) {
+    CHECK(all.gains[0].given[k] == (k == gravity::kGainKd));
+  }
+  requireSingleJoint(all, 0, "kd=0.375", false);
+  for (int j = 1; j < arm_pd::kJointCount; ++j) requireTableRow(all, j);
+  // any one joint alone
+  for (int j = 0; j < arm_pd::kJointCount; ++j) {
+    const std::string value = std::string(kJointNames[j].name) + ":kp=10";
+    const gravity::PdGainsAll one = acceptedAll({value}, true);
+    requireSingleJoint(one, j, "kp=10", true);
+    for (int i = 0; i < arm_pd::kJointCount; ++i) {
+      if (i != j) requireTableRow(one, i);
+    }
+  }
+}
+
+TEST_CASE("x7_pd --joint all --gains takes the intended track set on five "
+          "joints",
+          "[gravity][pd_gains][pd_gains_all]") {
+  const std::vector<std::string> values = {
+      "pan:kd=0.375", "tilt:kp=12,kd=0.5,cap=2,effort=2.5", "twist:kd=0.3125",
+      "forearm:ff_friction=0.02", "flex:ff_friction=0.08"};
+  const gravity::PdGainsAll all = acceptedAll(values, true);
+  // Every figure of every arm joint: the table (pan, tilt, twist and elbow
+  // Kp 8, Kd 0.25, cap 1, effort 1.5, friction 0.1 or 0.2; the three small
+  // joints Kp 5, Kd 0.25, cap 0.5, effort 1, friction 0.05; no load share)
+  // with the five values' figures.
+  struct Row {
+    double value[gravity::kGainKeyCount];
+    bool given[gravity::kGainKeyCount];
+    bool own;
+  };
+  const Row expected[arm_pd::kJointCount] = {
+      // pan
+      {{8.0, 0.375, 1.0, 0.1, 1.5, 0.0, 0.0},
+       {false, true, false, false, false, false, false},
+       true},
+      // tilt
+      {{12.0, 0.5, 2.0, 0.2, 2.5, 0.0, 0.0},
+       {true, true, true, false, true, false, false},
+       true},
+      // twist
+      {{8.0, 0.3125, 1.0, 0.1, 1.5, 0.0, 0.0},
+       {false, true, false, false, false, false, false},
+       true},
+      // elbow: not named
+      {{8.0, 0.25, 1.0, 0.2, 1.5, 0.0, 0.0},
+       {false, false, false, false, false, false, false},
+       false},
+      // forearm
+      {{5.0, 0.25, 0.5, 0.02, 1.0, 0.0, 0.0},
+       {false, false, false, true, false, false, false},
+       true},
+      // flex
+      {{5.0, 0.25, 0.5, 0.08, 1.0, 0.0, 0.0},
+       {false, false, false, true, false, false, false},
+       true},
+      // wrist: not named
+      {{5.0, 0.25, 0.5, 0.05, 1.0, 0.0, 0.0},
+       {false, false, false, false, false, false, false},
+       false},
+  };
+  for (int j = 0; j < arm_pd::kJointCount; ++j) {
+    INFO("joint " << j << " (" << kJointNames[j].name << ")");
+    const gravity::PdGains table = gravity::pdTableGains(j);
+    for (int k = 0; k < gravity::kGainKeyCount; ++k) {
+      INFO("key " << gravity::kPdGainKeyNames[k]);
+      CHECK(all.gains[j].value[k] == expected[j].value[k]);
+      CHECK(all.gains[j].given[k] == expected[j].given[k]);
+      // a key not given is the table's
+      if (!expected[j].given[k]) {
+        CHECK(all.gains[j].value[k] == table.value[k]);
+      }
+    }
+    CHECK(all.own[j] == expected[j].own);
+  }
+  requireTableRow(all, 3);
+  requireTableRow(all, 6);
+  // each named joint exactly as parsePdGains gives it
+  requireSingleJoint(all, 0, "kd=0.375", true);
+  requireSingleJoint(all, 1, "kp=12,kd=0.5,cap=2,effort=2.5", true);
+  requireSingleJoint(all, 2, "kd=0.3125", true);
+  requireSingleJoint(all, 4, "ff_friction=0.02", true);
+  requireSingleJoint(all, 5, "ff_friction=0.08", true);
+  // the values' order does not matter
+  const gravity::PdGainsAll reversed = acceptedAll(
+      {values[4], values[3], values[2], values[1], values[0]}, true);
+  for (int j = 0; j < arm_pd::kJointCount; ++j) {
+    for (int k = 0; k < gravity::kGainKeyCount; ++k) {
+      CHECK(reversed.gains[j].value[k] == all.gains[j].value[k]);
+      CHECK(reversed.gains[j].given[k] == all.gains[j].given[k]);
+    }
+    CHECK(reversed.own[j] == all.own[j]);
+  }
+  // outside a track run the tilt's effort limit is refused, as with one
+  // joint
+  CHECK(refusedAll(values, false) ==
+        "x7_pd --gains on the tilt: effort applies to --track only (the "
+        "track's bound on feedback and feedforward together)");
+}
+
+TEST_CASE("x7_pd --joint all --gains refuses a value that is not "
+          "NAME:KEY=VALUE items",
+          "[gravity][pd_gains][pd_gains_all]") {
+  // no NAME: prefix (a ':' after the first '=' is none)
+  CHECK(refusedAll({"kd=0.375"}, false) ==
+        "x7_pd --gains: \"kd=0.375\" names no joint: " + kAllForm + ", " +
+            kAllNames);
+  CHECK(refusedAll({""}, false) ==
+        "x7_pd --gains: \"\" names no joint: " + kAllForm + ", " + kAllNames);
+  CHECK(refusedAll({"kd=0.3:pan"}, true) ==
+        "x7_pd --gains: \"kd=0.3:pan\" names no joint: " + kAllForm + ", " +
+            kAllNames);
+  // a name that is no arm joint's (the gripper is not offered; names are
+  // case-sensitive; an empty name)
+  CHECK(refusedAll({"hand:kd=0.3"}, false) ==
+        "x7_pd --gains: \"hand:kd=0.3\" names no arm joint (\"hand\"): " +
+            kAllForm + ", " + kAllNames);
+  CHECK(refusedAll({"gripper:kd=0.3"}, false) ==
+        "x7_pd --gains: \"gripper:kd=0.3\" names no arm joint (\"gripper\"): " +
+            kAllForm + ", " + kAllNames);
+  CHECK(refusedAll({"Pan:kd=0.3"}, false) ==
+        "x7_pd --gains: \"Pan:kd=0.3\" names no arm joint (\"Pan\"): " +
+            kAllForm + ", " + kAllNames);
+  CHECK(refusedAll({":kd=0.3"}, false) ==
+        "x7_pd --gains: \":kd=0.3\" names no arm joint (\"\"): " + kAllForm +
+            ", " + kAllNames);
+  // nothing after the ':'
+  CHECK(refusedAll({"pan:"}, false) ==
+        "x7_pd --gains: \"pan:\" gives no keys after the joint's name: " +
+            kAllForm);
+  // a second prefix
+  CHECK(refusedAll({"pan:tilt:kd=0.3"}, false) ==
+        "x7_pd --gains: \"pan:tilt:kd=0.3\" has more than one NAME: prefix: " +
+            kAllForm + ", one joint and its keys");
+  // after values that are accepted: the first refused one, *out untouched
+  CHECK(refusedAll({"pan:kd=0.375", "tilt:kp=12", "kd=0.3"}, false) ==
+        "x7_pd --gains: \"kd=0.3\" names no joint: " + kAllForm + ", " +
+            kAllNames);
+}
+
+TEST_CASE("x7_pd --joint all --gains refuses a joint named twice",
+          "[gravity][pd_gains][pd_gains_all]") {
+  CHECK(refusedAll({"pan:kd=0.375", "tilt:kp=12", "pan:kp=10"}, false) ==
+        "x7_pd --gains: the pan is named by more than one --gains "
+        "(\"pan:kd=0.375\" and \"pan:kp=10\"); give its keys in one value");
+  // the same value twice too
+  CHECK(refusedAll({"flex:ff_friction=0.08", "flex:ff_friction=0.08"}, true) ==
+        "x7_pd --gains: the flex is named by more than one --gains "
+        "(\"flex:ff_friction=0.08\" and \"flex:ff_friction=0.08\"); give its "
+        "keys in one value");
+}
+
+TEST_CASE("x7_pd --joint all --gains refuses each list as with one joint "
+          "and names the joint",
+          "[gravity][pd_gains][pd_gains_all]") {
+  // a key outside its joint's bounds (a large joint's damping on a small
+  // joint)
+  CHECK(refusedAll({"forearm:kd=0.6"}, true) ==
+        "x7_pd --gains on the forearm: kd=0.6 is outside the forearm's "
+        "allowed range, 0.05 to 0.5 Nm s/rad");
+  CHECK(refusedAll({"pan:kd=0.375", "tilt:kp=41"}, true) ==
+        "x7_pd --gains on the tilt: kp=41 is outside the tilt's allowed "
+        "range, 1 to 40 Nm/rad");
+  // a track's key outside a track run
+  CHECK(refusedAll({"pan:ff_friction=0.2"}, false) ==
+        "x7_pd --gains on the pan: ff_friction applies to --track only (the "
+        "track feedforward's friction level)");
+  // a track's effort limit below its cap
+  CHECK(refusedAll({"tilt:cap=2"}, true) ==
+        "x7_pd --gains on the tilt: the track's effort limit 1.5 Nm "
+        "(candidate A's) is below the cap 2 Nm (given); give effort too, at "
+        "least the cap and at most 4 Nm");
+  // a list that changes nothing
+  CHECK(refusedAll({"elbow:kd=0.25"}, true) ==
+        "x7_pd --gains on the elbow: every value given is candidate A's on "
+        "the elbow (kd=0.25): the option must change something");
+  // the list's own form, its keys and numbers
+  CHECK(refusedAll({"wrist:kp"}, false) ==
+        "x7_pd --gains on the wrist: the item \"kp\" is not KEY=VALUE (no "
+        "'=')");
+  CHECK(refusedAll({"pan:kq=1"}, false) ==
+        "x7_pd --gains on the pan: unknown key \"kq\" (the keys are kp, kd, "
+        "cap, ff_friction, effort, ff_lift and ff_lower)");
+  CHECK(refusedAll({"twist:kd=0.3,kd=0.4"}, false) ==
+        "x7_pd --gains on the twist: the key kd is given more than once");
+  CHECK(refusedAll({"elbow:kp=abc"}, false) ==
+        "x7_pd --gains on the elbow: kp=abc is not a finite number");
+}
+
+TEST_CASE("x7_pd --joint all --gains does not offer the load shares",
+          "[gravity][pd_gains][pd_gains_all]") {
+  CHECK(refusedAll({"tilt:ff_lift=0.33"}, true) ==
+        "x7_pd --gains on the tilt: ff_lift" + kNoShares);
+  CHECK(refusedAll({"elbow:ff_lower=0.27"}, true) ==
+        "x7_pd --gains on the elbow: ff_lower" + kNoShares);
+  // on every joint and in any run, whatever the value and with other keys,
+  // before the one-joint refusals (outside a track run, on a small joint, a
+  // value out of bounds, nothing changed)
+  for (int j = 0; j < arm_pd::kJointCount; ++j) {
+    const std::string name = kJointNames[j].name;
+    for (const bool track : {false, true}) {
+      INFO(name << (track ? " (track)" : ""));
+      CHECK(refusedAll({name + ":kp=10,ff_lift=0.1"}, track) ==
+            "x7_pd --gains on the " + name + ": ff_lift" + kNoShares);
+      CHECK(refusedAll({name + ":ff_lower=0"}, track) ==
+            "x7_pd --gains on the " + name + ": ff_lower" + kNoShares);
+      CHECK(refusedAll({name + ":ff_lift=9"}, track) ==
+            "x7_pd --gains on the " + name + ": ff_lift" + kNoShares);
+      // both given: ff_lift is named, as with one joint
+      CHECK(refusedAll({name + ":ff_lower=0.1,ff_lift=0.1"}, track) ==
+            "x7_pd --gains on the " + name + ": ff_lift" + kNoShares);
+    }
+  }
+  // the full tilt set the single-joint run takes
+  CHECK(refusedAll({"tilt:kp=12,kd=0.5,cap=2,ff_friction=0.05,effort=2.5,"
+                    "ff_lift=0.4,ff_lower=0.27"},
+                   true) == "x7_pd --gains on the tilt: ff_lift" + kNoShares);
 }

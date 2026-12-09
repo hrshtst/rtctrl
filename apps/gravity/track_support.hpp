@@ -1,9 +1,10 @@
 // Pure logic of x7_pd --track (candidate A following a recorded motion on
-// one arm joint, JointPd::startTrack), kept out of the app so that it is unit
-// tested: the motion's column on a 1 ms grid and the refusals before any
-// bus contact (soft limits with their clearance, the reference speed
-// against the speed stop, the evaluation window), the home move's duration
-// and the decision at the release marker, and the SHA-256 the log's
+// one arm joint or on several, JointPd::startTrack), kept out of the app so
+// that it is unit tested: the motion's column on a 1 ms grid and the
+// refusals before any bus contact (soft limits with their clearance, the
+// reference speed against the speed stop, the evaluation window), the home
+// move's duration and the decision at the release marker (for one joint,
+// and for several moving home together), and the SHA-256 the log's
 // "# track:" line records of the motion's file (its path or name never).
 #pragma once
 
@@ -209,6 +210,24 @@ inline double trackHomeDurationS(
   return T;
 }
 
+// The common home move's duration [s] when `count` joints move home
+// together, each `distances[i]` [rad] from its anchor to the motion's first
+// frame: JointPd::startTrack's for several enabled joints, the longest of
+// the joints' own durations (trackHomeDurationS each, with the same peak
+// speed and acceleration) and never under the floor. A maximum rounds
+// nothing, so the result is the same number JointPd::trackHomeDuration()
+// reports. With no joint, the floor.
+inline double trackCommonHomeDurationS(
+    const double* distances, int count,
+    double peak_speed = rtctrl::arm::tuning::elbow_pd::kTrackHomePeakSpeed,
+    double peak_accel = rtctrl::arm::tuning::elbow_pd::kTrackHomePeakAccel) {
+  double T = kTrackHomeMinS;
+  for (int i = 0; i < count; ++i) {
+    T = std::max(T, trackHomeDurationS(distances[i], peak_speed, peak_accel));
+  }
+  return T;
+}
+
 // The evaluation window a track needs [s], from the release marker: the
 // wait before the home move, the home move (home_s), the rest on the first
 // frame, the motion (motion_s) and the tail after it, added in that order.
@@ -232,6 +251,12 @@ struct TrackStartDecision {
   double distance = 0.0;  // [rad] first - anchor, signed
   double home_s = 0.0;    // [s] trackHomeDurationS
   double needed_s = 0.0;  // [s] trackNeededWindowS
+  // decideCommonTrackStart's only (-1 from decideTrackStart): with refused
+  // 1 the joint whose anchor is outside its limits; otherwise the joint
+  // whose home move is the longest, which `distance` is of. Each an index
+  // into the joints decided on.
+  int joint = -1;
+  int home_joint = -1;
 };
 
 inline TrackStartDecision decideTrackStart(double anchor, double lo,
@@ -244,6 +269,58 @@ inline TrackStartDecision decideTrackStart(double anchor, double lo,
   }
   out.distance = first - anchor;
   out.home_s = trackHomeDurationS(out.distance);
+  out.needed_s = trackNeededWindowS(out.home_s, motion_s);
+  if (!(out.needed_s <= window_s)) out.refused = 2;
+  return out;
+}
+
+// One joint of a track on several joints, at the release marker: the
+// anchor the PD just took, the joint's soft limits [lo, hi] and the
+// motion's first frame for it [rad].
+struct TrackJointStart {
+  double anchor = 0.0;
+  double lo = 0.0;
+  double hi = 0.0;
+  double first = 0.0;
+};
+
+// The decision at the release marker for a track on `count` joints together
+// (x7_pd --joint all): refused 1 at the first joint whose anchor is outside
+// its limits by decideTrackStart's rule (joint is its index, nothing else
+// is filled), or with no joint at all (joint -1); otherwise the common home
+// move (the longest of the joints' own, trackCommonHomeDurationS over every
+// joint's distance) and the window it needs (trackNeededWindowS), refused 2
+// when the track does not fit in the window, 0 otherwise. home_joint and
+// distance are then the longest move's joint (the first of the farthest)
+// and its signed distance.
+inline TrackStartDecision decideCommonTrackStart(const TrackJointStart* joints,
+                                                 int count, double motion_s,
+                                                 double window_s) {
+  TrackStartDecision out;
+  if (count < 1) {
+    out.refused = 1;
+    return out;
+  }
+  out.home_s = kTrackHomeMinS;
+  out.home_joint = 0;
+  for (int i = 0; i < count; ++i) {
+    const TrackJointStart& j = joints[i];
+    // the single joint's decision: its rule on the anchor, its distance and
+    // its own home move (its window is decided below, on the common move)
+    const TrackStartDecision one =
+        decideTrackStart(j.anchor, j.lo, j.hi, j.first, motion_s, window_s);
+    if (one.refused == 1) {
+      TrackStartDecision refused;
+      refused.refused = 1;
+      refused.joint = i;
+      return refused;
+    }
+    out.home_s = std::max(out.home_s, one.home_s);
+    if (std::fabs(one.distance) > std::fabs(out.distance)) {
+      out.distance = one.distance;
+      out.home_joint = i;
+    }
+  }
   out.needed_s = trackNeededWindowS(out.home_s, motion_s);
   if (!(out.needed_s <= window_s)) out.refused = 2;
   return out;

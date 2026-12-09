@@ -8,7 +8,9 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -445,4 +447,311 @@ TEST_CASE("arm_pd's table has one sane row per arm joint and the elbow's "
   // the wrist's row is the wrist's own canonical joint
   CHECK(arm_pd::kJoints[rtctrl::arm::tuning::wrist_pd::kJoint].joint ==
         rtctrl::arm::tuning::wrist_pd::kJoint);
+}
+
+namespace {
+
+constexpr int kArmJoints = rtctrl::arm::tuning::arm_pd::kJointCount;
+
+// Sets of seven distances [rad], one per arm joint, from anchor to first
+// frame: in each regime of the common home move (every joint within the
+// floor, the acceleration deciding, the speed deciding with the farthest
+// joint negative and neither first nor last) and the taught motion's
+// release (degrees 96, 16, 13.9, 19.2, 3.8, 23.7 and 17.8).
+struct DistanceSet {
+  const char* what;
+  double d[kArmJoints];
+};
+const DistanceSet kDistanceSets[] = {
+    {"every joint on its first frame",
+     {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}},
+    {"within the floor",
+     {0.001, -0.002, 0.0, 0.003, -0.001, 0.0005, 0.0}},
+    {"the acceleration deciding",
+     {0.05, -0.03, 0.02, 0.04, -0.01, 0.0, 0.025}},
+    {"the speed deciding", {-0.5, 0.25, 0.1, -0.75, 0.3, 0.05, -0.2}},
+    {"the taught motion's release",
+     {96.0 * M_PI / 180.0, 16.0 * M_PI / 180.0, 13.9 * M_PI / 180.0,
+      19.2 * M_PI / 180.0, 3.8 * M_PI / 180.0, 23.7 * M_PI / 180.0,
+      17.8 * M_PI / 180.0}},
+};
+
+// JointPd with the seven arm joints enabled (their candidate A figures),
+// engaged on `anchor` (the gripper at 0), started on a track whose first
+// frame is each joint's anchor plus its distance, with the app's home
+// settings (elbow_pd's). Returns trackHomeDuration(); `seen` gets each
+// joint's distance as JointPd takes it (first frame less anchor).
+double sevenJointHomeDuration(rtctrl::model::ChainModel& model,
+                              const rtctrl::model::JointMap& map,
+                              const double* anchor, const double* distance,
+                              double* seen) {
+  namespace arm_pd = rtctrl::arm::tuning::arm_pd;
+  JointPd pd{model, map};
+  JointState state;
+  for (int i = 0; i < kCanonicalDof; ++i) state.q[i] = 0.0;
+  for (int i = 0; i < kArmJoints; ++i) {
+    const arm_pd::Joint& row = arm_pd::kJoints[i];
+    pd.setJoint(i, row.candidate_a.kp, row.candidate_a.kd,
+                row.candidate_a_cap_nm);
+    state.q[i] = anchor[i];
+  }
+  JointCommand cmd;
+  pd.update(state, cmd, 0.0);  // engages (not deferred) on its anchors
+  ZVector q0(kCanonicalDof), qf(kCanonicalDof);
+  for (int i = 0; i < kCanonicalDof; ++i) {
+    q0[i] = state.q[i];
+    qf[i] = state.q[i];
+  }
+  for (int i = 0; i < kArmJoints; ++i) {
+    REQUIRE(pd.anchor(i) == anchor[i]);
+    q0[i] = anchor[i] + distance[i];
+    qf[i] = q0[i] + 0.1;
+    seen[i] = q0[i] - pd.anchor(i);
+  }
+  const MinJerkTrajectory motion(q0.get(), qf.get(), 2.0);
+  JointPd::TrackOptions o;
+  o.home_peak_speed = elbow::kTrackHomePeakSpeed;
+  o.home_peak_accel = elbow::kTrackHomePeakAccel;
+  o.home_rest_s = elbow::kTrackHomeRestS;
+  o.arrival_tol = elbow::kTrackArrivalTolRad;
+  o.arrival_dwell_s = elbow::kTrackArrivalDwellS;
+  o.arrival_speed = elbow::kTrackArrivalSpeed;
+  o.loss_error = elbow::kTrackLossErrorRad;
+  o.loss_time_s = elbow::kTrackLossTimeS;
+  REQUIRE(pd.startTrack(motion, 1.0, o));
+  return pd.trackHomeDuration();
+}
+
+}  // namespace
+
+TEST_CASE("x7_pd --track's common home move is the longest of the joints' "
+          "own",
+          "[gravity][track][track_all]") {
+  for (const DistanceSet& set : kDistanceSets) {
+    INFO(set.what);
+    double longest = 0.0;
+    for (int i = 0; i < kArmJoints; ++i) {
+      longest = std::max(longest, gravity::trackHomeDurationS(set.d[i]));
+    }
+    CHECK(gravity::trackCommonHomeDurationS(set.d, kArmJoints) == longest);
+    // with other peaks too
+    double slow = 0.0;
+    for (int i = 0; i < kArmJoints; ++i) {
+      slow = std::max(slow, gravity::trackHomeDurationS(set.d[i], 0.125, 0.5));
+    }
+    CHECK(gravity::trackCommonHomeDurationS(set.d, kArmJoints, 0.125, 0.5) ==
+          slow);
+  }
+  // one joint is the single-joint duration; none is the floor
+  for (double d : {0.0, 0.05, -0.5, 1.0}) {
+    CHECK(gravity::trackCommonHomeDurationS(&d, 1) ==
+          gravity::trackHomeDurationS(d));
+  }
+  CHECK(gravity::trackCommonHomeDurationS(nullptr, 0) ==
+        gravity::kTrackHomeMinS);
+  // the regimes, by the formula's own terms
+  CHECK(gravity::trackCommonHomeDurationS(kDistanceSets[1].d, kArmJoints) ==
+        gravity::kTrackHomeMinS);
+  CHECK(gravity::trackCommonHomeDurationS(kDistanceSets[2].d, kArmJoints) ==
+        std::sqrt((10.0 / std::sqrt(3.0)) * 0.05 / elbow::kTrackHomePeakAccel));
+  CHECK(gravity::trackCommonHomeDurationS(kDistanceSets[3].d, kArmJoints) ==
+        (15.0 / 8.0) * 0.75 / elbow::kTrackHomePeakSpeed);
+}
+
+// The common home move repeats JointPd::startTrack's for several enabled
+// joints: with all seven arm joints under the PD, the very number
+// trackHomeDuration() reports, and decideCommonTrackStart's home_s too.
+TEST_CASE("x7_pd --track's common home move lasts what JointPd's lasts with "
+          "seven joints",
+          "[gravity][track][track_all]") {
+  rtctrl::model::ChainModel model{"models/crane_x7/crane_x7.ztk"};
+  rtctrl::model::JointMap map{model};
+  // anchors off zero and different per joint, so that first - anchor is
+  // not the distance itself in every bit
+  const double anchors[kArmJoints] = {0.3, -0.7, 0.11, -1.3, 0.05, -0.45, 1.7};
+  for (const DistanceSet& set : kDistanceSets) {
+    INFO(set.what);
+    double seen[kArmJoints];
+    const double pd_home =
+        sevenJointHomeDuration(model, map, anchors, set.d, seen);
+    CHECK(gravity::trackCommonHomeDurationS(seen, kArmJoints) == pd_home);
+    gravity::TrackJointStart joints[kArmJoints];
+    for (int i = 0; i < kArmJoints; ++i) {
+      joints[i].anchor = anchors[i];
+      joints[i].lo = -3.0;
+      joints[i].hi = 3.0;
+      joints[i].first = anchors[i] + set.d[i];
+    }
+    const gravity::TrackStartDecision d =
+        gravity::decideCommonTrackStart(joints, kArmJoints, 2.0, 50.0);
+    CHECK(d.refused == 0);
+    CHECK(d.joint == -1);
+    CHECK(d.home_s == pd_home);
+    CHECK(d.needed_s == gravity::trackNeededWindowS(pd_home, 2.0));
+  }
+}
+
+TEST_CASE("x7_pd --track's common home move from the taught motion's "
+          "release takes 4 pi s",
+          "[gravity][track][track_all]") {
+  const double* d = kDistanceSets[4].d;
+  const double T = gravity::trackCommonHomeDurationS(d, kArmJoints);
+  // The shoulder pan's 96 degrees decide at the peak speed: 15/8 of 96
+  // degrees is 180, pi rad at 0.25 rad/s.
+  CHECK(T == gravity::trackHomeDurationS(d[0]));
+  CHECK(T == (15.0 / 8.0) * d[0] / elbow::kTrackHomePeakSpeed);
+  CHECK_THAT(T, WithinAbs(4.0 * M_PI, 1e-12));
+  // 12.566 s: 12.56 cut to two decimals, 12.57 as the app's %.2f prints it
+  CHECK(T >= 12.56);
+  CHECK(T < 12.57);
+  char text[32];
+  std::snprintf(text, sizeof text, "%.2f", T);
+  CHECK(std::string(text) == "12.57");
+  // every other joint's own move is shorter
+  for (int i = 1; i < kArmJoints; ++i) {
+    INFO("joint " << i);
+    CHECK(gravity::trackHomeDurationS(d[i]) < T - 7.0);
+  }
+}
+
+// The decision at the release marker on several joints. Binary-exact
+// numbers, as for one joint: limits [-2.5, -0.25] on each; joint 0 0.125
+// rad from its first frame (0.9375 s home), joint 1 0.5 rad (3.75 s, the
+// longest), joint 2 0.0625 rad back (0.60 s, the acceleration deciding).
+namespace {
+constexpr double kLo = -2.5, kHi = -0.25, kMotion = 3.0;
+gravity::TrackJointStart startOf(double anchor, double first) {
+  gravity::TrackJointStart j;
+  j.anchor = anchor;
+  j.lo = kLo;
+  j.hi = kHi;
+  j.first = first;
+  return j;
+}
+}  // namespace
+
+TEST_CASE("x7_pd --track on several joints starts when every anchor is "
+          "inside and the common move fits",
+          "[gravity][track][track_all]") {
+  const gravity::TrackJointStart joints[] = {
+      startOf(-1.5, -1.375), startOf(-2.0, -1.5), startOf(-1.0, -1.0625)};
+  // 3 + 3.75 + 1 + 3 + 1 = 11.75 s, exactly enough
+  const gravity::TrackStartDecision d =
+      gravity::decideCommonTrackStart(joints, 3, kMotion, 11.75);
+  CHECK(d.refused == 0);
+  CHECK(d.joint == -1);
+  CHECK(d.home_joint == 1);
+  CHECK(d.distance == 0.5);
+  CHECK(d.home_s == 3.75);
+  CHECK(d.needed_s == 11.75);
+  // the joints' own moves, the longest of them the common one
+  const double dist[] = {0.125, 0.5, -0.0625};
+  CHECK(d.home_s == gravity::trackCommonHomeDurationS(dist, 3));
+  CHECK(gravity::trackHomeDurationS(0.125) == 0.9375);
+  CHECK(gravity::trackHomeDurationS(-0.0625) ==
+        std::sqrt((10.0 / std::sqrt(3.0)) * 0.0625));
+  // the farthest joint of either sign, wherever it stands; the first of two
+  // equally far
+  const gravity::TrackJointStart back[] = {
+      startOf(-1.5, -1.375), startOf(-1.0, -1.0625), startOf(-1.5, -2.25)};
+  const gravity::TrackStartDecision b =
+      gravity::decideCommonTrackStart(back, 3, kMotion, 50.0);
+  CHECK(b.refused == 0);
+  CHECK(b.home_joint == 2);
+  CHECK(b.distance == -0.75);
+  CHECK(b.home_s == (15.0 / 8.0) * 0.75 / elbow::kTrackHomePeakSpeed);
+  const gravity::TrackJointStart tie[] = {startOf(-1.5, -1.25),
+                                          startOf(-1.0, -1.25)};
+  CHECK(gravity::decideCommonTrackStart(tie, 2, kMotion, 50.0).home_joint ==
+        0);
+  // every joint on its first frame: the floor, the CLI's own figure
+  const gravity::TrackJointStart on[] = {startOf(-1.5, -1.5),
+                                         startOf(-2.0, -2.0)};
+  const gravity::TrackStartDecision o =
+      gravity::decideCommonTrackStart(on, 2, kMotion, 8.2);
+  CHECK(o.refused == 0);
+  CHECK(o.home_s == gravity::kTrackHomeMinS);
+  CHECK(o.needed_s ==
+        gravity::trackNeededWindowS(gravity::kTrackHomeMinS, kMotion));
+  CHECK(o.home_joint == 0);
+  CHECK(o.distance == 0.0);
+  // one joint is decideTrackStart's decision, with the joint named
+  const gravity::TrackStartDecision one =
+      gravity::decideCommonTrackStart(joints + 1, 1, kMotion, 11.75);
+  const gravity::TrackStartDecision single =
+      gravity::decideTrackStart(-2.0, kLo, kHi, -1.5, kMotion, 11.75);
+  CHECK(one.refused == single.refused);
+  CHECK(one.distance == single.distance);
+  CHECK(one.home_s == single.home_s);
+  CHECK(one.needed_s == single.needed_s);
+  CHECK(one.home_joint == 0);
+  // decideTrackStart itself names no joint
+  CHECK(single.joint == -1);
+  CHECK(single.home_joint == -1);
+}
+
+TEST_CASE("x7_pd --track on several joints is refused naming the joint "
+          "whose anchor is outside its limits",
+          "[gravity][track][track_all]") {
+  // joint 2 just above its upper limit, then below its lower one, then not
+  // a number: refused 1 naming it, nothing else computed
+  for (double anchor : {-0.2421875, -2.5078125, std::nan("")}) {
+    INFO("anchor " << anchor);
+    const gravity::TrackJointStart joints[] = {
+        startOf(-1.5, -1.375), startOf(-2.0, -1.5), startOf(anchor, -1.0)};
+    const gravity::TrackStartDecision d =
+        gravity::decideCommonTrackStart(joints, 3, kMotion, 50.0);
+    CHECK(d.refused == 1);
+    CHECK(d.joint == 2);
+    CHECK(d.home_joint == -1);
+    CHECK(d.distance == 0.0);
+    CHECK(d.home_s == 0.0);
+    CHECK(d.needed_s == 0.0);
+  }
+  // two outside: the first is named; a window too short does not matter
+  const gravity::TrackJointStart two[] = {
+      startOf(-1.5, -1.375), startOf(-3.0, -1.5), startOf(0.5, -1.0)};
+  const gravity::TrackStartDecision d =
+      gravity::decideCommonTrackStart(two, 3, kMotion, 1.0);
+  CHECK(d.refused == 1);
+  CHECK(d.joint == 1);
+  // exactly on a limit is inside
+  const gravity::TrackJointStart edges[] = {startOf(kLo, -1.5),
+                                            startOf(kHi, -1.0)};
+  CHECK(gravity::decideCommonTrackStart(edges, 2, kMotion, 50.0).refused == 0);
+  // no joint at all: refused 1, no joint named
+  const gravity::TrackStartDecision none =
+      gravity::decideCommonTrackStart(nullptr, 0, kMotion, 50.0);
+  CHECK(none.refused == 1);
+  CHECK(none.joint == -1);
+  CHECK(none.home_s == 0.0);
+}
+
+TEST_CASE("x7_pd --track on several joints is refused when the common home "
+          "move does not fit in the window",
+          "[gravity][track][track_all]") {
+  const gravity::TrackJointStart joints[] = {
+      startOf(-1.5, -1.375), startOf(-2.0, -1.5), startOf(-1.0, -1.0625)};
+  // short by a bit: refused 2, with the common move and the window it needs
+  const gravity::TrackStartDecision d =
+      gravity::decideCommonTrackStart(joints, 3, kMotion, 11.749999);
+  CHECK(d.refused == 2);
+  CHECK(d.joint == -1);
+  CHECK(d.home_joint == 1);
+  CHECK(d.distance == 0.5);
+  CHECK(d.home_s == 3.75);
+  CHECK(d.needed_s == 11.75);
+  // in a window of 10 s joint 0 alone would fit (8.9375 s) and so would
+  // joint 2; together with joint 1 the track does not
+  CHECK(gravity::decideTrackStart(-1.5, kLo, kHi, -1.375, kMotion, 10.0)
+            .refused == 0);
+  CHECK(gravity::decideTrackStart(-1.0, kLo, kHi, -1.0625, kMotion, 10.0)
+            .refused == 0);
+  const gravity::TrackStartDecision ten =
+      gravity::decideCommonTrackStart(joints, 3, kMotion, 10.0);
+  CHECK(ten.refused == 2);
+  CHECK(ten.home_s == 3.75);
+  const gravity::TrackJointStart without_1[] = {joints[0], joints[2]};
+  CHECK(gravity::decideCommonTrackStart(without_1, 2, kMotion, 10.0).refused ==
+        0);
 }

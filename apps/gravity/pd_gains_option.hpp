@@ -12,11 +12,15 @@
 // arm_pd::kJoints (which has no load share: 0). The refusals that depend
 // on the command line alone (the option given twice or with no value, at a
 // ladder level or with --breakaway) are the app's.
+// With --joint all (every arm joint under the PD) each --gains value names
+// its joint, NAME:KEY=VALUE[,KEY=VALUE...], and the list after the ':' is
+// parsed as with one joint (parsePdGainsAll).
 #pragma once
 
 #include <cstddef>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "common/x7_common.hpp"
 #include "rtctrl/arm/crane_x7_tuning.hpp"
@@ -88,14 +92,27 @@ inline std::string pdGainUnitSuffix(int key) {
   return *unit == '\0' ? std::string() : std::string(" ") + unit;
 }
 
+// Where a NAME: prefix at the start of `value` ends (--joint all's form,
+// NAME:KEY=VALUE[,KEY=VALUE...]): the position of its ':', or npos when
+// the value has none. A ':' after the first '=' or ',' is not a prefix: it
+// is part of an item, and refused with the item as before.
+inline std::size_t pdGainsPrefixEnd(const std::string& value) {
+  const std::size_t colon = value.find(':');
+  if (colon == std::string::npos) return std::string::npos;
+  const std::size_t item = value.find_first_of("=,");
+  return item < colon ? std::string::npos : colon;
+}
+
 // x7_pd --level A --gains `list` on arm joint `joint` (0..6, named
 // `joint_name` in the messages), in a --track run or not. On success the
 // values in force are in *out and the result is true; otherwise *why holds
 // the refusal's one line (no newline) and the result is false. Refused, in
-// this order: a joint outside 0..6; an empty list; an item without '='
-// (an empty item too); an unknown key; a key given twice; a value that is
-// not a finite number; ff_friction, effort, ff_lift or ff_lower outside a
-// --track run; ff_lift or ff_lower on a joint that does not offer them
+// this order: a joint outside 0..6; an empty list; a list that starts with
+// a NAME: prefix (pdGainsPrefixEnd: --joint all's form, not one joint's);
+// an item without '=' (an empty item too); an unknown key; a key given
+// twice; a value that is not a finite number; ff_friction, effort,
+// ff_lift or ff_lower outside a --track run; ff_lift or ff_lower on a
+// joint that does not offer them
 // (kGainLimits' ff_load_offered: the three small joints); a value outside
 // the joint's bounds (kGainLimits, inclusive; effort's lower bound is the
 // cap in force, checked next); in a --track run an effort limit in force
@@ -114,6 +131,15 @@ inline bool parsePdGains(const std::string& list, int joint,
   if (list.empty()) {
     *why = "x7_pd --gains: the list is empty (give KEY=VALUE[,KEY=VALUE...]; " +
            keys + ")";
+    return false;
+  }
+  const std::size_t prefix = pdGainsPrefixEnd(list);
+  if (prefix != std::string::npos) {
+    *why = "x7_pd --gains: \"" + list + "\" starts with \"" +
+           list.substr(0, prefix + 1) +
+           "\", a NAME: prefix, which belongs to --joint all; with --joint " +
+           joint_name + " give KEY=VALUE[,KEY=VALUE...] for the " +
+           joint_name + " alone";
     return false;
   }
   PdGains g = pdTableGains(joint);
@@ -241,6 +267,137 @@ inline bool parsePdGains(const std::string& list, int joint,
     return false;
   }
   *out = g;
+  return true;
+}
+
+// One of --joint's values and its canonical arm joint (0..6). The names
+// are the app's (kPdJointSpecs); parsePdGainsAll takes them as a table so
+// that this header does not keep a second copy.
+struct PdJointName {
+  const char* name;
+  int joint;
+};
+
+// A --joint all run's figures, per canonical arm joint: the values in force
+// (the joint's own where a --gains value named it, else its row of
+// arm_pd::kJoints, pdTableGains) and whether the run set its own figures.
+struct PdGainsAll {
+  PdGains gains[rtctrl::arm::tuning::arm_pd::kJointCount];
+  bool own[rtctrl::arm::tuning::arm_pd::kJointCount] = {};
+};
+
+// x7_pd --joint all --level A: the --gains values as given (`values`, in
+// command-line order; none when the option was not given), each
+// NAME:KEY=VALUE[,KEY=VALUE...] with NAME one of `names` (`name_count`
+// entries), in a --track run or not. On success *out holds every arm
+// joint's figures and the result is true; otherwise *why holds the
+// refusal's one line (no newline), *out is untouched and the result is
+// false. Each value in turn is refused: without a NAME: prefix
+// (pdGainsPrefixEnd); with a NAME not in `names`; with nothing after the
+// ':'; with a second NAME: prefix after the first; naming a joint an
+// earlier value named; with ff_lift or ff_lower among its keys, on any
+// joint and in any run (the load shares are offered with one joint under
+// the PD only); and then as parsePdGains refuses the list after the ':' on
+// that joint (the same keys, bounds and order), its message naming the
+// joint. A joint no value names keeps its table row.
+inline bool parsePdGainsAll(const std::vector<std::string>& values,
+                            const PdJointName* names, int name_count,
+                            bool track, PdGainsAll* out, std::string* why) {
+  namespace arm_pd = rtctrl::arm::tuning::arm_pd;
+  std::string known;
+  for (int n = 0; n < name_count; ++n) {
+    if (n > 0) known += n == name_count - 1 ? " or " : ", ";
+    known += names[n].name;
+  }
+  const std::string form =
+      "with --joint all each --gains is NAME:KEY=VALUE[,KEY=VALUE...]";
+  PdGainsAll all;
+  for (int j = 0; j < arm_pd::kJointCount; ++j) all.gains[j] = pdTableGains(j);
+  // the value that named each joint, for a second one's refusal
+  const std::string* named_by[arm_pd::kJointCount] = {};
+  for (const std::string& value : values) {
+    const std::size_t colon = pdGainsPrefixEnd(value);
+    if (colon == std::string::npos) {
+      *why = "x7_pd --gains: \"" + value + "\" names no joint: " + form +
+             ", NAME one of " + known;
+      return false;
+    }
+    const std::string name = value.substr(0, colon);
+    const std::string list = value.substr(colon + 1);
+    int n = 0;
+    while (n < name_count && name != names[n].name) ++n;
+    if (n == name_count) {
+      *why = "x7_pd --gains: \"" + value + "\" names no arm joint (\"" + name +
+             "\"): " + form + ", NAME one of " + known;
+      return false;
+    }
+    if (list.empty()) {
+      *why = "x7_pd --gains: \"" + value +
+             "\" gives no keys after the joint's name: " + form;
+      return false;
+    }
+    if (pdGainsPrefixEnd(list) != std::string::npos) {
+      *why = "x7_pd --gains: \"" + value +
+             "\" has more than one NAME: prefix: " + form +
+             ", one joint and its keys";
+      return false;
+    }
+    const int joint = names[n].joint;
+    if (joint < 0 || joint >= arm_pd::kJointCount) {
+      *why = "x7_pd --gains: the name " + name + " stands for joint " +
+             std::to_string(joint) + ", not an arm joint (0..6)";
+      return false;
+    }
+    if (named_by[joint] != nullptr) {
+      *why = "x7_pd --gains: the " + name +
+             " is named by more than one --gains (\"" + *named_by[joint] +
+             "\" and \"" + value + "\"); give its keys in one value";
+      return false;
+    }
+    named_by[joint] = &value;
+    const std::string on = "x7_pd --gains on the " + name + ": ";
+    // The load shares, before parsePdGains's own refusals of them (outside
+    // a --track run, on a small joint): not offered here on any joint. An
+    // item without '=' is left to parsePdGains.
+    bool share[kGainKeyCount] = {};
+    std::size_t begin = 0;
+    while (true) {
+      const std::size_t comma = list.find(',', begin);
+      const std::string item = list.substr(
+          begin,
+          comma == std::string::npos ? std::string::npos : comma - begin);
+      const std::size_t eq = item.find('=');
+      if (eq != std::string::npos) {
+        const std::string key = item.substr(0, eq);
+        for (const int k : {kGainFfLift, kGainFfLower}) {
+          if (key == kPdGainKeyNames[k]) share[k] = true;
+        }
+      }
+      if (comma == std::string::npos) break;
+      begin = comma + 1;
+    }
+    for (const int k : {kGainFfLift, kGainFfLower}) {
+      if (!share[k]) continue;
+      *why = on + kPdGainKeyNames[k] +
+             " is not offered with --joint all (the friction level's share "
+             "of the gravity term, ff_lift and ff_lower, is offered with one "
+             "joint under the PD, --joint NAME, only)";
+      return false;
+    }
+    std::string reason;
+    if (!parsePdGains(list, joint, names[n].name, track, &all.gains[joint],
+                      &reason)) {
+      // parsePdGains's line without its own head, after one naming the joint
+      const std::string head = "x7_pd --gains: ";
+      if (reason.compare(0, head.size(), head) == 0) {
+        reason.erase(0, head.size());
+      }
+      *why = on + reason;
+      return false;
+    }
+    all.own[joint] = true;
+  }
+  *out = all;
   return true;
 }
 
