@@ -6068,3 +6068,134 @@ tilt's paragraphs and the comparison with the simulations above are as
 corrected after his reading (the elbow's bias in one direction, the
 tilt's cause left open, the twist's travel from the release, D8's speed
 as the program measured it, the pan's speed against the simulation).
+
+### The tilt's and the elbow's resistance follows the load: swings read from the logs (2026-12-09)
+
+Offline only; nothing ran on the arm. After sitting 17 the reviewer
+held that the tilt's miss under the heavier load is established and its
+cause is not, and that the elbow rests on one side of its reference.
+The earlier logs were read again for what resisted each motion.
+
+**The method.** In every powered log with the tilt or the elbow under
+the PD (sittings 10 to 17: steps and the taught motion), each swing
+that starts and ends at rest was taken. Over such a swing the momentum
+is zero at both ends, so the mean torque commanded beyond the gravity
+term equals the mean torque that resisted: friction, plus whatever the
+gravity term leaves uncovered. "Load" below is the gravity term over
+the swing; "lifting" is a swing in the direction the gravity term
+pushes. Swings of 2 degrees or more (`moves.py`, `fit.py` in
+`~/rtctrl-dev-scratch/ffwd/`).
+
+**The tilt.**
+
+| Swing | Load [Nm] | Resistance [Nm] | Ratio | Mean speed [rad/s] |
+|---|---|---|---|---|
+| lift, T3g's return (sitting 14) | 0.13 | 0.09 | 0.70 | 0.17 |
+| lift, T2g | 0.78 | 0.37 | 0.47 | 0.30 |
+| lift, D7 (sitting 17) | 1.11 | 0.33 | 0.30 | 0.58 |
+| lift, T6 first and second (sitting 16) | 1.62, 1.64 | 0.55, 0.59 | 0.34, 0.36 | 0.65, 0.60 |
+| lift, T5 fourth and fifth (sitting 15) | 1.70, 1.84 | 0.78, 0.85 | 0.46, 0.46 | 0.45, 0.45 |
+| lift, T5 second | 2.16 | 1.06 | 0.49 | 0.27 |
+| lift, T6 third | 2.43 | 1.04 | 0.43 | 0.44 |
+| lift, D8 | 2.61 | 1.16 | 0.44 | 0.34 |
+| lower, T2g's return | 0.47 | 0.16 | 0.34 | 0.12 |
+| lower, T5 first (leaning back) | 0.81 | 0.29 | 0.36 | 0.78 |
+| lower, T4h's three slips | 1.47, 1.75, 1.97 | 0.42, 0.51, 0.58 | 0.29, 0.29, 0.29 | 0.30, 0.31, 0.26 |
+
+- **Lifting:** resistance = 0.06 Nm + 0.40 load over 11 swings (with
+  T3g's step across zero load: 0.24 Nm), residual 0.11 Nm rms. The
+  slower lifts met more: a speed term takes the residual to 0.10 Nm.
+- **Lowering:** 0.05 Nm + 0.27 load over 5 swings, residual 0.02 Nm;
+  three of the five are one run.
+- **Starting from rest, upward:** the tilt held against 1.21 Nm at a
+  load of 1.87 Nm (T4h) and against 1.50 Nm at 2.51 Nm for 10 s (T5
+  third); it moved under 1.50 Nm at 2.25 Nm, under 2.0 Nm at 2.67 Nm
+  and under 1.0 Nm at 1.02 Nm. A line through these is about 0.10 Nm +
+  0.61 load.
+- **Downward:** onsets at 0.68, 0.84 and 0.94 Nm with loads of 1.29,
+  1.63 and 1.87 Nm, and a hold against 0.93 Nm at 2.07 Nm (the section
+  on sitting 14 read again): about 0.10 Nm + 0.45 load.
+
+**The elbow.** Fifteen lifting and twelve lowering swings, loads from
+0.14 to 1.21 Nm, most from the two runs of the taught motion.
+
+- **Lifting:** resistance = 0.31 load (residual 0.05 Nm rms).
+- **Lowering:** 0.05 Nm + 0.35 load (residual 0.03 Nm).
+- **The 0.2 Nm level of the track's feedforward** is what the elbow
+  met near 0.5 Nm of load, and about half of it at 1.2 Nm.
+
+**What the swings show, and what they do not.**
+
+- **Both joints resist in both directions by an amount that grows with
+  the load.** A gravity term that is too large or too small helps one
+  direction and hinders the other; it cannot give this.
+- **The difference between the directions is not identified.** The
+  tilt is harder to lift than to lower (0.40 against 0.27 of the load),
+  the elbow slightly the reverse (0.31 against 0.35 to 0.40). An error
+  of the gravity term of a few percent, a gear that resists driving
+  more than being driven, or both give the same rows.
+- **Load and posture change together** in these runs (the gravity term
+  grows with the lean), so "follows the load" is the simplest reading
+  of the rows, not a separated cause.
+- **The elbow's rest on the positive side** in D5 and D6 fits its
+  directions: lifting met about 0.1 Nm less than lowering at that load.
+
+**One set of figures per joint against the thirteen steps.** A model
+of one joint (`loadfriction.py`: the PD law as in the program, an
+inertia from each log's first swing, friction and holding by the
+figures above, nothing tuned per run):
+
+| Run | Load at the step [Nm] | Arm: peak, at rest [deg] | Model: peak, at rest [deg] | Fastest, arm and model [rad/s] |
+|---|---|---|---|---|
+| T2g (tilt, kp 8, cap 1) | 1.02 | +2.37, +0.26 | +3.25, -0.26 | 0.64, 0.57 |
+| T5 second (kp 10, cap 1.5) | 2.25 | -3.08, -3.12 | -1.67, -1.67 | 0.46, 0.53 |
+| T5 fourth | 1.82 | -0.53, -0.55 | -0.09, -0.09 | 0.67, 0.74 |
+| T5 fifth | 1.95 | -0.70, -0.72 | -0.53, -0.53 | 0.74, 0.66 |
+| T6 first (kp 12, cap 2) | 1.77 | +2.37, +1.76 | +1.41, +1.41 | 1.07, 1.04 |
+| T6 second | 1.79 | +1.93, +1.57 | +1.41, +1.41 | 1.01, 1.05 |
+| T6 third | 2.52 | -0.70, -0.79 | -0.88, -0.88 | 0.67, 0.64 |
+| D7 (kd 0.5) | 1.26 | +1.32, +0.99 | +0.88, +0.88 | 1.11, 1.15 |
+| D8 (kd 0.5) | 2.67 | -2.81, -2.90 | -2.55, -2.55 | 0.52, 0.56 |
+| Elbow +10 (sitting 10) | 1.12 | +1.43, +1.34 | +1.41, +1.41 | 1.29, 1.40 |
+| Elbow -10 (sitting 10) | 1.04 | -0.07, -0.17 | -0.62, -0.62 | 1.35, 1.53 |
+| D5 (elbow +10, kd 0.3125) | 1.02 | +1.34, +1.24 | +0.97, +0.97 | 1.20, 1.39 |
+| D6 (elbow -10, kd 0.3125) | 1.12 | -1.04, -1.12 | -1.67, -1.67 | 1.26, 1.45 |
+
+(Positive: past the reference.) The model has the side right in twelve
+of thirteen (T2g rests 0.26 degree on either side of its place), the
+rest position within 0.6 degree in eleven, and T5's second lift 1.5
+degree off. The elbow's holding figures are assumed (0.10 Nm + 0.45
+load in both directions, in the range of sitting 8's detections).
+
+**The taught motion on the same model** (`track_study.py`: the
+reference and the gravity term from the joint's own track log, the
+track's feedback and feedforward as in the program):
+
+| Case | Largest error [deg] | RMS [deg] | At the end [deg] |
+|---|---|---|---|
+| Tilt on the arm (T4h: kp 8, cap 1, level 0.2 Nm) | 8.20 | 3.58 | +4.13 |
+| The model, the same settings | 6.84 | 3.18 | +4.10 |
+| kp 12, kd 0.5, cap 2, level 0.2 Nm | 4.19 | 1.81 | +1.28 |
+| The same, the level following the load | 2.09 | 0.81 | -0.40 |
+| The level at 0.75 and at 1.25 of the figures | 2.93, 1.85 | 1.08, 0.84 | +0.26, -1.32 |
+| An arm with half, and with 1.3 times, the friction | 4.17, 3.51 | 1.42, 1.54 | +1.11, +0.03 |
+| Elbow on the arm (sitting 12: candidate A, level 0.2 Nm) | 3.51 | 1.37 | +0.23 |
+| The model, the same settings | 3.03 | 1.06 | +0.03 |
+| The same, the level following the load | 2.19 | 0.67 | -2.14 |
+
+- **The model stands where the arm stood** in T4h, and ends 4.1
+  degrees off as the arm did.
+- **A level that follows the load** (lifting and lowering each with its
+  figure) takes the tilt's largest error from 4.2 to 2.1 degrees in the
+  model; a quarter more or less changes little; on an arm with half the
+  friction it does no worse than the flat level.
+- **The elbow gains less** (3.0 to 2.2 degrees), and where it comes to
+  rest at the end moves inside its friction band.
+- **Not covered:** a step or a hold has no moving reference and gets no
+  feedforward; where a joint rests after a step stays as coarse as D8
+  showed. The floating joints, the gear's play and the model's own
+  inertia error are not in this model.
+
+**State:** an analysis and a model; no program change. A feedforward
+level that follows the load is proposed to the owner and the reviewer
+before anything is built.
