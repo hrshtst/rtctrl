@@ -110,8 +110,8 @@ cap, 1 the feedforward's bound, 2 the effort limit), pd_track_state is the
 run's; "# track_summary:" names the joint that broke a watch
 (arrival_joint, loss_joint) and adds the stall watch's (stall_joint,
 stall_progress, stall_error, stall_since, stall_t: a joint at its
-feedback cap without coming stall_progress_rad closer for stall_time_s
-ends the track as a loss does). The report's outcome is as above, with
+feedback cap without moving stall_progress_rad the way it is pushed for
+stall_time_s ends the track as a loss does). The report's outcome is as above, with
 one more:
 
   TRACK STALLED             the stall watch held the arm (state 7 with
@@ -523,9 +523,10 @@ def outcome_of(n, marker, fields, stop, states, name="elbow", arm=False):
     if stalled:
         return ("TRACK STALLED", f"{arm_title(fields['stall_joint'])} at "
                 f"its feedback cap from t={fields['stall_since']:.3f} s "
-                f"without coming closer: {fields['stall_progress']:+.6f} "
-                f"rad ({math.degrees(fields['stall_progress']):+.2f} deg) "
-                f"closer, {fields['stall_error']:+.4f} rad "
+                f"without moving the way it was pushed: "
+                f"{fields['stall_progress']:+.6f} rad "
+                f"({math.degrees(fields['stall_progress']):+.2f} deg) that "
+                f"way, {fields['stall_error']:+.4f} rad "
                 f"({math.degrees(fields['stall_error']):+.2f} deg) off its "
                 f"reference; every arm joint held at "
                 f"t={fields['stall_t']:.3f} s during the "
@@ -1063,7 +1064,7 @@ def watch_lines(tr, s):
             f"  loss     {math.degrees(tr['loss_error_rad']):.2f} deg for "
             f"{tr['loss_time_s']:g} s: {loss}",
             f"  stall    {math.degrees(tr['stall_progress_rad']):.2f} deg "
-            f"closer in {tr['stall_time_s']:g} s: {stall}"]
+            f"the way it is pushed in {tr['stall_time_s']:g} s: {stall}"]
 
 
 def seconds(x):

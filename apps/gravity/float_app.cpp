@@ -1316,8 +1316,9 @@ arm::JointPd::TrackOptions trackOptions() {
 }
 
 // x7_pd --joint all --track: the same, with the stall watch (a joint that
-// pushes at its cap without coming closer ends the track in the hold a
-// loss ends it in; elbow_pd::kTrackStall*). One joint's track has none.
+// pushes at its cap without moving the way it is pushed ends the track in
+// the hold a loss ends it in; elbow_pd::kTrackStall*). One joint's track
+// has none.
 arm::JointPd::TrackOptions trackOptionsAll() {
   arm::JointPd::TrackOptions o = trackOptions();
   o.stall_time_s = elbow_pd::kTrackStallTimeS;
@@ -1944,10 +1945,10 @@ std::size_t formatTrackStateAll(char* buf, std::size_t size,
         n = std::snprintf(buf, size,
                           "arm TRACK STALLED at t=%.2f s: the %s (joint %d, "
                           "servo ID %d) pushed at its feedback cap since "
-                          "t=%.2f s without coming %.1f degrees closer to "
-                          "its moving reference (%.1f degrees off it); the "
-                          "track ends, and every arm joint keeps holding "
-                          "where it is, powered\n",
+                          "t=%.2f s without moving %.1f degrees the way "
+                          "it was pushed (%.1f degrees off its reference); "
+                          "the track ends, and every arm joint keeps "
+                          "holding where it is, powered\n",
                           t, s.part, s.joint, s.dxl_id, st.since,
                           elbow_pd::kTrackStallProgressRad * 180.0 / M_PI,
                           std::fabs(st.error) * 180.0 / M_PI);
@@ -3746,9 +3747,9 @@ void printPdSummaryAll(const PdOutcome& pd, const PdRun& run) {
       case TrackState::kHeld:
         if (pd.track_stall.joint >= 0) {
           std::printf("TRACK STALLED at t=%.2f s (%s, at its feedback cap "
-                      "since t=%.2f s without coming closer, %.1f degrees "
-                      "off its reference); every arm joint was held where "
-                      "it was\n",
+                      "since t=%.2f s without moving the way it was "
+                      "pushed, %.1f degrees off its reference); every arm "
+                      "joint was held where it was\n",
                       pd.track_stall.t, title(pd.track_stall.joint).c_str(),
                       pd.track_stall.since,
                       std::fabs(pd.track_stall.error) * 180.0 / M_PI);
@@ -5033,9 +5034,9 @@ void printInstructionsAll(double duration_s, double evaluation_window_s,
                 "arm joint stays powered and holds where it is.\n"
                 "TRACK STALLED: if on the way to the first posture or "
                 "during the motion any arm joint's feedback stays at its "
-                "cap for %g s without the joint coming %.1f degrees closer "
-                "to its moving reference, the track ends there; every arm "
-                "joint stays powered and holds where it is.\n",
+                "cap for %g s without the joint moving %.1f degrees the "
+                "way it is pushed, the track ends there; every arm joint "
+                "stays powered and holds where it is.\n",
                 elbow_pd::kTrackArrivalDwellS,
                 deg(elbow_pd::kTrackArrivalTolRad),
                 elbow_pd::kTrackArrivalSpeed,

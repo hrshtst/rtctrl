@@ -636,17 +636,18 @@ class JointPd : public Controller {
   //    on every enabled joint's reference is its own reading of that
   //    update, at rest, for good (kHeld). The arm keeps holding where it
   //    is; the error that had built up is dropped, not chased.
-  //  - The stall watch, with a stall_time_s above 0, also while the
-  //    reference moves (kHome and kTracking): a joint that pushes at its
-  //    cap without coming closer. It covers what the loss watch cannot
+  //  - The stall watch, with a stall_time_s above 0, in the same two
+  //    states (kHome and kTracking, whether the motion's reference moves
+  //    in that update or not): a joint that pushes at its cap without
+  //    travelling the way it is pushed. It covers what the loss watch cannot
   //    see: a joint that stands while its reference moves less than
   //    loss_error away, or comes back. The watch on a joint runs from the
   //    first update after one in which its feedback's cap acted, and goes
   //    on while the cap acted in every update before the present one, on
   //    the same side; it starts again from the present reading whenever
-  //    the reading has come stall_progress or more closer to the reference
-  //    (in the direction the capped feedback pushes) than it was at the
-  //    watch's start. A watch that has run stall_time_s ends the track as
+  //    the reading has travelled stall_progress or more in the direction
+  //    the capped feedback pushes since the watch's start (which is not
+  //    the error shrinking by that much: the reference moves too). A watch that has run stall_time_s ends the track as
   //    a loss does (trackStall, kHeld): every enabled joint's reference is
   //    its own reading of that update, at rest, for good. The loss watch
   //    is decided first in an update. No watch runs, and none is kept,

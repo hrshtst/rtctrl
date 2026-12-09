@@ -2621,7 +2621,7 @@ EOF
     "Keep your hands off the arm from the first ENTER on." \
     "NOT ARRIVED: if in the last 0.5 s of that rest any arm joint is more than 5 degrees from its first posture, or moves faster than 0.5 rad/s, the motion does not start; every arm joint stays powered and holds where it is." \
     "TRACK LOST: if on the way to the first posture or during the motion any arm joint stays more than 20 degrees off its moving reference for 0.5 s, the track ends there; every arm joint stays powered and holds where it is." \
-    "TRACK STALLED: if on the way to the first posture or during the motion any arm joint's feedback stays at its cap for 1 s without the joint coming 0.5 degrees closer to its moving reference, the track ends there; every arm joint stays powered and holds where it is." \
+    "TRACK STALLED: if on the way to the first posture or during the motion any arm joint's feedback stays at its cap for 1 s without the joint moving 0.5 degrees the way it is pushed, the track ends there; every arm joint stays powered and holds where it is." \
     "On each joint the motion's feedforward adds up to its bound outside the feedback's cap, and the two together are bounded at the joint's effort limit." \
     "With any arm joint outside its limits at your first ENTER, or a move to the first posture too long for the window, the track is refused and every arm joint just holds." \
     "The run ends by itself, arm limp, if any arm joint moves faster than 2.0 rad/s averaged over 50 ms; nothing in this run stops it on how far a joint moves from where it is at your first ENTER." \
@@ -2691,8 +2691,8 @@ EOF
     echo "$ts" | grep -q " stall_joint=$joint " || {
       echo "$log: no stall on joint $joint in the log's summary: $ts"; exit 1;
     }
-    line="^arm TRACK STALLED at t=\([0-9.]*\) s: $title pushed at its feedback cap since t=\([0-9.]*\) s without coming 0.5 degrees closer to its moving reference ($deg degrees off it); the track ends, and every arm joint keeps holding where it is, powered$"
-    head="^all-joint PD, candidate A on all seven arm joints: TRACK STALLED at t=\([0-9.]*\) s ($title, at its feedback cap since t=\([0-9.]*\) s without coming closer, $deg degrees off its reference); every arm joint was held where it was$"
+    line="^arm TRACK STALLED at t=\([0-9.]*\) s: $title pushed at its feedback cap since t=\([0-9.]*\) s without moving 0.5 degrees the way it was pushed ($deg degrees off its reference); the track ends, and every arm joint keeps holding where it is, powered$"
+    head="^all-joint PD, candidate A on all seven arm joints: TRACK STALLED at t=\([0-9.]*\) s ($title, at its feedback cap since t=\([0-9.]*\) s without moving the way it was pushed, $deg degrees off its reference); every arm joint was held where it was$"
     all_said "$line" "$head"
     python3 - "$ts" "$(echo "$RUN" | sed -n "s/$line/\1 \2/p")" \
       "$(echo "$RUN" | sed -n "s/$head/\1 \2/p")" <<'EOF'
@@ -2733,7 +2733,7 @@ EOF
     all_clean "all_stall_$name"
     all_said_exactly \
       "all-joint PD DEMONSTRATION on the reply-paced loop, candidate A on all seven arm joints, following a recorded motion (outer deadline 25 s)." \
-      "TRACK STALLED: if on the way to the first posture or during the motion any arm joint's feedback stays at its cap for 1 s without the joint coming 0.5 degrees closer to its moving reference, the track ends there; every arm joint stays powered and holds where it is."
+      "TRACK STALLED: if on the way to the first posture or during the motion any arm joint's feedback stays at its cap for 1 s without the joint moving 0.5 degrees the way it is pushed, the track ends there; every arm joint stays powered and holds where it is."
     all_said "^track: 501 frames 0.01 s apart (5.400 s with its rests), every arm joint's column; sha256 [0-9a-f]\{64\}$" \
       "^arm motion started at t=[0-9.]* s (the farthest from its first posture, the .* (joint [0-6], servo ID [2-8]), read [-+]0.00 degrees from it): all seven arm joints follow the recorded motion for 5.40 s$"
     all_stall_said "all_stall_$name" "$joint" "$title" "$deg"

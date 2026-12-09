@@ -865,7 +865,7 @@ with tempfile.TemporaryDirectory() as d:
     has(out, "watches (track_summary state=5, done):")
     has(out, "  arrival  within 5.00 deg and 0.5 rad/s: no joint named")
     has(out, "  loss     20.00 deg for 0.5 s: no joint named")
-    has(out, "  stall    0.50 deg closer in 1 s: no joint named")
+    has(out, "  stall    0.50 deg the way it is pushed in 1 s: no joint named")
     # the run's fastest 50 ms: the wrist's dip (row 8060), 1.0 rad/s down
     f50 = r["speed"]["fastest_50ms"]
     assert f50["joint"] == 6, f50
@@ -995,11 +995,13 @@ with tempfile.TemporaryDirectory() as d:
     assert out.splitlines()[1:3] == [
         "outcome: TRACK STALLED",
         "  the tilt (joint 1) at its feedback cap from t=7.001 s without "
-        "coming closer: +0.000000 rad (+0.00 deg) closer, -0.0302 rad "
+        "moving the way it was pushed: +0.000000 rad (+0.00 deg) that way, "
+        "-0.0302 rad "
         "(-1.73 deg) off its reference; every arm joint held at t=8.001 s "
         "during the motion"], out.splitlines()[1:3]
     has(out, "watches (track_summary state=7, held):")
-    has(out, "  stall    0.50 deg closer in 1 s: the tilt (joint 1), progress "
+    has(out, "  stall    0.50 deg the way it is pushed in 1 s: the tilt (joint 1), "
+             "progress "
              "+0.000000 rad (+0.00 deg), error -0.030160 rad (-1.73 deg), "
              "since t=7.001 s, at t=8.001 s")
     has(out, "motion: 1500 rows, t=6.5010..8.0000 s")

@@ -5877,8 +5877,8 @@ def check_arm_track(rows, st, k_marker, k_engage, rowless, window, fb, q,
         h = min(fires)
         return (f"{where(k)}: {ARM_TITLES[j]}'s feedback has been at its cap "
                 f"({'positive' if push > 0 else 'negative'}; pd_flags{j} "
-                f"bit 0 in the update before) since {where(h)} without coming "
-                f"{stall_progress:.6f} rad closer to its reference (progress "
+                f"bit 0 in the update before) since {where(h)} without moving "
+                f"{stall_progress:.6f} rad the way it is pushed (progress "
                 f"{fires[h]:+.6f} rad), for {stall_time:g} s: JointPd's stall "
                 "watch holds the track here (7)")
 
@@ -6268,9 +6268,9 @@ def check_arm_track(rows, st, k_marker, k_engage, rowless, window, fb, q,
                                f"since {where(h)} ({fb[k] - fb[h]:.6f} s)"
                                for h in starts) if starts
                               else "only from the update before")
-                           + f", without coming {stall_progress:.6f} rad "
-                           f"closer, less than {stall_time:g} s (or it came "
-                           "closer)")
+                           + f", without moving {stall_progress:.6f} rad "
+                           f"the way it is pushed, less than {stall_time:g} "
+                           "s (or it moved that far)")
                 raise AssertionError(
                     f"{where(k)}: the track held (7) as stalled on "
                     f"{ARM_TITLES[S]} (track_summary stall_joint={S}), but "
