@@ -6707,10 +6707,17 @@ corrected one sentence (the arrival on the first posture, above).
   crept at 5 degrees per second from the row its goal became 1 count
   (request 3.0 mNm), and rolled at 40 to 55 degrees per second from the
   row it became 2 counts (9 mNm). In both logs the request grows as the
-  joint turns, in the direction it turns. That fits a gravity term for
-  this joint that is larger than what the hand needs, so that the
-  float pushes the joint along; two logs do not establish it, and the
-  joint was not examined for it.
+  joint turns, in the direction it turns.
+- **This was already in the record, and sitting 18's report missed
+  it.** Sitting 13's section ("Why the floating forearm twist rolls")
+  found the same on `w1-hold.csv` and counted it over the logs up to
+  then: 30 of 58 seconds at one count rolling, at a median of 4.75
+  degrees per second, against 5 of 900 seconds at zero counts; this
+  servo's friction is of the order of one count of current (about
+  5 mNm). So the creep in F2 is the known one-count roll, not a new
+  open item: the report and the section above call it "not explained",
+  which was wrong. What inside the servo sets the steady speed is still
+  not known.
 - **The live rule for a floating forearm, tightened for any further
   single-joint track** (his): a sustained roll that nothing commanded
   ends the run with the hands-off ENTER when it is seen, also in the
