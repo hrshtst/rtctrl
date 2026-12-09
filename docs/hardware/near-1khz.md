@@ -5931,3 +5931,38 @@ above was written; `~/rtctrl-dev-scratch/damping/`).
   costs a rest band of its own width. It is not proposed.
 - **Not in the model:** the swing's mean offset from the reference (0.1
   to 0.6 count on the arm), and its stopping by itself.
+
+**After the reviewer's reading of the first sheet** (2026-12-09; nothing
+ran on the arm).
+
+- **The rest test's tie.** The first version took the lower of two
+  equally populated rest bands. The reviewer's trace (2,000 rows on one
+  count, three consecutive rows one count below, three single rows two
+  counts above) was at rest, and its mirror image moving. Now every
+  band that holds the most rows is judged by itself: all at rest is at
+  rest, all moving is moving, a disagreement is `UNDECIDED` and pauses.
+  Twenty traces, each also negated, give the same answer both ways
+  (`~/rtctrl-dev-scratch/s17/runs/selftest-rest-v2.txt`); the eighteen
+  earlier step logs keep their answers.
+- **A swing within 2 counts is not flagged by anything:** it is at rest
+  by this test, and `pd_osc.py` counts only turns of 3 counts or more
+  (an earlier sentence of mine said it would catch such a swing).
+- **The whole arm as rigid bodies, nearly free** (0.04 Nm static, 0.02
+  sliding, rotor 0.0075 kg m^2), at the logged release postures, 50 ms
+  mean speeds: the tilt with `kp=12,kd=0.5,cap=2` 1.63 rad/s at sitting
+  16's first posture, 1.56 at its second, 1.35 at its third; with
+  `kp=15,kd=0.75,cap=2.5` 1.63, 1.56 and 1.38; the elbow with
+  `kd=0.375` 1.63; the pan 0.95; the twist 0.80. The same simulation at
+  the settings the arm has run gives 1.90 where the arm did 1.07 (the
+  tilt), 1.87 where it did 1.29 (the elbow), 1.10 where it did 0.92
+  (the pan).
+- **The stepped joint alone on a springy gear train, without friction**
+  (32 stiffer cases a joint), quiet cases with the earlier damping and
+  with the proposed one: pan 32 and 26, twist 25 and 16, elbow 28 and
+  18; tilt 13 with sitting 16's setting, 22 with `kd=0.5`, 9 with
+  `kp=15,kd=0.75,cap=2.5`. The rest reach the 2 rad/s stop or keep
+  swinging. The screen fails settings the arm has run without trouble
+  (sitting 16's tilt in 19 of 32), so it is pessimistic, but in it
+  more damping is worse on the pan, the twist and the elbow: the
+  damping term can feed a swing of the joint against its motor. Outputs
+  in `~/rtctrl-dev-scratch/s17/sim/`.
