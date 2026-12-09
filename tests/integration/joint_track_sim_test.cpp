@@ -41,6 +41,9 @@
 //                             (default 0.02,0.07,0.2,0.5)
 //   RTCTRL_STEP_ONE=1         the step screen runs RTCTRL_STEP_JOINTS's
 //                             joint only (default: from it to joint 6)
+//
+// The tilt's load-following friction comparison ("[.][tilt_load_ff]", at
+// the end) takes only RTCTRL_TRACK_REFERENCE; its settings are its own.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -50,6 +53,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
@@ -136,12 +140,25 @@ struct Setting {
   double ff_rotor = 0.0;                 // [kg m^2]
   double ff_limit = 0.0;                 // [Nm]
   double effort_limit = 0.0;             // [Nm]
+  // the friction level's shares of the gravity term (TrackFeedforward's
+  // load_lift and load_lower; 0 in the explorations)
+  double ff_load_lift = 0.0, ff_load_lower = 0.0;
 };
 
 // The simulated tracked joint: breakaway friction [Nm], sliding friction as
 // a share of it, rotor inertia [kg m^2].
 struct Plant {
   double fs = 0.0, ratio = 0.0, rotor = 0.0;
+};
+
+// A tracked joint whose friction follows the load (SimArm's
+// kinetic_load_lift8 and the rest; |g| the joint's gravity holding torque):
+// static at rest fs + fs_up |g| pushing up, fs + fs_down |g| pushing down;
+// sliding fk_lift + k_lift |g| lifting, fk_lower + k_lower |g| lowering.
+struct LoadPlant {
+  double fs = 0.0, fs_up = 0.0, fs_down = 0.0;            // [Nm, -, -]
+  double fk_lift = 0.0, k_lift = 0.0;                      // [Nm, -]
+  double fk_lower = 0.0, k_lower = 0.0;                    // [Nm, -]
 };
 
 struct Scenario {
@@ -152,6 +169,12 @@ struct Scenario {
   double release_deg = 0.0;  // the joint's release posture from the first
                              // frame
   double tail_s = 2.0;       // watched after the track's last change of state
+  // the tracked joint's friction following the load (plant.fs and
+  // plant.ratio then unused; plant.rotor still its rotor inertia)
+  bool load_plant = false;
+  LoadPlant load;
+  // candidate A's velocity estimate whatever RTCTRL_VEL_HYST says
+  bool hysteresis = false;
 };
 
 struct Result {
@@ -189,6 +212,18 @@ struct Result {
   // was [deg], its largest 50 ms mean speed [rad/s] and the largest
   // feedback [Nm]
   double held_travel_deg = 0.0, held_speed = 0.0, held_pd = 0.0;
+  // in the motion (kTracking) where the reference moves (dq_ref != 0): the
+  // largest and the rms error, true position less reference [deg]
+  double moving_err_deg = 0.0, moving_rms_deg = 0.0;
+  // the mean error over the last 0.2 s observed (the run's end, holding
+  // the last posture), true position less reference [deg]
+  double end_err_deg = 0.0;
+  // in the motion: the time [s] of the updates whose reference moves
+  // faster than 0.05 rad/s while the joint's reading has stayed within one
+  // encoder count over the 0.2 s before
+  double stalled_s = 0.0;
+  // every true position, reading and command finite throughout
+  bool finite = true;
 };
 
 struct Probe : CycleObserver {
@@ -209,6 +244,12 @@ struct Probe : CycleObserver {
     // new reading is, so there the command is compared with the one
     // before it. Without encoder flicker the two are the same.
     const bool duplicate = seen_ && !(t > t_seen_);
+    for (int i = 0; i < kCanonicalDof; ++i) {
+      if (!std::isfinite(truth.q[i]) || !std::isfinite(state.q[i]) ||
+          !std::isfinite(cmd.tau[i])) {
+        r_.finite = false;
+      }
+    }
     if (!duplicate) gravity_.update(state, gravity_cmd_, t);
     bool off = false;
     for (int i = 0; i < kCanonicalDof; ++i) {
@@ -250,6 +291,17 @@ struct Probe : CycleObserver {
 
     const JointPd::Telemetry& tel = pd_.telemetry(j_);
     const State st = pd_.trackState();
+    if (!std::isfinite(tel.tau_applied) || !std::isfinite(tel.tau_ff)) {
+      r_.finite = false;
+    }
+    // the readings back to the last one at least 0.2 s old (the stall
+    // figure), this update's last
+    if (!duplicate) {
+      readings_.push_back({t, state.q[j_]});
+      while (readings_.size() > 1 && readings_[1].t <= t - 0.2) {
+        readings_.pop_front();
+      }
+    }
     if (st != last_state_) {
       t_state_ = t;
       if (st == State::kTracking) {
@@ -292,6 +344,27 @@ struct Probe : CycleObserver {
         ++n_lead_;
         sum_lead_ += tel.dq_ref > 0.0 ? err : -err;
       }
+      if (tel.dq_ref != 0.0) {
+        ++n_moving_;
+        r_.moving_err_deg =
+            std::max(r_.moving_err_deg, kRadToDeg * std::fabs(err));
+        sum_sq_moving_ += err * err;
+      }
+      if (std::fabs(tel.dq_ref) > 0.05 && !duplicate &&
+          readings_.front().t <= t - 0.2) {
+        // the readings before this one over (at least) 0.2 s
+        double lo = readings_.front().q, hi = lo;
+        for (std::size_t k = 0; k + 1 < readings_.size(); ++k) {
+          lo = std::min(lo, readings_[k].q);
+          hi = std::max(hi, readings_[k].q);
+        }
+        if (hi - lo <= kOneCount * (1.0 + 1e-9)) stalled_s_ += t - t_prev_;
+      }
+    }
+    if (!duplicate) {
+      end_errs_[end_k_ % kEndRows] = err;
+      ++end_k_;
+      t_prev_ = t;
     }
     if ((st == State::kHeld || st == State::kNotArrived) && t > t_state_) {
       (void)held_.update(t, measured);
@@ -314,6 +387,18 @@ struct Probe : CycleObserver {
       r_.lead_deg = kRadToDeg * sum_lead_ / static_cast<double>(n_lead_);
     }
     r_.speed = wide_.maxSpeed(j_);
+    r_.moving_rms_deg =
+        kRadToDeg * std::sqrt(sum_sq_moving_ /
+                              static_cast<double>(
+                                  std::max<std::uint64_t>(1, n_moving_)));
+    r_.stalled_s = stalled_s_;
+    {
+      const std::uint64_t m = std::min<std::uint64_t>(end_k_, kEndRows);
+      double sum = 0.0;
+      for (std::uint64_t k = 0; k < m; ++k) sum += end_errs_[k];
+      r_.end_err_deg = kRadToDeg * sum / static_cast<double>(
+                                             std::max<std::uint64_t>(1, m));
+    }
     for (int i = 0; i < kArmJoints; ++i) {
       if (i == j_) continue;
       const double d = kRadToDeg * wide_.maxDisplacement(i);
@@ -357,6 +442,19 @@ struct Probe : CycleObserver {
   double sum_lead_ = 0.0;
   long n_lead_ = 0;
   std::uint64_t n_ = 0;
+  // the load-following comparison's figures (Result::moving_err_deg ...)
+  static constexpr double kOneCount = 2.0 * M_PI / 4096.0;  // [rad]
+  static constexpr std::uint64_t kEndRows = 200;            // 0.2 s
+  struct Reading {
+    double t, q;
+  };
+  std::deque<Reading> readings_;  // the last 0.2 s and one, oldest first
+  std::uint64_t n_moving_ = 0;
+  double sum_sq_moving_ = 0.0;
+  double stalled_s_ = 0.0;
+  double t_prev_ = 0.0;
+  std::array<double, kEndRows> end_errs_{};  // the last kEndRows errors
+  std::uint64_t end_k_ = 0;
 };
 
 Result runTrack(const Scenario& c) {
@@ -381,6 +479,20 @@ Result runTrack(const Scenario& c) {
   opt.kinetic_friction8 = kOtherKinetic;
   opt.static_friction8[jt] = c.plant.fs;
   opt.kinetic_friction8[jt] = c.plant.ratio * c.plant.fs;
+  if (c.load_plant) {
+    opt.static_friction8[jt] = c.load.fs;
+    opt.kinetic_friction8[jt] = c.load.fk_lift;
+    opt.kinetic_lower_friction8 = opt.kinetic_friction8;
+    opt.kinetic_lower_friction8[jt] = c.load.fk_lower;
+    opt.kinetic_load_lift8.assign(kCanonicalDof, 0.0);
+    opt.kinetic_load_lower8.assign(kCanonicalDof, 0.0);
+    opt.static_load_lift8.assign(kCanonicalDof, 0.0);
+    opt.static_load_lower8.assign(kCanonicalDof, 0.0);
+    opt.kinetic_load_lift8[jt] = c.load.k_lift;
+    opt.kinetic_load_lower8[jt] = c.load.k_lower;
+    opt.static_load_lift8[jt] = c.load.fs_up;
+    opt.static_load_lower8[jt] = c.load.fs_down;
+  }
   SimArm sim{opt};
   x7::LaggedArmOptions lag;
   lag.delay_cycles = 1;
@@ -393,12 +505,20 @@ Result runTrack(const Scenario& c) {
   pd.setJoint(jt, c.set.kp, c.set.kd, c.set.cap);
   pd.setVelocityFilterTau(elbow::kVelocityFilterTau);
   applyEstimator(pd);
+  if (c.hysteresis) {
+    pd.setVelocityHysteresis(
+        rtctrl::arm::tuning::arm_pd::kVelocityHysteresis);
+    pd.setVelocityResidualTau(
+        rtctrl::arm::tuning::arm_pd::kVelocityResidualTau);
+  }
   pd.setRampTime(elbow::kRampS);
   pd.setDeferredEngage(true);
   JointPd::TrackFeedforward ff;  // the blend speed stays the default
   ff.rotor = c.set.ff_rotor;
   ff.friction = c.set.ff_friction;
   ff.limit = c.set.ff_limit;
+  ff.load_lift = c.set.ff_load_lift;
+  ff.load_lower = c.set.ff_load_lower;
   pd.setTrackFeedforward(jt, ff);
   pd.setTrackModelFeedforward(true);
   pd.setTrackEffortLimit(jt, c.set.effort_limit);
@@ -1210,4 +1330,153 @@ TEST_CASE("joint flex track explore: one joint follows its column on the "
       }
     }
   }
+}
+
+// ------------------------- the tilt's friction level following the load
+// (hidden)
+//
+// The reviewer's comparison of 2026-12-09 (before any powered run of
+// x7_pd --gains ff_lift / ff_lower): the shoulder tilt (joint 1) alone
+// follows its column of the taught motion on runTrack's arm (dead time,
+// whole encoder counts, feedback gaps, the other joints floating), released
+// on the motion's first posture, with one set of gains on every case (Kp
+// 12 Nm/rad, Kd 0.5 Nm s/rad, cap 2 Nm, the feedforward's bound 1 Nm and
+// its rotor inertia the tilt's 0.02 kg m^2, the effort limit 2.5 Nm,
+// candidate A's velocity estimate with hysteresis, as the tilt runs on the
+// arm) and three friction levels (TrackFeedforward):
+//   fixed        0.2 Nm, no load share;
+//   shared       0.05 Nm + 0.33 |g| both ways;
+//   directional  0.05 Nm + 0.40 |g| lifting, + 0.27 |g| lowering;
+// on three plants of the tilt whose friction follows the load (SimArm's
+// load-following friction; |g| the tilt's gravity holding torque):
+//   nominal  static 0.10 + 0.61 |g| pushing up, 0.10 + 0.45 |g| pushing
+//            down; sliding 0.06 + 0.40 |g| lifting, 0.05 + 0.265 |g|
+//            lowering;
+//   x0.5 and x1.3: every figure of the nominal plant times 0.5 and 1.3.
+// The simulated tilt's rotor inertia is 0.02 kg m^2, the feedforward's.
+// One line per case: in the motion where the reference moves, the largest
+// and the rms error (true position less reference) [deg]; the mean error
+// over the run's last 0.2 s, holding the last posture [deg]; the fastest
+// 50 ms mean speed of the tilt's reading over the run [rad/s]; and the
+// time [s] the reference moved faster than 0.05 rad/s while the reading
+// had stayed within one encoder count over the 0.2 s before (stalled).
+// Asserted on every case: the motion followed to its end (done) with every
+// figure finite, the feedforward within its 1 Nm bound, the torque added
+// to gravity within the 2.5 Nm effort limit, and every arm joint below
+// the app's motion stop (2 rad/s over 50 ms); on the nominal plant the
+// shared and the directional level each with a smaller rms error than the
+// fixed one. Nothing is asserted across the plants (a one-joint model
+// puts the halved plant's fixed level ahead of both). A last case, printed
+// only: the nominal plant under the tilt's gains of sitting 14 (Kp 8, Kd
+// 0.25, cap 1 Nm, the fixed 0.2 Nm level, bound 1 Nm, effort limit 1.5 Nm).
+// Run with integration_tests "[tilt_load_ff]" and RTCTRL_TRACK_REFERENCE
+// set; it skips without it.
+
+namespace {
+
+constexpr int kTilt = 1;
+
+struct Level {
+  const char* name;
+  double friction, lift, lower;  // [Nm, -, -]
+};
+
+LoadPlant tiltPlant(double scale) {
+  LoadPlant p;
+  p.fs = 0.10 * scale;
+  p.fs_up = 0.61 * scale;
+  p.fs_down = 0.45 * scale;
+  p.fk_lift = 0.06 * scale;
+  p.k_lift = 0.40 * scale;
+  p.fk_lower = 0.05 * scale;
+  p.k_lower = 0.265 * scale;
+  return p;
+}
+
+Scenario tiltCase(const SplineTrajectory& motion, double scale,
+                  const Level& level, double kp, double kd, double cap,
+                  double effort) {
+  Scenario c;
+  c.motion = &motion;
+  c.joint = kTilt;
+  c.set.kp = kp;
+  c.set.kd = kd;
+  c.set.cap = cap;
+  c.set.ff_friction = level.friction;
+  c.set.ff_load_lift = level.lift;
+  c.set.ff_load_lower = level.lower;
+  c.set.ff_rotor = rtctrl::arm::tuning::arm_pd::kJoints[kTilt].track_ff_rotor;
+  c.set.ff_limit = 1.0;
+  c.set.effort_limit = effort;
+  c.plant.rotor = 0.02;
+  c.load_plant = true;
+  c.load = tiltPlant(scale);
+  c.release_deg = 0.0;
+  c.hysteresis = true;
+  return c;
+}
+
+void printTilt(const char* plant, const Level& level, const Result& r) {
+  std::printf(
+      "tilt load ff | plant %-7s | level %-11s (%.2f Nm + %.2f/%.2f |g|) | "
+      "largest %5.2f deg rms %5.2f deg | end %+5.2f deg | fastest %.2f "
+      "rad/s | stalled %5.2f s | %s%s, ff up to %.2f Nm (bound %llu), "
+      "applied up to %.2f Nm (limit %llu), others' fastest %.2f rad/s\n",
+      plant, level.name, level.friction, level.lift, level.lower,
+      r.moving_err_deg, r.moving_rms_deg, r.end_err_deg, r.speed,
+      r.stalled_s, stateName(r.state), r.done ? "" : " NOT DONE",
+      r.peak_ff, static_cast<unsigned long long>(r.ff_clamped),
+      r.peak_applied, static_cast<unsigned long long>(r.effort_clamped),
+      r.others_speed);
+}
+
+}  // namespace
+
+TEST_CASE("tilt load-following friction level: three levels on three "
+          "plants of the tilt",
+          "[.][tilt_load_ff]") {
+  const std::unique_ptr<SplineTrajectory> motion = taught();
+  if (!motion) return;
+  const Level levels[] = {{"fixed", 0.2, 0.0, 0.0},
+                          {"shared", 0.05, 0.33, 0.33},
+                          {"directional", 0.05, 0.40, 0.27}};
+  struct PlantScale {
+    const char* name;
+    double scale;
+  };
+  const PlantScale plants[] = {{"nominal", 1.0}, {"x0.5", 0.5}, {"x1.3", 1.3}};
+  constexpr double kMotionStop = 2.0;  // [rad/s] over 50 ms (the app's)
+  double nominal_rms[3] = {};
+  for (const PlantScale& plant : plants) {
+    for (int l = 0; l < 3; ++l) {
+      const Scenario c =
+          tiltCase(*motion, plant.scale, levels[l], 12.0, 0.5, 2.0, 2.5);
+      const Result r = runTrack(c);
+      printTilt(plant.name, levels[l], r);
+      std::fflush(stdout);
+      INFO("plant " << plant.name << ", level " << levels[l].name);
+      checkAlways(c, r);
+      CHECK(r.state == State::kDone);
+      CHECK(r.finite);
+      CHECK(std::isfinite(r.moving_rms_deg));
+      CHECK(std::isfinite(r.moving_err_deg));
+      CHECK(std::isfinite(r.end_err_deg));
+      CHECK(r.peak_ff <= c.set.ff_limit);
+      CHECK(r.peak_applied <= c.set.effort_limit);
+      CHECK(r.speed < kMotionStop);
+      CHECK(r.others_speed < kMotionStop);
+      if (plant.scale == 1.0) nominal_rms[l] = r.moving_rms_deg;
+    }
+  }
+  // the nominal plant: either level that follows the load below the fixed
+  // one in rms error
+  CHECK(nominal_rms[1] < nominal_rms[0]);
+  CHECK(nominal_rms[2] < nominal_rms[0]);
+
+  // printed only: sitting 14's tilt gains on the nominal plant
+  const Level fixed = levels[0];
+  const Scenario h = tiltCase(*motion, 1.0, fixed, 8.0, 0.25, 1.0, 1.5);
+  const Result r = runTrack(h);
+  std::printf("historical (Kp 8, Kd 0.25, cap 1 Nm, effort limit 1.5 Nm):\n");
+  printTilt("nominal", fixed, r);
 }
