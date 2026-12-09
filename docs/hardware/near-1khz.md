@@ -5822,3 +5822,82 @@ sitting without T7. What his reading corrected or added:
   raw span stays visible, and the new rule is tested against this tilt
   trace, the pan's sustained swings and a slow creep before it is
   adopted.
+
+### A damping value per joint from the step logs, and a rest test that tolerates single rows (2026-12-09)
+
+Offline work after sitting 16; nothing ran on the arm. Scripts and
+outputs in `~/rtctrl-dev-scratch/damping/` and `~/rtctrl-dev-scratch/s17/`.
+
+**Inertia and opposing torque from the step logs** (`identify.py`).
+From the row where the joint first moves to its largest excursion, the
+logged PD torque and the reading are fitted to a joint with an inertia
+`J` and a constant opposing torque `F`, by least squares on the twice
+integrated torque (no derivative of the reading is taken). The applied
+torque is taken as the commanded one; the floating neighbours' reaction
+and the loop's delay are not modelled.
+
+| Joint | Logs | `J` [kg m^2] | `F` [Nm] | `F / kp` now | Critical `kd` at the logs' `kp` |
+|---|---|---|---|---|---|
+| Shoulder pan | 4 | 0.009 to 0.012 | 0.07 to 0.10 | 0.5 to 0.7 deg | 0.52 to 0.63 |
+| Shoulder tilt | 9 | 0.08 to 0.18 (0.26 in one run from near upright) | 0.29 to 1.05; in the six lifts 0.33 to 0.47 of the gravity term | 2.8 to 4.7 deg at `kp=12` | 1.7 to 2.9 |
+| Upper-arm twist | 2 | 0.008 and 0.026 | 0.11 and 0.17 | 0.8 to 1.2 deg | 0.51 and 0.91 |
+| Elbow | 2 | 0.021 and 0.036 | 0.32 and 0.41 | 2.3 to 3.0 deg | 0.82 and 1.08 |
+| Forearm twist | 2 | about 0.001 to 0.002 | about 0.03 or less | | 0.12 to 0.19 |
+| Wrist flex, wrist rotation | 4 | not identified (slow, friction-led moves) | 0.02 to 0.08 | | |
+
+A fit with a viscous term as well does not separate it from the inertia
+(the two trade against each other from log to log); the table is the
+fit without it.
+
+**A one-joint model with the controller's law** (`onejoint.py`): that
+inertia, Coulomb friction `F` in motion and at rest, the reading on the
+encoder's grid, the velocity estimate with its low-pass and hysteresis,
+the cap, 1.5 ms from a reading to its torque.
+
+| Step | The arm | The model |
+|---|---|---|
+| Tilt, `kp=12,cap=2`, 24.7 deg lean | peak 2.38 deg past at 0.33 s, at rest 1.76 past, 1.07 rad/s | peak 2.37 past at 0.28 s, stays there, 1.16 rad/s |
+| Tilt, `kp=12,cap=2`, 22.0 deg | 1.93 past at 0.31 s, at rest 1.57 past, 1.01 rad/s | 1.93 past, stays, 1.12 rad/s |
+| Tilt, `kp=12,cap=2`, 40.1 deg | 0.79 short, 0.67 rad/s | 0.62 short, 0.68 rad/s |
+| Tilt, `kp=10,cap=1.5`, 28.8 deg | 3.12 short, 0.46 rad/s | 3.08 short, 0.45 rad/s |
+| Tilt, `kp=10,cap=1.5`, 23.9 deg | 0.71 short, 0.74 rad/s | 0.62 short, 0.68 rad/s |
+| Elbow, positive | 1.43 past, at rest 1.34 past, 1.29 rad/s | 1.32 past, stays, 1.41 rad/s |
+| Pan, `kd=0.25` | 0.89 past at 0.15 s, 0.92 rad/s | 0.26 past at 0.10 s, 1.27 rad/s |
+| Pan, `kd=0.125` | 1.86 past at 0.16 s, 1.20 rad/s | 1.76 past at 0.12 s, 1.43 rad/s |
+| Twist, positive | 1.49 past at 0.24 s, 0.74 rad/s | 0.97 past at 0.17 s, 0.90 rad/s |
+
+- **The tilt and the elbow are reproduced** (each from its own log's
+  `J` and `F`, so this checks the model's form, not a prediction).
+- **The pan and the twist are not:** the model is faster and passes its
+  place by less at the present damping. Something it lacks acts there.
+
+**What the model says about damping.**
+
+- **With a plain PD a joint can rest anywhere within `F / kp` of its
+  reference.** Damping moves the place inside that band where it stops:
+  too little and it stops past, more and it stops short.
+- **On the tilt at `kp=12,cap=2` no damping puts both loads within one
+  degree:** `kd=0.5` gives 0.8 degree past from the shallow lean and
+  1.6 short from the deep one. `kp=15,kd=0.75,cap=2.5` gives 0.7 past
+  and 0.8 short.
+- **The model's choices:** `kd=0.375` on the pan, the twist and the
+  elbow (a lower bound on the pan and the twist, where the model shows
+  too little overshoot), `kd=0.5` on the tilt at `kp=12`, `kd=0.75` at
+  `kp=15`; the three small joints keep 0.25, which is at or above their
+  critical value.
+- **Accuracy at rest needs a narrower band,** by more gain or by a
+  friction feedforward that follows the tilt's load, not by damping.
+
+**The rest test revised for later runs** (the reviewer's reading of
+sitting 16; `~/rtctrl-dev-scratch/s17/step_assess.py`). In physical
+encoder counts: the raw span is always printed; the rest band is the 2
+count wide range that holds the most rows; the joint is at rest when no
+excursion outside the band lasts 3 or more consecutive rows and the
+rows outside it are at most 1 percent of the window. With no excursion
+it is the earlier test. Sixteen traces test it
+(`runs/selftest-rest.txt`): the tilt's rest across the skipped count
+(span 3, three single rows outside: at rest), the pan's sustained
+swings (moving, 4 to 13 percent of the rows outside, runs of 10 to 35
+rows), the pan's quiet holds, slow creeps of 3 and 4 counts in 2 s
+(moving), runs of 2 and of 3 rows, and single rows at 0.95 and 1.2
+percent. Sitting 16's three answers stay as the earlier rule gave them.
