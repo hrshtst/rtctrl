@@ -6326,6 +6326,34 @@ def check_arm_track(rows, st, k_marker, k_engage, rowless, window, fb, q,
         assert f["state"] == T_DONE, (
             f"track_summary bad_sample=1 with state={f['state']} (a bad "
             "sample ends the track as done, 5)")
+        if arm_replay:
+            # JointPd ends a track on a bad sample only when the motion
+            # gives a value that is not finite for an enabled joint, while
+            # it is followed or as its last frame. The recorded motion is
+            # replayed here: when every value it gives the arm joints is
+            # finite at the motion time the track ended at (and a stamp's
+            # tolerance either side) and at its end, the report is false.
+            # (bad_sample=1 relaxes the check of the motion's length above,
+            # so without this a track cut short could pass as done; the
+            # reviewer's finding on the implementation, 2026-12-10.)
+            times = [m_dur]
+            if k_done is not None and k_track is not None:
+                ended = fb[k_done] - fb[k_track]
+                times += [ended - ARM_REPLAY_T_TOL, ended,
+                          ended + ARM_REPLAY_T_TOL]
+
+            def finite_at(s_m):
+                parts = arm_motion.sample(min(max(s_m, 0.0), m_dur))
+                return all(math.isfinite(v) for part in parts
+                           for v in part[:ARM_JOINTS])
+            assert not all(finite_at(s_m) for s_m in times), (
+                "track_summary bad_sample=1, but the recorded motion "
+                "(--track-motion) gives every arm joint finite values "
+                + (f"{fb[k_done] - fb[k_track]:.6f} s after its start, "
+                   f"where {where(k_done)} ended it, and "
+                   if k_done is not None and k_track is not None else "")
+                + f"at its end ({m_dur:.9g} s): JointPd ends a track on a "
+                "bad sample only on a value that is not finite")
     track_phrase = (f"track set (t_start={f['t_start']:.3f} s, one home "
                     f"move of every arm joint over {T:.3f} s, the farthest "
                     f"{ARM_TITLES[farthest]}, "

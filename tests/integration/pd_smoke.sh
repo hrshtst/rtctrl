@@ -483,7 +483,10 @@
 #         (W2), the stall recorded on the twist, its start 0.1 s late, the
 #         stall rewritten as the motion's end, the tilt's cap flag cleared
 #         halfway through its stretch (W4 tilt), the gripper's request
-#         changed on the last row, a field removed from one row (W2); W2's
+#         changed on the last row, a field removed from one row, the
+#         summary's bad_sample=0 made 1 on the completed run (the motion
+#         gives finite values where it ended: the reviewer's finding on
+#         the implementation, 2026-12-10) (W2); W2's
 #         log against the small motion and without --track-motion; and W6's
 #         log given A's identity (file_sha256 and the two columns' figures):
 #         every check but the replay passes (--test-skip-replay, exit 3: no
@@ -2813,7 +2816,10 @@ EOF
   # stall rewritten as the motion's end (every held row done, the summary's
   # stall keys cleared), the tilt's cap flag cleared halfway through its
   # stretch, the gripper's request changed on the last row, one field
-  # removed from one row; W2's log against another motion and without one;
+  # removed from one row, the completed run's bad_sample=0 made 1 (that
+  # key relaxes the check of the motion's length, so the replay must find
+  # a value that is not finite where the track ended, and finds none);
+  # W2's log against another motion and without one;
   # and the swapped pair: W6's log given A's identity (file_sha256, and the
   # pan's and the twist's column figures recomputed from A as the app prints
   # them, which B's equal) passes every check but the replay
@@ -3024,6 +3030,10 @@ EOF
   all_tamper all_track all_bad_field drop_field
   all_refused all_bad_field all_track "$ALL_QUIET" \
     " fields, 148 expected (a field missing or added)"
+  all_tamper all_track all_bad_sample summary bad_sample 1
+  all_refused all_bad_sample all_track "$ALL_QUIET" \
+    "track_summary bad_sample=1, but the recorded motion (--track-motion) gives every arm joint finite values " \
+    "JointPd ends a track on a bad sample only on a value that is not finite"
   all_refused all_track "" "$ALL_TRACK" "--pd: --track-motion " \
     "(not the motion this run followed)"
   all_refused all_track "" "" \
