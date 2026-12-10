@@ -7725,3 +7725,112 @@ B4 had none; that probe counts 3 overruns with a largest period of
 the manifest, 12 files). Open: the reviewer's reading; whether the levels become
 the settings; the elbow's level and its arrival; the pan's swing on a
 skipped code.
+
+### Closing work: the check in the repository, baselines, loop rates and a simulated push (2026-12-10)
+
+The owner wants to conclude the study with three things: the check
+scripts in the repository, a comparison of the tracking with baselines,
+and a look at how the arm reacts when it is pushed while it moves. He
+holds that no further change of a friction level would act on what is
+left (the elbow's sticking, the tilt's one-sided remainder while it
+lifts, the forearm twist's ring), and so do I. Nothing here ran on the
+arm.
+
+**The check between two runs** is `tools/pd_between.py` now, with its 89
+rule cases as the regression `pd_between_regressions`. On sitting 20's
+six logs it prints what the scratch script printed, byte for byte.
+
+**Baselines from recorded runs.** The same taught motion was replayed by
+the servos' own position mode at 100 Hz on 2026-09-01 (`x7_follow`, its
+reference the same file behind a 5 Hz low-pass). Tracking error against
+each run's own reference at the same instant, largest and rms over the
+motion [deg]:
+
+| Joint | 100 Hz position mode | 1 kHz PD, sitting 19 (A4) | 1 kHz PD with the levels (B4) | B4 again |
+|---|---|---|---|---|
+| Shoulder pan | 1.95 / 0.69 | 1.06 / 0.48 | 0.47 / 0.15 | 0.43 / 0.15 |
+| Shoulder tilt | 2.80 / 1.13 | 4.27 / 1.72 | 2.91 / 1.06 | 3.44 / 1.16 |
+| Upper-arm twist | 1.47 / 0.43 | 1.21 / 0.42 | 0.61 / 0.19 | 0.67 / 0.21 |
+| Elbow | 5.73 / 2.76 | 4.55 / 1.94 | 3.64 / 1.44 | 3.49 / 1.39 |
+| Forearm twist | 1.20 / 0.30 | 0.72 / 0.17 | 0.73 / 0.18 | 0.66 / 0.17 |
+| Wrist flex | 2.51 / 0.72 | 1.05 / 0.43 | 1.18 / 0.42 | 1.06 / 0.47 |
+| Wrist rotation | 0.37 / 0.08 | 0.43 / 0.14 | 0.22 / 0.05 | 0.26 / 0.06 |
+
+- **With the levels the PD has the smaller rms on six joints** and the
+  tilt's is the same within a tenth of a degree. The runs are three
+  months apart and the two references smooth the same file differently,
+  so a few tenths of a degree decide nothing.
+- **Position mode's error is mostly a delay.** Against the taught frames
+  55 to 75 ms earlier its rms is 0.13 (pan), 0.22 (twist), 0.10 (forearm
+  twist), 0.27 (wrist flex) and 0.07 degree (wrist rotation), at or
+  under the PD's; the tilt and the elbow keep 1.10 and 2.66 degrees
+  (they rest 1.4 and 2.8 degrees off at the end). The PD's error on the
+  five lighter joints is not reduced by any delay.
+- **The PD's reference starts 0.2 s after the taught frames** (its rest
+  frames), so its error is taken against its own reference only.
+- **Host-side computed torque at 100 and 200 Hz** (`x7_track`, the
+  campaign of 2026-11-13, excursion scale 0.6) is no tracking baseline:
+  its three runs are 2 s windows in a saturated oscillation, 1.5 to 4.6
+  degrees rms on every joint, the ones whose reference stands included.
+- **Current-based position mode** has no run of this motion. On four
+  other taught motions (2026-08-28 and 2026-09-01) it tracked the wrist
+  and forearm joints better than position mode on all four and the tilt
+  worse on all four (1.2 to 5.3 degrees rms against 0.6 to 2.3).
+
+**The same controller at lower loop rates, in simulation** (the hidden
+taught case, sitting 20's settings on sitting 19's friction; the period
+of the loop, its dead time of one cycle and its feedback gaps scale,
+every controller time stays in seconds). Largest and rms error [deg]:
+
+| Joint | 1000 Hz | 500 Hz | 200 Hz | 100 Hz |
+|---|---|---|---|---|
+| Shoulder pan | 0.26 / 0.09 | 0.25 / 0.08 | 0.36 / 0.10 | 0.53 / 0.12 |
+| Shoulder tilt | 2.40 / 1.01 | 2.32 / 1.03 | 2.30 / 1.01 | 3.47 / 1.16 |
+| Upper-arm twist | 0.48 / 0.18 | 0.39 / 0.17 | 0.47 / 0.17 | 0.45 / 0.16 |
+| Elbow | 3.65 / 1.31 | 3.70 / 1.32 | 3.74 / 1.40 | 4.48 / 1.82 |
+| Forearm twist | 0.49 / 0.12 | 0.50 / 0.12 | 0.51 / 0.12 | 0.63 / 0.14 |
+| Wrist flex | 1.02 / 0.38 | 1.06 / 0.38 | 1.11 / 0.38 | 1.29 / 0.38 |
+| Wrist rotation | 0.20 / 0.11 | 0.17 / 0.09 | 0.30 / 0.10 | 0.21 / 0.10 |
+
+- **With a rotor inertia of 0.02 kg m^2 every rate completes,** without a
+  ring (5 reversals at most) or a capped update; 100 Hz costs the elbow
+  half a degree of rms.
+- **With 0.005 kg m^2 100 Hz is unstable:** four joints ring (the pan and
+  the twist 19 reversals in a second), the twist is up to 19.7 degrees
+  off and trips the 2 rad/s stop. 500 and 200 Hz complete there. Halving
+  the damping at 100 Hz passes with 11 reversals, one under the flag.
+- **What it does not say:** the simulation reproduces neither the
+  forearm twist's ring nor the pan's swing of the arm at 1 kHz, so it is
+  more forgiving than the arm, and at 5 and 10 ms the 3 ms velocity
+  low-pass filters next to nothing.
+
+**A push at the hand, in simulation** (hidden case `[arm_track_push]`,
+264 runs: one force at the hand, 1 to 12 N, sideways, down, up or along
+the reach; in the home move, twice in the motion, and at rest after it;
+rise 0.2 s, hold 1 s, released over 0.3 or 0.01 s; each against the same
+run without the push). The force enters as joint torques (the Jacobian's
+transpose), since the simulator's link force refuses joint friction.
+
+| Force | What happens |
+|---|---|
+| 1 N | The hand gives 26 to 48 mm sideways or vertically while the arm moves (30 mm sideways at rest, next to nothing vertically at rest: friction holds). No feedback at its cap, no joint faster than without the push. |
+| 2 N | 55 to 80 mm at the release, sideways or vertically while the arm moves. Sideways the pan's feedback is at its 1 Nm cap for 0.14 to 0.46 s (the hand calculation: 2.4 to 2.8 N on a lever of 0.36 to 0.42 m); upward the elbow's, for 0.21 to 0.65 s. One run of 36 reaches 2 rad/s: the elbow catching up after an upward push in the motion. |
+| 3 N | Sideways, in the motion or the home move, the pan is overpowered and the loss watch ends the track 0.9 to 1.0 s after the onset, the hand 31 to 51 cm away by then (in one of the five cases the 2 rad/s stop comes first, after 0.38 s). Downward in the motion the stall watch ends it. At rest after the motion no watch runs: the pan is carried 39 degrees and its return trips the 2 rad/s stop. |
+| 5 N | The 2 rad/s stop in 10 of the 18 directions and moments, 0.20 to 0.63 s after the onset, before any watch. |
+| 8 and 12 N | The 2 rad/s stop in all 18, 0.13 to 0.98 s after the onset. |
+
+- **The hand's stiffness** under a light push is 0.023 to 0.062 N/mm
+  across the reach (about 0.03 by gain and lever) and 3 to 13 times
+  that along the reach.
+- **How fast the hand lets go changes two cells of the grid only,** and
+  in one of them the slow release is the one that trips the stop.
+- **At half the friction and at next to none** the sideways thresholds
+  in the motion are the same (cap 2 N, loss 3 N, stop 5 N).
+- **No push run rings** (6 reversals at most after a release).
+- **What stands behind a stop on the arm:** the program's shutdown, the
+  arm limp.
+
+**State.** A sheet for a pushed hold and a pushed track goes to the
+owner and the reviewer. Whether the position and current-based position
+modes run this motion on the arm once more is the owner's decision; the
+follower of this branch has not run on the arm.
