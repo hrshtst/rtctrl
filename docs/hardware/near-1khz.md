@@ -7846,7 +7846,37 @@ transpose), since the simulator's link force refuses joint friction.
 - **What stands behind a stop on the arm:** the program's shutdown, the
   arm limp.
 
-**State.** A sheet for a pushed hold and a pushed track goes to the
-owner and the reviewer. Whether the position and current-based position
+**The planned runs themselves, simulated after the reviewer's reading**
+(230 runs, `~/rtctrl-dev-scratch/closing/push2/`). The first grid's
+rest push stood in the motion's last posture and its moving pushes
+were single ones 7.5 and 9.5 s into the motion; the sheet's runs are a
+hold from the upright release posture and two pushes in one track, the
+first 3 s into the motion.
+
+| Hand travel in the upright hold | Sideways | Downward | Upward | Along the reach |
+|---|---|---|---|---|
+| Force for 30 mm | 0.76 N | 1.97 N | 2.33 N | 4.13 N |
+| Force for 50 mm | 1.21 N | 2.30 N | 2.50 N | not reached at 5 N |
+
+- **Downward the hand meets a wall:** 2.7 mm at 1.8 N, 17.5 mm at 1.9
+  N, 36 mm at 2 N, 80 mm at 3 N with the elbow at its cap. The joints
+  do not come back after the release. A push judged by the hand's
+  travel is therefore not bounded in force in that direction, which is
+  the reviewer's objection to the sheet.
+- **In the hold no stop fires at 3 N or less** on sitting 19's
+  friction; at 4 N sideways the 30 degree stop, at 4 N down or up the 2
+  rad/s stop on the return. On next to no friction a 3 N push trips a
+  stop.
+- **In the track the two-push sequence completes up to 2 N** (a cap
+  from 2 N); at 3 N the first push ends the track (loss, or the 2
+  rad/s stop for the push against the other side). Even 0.5 N adds 22
+  to 38 mm to the hand's path, and the motion's own travel in a push's
+  window (93 to 163 mm) hides it from the eye.
+
+**State.** A sheet for a pushed hold and a pushed track went to the
+owner and the reviewer; the reviewer would hold both runs as written
+(the push's force is not bounded by its travel) and names a
+force-limited, measured, remotely applied disturbance or a simulation
+result as the alternatives. The decision is with the owner. Whether the position and current-based position
 modes run this motion on the arm once more is the owner's decision; the
 follower of this branch has not run on the arm.
