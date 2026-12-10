@@ -61,10 +61,24 @@
 //                axis to the hand at the onset, toward a positive pan),
 //                down, up, in (horizontal, along the reach toward the pan
 //                axis); -side and the like: the opposite way
+//     WHEN also  eSECONDS (after the release marker, run time 0.5 s) and
+//                xSECONDS (into the motion, from the unpushed run's start)
+//   RTCTRL_ARM_PUSH2=WHEN,DIRECTION,NEWTONS,RISE_S,HOLD_S,FALL_S
+//     a second push in the same run, after the first's force has ended;
+//     WHEN as above or aSECONDS (after the first push's force ends); each
+//     push gets its own lines, over its onset up to the next push's
+//   RTCTRL_ARM_HOLD=1  no track: the planned hold (x7_pd --joint all
+//                      --level A --velocity-hysteresis, holdSet()) in the
+//                      upright release posture on the run's plant, with
+//                      the hold's motion stop (30 degrees, 2 rad/s); the
+//                      run ends 5 s after the last push's force (WHEN e, t
+//                      or a only)
 //   RTCTRL_ARM_PUSH_DUMP=path  both runs' updates as CSV (for a check of
 //                              the reversals against tools/pd_osc.py)
 // Unset, it prints the unpushed run, the chosen times and the hand's
-// stiffness from kp and the Jacobian, and pushes nothing.
+// stiffness from kp and the Jacobian, and pushes nothing. Each push adds a
+// "more" line (printPushMore): the hand's travel as an operator sees it and
+// the motion's own, and each of the hold's two stops taken apart.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -249,6 +263,31 @@ ArmSet tableSet() {
   return s;
 }
 
+// The planned hold (x7_pd --joint all --level A --velocity-hysteresis,
+// no --track): candidate A on every joint (arm_pd::kJoints) with --gains
+// pan:kd=0.375, tilt:kp=12,kd=0.5,cap=2 and twist:kd=0.3125. A hold has
+// no feedforward and no effort limit: the cap bounds what is added to
+// gravity, and stands here as the effort limit checkBounds holds it to.
+ArmSet holdSet() {
+  ArmSet s;
+  s.name = "hold: candidate A, pan kd 0.375, tilt kp 12 kd 0.5 cap 2, twist "
+           "kd 0.3125";
+  for (int j = 0; j < kArmJoints; ++j) {
+    const arm_pd::Joint& f = arm_pd::kJoints[j];
+    JointSet& o = s.joint[static_cast<std::size_t>(j)];
+    o.kp = f.candidate_a.kp;
+    o.kd = f.candidate_a.kd;
+    o.cap = f.candidate_a_cap_nm;
+  }
+  s.joint[kPan].kd = 0.375;
+  s.joint[kTilt].kp = 12.0;
+  s.joint[kTilt].kd = 0.5;
+  s.joint[kTilt].cap = 2.0;
+  s.joint[2].kd = 0.3125;
+  for (JointSet& o : s.joint) o.effort_limit = o.cap;
+  return s;
+}
+
 // ----------------------------------------------------------------- plant
 
 // A joint whose friction follows the load (SimArm's kinetic_load_lift8 and
@@ -385,8 +424,16 @@ struct ArmScenario {
   // [Nm] added to the plant's effort limit on every arm joint: a push's
   // joint torque enters the plant before its effort clamp (PushArm)
   double effort_headroom = 0.0;
-  // the push (PushArm), none when null; its profile's clock is run time
-  const rtctrl::model::LinkForceSpec* push = nullptr;
+  // the pushes (PushArm), none when empty; their profiles' clock is run
+  // time
+  std::vector<rtctrl::model::LinkForceSpec> pushes;
+  // A hold (RTCTRL_ARM_HOLD): x7_pd --joint all --level A without --track.
+  // Every joint holds where the engaging sample reads it (no track, no
+  // feedforward, no effort limit), the motion stop is the hold's (30
+  // degrees from the release posture, 2 rad/s over 50 ms) and the run ends
+  // at run time hold_s.
+  bool hold = false;
+  double hold_s = 0.0;
   // every update from the engagement on, when not null
   Trace* trace = nullptr;
 };
@@ -461,6 +508,10 @@ struct ArmResult {
   std::array<std::uint64_t, kArmJoints> cmd_over_plant{};
   Arm7 push_torque{};
   double push_gripper_torque = 0.0;  // the gripper's share [Nm] (0)
+  // the engagement's time and the release posture the motion stop takes
+  // there (the engaging sample's readings) [rad]
+  double t_engage = -1.0;
+  Arm7 release_read{};
 };
 
 // ------------------------------------------------------------- the push
@@ -477,18 +528,24 @@ struct ArmResult {
 // push, and counts the commands that would have been clamped without it.
 // The profile's clock is the run's time: the probe sets the offset from
 // the plant's time (setClock) in its first update after t = 0, long before
-// any onset used here.
+// any onset used here. Several forces (RTCTRL_ARM_PUSH2) add their joint
+// torques; with one, the disturbance is that force's alone, to the bit.
 class PushArm : public rtctrl::arm::Arm {
  public:
-  PushArm(SimArm& sim, const rtctrl::model::LinkForceSpec& spec)
-      : sim_(sim), spec_(spec), link_(model_.linkIndex(spec.link)) {
-    rtctrl::model::validateLinkForce(spec_);
-    REQUIRE(link_ >= 0);
-    REQUIRE(spec_.direction == rtctrl::model::ForceDirection::World);
-    double n = 0.0;
-    for (double d : spec_.direction_world) n += d * d;
-    n = std::sqrt(n);
-    for (int k = 0; k < 3; ++k) unit_[k] = spec_.direction_world[k] / n;
+  PushArm(SimArm& sim, const std::vector<rtctrl::model::LinkForceSpec>& specs)
+      : sim_(sim) {
+    REQUIRE(!specs.empty());
+    for (const rtctrl::model::LinkForceSpec& spec : specs) {
+      rtctrl::model::validateLinkForce(spec);
+      Force f{spec, model_.linkIndex(spec.link), {}};
+      REQUIRE(f.link >= 0);
+      REQUIRE(spec.direction == rtctrl::model::ForceDirection::World);
+      double n = 0.0;
+      for (double d : spec.direction_world) n += d * d;
+      n = std::sqrt(n);
+      for (int k = 0; k < 3; ++k) f.unit[k] = spec.direction_world[k] / n;
+      forces_.push_back(f);
+    }
   }
 
   int dof() const override { return sim_.dof(); }
@@ -504,25 +561,37 @@ class PushArm : public rtctrl::arm::Arm {
     return sim_.writeCommand(cmd, receipt);
   }
   bool step() override {
-    double a = 0.0;
-    if (clock_set_) {
-      a = spec_.profile.scale(sim_.time() + 0.5 * sim_.dt() - offset_);
+    bool any = false;
+    for (Force& f : forces_) {
+      f.a = 0.0;
+      if (clock_set_) {
+        f.a = f.spec.profile.scale(sim_.time() + 0.5 * sim_.dt() - offset_);
+      }
+      if (f.a > 0.0) any = true;
     }
-    if (a > 0.0 || applied_) {
+    if (any || applied_) {
       // (once more after the last nonzero step: the disturbance back to 0)
       if (!sim_.readState(truth_)) return false;
       for (int i = 0; i < kCanonicalDof; ++i) q8_[i] = truth_.q[i];
-      std::array<double, 3> f{};
-      for (int k = 0; k < 3; ++k) f[k] = spec_.magnitude_n * a * unit_[k];
-      model_.forceJointTorque(map_, q8_.get(), link_, spec_.point_link_m, f,
-                              tau8_.get());
+      std::array<double, kCanonicalDof> total{};
+      for (const Force& force : forces_) {
+        std::array<double, 3> f{};
+        for (int k = 0; k < 3; ++k) {
+          f[k] = force.spec.magnitude_n * force.a * force.unit[k];
+        }
+        model_.forceJointTorque(map_, q8_.get(), force.link,
+                                force.spec.point_link_m, f, tau8_.get());
+        for (int i = 0; i < kCanonicalDof; ++i) {
+          total[static_cast<std::size_t>(i)] += tau8_[i];
+        }
+      }
       for (int j = 0; j < kArmJoints; ++j) {
         const std::size_t k = static_cast<std::size_t>(j);
-        sim_.setDisturbance(j, tau8_[j]);
-        torque_[k] = std::max(torque_[k], std::fabs(tau8_[j]));
+        sim_.setDisturbance(j, total[k]);
+        torque_[k] = std::max(torque_[k], std::fabs(total[k]));
       }
-      gripper_ = std::max(gripper_, std::fabs(tau8_[kGripper]));
-      applied_ = a > 0.0;
+      gripper_ = std::max(gripper_, std::fabs(total[kGripper]));
+      applied_ = any;
     }
     return sim_.step();
   }
@@ -537,12 +606,16 @@ class PushArm : public rtctrl::arm::Arm {
   double gripperTorque() const { return gripper_; }
 
  private:
+  struct Force {
+    rtctrl::model::LinkForceSpec spec;
+    int link = -1;
+    std::array<double, 3> unit{};
+    double a = 0.0;  // the profile's value in this step
+  };
   SimArm& sim_;
-  const rtctrl::model::LinkForceSpec spec_;
   ChainModel model_{kModelPath};
   JointMap map_{model_};
-  const int link_;
-  std::array<double, 3> unit_{};
+  std::vector<Force> forces_;
   bool clock_set_ = false;
   double offset_ = 0.0;
   bool applied_ = false;
@@ -565,7 +638,9 @@ MotionEnvelope::Limits trackStopLimits() {
 struct ArmProbe : CycleObserver {
   ArmProbe(SimArm& sim, JointPd& pd, const SplineTrajectory& motion,
            const Posture& first, const ArmScenario& c, ArmResult& r)
-      : sim_(sim), pd_(pd), motion_(motion), first_(first), c_(c), r_(r) {
+      : sim_(sim), pd_(pd), motion_(motion), first_(first), c_(c), r_(r),
+        // a hold's motion stop is the app's default: 30 degrees and 2 rad/s
+        stop_(c.hold ? MotionEnvelope::Limits{} : trackStopLimits()) {
     REQUIRE(hand_ >= 0);
     REQUIRE(tcp_ >= 0);
     // the figures taken per update, by the control period: the hand every
@@ -643,7 +718,7 @@ struct ArmProbe : CycleObserver {
 
     if (!engage_asked_ && t >= kEngageS) engage_asked_ = pd_.engage();
     if (!pd_.engaged()) return true;
-    if (!track_asked_) {
+    if (!c_.hold && !track_asked_) {
       // x7_pd's trackOptions() and its start time
       JointPd::TrackOptions o;
       o.home_peak_speed = elbow::kTrackHomePeakSpeed;
@@ -666,6 +741,9 @@ struct ArmProbe : CycleObserver {
     if (!wide_.armed()) {
       wide_.arm(t, measured);
       stop_.arm(t, measured);
+      for (int j = 0; j < kArmJoints; ++j) {
+        r_.release_read[static_cast<std::size_t>(j)] = measured[j];
+      }
     } else {
       (void)wide_.update(t, measured);
       (void)stop_.update(t, measured);
@@ -782,9 +860,14 @@ struct ArmProbe : CycleObserver {
       t_prev_ = t;
     }
 
-    const bool settled = st == State::kDone || st == State::kNotArrived ||
-                         st == State::kHeld;
-    if (!settled || t < t_state_ + c_.tail_s) return true;
+    if (c_.hold) {
+      if (t < c_.hold_s) return true;
+    } else {
+      const bool settled = st == State::kDone || st == State::kNotArrived ||
+                           st == State::kHeld;
+      if (!settled || t < t_state_ + c_.tail_s) return true;
+    }
+    r_.t_engage = pd_.engageTime();
     r_.state = st;
     r_.arrival = pd_.trackArrival();
     r_.loss = pd_.trackLoss();
@@ -917,7 +1000,7 @@ ArmResult runArmTrack(const ArmScenario& c) {
   SimArm sim{opt};
   // the push, when there is one, between the plant and the lag
   std::unique_ptr<PushArm> push;
-  if (c.push != nullptr) push = std::make_unique<PushArm>(sim, *c.push);
+  if (!c.pushes.empty()) push = std::make_unique<PushArm>(sim, c.pushes);
   rtctrl::arm::Arm& plant =
       push ? static_cast<rtctrl::arm::Arm&>(*push) : sim;
   x7::LaggedArmOptions lag;
@@ -939,7 +1022,9 @@ ArmResult runArmTrack(const ArmScenario& c) {
   pd.setVelocityHysteresis(arm_pd::kVelocityHysteresis);
   pd.setVelocityResidualTau(arm_pd::kVelocityResidualTau);
   pd.setRampTime(elbow::kRampS);
-  for (int j = 0; j < kArmJoints; ++j) {
+  // (a hold: configurePdAll without --track sets none of the track's
+  // figures)
+  for (int j = 0; j < kArmJoints && !c.hold; ++j) {
     const JointSet& s = c.set.joint[static_cast<std::size_t>(j)];
     JointPd::TrackFeedforward ff;  // the blend speed stays the default
     ff.rotor = s.ff_rotor;
@@ -950,7 +1035,7 @@ ArmResult runArmTrack(const ArmScenario& c) {
     pd.setTrackFeedforward(j, ff);
     pd.setTrackEffortLimit(j, s.effort_limit);
   }
-  pd.setTrackModelFeedforward(true);
+  if (!c.hold) pd.setTrackModelFeedforward(true);
 
   ArmResult r;
   REQUIRE(sim.setMode(ControlMode::Current));
@@ -1043,7 +1128,8 @@ void printRun(const ArmScenario& c, const ArmResult& r) {
       "%g s, %g deg) | %s | finite %s | "
       "gripper off-gravity %d enabled %s | %.2f s simulated, %.1f s wall\n",
       key, c.set.name.c_str(), c.plant.name.c_str(), c.release_name.c_str(),
-      stateName(r.state), r.done ? "" : " NOT DONE", r.home_T, motion_from,
+      c.hold ? "hold" : stateName(r.state), r.done ? "" : " NOT DONE",
+      r.home_T, motion_from,
       arrival, loss, stall, c.stall_time_s, kRadToDeg * c.stall_progress,
       hand, r.finite ? "yes" : "NO", r.gripper_off_gravity,
       r.gripper_enabled ? "YES" : "no", r.t_end, r.wall_s);
@@ -1727,6 +1813,34 @@ double pushOnset(const std::string& when, const PushTimes& w, double rise_s,
   return 0.0;
 }
 
+// ... and the forms beyond the named moments: eSECONDS (after the release
+// marker, run time kEngageS), xSECONDS (into the motion, from the unpushed
+// run's start) and, for the second push only, aSECONDS (after the first
+// push's force ends, prev_end). Without a track (w null) only e, t and a.
+double onsetOf(const std::string& when, const PushTimes* w, double rise_s,
+               double hold_s, double prev_end) {
+  if (when.size() > 1 && when[0] == 'e') {
+    return kEngageS + std::atof(when.c_str() + 1);
+  }
+  if (when.size() > 1 && when[0] == 'a') {
+    REQUIRE(prev_end > 0.0);
+    return prev_end + std::atof(when.c_str() + 1);
+  }
+  if (when.size() > 1 && when[0] == 'x') {
+    REQUIRE(w != nullptr);
+    return w->t_motion + std::atof(when.c_str() + 1);
+  }
+  if (w == nullptr) {
+    REQUIRE(when.size() > 1);
+    REQUIRE(when[0] == 't');
+    return std::atof(when.c_str() + 1);
+  }
+  return pushOnset(when, *w, rise_s, hold_s);
+}
+
+// A hold run goes on this long after the last push's force ends [s].
+constexpr double kHoldTailS = 5.0;
+
 // A world direction named `name` at the true posture q: side (horizontal,
 // perpendicular to the reach from the pan axis to the push's point, the
 // way that turns the hand about +z), down, up, in (horizontal, along the
@@ -1829,12 +1943,14 @@ std::string stopToken(const MotionEnvelope::Stop& s) {
 // | <key> |": a summary line of key=value tokens, one such line per arm
 // joint, and a line for the motion stop when it fired. The two runs are
 // compared row for row while their times agree (the same gaps, the same
-// steps).
+// steps), from the push's onset up to t_until (a second push's onset;
+// the run's end for the last push).
 void printPush(const char* key, const std::string& run_key,
                const PushRequest& p, double onset,
                const std::array<double, 3>& u, const ArmResult& rb,
                const Trace& tb, const ArmResult& rp, const Trace& tp,
-               double headroom) {
+               double headroom,
+               double t_until = std::numeric_limits<double>::infinity()) {
   std::size_t n = std::min(tb.size(), tp.size());
   for (std::size_t i = 0; i < n; ++i) {
     if (tb[i].t != tp[i].t) {
@@ -1844,6 +1960,7 @@ void printPush(const char* key, const std::string& run_key,
   }
   const std::vector<double> t = traceTimes(tp);
   const std::vector<double> tbt = traceTimes(tb);
+  n = std::min(n, rowAt(t, t_until));
   const double t_release = onset + p.rise_s + p.hold_s;  // the fall begins
   const double t_end = t_release + p.fall_s;             // the force is 0
   const std::size_t i0 = std::min(n, rowAt(t, onset));
@@ -1995,6 +2112,7 @@ void printPush(const char* key, const std::string& run_key,
                           ? (rp.loss.joint >= 0 ? "held-loss" : "held-stall")
                       : rp.state == State::kNotArrived ? "not-arrived"
                       : rp.state == State::kDone       ? "done"
+                      : rp.state == State::kNone       ? "hold"
                                                        : "other";
   std::printf(
       "arm push | %s | summary run=%s when=%s dir=%s N=%g rise=%g hold=%g "
@@ -2054,6 +2172,143 @@ void printPush(const char* key, const std::string& run_key,
       "%g s; hand = the push's point, mm, against the unpushed run "
       "(u_hold: along the force, mean of the hold's last 0.2 s)\n",
       key, kPushAfterS, kPushBackDeg, kReversalCounts, kPushAfterS);
+  std::fflush(stdout);
+}
+
+// The push's point (kPushLink's origin) in the world [m] for arm joints q,
+// the gripper at `gripper`.
+struct TcpFk {
+  ChainModel model{kModelPath};
+  JointMap map{model};
+  const int link = model.linkIndex(kPushLink);
+  ZVector q8{kCanonicalDof};
+  ZVector q9{rtctrl::model::kModelDof};
+  std::array<double, 3> at(const Arm7& q, double gripper) {
+    for (int j = 0; j < kArmJoints; ++j) q8[j] = q[static_cast<std::size_t>(j)];
+    q8[kGripper] = gripper;
+    map.expand(q8.get(), q9.get());
+    model.fk(q9.get());
+    const zVec3D p = model.linkWorldPos(link);
+    return {p.e[0], p.e[1], p.e[2]};
+  }
+};
+
+double distMm(const std::array<double, 3>& a, const std::array<double, 3>& b) {
+  double sq = 0.0;
+  for (int k = 0; k < 3; ++k) sq += (a[k] - b[k]) * (a[k] - b[k]);
+  return 1e3 * std::sqrt(sq);
+}
+
+// Per push, after printPush's lines: one "arm push | <key> | more ..." line
+// of key=value tokens over the push's window (its onset up to t_until):
+//  * the hand (the push's point) [mm]: hand_onset_mm, its distance from the
+//    unpushed run's at the onset (what an earlier push left);
+//    hand_push_mm, the largest change of that difference from the onset to
+//    the force's end (what this push adds); hand_seen_mm, the pushed run's
+//    own largest travel from where it was at the onset, over the same
+//    stretch (what an operator sees); hand_cmd_mm and hand_ref_mm, the
+//    unpushed run's travel over it (its true hand, and its reference
+//    posture's: the motion's own travel);
+//  * per arm joint, rel_deg: the reading's largest distance from the
+//    release posture over the window [deg] (the hold's 30 degree stop),
+//    and dev_onset_deg: the true position's distance from the unpushed
+//    run's at the onset [deg];
+//  * the first sample in the window over each of the hold's two stops,
+//    taken apart: speed2 (2 rad/s over 50 ms on the reading) and disp30 (30
+//    degrees from the release posture); and app_stop, the run's own motion
+//    stop as the app takes it (the hold's both, the track's speed alone;
+//    latched: on the arm the first one ends the run with the arm limp).
+void printPushMore(const char* key, const PushRequest& p, double onset,
+                   double t_until, const Trace& tb, const ArmResult& rp,
+                   const Trace& tp, double gripper) {
+  std::size_t n = std::min(tb.size(), tp.size());
+  for (std::size_t i = 0; i < n; ++i) {
+    if (tb[i].t != tp[i].t) {
+      n = i;
+      break;
+    }
+  }
+  const std::vector<double> t = traceTimes(tp);
+  n = std::min(n, rowAt(t, t_until));
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double t_end = onset + p.rise_s + p.hold_s + p.fall_s;
+  const std::size_t i0 = std::min(n, rowAt(t, onset));
+  const std::size_t ie = std::min(n, rowAt(t, t_end) + 1);  // the end's row in
+  double hand_onset = nan, hand_push = nan, hand_seen = nan, hand_cmd = nan;
+  double hand_ref = nan;
+  Arm7 dev_onset{};
+  dev_onset.fill(nan);
+  if (i0 < n) {
+    TcpFk fk;
+    std::array<double, 3> d0{};
+    for (int k = 0; k < 3; ++k) d0[k] = tp[i0].tcp[k] - tb[i0].tcp[k];
+    hand_onset = 1e3 * std::sqrt(d0[0] * d0[0] + d0[1] * d0[1] + d0[2] * d0[2]);
+    const std::array<double, 3> ref0 = fk.at(tb[i0].ref, gripper);
+    hand_push = hand_seen = hand_cmd = hand_ref = 0.0;
+    for (std::size_t i = i0; i < ie; ++i) {
+      std::array<double, 3> d{};
+      for (int k = 0; k < 3; ++k) d[k] = tp[i].tcp[k] - tb[i].tcp[k];
+      hand_push = std::max(hand_push, distMm(d, d0));
+      hand_seen = std::max(hand_seen, distMm(tp[i].tcp, tp[i0].tcp));
+      hand_cmd = std::max(hand_cmd, distMm(tb[i].tcp, tb[i0].tcp));
+      hand_ref = std::max(hand_ref, distMm(fk.at(tb[i].ref, gripper), ref0));
+    }
+    for (std::size_t k = 0; k < kArmJoints; ++k) {
+      dev_onset[k] = kRadToDeg * std::fabs(tp[i0].q[k] - tb[i0].q[k]);
+    }
+  }
+  // the stops, each on its own, over the window
+  Arm7 rel{};
+  int sp_j = -1, ds_j = -1;
+  double sp_v = 0.0, sp_t = nan, ds_v = 0.0, ds_t = nan;
+  for (int j = 0; j < kArmJoints; ++j) {
+    const std::size_t k = static_cast<std::size_t>(j);
+    const std::vector<double> v = traceSpeed(tp, j);
+    for (std::size_t i = i0; i < n; ++i) {
+      const double d = tp[i].read[k] - rp.release_read[k];
+      rel[k] = std::max(rel[k], kRadToDeg * std::fabs(d));
+      if (std::fabs(v[i]) > kMotionStop && !(t[i] >= sp_t)) {
+        sp_j = j;
+        sp_v = v[i];
+        sp_t = t[i];
+      }
+      if (std::fabs(d) > x7::gravity::kStopDisplacementRad && !(t[i] >= ds_t)) {
+        ds_j = j;
+        ds_v = d;
+        ds_t = t[i];
+      }
+    }
+  }
+  const auto list = [](const Arm7& a) {
+    std::string s;
+    char buf[24];
+    for (std::size_t k = 0; k < kArmJoints; ++k) {
+      std::snprintf(buf, sizeof buf, "%s%.2f", k ? "," : "", a[k]);
+      s += buf;
+    }
+    return s;
+  };
+  char speed2[64] = "none", disp30[64] = "none", app[80] = "none";
+  if (sp_j >= 0) {
+    std::snprintf(speed2, sizeof speed2, "j%d:%+.3f@%.3f", sp_j, sp_v, sp_t);
+  }
+  if (ds_j >= 0) {
+    std::snprintf(disp30, sizeof disp30, "j%d:%+.2fdeg@%.3f", ds_j,
+                  kRadToDeg * ds_v, ds_t);
+  }
+  const MotionEnvelope::Stop& s = rp.motion_stop;
+  if (s.kind != MotionEnvelope::Kind::kNone) {
+    std::snprintf(app, sizeof app, "%s:j%d:%+.3f@%.3f",
+                  x7::gravity::motionStopKindName(s.kind), s.joint, s.value,
+                  s.t);
+  }
+  std::printf(
+      "arm push | %s | more onset=%.3f end=%.3f until=%.3f hand_onset_mm=%.2f "
+      "hand_push_mm=%.2f hand_seen_mm=%.2f hand_cmd_mm=%.2f hand_ref_mm=%.2f "
+      "speed2=%s disp30=%s app_stop=%s rel_deg=%s dev_onset_deg=%s\n",
+      key, onset, t_end, i0 < n && n > 0 ? t[n - 1] : nan, hand_onset,
+      hand_push, hand_seen, hand_cmd, hand_ref, speed2, disp30, app,
+      list(rel).c_str(), list(dev_onset).c_str());
   std::fflush(stdout);
 }
 
@@ -2276,10 +2531,19 @@ TEST_CASE("arm track push: one push at the hand while the arm follows the "
     if (want == x.key) run = &x;
   }
   if (run == nullptr) FAIL("RTCTRL_ARM_TRACK_RUN=" << want << " names no run");
-  PushRequest p;
+  PushRequest p, p2;
   const char* text = std::getenv("RTCTRL_ARM_PUSH");
   const bool pushing = text != nullptr && *text != '\0';
   if (pushing) REQUIRE(parsePush(text, &p));
+  const char* text2 = std::getenv("RTCTRL_ARM_PUSH2");
+  const bool pushing2 = text2 != nullptr && *text2 != '\0';
+  if (pushing2) {
+    REQUIRE(pushing);
+    REQUIRE(parsePush(text2, &p2));
+  }
+  const char* hold_text = std::getenv("RTCTRL_ARM_HOLD");
+  const bool holding = hold_text != nullptr && *hold_text != '\0';
+  if (holding) REQUIRE(std::string(hold_text) == "1");
 
   // the unpushed run, with the pushed run's plant limits and tail
   ArmScenario c;
@@ -2291,93 +2555,164 @@ TEST_CASE("arm track push: one push at the hand while the arm follows the "
   c.release = run->upright ? upright : first;
   c.tail_s = kPushTailS;
   c.effort_headroom = pushing ? p.newtons * kPushLeverM : 0.0;
+  if (pushing2) c.effort_headroom += p2.newtons * kPushLeverM;
+  // a hold: the planned hold's set in the upright release posture on the
+  // run's plant, as long as the pushes need (their onsets do not depend on
+  // the run)
+  double hold_onset = 0.0, hold_onset2 = 0.0;
+  if (holding) {
+    c.hold = true;
+    c.set = holdSet();
+    c.release_name = "upright";
+    c.release = upright;
+    c.hold_s = kEngageS + 10.0;
+    if (pushing) {
+      hold_onset = onsetOf(p.when, nullptr, p.rise_s, p.hold_s, 0.0);
+      const double end = hold_onset + p.rise_s + p.hold_s + p.fall_s;
+      c.hold_s = end + kHoldTailS;
+      if (pushing2) {
+        hold_onset2 = onsetOf(p2.when, nullptr, p2.rise_s, p2.hold_s, end);
+        c.hold_s =
+            hold_onset2 + p2.rise_s + p2.hold_s + p2.fall_s + kHoldTailS;
+      }
+    }
+  }
   Trace tb;
   c.trace = &tb;
   const ArmResult rb = runArmTrack(c);
   printRun(c, rb);
   checkBounds(c, rb);
   REQUIRE(rb.done);
-  REQUIRE(rb.t_motion >= 0.0);
+  if (!holding) REQUIRE(rb.t_motion >= 0.0);
   REQUIRE(!tb.empty());
 
-  // the named moments, for the standard profile (rise 0.2 s, hold 1 s)
-  // unless a push gives its own
-  const PushTimes w = pushTimes(*motion, rb, tb);
-  const double rise = pushing ? p.rise_s : 0.2;
-  const double hold = pushing ? p.hold_s : 1.0;
-  ZVector q(kCanonicalDof), dq(kCanonicalDof), ddq(kCanonicalDof);
-  const auto speedsAt = [&](double motion_t) {
-    motion->sample(motion_t, q.get(), dq.get(), ddq.get());
-    std::string s;
-    char buf[32];
-    for (int j = 0; j < kArmJoints; ++j) {
-      std::snprintf(buf, sizeof buf, " j%d %+.2f", j, dq[j]);
-      s += buf;
-    }
-    return s;
-  };
-  std::printf("arm push | times | run %s | motion from t=%.3f, DONE at "
-              "t=%.3f, home move t=%.3f to %.3f | profile rise %g s hold %g "
-              "s\n",
-              run->key, w.t_motion, w.t_done, w.home_from, w.home_to, rise,
-              hold);
-  std::printf("arm push | times | m1: the pan's fastest reference %.3f rad/s "
-              "at motion t=%.3f (run t=%.3f), onset t=%.3f | reference "
-              "speeds there rad/s:%s\n",
-              w.pan_peak, w.pan_peak_t, w.t_motion + w.pan_peak_t,
-              pushOnset("m1", w, rise, hold), speedsAt(w.pan_peak_t).c_str());
-  std::printf("arm push | times | m2: the elbow's fastest with the pan under "
-              "a quarter of its peak %.3f rad/s at motion t=%.3f (run "
-              "t=%.3f), onset t=%.3f | reference speeds there rad/s:%s\n",
-              w.elbow_speed, w.elbow_t, w.t_motion + w.elbow_t,
-              pushOnset("m2", w, rise, hold), speedsAt(w.elbow_t).c_str());
-  std::printf("arm push | times | r: onset t=%.3f (1 s after DONE) | h: the "
-              "home move's middle t=%.3f, onset t=%.3f\n",
-              pushOnset("r", w, rise, hold), 0.5 * (w.home_from + w.home_to),
-              pushOnset("h", w, rise, hold));
-  std::fflush(stdout);
   const auto postureAt = [&](double t) {
     const std::vector<double> ts = traceTimes(tb);
     const std::size_t i = std::min(tb.size() - 1, rowAt(ts, t));
     return std::make_pair(tb[i].t, tb[i].q);
   };
-  if (!pushing) {
-    for (const char* when : {"m1", "m2", "r", "h"}) {
-      const auto [t, posture] = postureAt(pushOnset(when, w, rise, hold));
-      printHandCalc("base", when, t, posture, c.set);
+  PushTimes w;
+  if (holding) {
+    std::printf("arm push | times | hold %s | release marker t=%.3f, engaged "
+                "t=%.3f, run ends t=%.3f\n",
+                run->key, kEngageS, rb.t_engage, c.hold_s);
+    if (!pushing) {
+      const auto [t, posture] = postureAt(kEngageS + 1.0);
+      printHandCalc("base", "hold", t, posture, c.set);
+      std::fflush(stdout);
+      return;
     }
+  } else {
+    // the named moments, for the standard profile (rise 0.2 s, hold 1 s)
+    // unless a push gives its own
+    w = pushTimes(*motion, rb, tb);
+    const double rise = pushing ? p.rise_s : 0.2;
+    const double hold = pushing ? p.hold_s : 1.0;
+    ZVector q(kCanonicalDof), dq(kCanonicalDof), ddq(kCanonicalDof);
+    const auto speedsAt = [&](double motion_t) {
+      motion->sample(motion_t, q.get(), dq.get(), ddq.get());
+      std::string s;
+      char buf[32];
+      for (int j = 0; j < kArmJoints; ++j) {
+        std::snprintf(buf, sizeof buf, " j%d %+.2f", j, dq[j]);
+        s += buf;
+      }
+      return s;
+    };
+    std::printf("arm push | times | run %s | motion from t=%.3f, DONE at "
+                "t=%.3f, home move t=%.3f to %.3f | profile rise %g s hold %g "
+                "s\n",
+                run->key, w.t_motion, w.t_done, w.home_from, w.home_to, rise,
+                hold);
+    std::printf("arm push | times | m1: the pan's fastest reference %.3f "
+                "rad/s at motion t=%.3f (run t=%.3f), onset t=%.3f | "
+                "reference speeds there rad/s:%s\n",
+                w.pan_peak, w.pan_peak_t, w.t_motion + w.pan_peak_t,
+                pushOnset("m1", w, rise, hold),
+                speedsAt(w.pan_peak_t).c_str());
+    std::printf("arm push | times | m2: the elbow's fastest with the pan "
+                "under a quarter of its peak %.3f rad/s at motion t=%.3f (run "
+                "t=%.3f), onset t=%.3f | reference speeds there rad/s:%s\n",
+                w.elbow_speed, w.elbow_t, w.t_motion + w.elbow_t,
+                pushOnset("m2", w, rise, hold), speedsAt(w.elbow_t).c_str());
+    std::printf("arm push | times | r: onset t=%.3f (1 s after DONE) | h: the "
+                "home move's middle t=%.3f, onset t=%.3f\n",
+                pushOnset("r", w, rise, hold), 0.5 * (w.home_from + w.home_to),
+                pushOnset("h", w, rise, hold));
     std::fflush(stdout);
-    return;
+    if (!pushing) {
+      for (const char* when : {"m1", "m2", "r", "h"}) {
+        const auto [t, posture] = postureAt(pushOnset(when, w, rise, hold));
+        printHandCalc("base", when, t, posture, c.set);
+      }
+      std::fflush(stdout);
+      return;
+    }
   }
 
-  // the push: its onset, its direction at the onset's posture (the
-  // unpushed run's, the same up to the onset), the hand calculation there
-  const double onset = pushOnset(p.when, w, p.rise_s, p.hold_s);
-  REQUIRE(onset > kEngageS);
-  const auto [t_onset, posture] = postureAt(onset);
-  const std::array<double, 3> u = pushDirection(p.direction, posture);
-  char key[96];
-  std::snprintf(key, sizeof key, "%s-%s-%g-f%g", p.when.c_str(),
-                p.direction.c_str(), p.newtons, p.fall_s);
-  printHandCalc(key, "at the onset", t_onset, posture, c.set);
-  rtctrl::model::LinkForceSpec spec;
-  spec.link = kPushLink;
-  spec.point_link_m = {0.0, 0.0, 0.0};
-  spec.direction = rtctrl::model::ForceDirection::World;
-  spec.direction_world = u;
-  spec.magnitude_n = p.newtons;
-  spec.profile.onset_s = onset;
-  spec.profile.rise_s = p.rise_s;
-  spec.profile.hold_s = p.hold_s;
-  spec.profile.fall_s = p.fall_s;
+  // each push: its onset, its direction at the onset's posture (the
+  // unpushed run's, the same as the pushed run's up to the first onset),
+  // the hand calculation there
+  struct One {
+    PushRequest p;
+    double onset = 0.0;
+    std::array<double, 3> u{};
+    std::string key;
+  };
+  std::vector<One> ones;
+  const auto addPush = [&](const PushRequest& r, double onset) {
+    REQUIRE(onset > kEngageS);
+    const auto [t_onset, posture] = postureAt(onset);
+    One o;
+    o.p = r;
+    o.onset = onset;
+    o.u = pushDirection(r.direction, posture);
+    char key[96];
+    std::snprintf(key, sizeof key, "%s-%s-%g-f%g", r.when.c_str(),
+                  r.direction.c_str(), r.newtons, r.fall_s);
+    o.key = key;
+    printHandCalc(key, "at the onset", t_onset, posture, c.set);
+    ones.push_back(o);
+  };
+  const PushTimes* wp = holding ? nullptr : &w;
+  addPush(p, holding ? hold_onset : onsetOf(p.when, wp, p.rise_s, p.hold_s,
+                                            0.0));
+  const double end1 = ones[0].onset + p.rise_s + p.hold_s + p.fall_s;
+  if (pushing2) {
+    addPush(p2, holding ? hold_onset2
+                        : onsetOf(p2.when, wp, p2.rise_s, p2.hold_s, end1));
+    // one after the other
+    REQUIRE(ones[1].onset >= end1);
+  }
   ArmScenario cp = c;
-  cp.key = key;
-  cp.push = &spec;
+  cp.key = ones.size() == 1 ? ones[0].key : ones[0].key + "+" + ones[1].key;
+  for (const One& o : ones) {
+    rtctrl::model::LinkForceSpec spec;
+    spec.link = kPushLink;
+    spec.point_link_m = {0.0, 0.0, 0.0};
+    spec.direction = rtctrl::model::ForceDirection::World;
+    spec.direction_world = o.u;
+    spec.magnitude_n = o.p.newtons;
+    spec.profile.onset_s = o.onset;
+    spec.profile.rise_s = o.p.rise_s;
+    spec.profile.hold_s = o.p.hold_s;
+    spec.profile.fall_s = o.p.fall_s;
+    cp.pushes.push_back(spec);
+  }
   Trace tp;
   cp.trace = &tp;
   const ArmResult rp = runArmTrack(cp);
   printRun(cp, rp);
-  printPush(key, run->key, p, onset, u, rb, tb, rp, tp, c.effort_headroom);
+  for (std::size_t k = 0; k < ones.size(); ++k) {
+    const One& o = ones[k];
+    const double until = k + 1 < ones.size()
+                             ? ones[k + 1].onset
+                             : std::numeric_limits<double>::infinity();
+    printPush(o.key.c_str(), run->key, o.p, o.onset, o.u, rb, tb, rp, tp,
+              c.effort_headroom, until);
+    printPushMore(o.key.c_str(), o.p, o.onset, until, tb, rp, tp,
+                  upright[kGripper]);
+  }
   const char* dump = std::getenv("RTCTRL_ARM_PUSH_DUMP");
   if (dump != nullptr && *dump != '\0') dumpTraces(dump, tb, tp);
   checkBounds(cp, rp);
