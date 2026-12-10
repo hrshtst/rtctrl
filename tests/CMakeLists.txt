@@ -411,6 +411,17 @@ set_tests_properties(pd_osc_regressions PROPERTIES
   PASS_REGULAR_EXPRESSION "pd osc regressions OK"
   LABELS unit)
 
+# The one decision between two powered runs of x7_pd --joint all (next run
+# allowed or pause for review), its rule case by case; no log is read.
+add_test(NAME pd_between_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_between.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_between_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd between regressions OK"
+  LABELS unit)
+
 # x7_pd --breakaway logs read back (interval, still position, approach,
 # current medians, repeatability) on synthetic logs.
 add_test(NAME breakaway_regressions
