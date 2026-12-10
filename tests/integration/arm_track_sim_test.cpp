@@ -159,6 +159,20 @@ ArmSet proposedSet() {
   return s;
 }
 
+// The proposed set with the friction levels sitting 19's two runs of the
+// taught motion suggest (what each joint's feedback and feedforward gave
+// together while its reference moved, by direction; the level at or under
+// that on every joint): gains, caps and limits as proposedSet().
+ArmSet sitting19LevelsSet() {
+  ArmSet s = proposedSet();
+  s.name = "sitting 19 levels";
+  const Arm7 friction{0.03, 0.45, 0.03, 0.40, 0.02, 0.08, 0.02};
+  for (std::size_t j = 0; j < kArmJoints; ++j) {
+    s.joint[j].ff_friction = friction[j];
+  }
+  return s;
+}
+
 // The table as it is: arm_pd::kJoints on every joint.
 ArmSet tableSet() {
   ArmSet s;
@@ -247,6 +261,25 @@ ArmPlant nearFreePlant() {
   p.fk[kTilt] = 0.0;
   p.tilt_scale = 0.1;
   p.tilt = tiltPlant(0.1);
+  return p;
+}
+
+// What sitting 19's logs show (docs/hardware/near-1khz.md), every figure
+// times `scale`: sliding friction from the taught motion (pan 0.03, twist
+// 0.05, elbow 0.41 to 0.44, wrist rotation about 0.02 Nm; the forearm twist
+// and the wrist flex as the nominal plant has them), the elbow's breakaway
+// from its slow home move (0.7 to 0.83 Nm applied before it slips). The
+// breakaway of the pan, the twist and the wrist rotation was not measured:
+// set a little over the sliding figure. The tilt keeps the load plant, whose
+// simulated run the arm's tilt repeats.
+ArmPlant sitting19Plant(double scale, const std::string& name) {
+  ArmPlant p = scaledPlant(scale, name);
+  const Arm7 fs{0.05, 0.0, 0.07, 0.80, 0.03, 0.10, 0.03};
+  const Arm7 fk{0.03, 0.0, 0.05, 0.43, 0.02, 0.08, 0.02};
+  for (std::size_t j = 0; j < kArmJoints; ++j) {
+    p.fs[j] = scale * fs[j];
+    p.fk[j] = scale * fk[j];
+  }
   return p;
 }
 
@@ -1130,6 +1163,29 @@ TEST_CASE("arm track taught: seven joints follow the taught motion with "
       {"d-ii", proposed, pan5, false, Expect::kLeave},
       {"d-iii", proposed, tilt5, false, Expect::kLeaveByTiltStall},
       {"d-iv", proposed, elbow16, true, Expect::kLeave},
+      // sitting 19's plant: the set that ran there, then its levels. At
+      // one and a half times that friction the elbow's breakaway (1.2 Nm)
+      // is over what the slow home move brings up, with either set: the
+      // elbow stays behind and the motion does not start (the stall watch
+      // with the set that ran, NOT ARRIVED with the levels).
+      {"e-ran", proposed, sitting19Plant(1.0, "sitting 19"), true,
+       Expect::kFinish},
+      {"e-ran-x0.5", proposed, sitting19Plant(0.5, "sitting 19 x0.5"), true,
+       Expect::kFinish},
+      {"e-ran-x1.5", proposed, sitting19Plant(1.5, "sitting 19 x1.5"), true,
+       Expect::kLeave},
+      {"e-levels", sitting19LevelsSet(), sitting19Plant(1.0, "sitting 19"),
+       true, Expect::kFinish},
+      {"e-levels-x0.5", sitting19LevelsSet(),
+       sitting19Plant(0.5, "sitting 19 x0.5"), true, Expect::kFinish},
+      {"e-levels-x1.5", sitting19LevelsSet(),
+       sitting19Plant(1.5, "sitting 19 x1.5"), true, Expect::kLeave},
+      {"e-levels-free", sitting19LevelsSet(), nearFreePlant(), true,
+       Expect::kFinish},
+      {"e-levels-nominal", sitting19LevelsSet(), nominalPlant(), true,
+       Expect::kFinish},
+      {"e-levels-first", sitting19LevelsSet(),
+       sitting19Plant(1.0, "sitting 19"), false, Expect::kFinish},
   };
 
   const char* only = std::getenv("RTCTRL_ARM_TRACK_RUN");
