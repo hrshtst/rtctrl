@@ -7175,7 +7175,7 @@ to write at most 4.9 us on average and 32 us at the most. The track's
   count wide and does not hold a two-count step, so each flip went
   through the damping term (0.2 Nm) and kept the joint moving over 4
   counts (0.35 degree) for the whole wait. In A1, A2 and A4 the pan
-  was released one to ten counts away and was quiet. Every joint's
+  was released 4 to 14 counts away and was quiet. Every joint's
   reading skips some codes (the pan twelve within the range swept
   here, the other six one to four); sitting 14's pan logs skip the
   same ones.
