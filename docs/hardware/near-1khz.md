@@ -7749,25 +7749,41 @@ motion [deg]:
 | Joint | 100 Hz position mode | 1 kHz PD, sitting 19 (A4) | 1 kHz PD with the levels (B4) | B4 again |
 |---|---|---|---|---|
 | Shoulder pan | 1.95 / 0.69 | 1.06 / 0.48 | 0.47 / 0.15 | 0.43 / 0.15 |
-| Shoulder tilt | 2.80 / 1.13 | 4.27 / 1.72 | 2.91 / 1.06 | 3.44 / 1.16 |
+| Shoulder tilt | 2.80 / 1.13 | 4.27 / 1.71 | 2.91 / 1.04 | 3.44 / 1.13 |
 | Upper-arm twist | 1.47 / 0.43 | 1.21 / 0.42 | 0.61 / 0.19 | 0.67 / 0.21 |
-| Elbow | 5.73 / 2.76 | 4.55 / 1.94 | 3.64 / 1.44 | 3.49 / 1.39 |
+| Elbow | 5.73 / 2.76 | 4.55 / 1.92 | 3.64 / 1.42 | 3.49 / 1.37 |
 | Forearm twist | 1.20 / 0.30 | 0.72 / 0.17 | 0.73 / 0.18 | 0.66 / 0.17 |
-| Wrist flex | 2.51 / 0.72 | 1.05 / 0.43 | 1.18 / 0.42 | 1.06 / 0.47 |
-| Wrist rotation | 0.37 / 0.08 | 0.43 / 0.14 | 0.22 / 0.05 | 0.26 / 0.06 |
+| Wrist flex | 2.51 / 0.72 | 1.05 / 0.43 | 1.18 / 0.42 | 1.06 / 0.46 |
+| Wrist rotation | 0.37 / 0.08 | 0.43 / 0.14 | 0.22 / 0.05 | 0.23 / 0.06 |
 
-- **With the levels the PD has the smaller rms on six joints** and the
-  tilt's is the same within a tenth of a degree. The runs are three
-  months apart and the two references smooth the same file differently,
-  so a few tenths of a degree decide nothing.
-- **Position mode's error is mostly a delay.** Against the taught frames
-  55 to 75 ms earlier its rms is 0.13 (pan), 0.22 (twist), 0.10 (forearm
-  twist), 0.27 (wrist flex) and 0.07 degree (wrist rotation), at or
-  under the PD's; the tilt and the elbow keep 1.10 and 2.66 degrees
-  (they rest 1.4 and 2.8 degrees off at the end). The PD's error on the
-  five lighter joints is not reduced by any delay.
-- **The PD's reference starts 0.2 s after the taught frames** (its rest
-  frames), so its error is taken against its own reference only.
+- **Corrected after the reviewer's reading (2026-12-10).** The first
+  table took the PD's first 14.04 s of tracking rows, which holds the
+  0.20 s of rest frames before the motion and leaves out the motion's
+  last 0.20 s. The table above is over the motion's own 14.04 s in
+  every run (`compare2.py`); eight cells moved, by 0.03 degree at most.
+- **What the table carries:** on this motion both B4 runs followed the
+  elbow more closely than the position-mode run, in the largest error
+  and in the rms. The tilt is mixed: its rms is the same within a
+  tenth of a degree and its largest error is higher in both B4 runs.
+  The PD's rms is the smaller one on the other five joints. The runs
+  are three months apart and the two references smooth the same file
+  differently, so a few tenths of a degree decide nothing, and the
+  comparison does not isolate the loop rate: the controllers differ in
+  everything.
+- **Position mode's error is mostly a delay.** Fitted joint by joint
+  against the run's own reference, the delay that leaves the smallest
+  rms is 50 to 70 ms (pan 50, twist 55, elbow 65, forearm twist 50,
+  wrist flex 65, tilt and wrist rotation 70). One delay for all seven
+  joints, 60 ms, leaves 0.15 (pan), 0.21 (twist), 0.09 (forearm twist),
+  0.24 (wrist flex) and 0.06 degree (wrist rotation) of rms, and 1.10
+  and 2.66 degrees on the tilt and the elbow (they rest 1.4 and 2.8
+  degrees off at the end). A fit per joint does not show that the
+  whole arm followed one delayed path; the common delay is the figure
+  for that.
+- **The PD's error on the five lighter joints is not a delay:** fitted
+  the same way their best delay is 0 to 10 ms and leaves the rms where
+  it was. On the tilt and the elbow of B4 and B4 again a delay of 80
+  ms or more takes a quarter of the rms at most.
 - **Host-side computed torque at 100 and 200 Hz** (`x7_track`, the
   campaign of 2026-11-13, excursion scale 0.6) is no tracking baseline:
   its three runs are 2 s windows in a saturated oscillation, 1.5 to 4.6
