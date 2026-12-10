@@ -159,14 +159,17 @@ ArmSet proposedSet() {
   return s;
 }
 
-// The proposed set with the friction levels sitting 19's two runs of the
-// taught motion suggest (what each joint's feedback and feedforward gave
-// together while its reference moved, by direction; the level at or under
-// that on every joint): gains, caps and limits as proposedSet().
-ArmSet sitting19LevelsSet() {
+// The proposed set with friction levels inferred from sitting 19's two runs
+// of the taught motion (what each joint's feedback and feedforward gave
+// together while its reference moved, by direction: model error is in those
+// figures, and the slow home move shows less on the pan and the twist):
+// gains, caps and limits as proposedSet(). The elbow's level is the
+// argument, for a comparison with the other joints' levels held.
+ArmSet sitting19LevelsSet(double elbow = 0.40) {
   ArmSet s = proposedSet();
-  s.name = "sitting 19 levels";
-  const Arm7 friction{0.03, 0.45, 0.03, 0.40, 0.02, 0.08, 0.02};
+  s.name = elbow == 0.40 ? "sitting 19 levels"
+                         : "sitting 19 levels, elbow " + std::to_string(elbow);
+  const Arm7 friction{0.03, 0.45, 0.03, elbow, 0.02, 0.08, 0.02};
   for (std::size_t j = 0; j < kArmJoints; ++j) {
     s.joint[j].ff_friction = friction[j];
   }
@@ -1185,6 +1188,28 @@ TEST_CASE("arm track taught: seven joints follow the taught motion with "
       {"e-levels-nominal", sitting19LevelsSet(), nominalPlant(), true,
        Expect::kFinish},
       {"e-levels-first", sitting19LevelsSet(),
+       sitting19Plant(1.0, "sitting 19"), false, Expect::kFinish},
+      // the elbow's level alone (0.4 Nm above), the other joints' levels
+      // held
+      {"f-0.2", sitting19LevelsSet(0.2), sitting19Plant(1.0, "sitting 19"),
+       true, Expect::kFinish},
+      {"f-0.3", sitting19LevelsSet(0.3), sitting19Plant(1.0, "sitting 19"),
+       true, Expect::kFinish},
+      {"f-0.2-x0.5", sitting19LevelsSet(0.2),
+       sitting19Plant(0.5, "sitting 19 x0.5"), true, Expect::kFinish},
+      {"f-0.3-x0.5", sitting19LevelsSet(0.3),
+       sitting19Plant(0.5, "sitting 19 x0.5"), true, Expect::kFinish},
+      {"f-0.2-x1.5", sitting19LevelsSet(0.2),
+       sitting19Plant(1.5, "sitting 19 x1.5"), true, Expect::kLeave},
+      {"f-0.3-x1.5", sitting19LevelsSet(0.3),
+       sitting19Plant(1.5, "sitting 19 x1.5"), true, Expect::kLeave},
+      {"f-0.2-free", sitting19LevelsSet(0.2), nearFreePlant(), true,
+       Expect::kFinish},
+      {"f-0.3-free", sitting19LevelsSet(0.3), nearFreePlant(), true,
+       Expect::kFinish},
+      {"f-0.2-first", sitting19LevelsSet(0.2),
+       sitting19Plant(1.0, "sitting 19"), false, Expect::kFinish},
+      {"f-0.3-first", sitting19LevelsSet(0.3),
        sitting19Plant(1.0, "sitting 19"), false, Expect::kFinish},
   };
 
