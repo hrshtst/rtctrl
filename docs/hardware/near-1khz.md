@@ -7415,3 +7415,85 @@ elbow's level for the arm is open and is the owner's.
 **State.** No sheet is cleared. Open: the owner's choice of the
 elbow's level and a staged sheet for the levels; the skipped-code
 study in simulation.
+
+### A simulated encoder that skips codes, in closed loop (2026-12-10)
+
+The reviewer's study before any wider velocity hysteresis: the pan
+under its PD at 1 kHz with an encoder that skips codes, the release
+varied around the gap, at rest and with a moving reference. Simulation
+only (`tests/integration/skipped_code_sim_test.cpp`, hidden cases;
+tables in the scratch directory's `s20/skip/`, 46 tables, run twice
+with the same figures). **The simulation does not reproduce the swing
+of sitting 19's A3 as a motion of the joint.**
+
+**The model.**
+
+- **The encoder is assumed:** a reading is the nearest whole count;
+  where that count is a skipped one (every 64th, from 32) the reading
+  is the neighbour on the position's side of the skipped code's
+  centre. The logs show only that such a code never appears and that
+  the reading steps by two counts there.
+- **The plant** is the single-joint simulation's arm, upright (the
+  pan's axis vertical, no gravity load on it), rigid: dry friction
+  that sticks (breakaway and sliding 0.05 and 0.03 Nm; also none, and
+  0.12 and 0.08 Nm), rotor 0.02 kg m^2 (also 0.005 and 0.05), one
+  cycle of dead time. No backlash, no gear compliance.
+- **The controller** is the pan's of the sittings (8 Nm/rad, 0.375
+  Nm s/rad, cap 1 Nm), the hysteresis off, at 1.01 counts and at 2.02.
+- **Something has to excite a simulation at rest.** Tried, one at a
+  time: nothing, a release speed (0.02 and 0.05 rad/s), Gaussian noise
+  on the position before the reading (0.3 count), a one-count flicker,
+  a torque pulse (0.1 Nm for 10 ms).
+
+**At rest** (5 s after the release, the release swept from 3 counts
+below to 3 above a skipped code and, as the control, an ordinary one,
+in quarter counts: 4050 runs):
+
+- **The joint swings in none.** The true position stays within 0.7
+  count in every run with friction (1.5 without, a drift).
+- **The reading alone can look like a swing,** and only with the
+  Gaussian noise, and only on the skipped code: there noise and the
+  two-count step spread the reading over 3 counts, which is the
+  checker's reversal. Releases flagged, of 25:
+
+| Plant | No hysteresis | 1.01 counts | 2.02 counts | Ordinary code, any width |
+|---|---|---|---|---|
+| Friction 0.05 and 0.03 Nm | 12 | 2 | 2 | 0 |
+| No friction | 12 | 12 | 12 | 0 |
+| Friction 0.12 and 0.08 Nm | 7 | 2 | 2 | 0 |
+| Rotor 0.005, 0.05 | 12, 9 | 3, 2 | 2, 2 | 0 |
+
+- **With hysteresis and friction the flags sit within 0.75 count of
+  the skipped code's centre.**
+- **The feedback's swing in the flagged runs** is 0.51 Nm peak to peak
+  without hysteresis, 0.36 Nm at 1.01 counts and 0.09 Nm at 2.02 (rms
+  30, 20 and 5 mNm).
+- **The arm showed more than this model does:** its reading went over
+  4 counts (the simulation's never over 3) and its damping term kicked
+  with the held position moving, which in this model would need the
+  joint itself to move.
+
+**With a moving reference** (ramps of 0.01 to 0.3 rad/s across three
+skipped codes, and a move that turns on one: 648 runs): no ring in
+any. The most reversals in a second are 3 against the flag's 12. The
+tracking error is the same with and without skipped codes within 0.2
+count; the feedback's peaks are higher with them (0.47 against 0.34 Nm
+in one ramp). The widths 1.01 and 2.02 give nearly the same figures.
+
+**What the wider band costs** (a step of 57 counts, a load of 0.2 Nm
+taken away, and the corner with twice the gains and 5 ms more dead
+time; no skipped code): nothing measurable. Overshoot differs by 0.4
+count at most between 1.01 and 2.02, settling by 0.45 s at most (2.02
+the earlier), and every corner run settles.
+
+**What this says and does not say.**
+
+- The wider band has no cost in these cases and takes most of the
+  torque swing out of a reading that flips across a skipped code.
+- It is no evidence that the wider band stops the arm's swing: the
+  simulation never has that swing. The likely missing part is in the
+  plant (a rigid joint cannot move inside its gear's play), but that
+  is a guess; the encoder model and the white noise are assumptions
+  too.
+- One noise seed per run, a 3 s window, and only the pan under a
+  controller.
