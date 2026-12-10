@@ -7610,11 +7610,11 @@ the owner's.
 
 ### Sitting 20: the friction levels on the arm, the elbow's in two stages (2026-12-10)
 
-Five powered runs on the sheet's fourth version, the owner deciding
-each start. **Every track completed, the four joints with new levels
+Six powered runs, five on the sheet's fourth version and one after
+the sitting's end, the owner deciding each start. **Every track completed, the four joints with new levels
 follow the taught motion with a half to a third of sitting 19's
-error, and the elbow's higher level lowered its error in the same
-day's comparison.** No update at any bound in any run.
+error, and the elbow's higher level lowered its error in two runs
+against one of the same day.** No update at any bound in any run.
 
 | Run | End | The check | What it showed |
 |---|---|---|---|
@@ -7624,10 +7624,16 @@ day's comparison.** No update at any bound in any run.
 | B2 home move, dwell | `DONE` | Pause: the elbow at rest 2.42 degrees off | The pause the sheet expected |
 | B3 taught motion, elbow 0.2 Nm | `DONE` | Pause: `rings`, the forearm twist | 13 reversals in one second, the flag at 12 |
 | B4 taught motion, elbow 0.3 Nm | `DONE` | Pause: one failed read | No flag; the read failed at rest after the motion |
+| Second probe | clean | | No failed read; 3 overruns, largest period 2.435 ms |
+| B4 once more | `DONE` | Pause: `rings`, the forearm twist | 12 reversals in one second; no failed read |
 
 **Outside the sheet, on the owner's decision:** B1 was repeated (the
-sheet plans no repeat), and B4 followed a paused B3 against the
-reviewer's standing recommendation, which was repeated to him.
+sheet plans no repeat); B4 followed a paused B3 against the
+reviewer's standing recommendation, which was repeated to him; and
+B4 was run once more after he had closed the sitting, to have a
+second run at the elbow's new level. The sheet ends a sitting on a
+failed read, so that run was made behind a second torque-off probe
+(no failed read), as sitting 19's sheet had allowed.
 
 **The pan's swing in B1.**
 
@@ -7649,53 +7655,58 @@ reviewer's standing recommendation, which was repeated to him.
   established.
 
 **The taught motion, largest error and rms over the motion, degrees.**
-B4 beside B3 is the same day with the elbow's level alone changed;
-both beside A3 and A4 are a comparison across sittings.
+B4 and its repeat beside B3 are the same day with the elbow's level
+alone changed; all beside A3 and A4 are a comparison across sittings.
 
-| Joint | A3 | A4 | B3 | B4 |
-|---|---|---|---|---|
-| Pan (0.1 to 0.03 Nm) | 1.02 and 0.48 | 1.06 and 0.48 | 0.43 and 0.15 | 0.47 and 0.15 |
-| Tilt (0.2 to 0.45 Nm) | 4.15 and 1.88 | 4.27 and 1.70 | 4.08 and 1.16 | 2.91 and 1.05 |
-| Twist (0.1 to 0.03 Nm) | 1.22 and 0.42 | 1.21 and 0.42 | 0.68 and 0.21 | 0.61 and 0.19 |
-| Elbow (0.2 Nm; 0.3 in B4) | 3.83 and 1.99 | 4.55 and 1.91 | 4.83 and 2.11 | 3.64 and 1.43 |
-| Forearm twist (unchanged) | 0.75 and 0.17 | 0.72 and 0.17 | 0.64 and 0.17 | 0.73 and 0.17 |
-| Wrist flex (unchanged) | 1.13 and 0.45 | 1.05 and 0.43 | 1.06 and 0.43 | 1.18 and 0.42 |
-| Wrist rotation (0.05 to 0.02 Nm) | 0.44 and 0.14 | 0.43 and 0.14 | 0.26 and 0.06 | 0.22 and 0.05 |
+| Joint | A3 | A4 | B3 | B4 | B4 again |
+|---|---|---|---|---|---|
+| Pan (0.1 to 0.03 Nm) | 1.02 and 0.48 | 1.06 and 0.48 | 0.43 and 0.15 | 0.47 and 0.15 | 0.43 and 0.15 |
+| Tilt (0.2 to 0.45 Nm) | 4.15 and 1.88 | 4.27 and 1.70 | 4.08 and 1.16 | 2.91 and 1.05 | 3.44 and 1.14 |
+| Twist (0.1 to 0.03 Nm) | 1.22 and 0.42 | 1.21 and 0.42 | 0.68 and 0.21 | 0.61 and 0.19 | 0.67 and 0.21 |
+| Elbow (0.2 Nm; 0.3 in B4) | 3.83 and 1.99 | 4.55 and 1.91 | 4.83 and 2.11 | 3.64 and 1.43 | 3.49 and 1.38 |
+| Forearm twist (unchanged) | 0.75 and 0.17 | 0.72 and 0.17 | 0.64 and 0.17 | 0.73 and 0.17 | 0.66 and 0.17 |
+| Wrist flex (unchanged) | 1.13 and 0.45 | 1.05 and 0.43 | 1.06 and 0.43 | 1.18 and 0.42 | 1.06 and 0.47 |
+| Wrist rotation (0.05 to 0.02 Nm) | 0.44 and 0.14 | 0.43 and 0.14 | 0.26 and 0.06 | 0.22 and 0.05 | 0.26 and 0.06 |
 
 - **What the feedback still adds while the reference moves** (faster
   than 0.1 rad/s, half the difference by direction): the pan -0.06 Nm
   in sitting 19 and 0.00 now; the twist -0.05 and +0.02; the tilt
-  +0.50 and +0.22 to +0.26; the elbow +0.22 in B3 and +0.16 in B4.
+  +0.50 and +0.22 to +0.26; the elbow +0.22 in B3 and +0.16 and +0.15
+  in B4 and its repeat.
 - **The tilt's remainder is one-sided:** lifting, its feedback adds
-  0.38 to 0.45 Nm; lowering, 0.06 to 0.08 Nm. A fixed level cannot
+  0.38 to 0.45 Nm; lowering, 0.06 to 0.11 Nm. A fixed level cannot
   take both.
-- **The tilt differs between B3 and B4 with the same settings** (4.08
-  and 2.91 degrees at the most): that is the spread of one run to the
-  next, and the elbow's gain from B3 to B4 has to be read with it.
+- **The tilt differs from run to run with the same settings** (4.08,
+  2.91 and 3.44 degrees at the most in B3, B4 and its repeat): that is
+  the spread of one run to the next, and the elbow's gain has to be
+  read with it.
 
-**The elbow, B3 beside B4.**
+**The elbow, B3 beside B4 and its repeat.**
 
-| | B3, 0.2 Nm | B4, 0.3 Nm | Simulated, 0.2 and 0.3 Nm |
-|---|---|---|---|
-| Rms over the motion | 2.11 | 1.43 | 1.71 and 1.31 |
-| Standing while its reference moved | 2.67 s | 2.13 s | 3.5 and 3.2 s |
-| Off at the end | 0.62 | 1.14 | 0.50 and 1.62 |
-| Short on arriving | 4.75 | 2.11 | 1.79 and 1.53 |
-| In the home move, at the most | 4.83 | 4.14 | |
+| | B3, 0.2 Nm | B4, 0.3 Nm | B4 again, 0.3 Nm | Simulated, 0.2 and 0.3 Nm |
+|---|---|---|---|---|
+| Rms over the motion | 2.11 | 1.43 | 1.38 | 1.71 and 1.31 |
+| Largest in the motion | 4.83 | 3.64 | 3.49 | 4.37 and 3.65 |
+| Standing while its reference moved | 2.67 s | 2.13 s | 1.78 s | 3.5 and 3.2 s |
+| Off at the end | 0.62 | 1.14 | 0.97 | 0.50 and 1.62 |
+| Short on arriving | 4.75 | 2.11 | 2.11 | 1.79 and 1.53 |
+| In the home move, at the most | 4.83 | 4.14 | 3.79 | |
 
-- **The direction is the simulation's:** the higher level lowers the
-  error in the motion and leaves the elbow further off at the end
+- **The direction is the simulation's, and the repeat agrees with
+  B4:** the higher level lowers the error in the motion (rms 1.43 and
+  1.38 against 1.91 to 2.11 in the three runs at 0.2 Nm, sitting 19's
+  two included) and leaves the elbow about a degree off at the end
   (under the check's 2 degrees).
 - **The arrival varies more than the level explains:** 2.37 degrees
   short in B2 and 4.75 in B3 with the same settings, 0.25 degree
-  inside `NOT ARRIVED`. One pair of runs does not separate the level
-  from that spread.
+  inside `NOT ARRIVED`; 2.11 in both runs at 0.3 Nm. Two runs at the
+  new level do not separate the level from that spread.
 
 **The flags in the tracks.**
 
 - **The forearm twist's ring sits at the flag's level.** Reversals of
   its error in the worst second, always 5.5 to 6.2 s into the motion:
-  8 (A3), 16 (A4), 13 (B3), 11 (B4), the flag at 12. In B3 the error
+  8 (A3), 16 (A4), 13 (B3), 11 (B4), 12 (B4 again), the flag at 12. In B3 the error
   spans 6 counts and the feedback 0.31 Nm; it does not grow.
 - **The pan's small tremor near the end of its sweep,** which the
   owner saw in B3, is under the flag: 9 reversals a second over 8
@@ -7706,9 +7717,11 @@ after the motion's end, the arm at rest: one feedback interval of
 6.027 ms, the loop recovered in the next cycle, no joint's reading
 changed by more than a count and no torque moved. The motion itself
 has no long interval. It is the sitting's only failed read; the cause
-is not known.
+is not known. The second probe (60 s, torque off) and the repeat of
+B4 had none; that probe counts 3 overruns with a largest period of
+2.435 ms, where the first probe had none (1.187 ms).
 
 **State.** Sitting 20 is over and archived (`near1k-s20-20261210/` in
-the manifest). Open: the reviewer's reading; whether the levels become
+the manifest, 12 files). Open: the reviewer's reading; whether the levels become
 the settings; the elbow's level and its arrival; the pan's swing on a
 skipped code.
