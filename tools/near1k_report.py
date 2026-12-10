@@ -200,6 +200,18 @@ def load_intervals(path):
     return cols["t"][1:], dt, comments
 
 
+def motion_facts(run):
+    """The reference motion itself: each joint's range and peak speed,
+    and the length of the hand's reference path."""
+    hand = hand_positions(run["q_ref"])
+    return {"joint_range_deg": np.degrees(
+                np.ptp(run["q_ref"], axis=0)).tolist(),
+            "peak_ref_speed_rad_s": np.abs(
+                run["dq_ref"]).max(axis=0).tolist(),
+            "hand_path_m": float(np.linalg.norm(
+                np.diff(hand, axis=0), axis=1).sum())}
+
+
 def stats(run):
     err = np.degrees(run["q"] - run["q_ref"])
     hand = 1e3 * np.linalg.norm(
@@ -397,6 +409,7 @@ def fig_timing(plt, path, out):
             "rate_hz": float(1e3 / dt.mean()),
             "mean_ms": float(dt.mean()), "max_ms": float(dt.max()),
             "p50_ms": float(np.percentile(dt, 50)),
+            "p99_ms": float(np.percentile(dt, 99.0)),
             "p999_ms": float(np.percentile(dt, 99.9)),
             "over_1_5_ms": int((dt > 1.5).sum())}
 
@@ -572,6 +585,7 @@ def main(argv=None):
     fig_joint_angles(plt, runs, args.out)
     fig_joint_bars(plt, summary, args.out)
     fig_hand(plt, runs, summary, args.out)
+    summary["motion"] = motion_facts(runs["pd"])
     summary["torque_rms_nm"] = fig_torque(plt, runs["pd"], args.out)
     summary["velocity"] = fig_velocity(plt, runs["pd"], args.out)
     summary["timing"] = fig_timing(plt, args.timing or args.pd, args.out)
