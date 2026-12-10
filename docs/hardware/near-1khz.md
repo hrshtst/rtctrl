@@ -7497,3 +7497,59 @@ the earlier), and every corner run settles.
   too.
 - One noise seed per run, a 3 s window, and only the pan under a
   controller.
+
+### A sheet for the staged friction levels, and who decides after a pause (2026-12-10)
+
+**The owner's decisions after the reviewer's reading of sitting 19.**
+
+- **The elbow's level is staged:** a track with the elbow at 0.2 Nm,
+  then one at 0.3 Nm. 0.4 Nm is not run.
+- **The tilt's level is fixed at 0.45 Nm;** the pan and the twist get
+  0.03 Nm, the wrist rotation 0.02 Nm; the forearm twist (0.02) and
+  the wrist flex (0.08) stay.
+- **Gains, caps and the 1.01-count hysteresis stay.**
+
+**The sheet** (sitting 20, four runs with sitting 19's posture, motion,
+program and check): a hold (B1), the home move and dwell with the new
+levels (B2), the taught motion with them (B3), the taught motion with
+the elbow at 0.3 Nm (B4). The three new commands ran on the emulator
+and each log passes the check.
+
+**The reviewer's reading of the sheet.**
+
+- **He confirms the staged settings and the four runs.** B4 against B3
+  is the same day's comparison; B3 beside sitting 19's tracks is a
+  comparison across sittings; a fifth run is unnecessary.
+- **A correction:** the sheet said no bound acted in the simulations.
+  At one and a half times the friction the elbow's feedback sat at its
+  cap in 402 updates with B2's and B3's settings (5.08 degrees short
+  at the arrival) and in none with B4's (6.31 degrees short). The
+  statement holds for sitting 19 and the simulated runs of the table.
+- **He asked for a narrow rule after a pause:** B2 only on an allowed
+  B1; B3 on an allowed B2, or after a pause whose one reason is the
+  elbow's quiet rest error of at most 5 degrees (unrounded) on a
+  documented decision; B4 only on an allowed B3; a swing or a ring
+  ends the sitting.
+
+**The owner does not adopt that rule.** He finds it too narrow and
+keeps the decision after a pause his. The sheet's third version
+carries his rule and prints the reviewer's beside it; the difference
+is put to the reviewer and is not settled here.
+
+- **The owner's rule:** after a pause he decides, once the log is read
+  to him, if the run completed, the log's check passed, no bound, read
+  or timing limit is involved, and every reason is a flag of three
+  kinds (a joint resting off its reference, a swing at rest, a ring).
+  Everything else ends the sitting.
+- **What he gets for the decision:** for every flag its joint, its
+  length, reversals per second, the spans of the error, the reading
+  and the feedback torque, and whether it grew; sitting 19's figures
+  beside them (the pan in A3: the whole wait, 14 to 19 reversals a
+  second, the reading over 4 counts, the feedback over up to 0.47 Nm);
+  and a recommendation.
+- **A script for the reviewer's middle step exists** (the scratch
+  directory's `s20/b2_to_b3.py`, around the unchanged check, 31 cases
+  of the rule). The third version does not use it.
+
+**State.** No sheet is cleared. Open: the reviewer's answer on the rule
+after a pause and on the skipped-code study; the owner's go.
