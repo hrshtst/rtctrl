@@ -259,6 +259,7 @@ add_executable(integration_tests
   integration/gravity_sim_test.cpp
   integration/gravity_1khz_sim_test.cpp
   integration/joint_pd_1khz_sim_test.cpp
+  integration/skipped_code_sim_test.cpp
   integration/joint_pd_elbow_sim_test.cpp
   integration/elbow_track_explore_sim_test.cpp
   integration/elbow_track_sim_test.cpp
