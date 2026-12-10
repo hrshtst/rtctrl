@@ -7604,4 +7604,6 @@ comparison only. The 1.01-count band and the two swing checks stay
 unchanged for sitting 20.
 
 **State.** The owner confirmed the fourth version and it is the
-sheet for sitting 20. The go is his.
+sheet for sitting 20. The reviewer verified it and the corrected
+study figures from the saved tables and closed both items. The go is
+the owner's.
