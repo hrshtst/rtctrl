@@ -985,3 +985,39 @@ sections; checksums taken 2026-12-10.
 | `a2-dwell.csv` | A2, the home move (12.77 s, the pan's 97.6 deg) and the dwell (148 columns): the elbow moves in five slips of 1 to 5 deg and rests 4.04 deg short through the dwell and after it, held by its friction against 0.56 Nm of feedback; the tilt +1.97 deg, the others within 0.65 deg; 1000.03 Hz, largest interval 1.193 ms; one flag (`off-reference` on the elbow, dwell and after) | `b2e9be03a7edda93436792f9b192b5b3017691b27b69b4d4d9450b69236483c5` |
 | `a3-track.csv` | A3, the home move and the taught motion: over the motion largest error and rms pan 1.02 and 0.48 deg, tilt 4.15 and 1.88, twist 1.22 and 0.42, elbow 3.83 and 1.99, forearm twist 0.75 and 0.17, wrist flex 1.13 and 0.45, wrist rotation 0.44 and 0.14; standing 3.80 s (tilt) and 2.28 s (elbow); the elbow 2.90 deg short on arriving; fastest joint 0.83 rad/s; 1000.03 Hz, largest interval 1.138 ms; one flag (`swinging-at-rest` on the pan while it waited: 4 counts across a code its reading skips) | `f11a2a372a37005fb1eed1d37a54c77c2e50078b3dd26034c5e3f38750405532` |
 | `a4-track.csv` | A4, A3's command once more (outside the sheet's condition): pan 1.06 and 0.48 deg, tilt 4.27 and 1.70, twist 1.21 and 0.42, elbow 4.55 and 1.91, forearm twist 0.72 and 0.17, wrist flex 1.05 and 0.43, wrist rotation 0.43 and 0.14; standing 3.49 s (tilt) and 2.32 s (elbow); the elbow 2.29 deg short on arriving; the pan quiet while it waited; 999.98 Hz, one interval over 1.5 ms (1.603 ms); one flag (`rings`: the pan early in the home move, 22 reversals in one second over 7 counts, and the forearm twist in the motion, 16 over 10 counts) | `a453371f573f6a148bed5c5af979fbe729bf6e432b42a71384ff29cc14c3c530` |
+
+## `near1k-s20-20261210/` (near-1 kHz sitting 20, all seven arm joints with friction feedforward levels inferred from sitting 19, the elbow's level in two stages, 2026-12-10)
+
+Five launches of `x7_pd --loop reply --joint all --level A
+--velocity-hysteresis` on the operator's build of `96b3f96`, after a
+torque-off probe, from the upright release. Two holds with sitting
+19's gains (`--gains pan:kd=0.375 --gains tilt:kp=12,kd=0.5,cap=2
+--gains twist:kd=0.3125`), the second a repeat on the owner's decision
+after the first one's pan swung. Then three tracks with `--speed-stop
+2` and, beside those gains, `tilt:effort=2.5` and the friction
+feedforward levels `pan:ff_friction=0.03`, `tilt:ff_friction=0.45`,
+`twist:ff_friction=0.03`, `forearm:ff_friction=0.02`,
+`flex:ff_friction=0.08`, `wrist:ff_friction=0.02`: one on `dwell.zvs`,
+one on `motion.zvs`, and one on `motion.zvs` with
+`elbow:ff_friction=0.3` (0.2 before). All seven arm joints under the
+PD, the gripper floating; every track completed (`DONE`,
+`bad_sample=0`), no update at any bound, no write failure, no motion
+stop; one failed read in the last run, at rest after its motion.
+Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration.
+Under the sheet's fourth version the owner decided each start; the
+check's verdict for every run is in its row. In the order the files
+were made. Kept on the same volume as the control-rate sections;
+checksums taken 2026-12-10.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 9 files (161 MiB); taken from the originals and verified on the copies | `744885e72f04d0a45dfa095eaaa79671093c5057e912c5aa34c800fc8d35d79d` |
+| `probe1.csv` | Torque-off probe at 14:22, reply-paced, 60 s: 60,003 cycles, largest period 1.187 ms, no read or write failures | `5f19a91debb4c688c42a20096ca580fec4b50c265ba13171c0d419a11315939e` |
+| `probe1.summary.toml` | Probe summary of the above | `ba83e612748e97a2b723d4404a29fabcbbce59ec939dceab64a9d5055f890432` |
+| `motion.zvs` | The recorded motion the two track runs followed: the same file as sitting 19's, copied from its directory; each log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `dwell.zvs` | The dwell run's motion: the recorded motion's first frame 500 times (5.39 s with the rests); the same file as sitting 19's | `04826bb681e6eee908e370b036ee3a2e545eb6a248c5ffa1a249627ea4c4767a` |
+| `b1-hold.csv` | B1, the hold of all seven joints, ended by the operator 17.6 s after the release: the pan, released at -29 counts (3 from the code -32 its reading skips), swings from t=4.4 to 10.9 s over 6 to 8 counts at 13 to 23 reversals a second, its feedback over 0.57 to 0.70 Nm; the upper-arm twist with it over 4 counts (0.31 to 0.35 Nm); both stop by themselves and are quiet for the last 10 s; the other joints within 3 counts; no update at any bound; 1000.03 Hz, largest feedback interval 1.177 ms. The check pauses (`swinging-at-rest`: pan, twist, and two reversals of the wrist rotation) | `5cfa830211f02799790a0e4403fb35abb413c56fa41df356c0d46984d3518ea7` |
+| `b1b-hold.csv` | B1's command once more, on the owner's decision (outside the sheet, which plans no repeat), to the window's end at 20 s: the pan released at +21 counts (11 from the skipped code 32); every joint within 2 counts, no flag; 1000.03 Hz, largest interval 1.068 ms. The check allows the next run | `dbfac4e53a9040f666d55aaa9df0382fa3bba47e9e7adedbbd04bc1edb604c4c` |
+| `b2-dwell.csv` | B2, the home move (12.87 s, the pan's 98.3 deg) and the dwell with the new friction feedforward levels on the pan, the tilt, the twist and the wrist rotation: `DONE`; the elbow 2.37 deg short on arriving and 2.42 deg off through the dwell and after it; the tilt +2.03 deg; largest error in the home move pan 0.30 deg, tilt 2.11, twist 0.37, elbow 3.91, wrist rotation 0.29; no update at any bound; 1000.03 Hz, largest interval 1.207 ms. The check pauses for the elbow's rest error alone | `ec364f1c1db2d9e168a9c1f85be9a1935f3d41c650e8ac67a71fc4a0b17450b6` |
+| `b3-track.csv` | B3, the home move and the taught motion with B2's settings (the elbow's level 0.2 Nm): `DONE`; over the motion largest error and rms pan 0.43 and 0.15 deg, tilt 4.08 and 1.16, twist 0.68 and 0.21, elbow 4.83 and 2.11, forearm twist 0.64 and 0.17, wrist flex 1.06 and 0.43, wrist rotation 0.26 and 0.06; standing 2.63 s (tilt) and 2.67 s (elbow); the elbow 4.75 deg short on arriving (the limit is 5) and 0.62 deg off at the end; no update at any bound; 1000.01 Hz, one interval over 1.5 ms (1.654 ms). The check pauses (`rings`: the forearm twist, 13 reversals of the error in the second from t=26.57 s, over 6 counts) | `9077396c5b37060928daaa906ea4611ae29b3d4d10bd4e83b4e8385035fede65` |
+| `b4-track.csv` | B4, B3's command with the elbow's level at 0.3 Nm, on the owner's decision after B3's pause: `DONE`; pan 0.47 and 0.15 deg, tilt 2.91 and 1.05, twist 0.61 and 0.19, elbow 3.64 and 1.43, forearm twist 0.73 and 0.17, wrist flex 1.18 and 0.42, wrist rotation 0.22 and 0.05; standing 2.73 s (tilt) and 2.13 s (elbow); the elbow 2.11 deg short on arriving and 1.14 deg off at the end; no flag, no update at any bound. One failed read at t=36.67 s, 2.7 s after the motion's end with the arm at rest (one feedback interval of 6.027 ms, no joint moved by more than a count); 999.90 Hz. The check pauses for that read and interval | `16799d27ed2e8a4eaa05bc85140f32712d3b4351576031daa1222fb004e0a346` |
