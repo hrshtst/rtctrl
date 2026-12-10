@@ -7958,5 +7958,6 @@ gains) read as they had before the first run.
 **State.** The four baselines the owner asked for are in: position
 mode (recorded and fresh), current-based position mode (fresh), the
 host-side computed torque (recorded, no tracking baseline) and the
-loop-rate simulation. Open: the pushed runs, which are the owner's
-decision.
+loop-rate simulation. The sitting is over and archived
+(`near1k-baseline-20261210/` in the manifest). Open: the pushed runs,
+which are the owner's decision.

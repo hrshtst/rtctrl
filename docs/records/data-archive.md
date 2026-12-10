@@ -1025,3 +1025,42 @@ checksums taken 2026-12-10.
 | `probe2.csv` | Second torque-off probe at 14:57, before the repeat of B4 and because of B4's failed read: 60,000 cycles, no read or write failures; the probe counts 3 overruns and 3 skipped periods (none in the first probe), largest period 2.435 ms | `ee5e6d79d81d457a7ecb01fed618eb4e3a0f245c9beeda3f84d6450d141ec1ed` |
 | `probe2.summary.toml` | Probe summary of the above | `5fa895dc7a02fada6b596cf056714c00b17e6ecb9a3e29df7bf79d71b32a2f06` |
 | `b4b-track.csv` | B4's command once more, on the owner's decision after the sitting's end and the clean second probe (the sheet ends a sitting on a failed read): `DONE`; pan 0.43 and 0.15 deg, tilt 3.44 and 1.14, twist 0.67 and 0.21, elbow 3.49 and 1.38, forearm twist 0.66 and 0.17, wrist flex 1.06 and 0.47, wrist rotation 0.26 and 0.06; standing 2.79 s (tilt) and 1.78 s (elbow); the elbow 2.11 deg short on arriving and 0.97 deg off at the end; no update at any bound, no failed read; 1000.04 Hz, largest interval 1.235 ms. The check pauses (`rings`: the forearm twist, 12 reversals in the second from t=26.26 s) | `7b170628b52b7cc5f7a6ee9a0f5b2604a96fdad2d5a62ce2cbd04e85f0764422` |
+
+## `near1k-baseline-20261210/` (the taught motion under the servos' own 100 Hz modes: position mode and current-based position mode, a fresh baseline for the near-1 kHz study, 2026-12-10)
+
+Nine launches of `x7_follow --bundle` on the operator's build of
+`96b3f96` (`--filter low-pass --interpolation shape-preserving-cubic`,
+the reference `motion.zvs`), each a complete bundle directory (source
+and effective TOML, model and meshes, reference, `hardware.csv`,
+`result.toml`, its own `manifest.toml`). Five position-mode starts
+under the example's home tolerance of 0.01 rad, of which one completed
+and four ended in `home_not_converged` (the elbow sticking inside the
+tolerance after the home correction); then, on the owner's decision,
+three position-mode runs and one current-based position run under a
+home tolerance of 0.03 rad, all completed. No bus failure and no
+shutdown fault in any launch; every run ended at its prompt. The
+servos' operating mode was read before, written back to 0 afterwards
+with the torque read as off, and read again. The table lists the
+inventory, the motion, the readouts and each bundle's `manifest.toml`;
+every other file is in `SHA256SUMS` and in its bundle's manifest. In
+the order the files were made. Kept on the same volume as the
+control-rate sections; checksums taken 2026-12-10.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 205 files (89 MiB): nine `x7_follow --bundle` directories, the motion and five servo-state readouts; taken from the originals and verified on the copies | `4c331d83bd529077f4098e1c8a0f76715421641470bc04810a40ce7621954469` |
+| `motion.zvs` | The recorded motion every run followed: the same file as sittings 19 and 20, copied from sitting 20's directory | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `servo-state-before.txt` | Before the first run, 18:09: operating mode, torque switch and the three position gains of servos 2 to 9 (40 reads, complete): mode 0, torque 0, gains 800/0/0 on all eight | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
+| `position/manifest.toml` | First position-mode start, 18:14, home tolerance 0.01 rad (`config/follow_example.toml`): `home_not_converged` at 0.0123 rad (the elbow), 3408 cycles, ended at the abort prompt | `9747c659aa09a8d67bea8471ba611e9b4f18c2c2f4dcd1d4f71f1c5945b3bc18` |
+| `position-2/manifest.toml` | Second start, 18:15, same command: `success`, home 0.0061 rad, 2818 cycles; over the motion largest error and rms pan 1.95 and 0.69 deg, tilt 2.82 and 1.16, twist 1.43 and 0.42, elbow 5.94 and 2.86, forearm twist 1.20 and 0.30, wrist flex 2.57 and 0.74, wrist rotation 0.32 and 0.08 | `132d6e6fc47c938d1ee6abb8cb13a50b352f3908d677589cea2e8a9c7b057c74` |
+| `position-3/manifest.toml` | Third start, 18:16: `home_not_converged` at 0.0153 rad (the elbow, 10 counts past the goal), 1488 cycles | `affc6bee992f9b839ef515153190770758e7626ad7a001bc331a553df5138314` |
+| `position-4/manifest.toml` | Fourth start, 18:16: `home_not_converged` at 0.0153 rad (the elbow), 1400 cycles | `015a0a59e2a46cee43d6cd7f2a87dc3fe2530ab9ada837ebc52c10c01b674719` |
+| `position-5/manifest.toml` | Fifth start, 18:18: `home_not_converged` at 0.0153 rad (the elbow), 1209 cycles | `9b3345416091b578c67695f56583c4f336ca6f5a60cd047862e16ac1043dd217` |
+| `servo-state-before-f2.txt` | Before the runs under the 0.03 rad home tolerance, 18:48: mode 3 (as position mode left it), torque 0, gains 800/0/0 on all eight | `9a87d72c8f7ec32687842aa8490090382698071f51e2784a62629cf6674b341a` |
+| `pos03/manifest.toml` | Position mode under `config/follow_near1k_baseline.toml` (home tolerance 0.03 rad), 18:49: `success`, home 0.0123 rad at the second measurement, 2678 cycles; pan 1.95 and 0.71 deg, tilt 2.80 and 1.16, twist 1.48 and 0.42, elbow 5.72 and 2.78, forearm twist 1.20 and 0.30, wrist flex 2.57 and 0.74, wrist rotation 0.33 and 0.08 | `f0b9324cc12eedd1df55ecaf4711d5937bc810cea36d18f49264cf94a0bde4b4` |
+| `pos04/manifest.toml` | The same command once more, 18:54 (the owner's repeat and name): `success`, home 0.0138 rad, 4259 cycles (22 s at the end prompt); tilt 2.77 and 1.14 deg, elbow 5.72 and 2.77 | `6f43729eaaccc1f26e01c01384de4da78ad4c33247eb16865cee2c47f0b2a318` |
+| `pos05/manifest.toml` | The same command a third time, 18:54 (the owner's repeat and name): `success`, home 0.0153 rad, 2765 cycles; tilt 2.82 and 1.16 deg, elbow 5.94 and 2.87 | `0644db2f997694e62bd7a988dad3f11ecb8535aa7f2de908964164349f1d311b` |
+| `cbp/manifest.toml` | Current-based position mode, 18:56, the tuning `config/follow_cbp_75pct_d_id5_p900_params.toml`, every joint limited to 2.5 Nm, home tolerance 0.03 rad: `success`, home 0.0015 rad, 2307 cycles; pan 0.64 and 0.19 deg, tilt 5.99 and 2.69, twist 1.11 and 0.24, elbow 4.41 and 2.34, forearm twist 0.42 and 0.10, wrist flex 0.79 and 0.33, wrist rotation 0.23 and 0.07 | `79c1db7f4e71c01e8e7d9f797cd52f51c76e8a19d729e74fc6efad5b8ddc29a2` |
+| `servo-state-after-runs.txt` | After the last run, 18:58: mode 5, torque 0, the tuning's gains (position gain 900 on ID 5, damping gain 3525, 6375 on ID 3) | `dfd22bc33513c632448476f51f546464af003706e4263476dcf4ce27bfb45dcb` |
+| `servo-state-restored.txt` | After operating mode 0 was written back with the torque read as off: the same 40 values as before the first run (the file is byte-identical to `servo-state-before.txt`) | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
+| `servo-state-after-power.txt` | The handoff's last readout, taken by the block that follows the power cycle: the same 40 values again (byte-identical) | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
