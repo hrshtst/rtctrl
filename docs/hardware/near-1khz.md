@@ -7176,8 +7176,9 @@ to write at most 4.9 us on average and 32 us at the most. The track's
   through the damping term (0.2 Nm) and kept the joint moving over 4
   counts (0.35 degree) for the whole wait. In A1, A2 and A4 the pan
   was released one to ten counts away and was quiet. Every joint's
-  reading skips some codes (one to four within the ranges swept here);
-  sitting 14's pan logs skip the same ones.
+  reading skips some codes (the pan twelve within the range swept
+  here, the other six one to four); sitting 14's pan logs skip the
+  same ones.
 - **The pan's ring in A4** (22 reversals in one second, 7 counts,
   about 12 Hz) is early in the home move, at 0.03 to 0.13 rad/s. The
   pan runs ahead of its reference there by 0.6 degree: its friction
