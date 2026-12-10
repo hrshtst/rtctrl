@@ -7179,13 +7179,18 @@ to write at most 4.9 us on average and 32 us at the most. The track's
   reading skips some codes (the pan twelve within the range swept
   here, the other six one to four); sitting 14's pan logs skip the
   same ones.
-- **The pan's ring in A4** (22 reversals in one second, 7 counts,
-  about 12 Hz) is early in the home move, at 0.03 to 0.13 rad/s. The
-  pan runs ahead of its reference there by 0.6 degree: its friction
+- **The pan's ring in A4** (22 reversals of the tracking error in one
+  second, the error spanning 7 counts, about 12 Hz) is early in the
+  home move, at a reference rate of 0.08 to 0.13 rad/s. The pan runs
+  ahead of its reference there by 0.6 degree: its friction
   feedforward is larger than its friction (next point).
-- **The forearm twist's ring in A4** (16 reversals, 10 counts) is in
-  the second in which the taught motion itself wiggles; A3's same
-  second has 8 counts and stays under the flag's twelve.
+- **The forearm twist's ring in A4** is 16 reversals of the tracking
+  error in the second from t=25.35 s, the error spanning 10 counts.
+  The reference turns once in that second and the reading ten times
+  over 33 counts (the checker's three-count test on each; the
+  reviewer's recomputation, repeated here). The taught motion's turn
+  is context and no explanation: the flag stands. A3's same second
+  has 6 reversals of the error over 8 counts.
 
 **Friction as the two tracks show it.** On the rows of the motion with
 the reference faster than 0.1 rad/s, feedback plus feedforward by
@@ -7300,16 +7305,18 @@ open loop: the readings are those the arm gave with the first width.
 
 - **How A3's swing passes through the estimate.** The hysteresis
   keeps its held position within 1.01 counts of the reading on either
-  side, so a reading that alternates between two values two counts
-  apart is held: of the 521 two-count steps after the engagement the
-  held position moved in 55 updates only (8 to 32 a second), those in
-  which the reading went on to a third value (-34 or -30). Those
-  updates are the damping term's kicks of up to 0.2 Nm. The steps
-  that are held reach the damping term through the residual path, at
-  16 mNm rms against 3 to 9 mNm for the one-count flicker of A2's and
-  A4's waits; the proportional term steps by 25 mNm with them, against
-  12 mNm. The pan's friction is about 0.03 Nm. What starts the swing
-  is therefore
+  side, so its band can take a reading that alternates between two
+  values two counts apart. After the engagement the reading stepped by
+  two counts 521 times and by one count 245 times; the held position
+  moved in 55 of those updates (8 to 32 a second): 28 two-count steps
+  (17 ending at -33, 11 at -31) and 27 one-count steps that reached
+  -34 or -30. Where the held position sits depends on the readings
+  before, so the kicks are not the outer readings' alone. Those 55
+  updates are the damping term's kicks of up to 0.2 Nm. The steps that
+  are held reach the damping term through the residual path, at 16 mNm
+  rms against 3 to 9 mNm for the one-count flicker of A2's and A4's
+  waits; the proportional term steps by 25 mNm with them, against 12
+  mNm. The pan's friction is about 0.03 Nm. What starts the swing is
   not established by the replay; that a two-count step doubles the
   small terms on the joint with the least friction is what the logs
   show.
@@ -7328,3 +7335,83 @@ The simulation's readings skip no codes, so neither the pan's swing
 nor A4's ring is in these runs. Outputs: the scratch directory's
 `s19/an/` (`sim-final/`, `replay_hyst.txt`, `replay_paths.txt`,
 `replay_paths2.txt`).
+
+### The reviewer's reading of sitting 19, and the elbow's level alone (2026-12-10)
+
+He read the two notes, the saved decisions and the simulation outputs
+offline, reran the pan's replay and recomputed the forearm twist's
+flagged second. **Sitting 19 demonstrated tracking of the taught
+motion by all seven joints at nearly 1 kHz**, and both pauses were
+earned. A4 stays in the record as an exploratory repeat after A3's
+pause: its completion does not change A3's decision.
+
+**Corrections, each repeated here and found as he says** (the two
+sections above carry them now):
+
+- **The pan's 55 kicks** are 28 two-count steps and 27 one-count
+  steps, not the outer readings' alone.
+- **The forearm twist's ring** is the tracking error's (16 reversals
+  over 10 counts), with the reading turning ten times over 33 counts
+  and the reference once. **`rings` stays a pause**, also in a second
+  in which the reference reverses.
+- **The levels are feedforward settings inferred from this motion,**
+  not measured friction: the torque averages by direction carry the
+  model's error, and the wrist rotation's figure is the home move's,
+  one direction. The claim made with them, that each level is at or
+  under what both the motion and the home move show, was wrong: the
+  slow home move shows 0.01 Nm on the pan, 0.00 Nm on the twist and
+  0.015 to 0.017 Nm on the wrist rotation, under the 0.03, 0.03 and
+  0.02 Nm proposed.
+- **`NOT ARRIVED` is plausible, with limited margin,** no more: the
+  elbow arrived 4.04, 2.90 and 2.29 degrees short in three runs of
+  three, and the simulation that did not arrive was made stickier on
+  purpose.
+
+**What he recommends for the next study:**
+
+- **Keep the gains and the 1.01-count hysteresis.** The pan's, the
+  tilt's, the twist's and the wrist rotation's levels are reasonable
+  candidates for a staged comparison on the arm.
+- **Screen the elbow's level by itself:** 0.2, 0.3 and 0.4 Nm with the
+  other joints' levels held (below). Its gain stays for this
+  comparison; the friction term is zero at a resting reference, so a
+  better motion need not improve the dwell.
+- **Keep the arrival's 5 degrees and the elbow's 2 degree pause at
+  rest.** If the elbow's rest error persists, that is a separate
+  reason to study its gain.
+- **Skipped codes:** before any wider band, a simulated encoder that
+  skips codes, in closed loop, the release varied around the gap, at
+  rest and with a moving reference. Independent of the levels.
+
+**The elbow's level alone** (the hidden taught case's `f-` runs; the
+other joints at 0.03, 0.45, 0.03, 0.02, 0.08 and 0.02 Nm; the elbow's
+largest error and rms in the motion, degrees):
+
+| Plant | 0.2 Nm | 0.3 Nm | 0.4 Nm |
+|---|---|---|---|
+| Sitting 19's | 4.37 and 1.71 | 3.65 and 1.31 | 2.89 and 1.04 |
+| the same: standing, and off at the end | 3.5 s, 0.50 | 3.2 s, 1.62 | 2.4 s, 2.02 |
+| the same: the hand, largest and rms | 24.1 and 9.4 mm | 22.6 and 8.3 mm | 26.3 and 10.3 mm |
+| Sitting 19's at half | 1.42 and 0.45 | 1.55 and 0.68 | 2.70 and 1.35 |
+| Next to no friction | 2.93 and 1.31 | 4.14 and 2.00 | 5.37 and 2.69 |
+| Sitting 19's, from the first frame | 4.42 and 1.77, end 0.34 | 3.51 and 1.34, end 1.60 | 2.90 and 1.12, end 2.01 |
+| Sitting 19's at one and a half | no motion | no motion | no motion |
+
+- **In the motion the higher level is better on sitting 19's plant and
+  worse on a lighter one,** in steps: 0.3 Nm takes over half of what
+  0.4 Nm gains (rms 1.71, 1.31, 1.04) and about a quarter of what it
+  costs at half the friction (0.45, 0.68, 1.35).
+- **After the motion the higher level rests farther off** (0.5, 1.6,
+  2.0 degrees): at 0.4 Nm the simulated elbow is at the 2 degrees at
+  which the check pauses. The arm's elbow ended 0.63 and 0.27 degree
+  off in A3 and A4 at 0.2 Nm.
+- **The hand is best at 0.3 Nm on sitting 19's plant.**
+- **At one and a half times the friction no level starts the motion**
+  (`NOT ARRIVED` with the elbow 5.1, 6.3 and 6.4 degrees short).
+
+Every other run ends `DONE` with no bound acting. The choice of the
+elbow's level for the arm is open and is the owner's.
+
+**State.** No sheet is cleared. Open: the owner's choice of the
+elbow's level and a staged sheet for the levels; the skipped-code
+study in simulation.
