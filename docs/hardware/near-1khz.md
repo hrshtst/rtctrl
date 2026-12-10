@@ -7119,6 +7119,92 @@ able to turn a pause into an allowed run at its threshold, both made:
 
 The rule now has 89 cases.
 
-**State.** No sheet is cleared. The sheet's third version (the
-decision's corrections and the rate's range) is drafted for the
-owner's confirmation and his go.
+The reviewer confirmed both corrections (89 of 89 cases) and the
+sheet's third version; the owner gave the go.
+
+### Sitting 19: all seven arm joints follow the taught motion (2026-12-10)
+
+**Result:** the arm followed the taught motion with every arm joint
+under its PD controller, twice, on the reply-paced loop at 1000 Hz. No
+update reached a bound, no read failed, and no joint went faster than
+0.83 rad/s (the stop is 2). The sheet's check paused after three of
+the four runs; the reasons are below.
+
+| Run | Outcome | Check |
+|---|---|---|
+| A1 hold, 20 s | Every joint within 0.2 degree of its release | Allowed |
+| A2 home move and dwell | `DONE`; the elbow rests 4.04 degrees short | Pause: the elbow off its reference (the case the sheet left to the owner and the developer; they went on) |
+| A3 taught motion | `DONE` | Pause: the pan swinging over 4 counts while it waited |
+| A4 taught motion again | `DONE` | Pause: `rings` on the pan early in the home move and on the forearm twist in the motion |
+
+A4 was made outside the sheet's condition (the repeat only on an
+allowed A3), on the owner's decision, to see whether the pan's swing
+repeats. It did not.
+
+**The motion, largest error and rms in degrees (A3, A4):**
+
+| Joint | Largest | Rms | Standing while its reference moved | Simulated, nominal friction |
+|---|---|---|---|---|
+| Pan | 1.02, 1.06 | 0.48, 0.48 | 0 s | 0.41 largest |
+| Tilt | 4.15, 4.27 | 1.88, 1.70 | 3.80, 3.49 s | 4.75 largest, 1.90 rms |
+| Twist | 1.22, 1.21 | 0.42, 0.42 | 0 s | 0.73 |
+| Elbow | 3.83, 4.55 | 1.99, 1.91 | 2.28, 2.32 s | 2.51 largest, 1.03 rms |
+| Forearm twist | 0.75, 0.72 | 0.17, 0.17 | 0 s | 0.51 |
+| Wrist flex | 1.13, 1.05 | 0.45, 0.43 | 0.08, 0.07 s | 1.04 |
+| Wrist rotation | 0.44, 0.43 | 0.14, 0.14 | 0 s | 0.65 |
+
+**Timing:** 1000.03 Hz in A1 to A3 and 999.98 Hz in A4; largest
+feedback interval 1.106 to 1.193 ms, and one of 1.603 ms in A4; reply
+to write at most 4.9 us on average and 32 us at the most. The track's
+148-field row costs nothing that shows.
+
+**What the logs say about each pause:**
+
+- **The elbow sticks and slips in the shared home move.** That move
+  asks it for 20 degrees in 12.8 s (0.05 rad/s at most). It stands
+  until feedback and feedforward together reach 0.7 to 0.8 Nm, then
+  jumps 3 to 5 degrees in a quarter second (0.67 rad/s at the most),
+  five times. At the end it rests 2.3 to 4.0 degrees short, held by
+  its friction against up to 0.56 Nm of feedback. The simulation's
+  sticky arm predicted 3.6 degrees.
+- **The pan's swing in A3 is a code its reading skips.** The pan's
+  servo never reports certain positions (in the log's counts -32, 32,
+  160, 224 and so on, mostly 64 apart): there the reading steps by two
+  counts. In A3 the pan was released on one, and the reading flipped
+  across it 598 times. The velocity estimate's hysteresis is one
+  count wide and does not hold a two-count step, so each flip went
+  through the damping term (0.2 Nm) and kept the joint moving over 4
+  counts (0.35 degree) for the whole wait. In A1, A2 and A4 the pan
+  was released one to ten counts away and was quiet. Every joint's
+  reading skips some codes (one to four within the ranges swept here);
+  sitting 14's pan logs skip the same ones.
+- **The pan's ring in A4** (22 reversals in one second, 7 counts,
+  about 12 Hz) is early in the home move, at 0.03 to 0.13 rad/s. The
+  pan runs ahead of its reference there by 0.6 degree: its friction
+  feedforward is larger than its friction (next point).
+- **The forearm twist's ring in A4** (16 reversals, 10 counts) is in
+  the second in which the taught motion itself wiggles; A3's same
+  second has 8 counts and stays under the flag's twelve.
+
+**Friction as the two tracks show it.** On the rows of the motion with
+the reference faster than 0.1 rad/s, feedback plus feedforward by
+direction (the two runs agree to 0.03 Nm):
+
+| Joint | Feedforward's level now | Friction the motion shows | The feedback's share | While moving the joint |
+|---|---|---|---|---|
+| Pan | 0.1 Nm | 0.03 Nm | -0.06 Nm (it pushes back) | leads by 0.4 to 0.6 degree |
+| Tilt | 0.2 | 0.69 | +0.50 | lags by 2.3 degrees |
+| Twist | 0.1 | 0.05 | -0.05 (pushes back) | leads by 0.3 to 0.5 degree |
+| Elbow | 0.2 | 0.41 to 0.44 | +0.21 to +0.24 | lags by 0.9 to 1.9 degrees |
+| Forearm twist | 0.02 | 0.02 | 0 | on its reference |
+| Wrist flex | 0.08 | 0.09 | +0.01 | on its reference |
+| Wrist rotation | 0.05 | about 0.02 (home move only) | -0.03 | leads by 0.4 degree |
+
+The tilt's 0.69 Nm is what sitting 18's load-following level gave in
+this motion (0.05 Nm and a third of a 1.8 Nm gravity term, 0.64 Nm).
+The two small joints set from simulation (0.02 and 0.08 Nm) are right.
+
+**State.** Sitting 19 is over and archived (`near1k-s19-20261210/` in
+the manifest). No sheet is cleared. Next: friction levels from this
+table for a further all-joint sitting, and what to do about the
+skipped codes, both to the reviewer first.
