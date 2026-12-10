@@ -6445,7 +6445,7 @@ if [ "$MODE" = grid ]; then
   # within 10 degrees of a limit (the model's: the servo's are read only at
   # the activation), a reference faster than half the speed stop, a window
   # too short for the wait, the shortest home move, the rest, the motion
-  # and the tail. --speed-stop: with --track only, a number in [0.5, 4].
+  # and the tail. --speed-stop: with --track only, a number in [0.5, 6].
   for kind in small far fast uneven near; do
     track_fixture "$OUT/track_$kind.zvs" "$kind"
   done
@@ -6493,8 +6493,8 @@ if [ "$MODE" = grid ]; then
     --evaluation-time 8.5 30
   refuse "x7_pd --speed-stop applies to --track only (the speed limit of a track run's motion stop)" \
     "$PD" --joint elbow --loop reply --level A --speed-stop 2
-  for x in 4.5 0.4 -1; do
-    refuse "--speed-stop must be within \[0.5, 4\] rad/s, not $x" \
+  for x in 6.5 0.4 -1; do
+    refuse "--speed-stop must be within \[0.5, 6\] rad/s, not $x" \
       "$PD" --joint elbow --loop reply --level A --track "$TRACK" \
       --speed-stop "$x"
   done

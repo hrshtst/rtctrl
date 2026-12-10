@@ -318,7 +318,8 @@
 //      with its own message: with --step, --move or --breakaway, without
 //      --level A, on --loop grid, without a value or given
 //      twice; --speed-stop X (the track's motion stop, kTrackSpeedStopRadS
-//      by default, X within [kTrackSpeedStopMinRadS, kTrackSpeedStopRadS])
+//      by default, X within [kTrackSpeedStopMinRadS,
+//      kTrackSpeedStopMaxRadS])
 //      without --track, out of that range, not a number, without a value or
 //      given twice. The file is loaded then (model::ZvsTrajectory, then
 //      model::SplineTrajectory::fromZvs with its default options: any
@@ -6021,11 +6022,11 @@ int x7::floatAppMain(int argc, char* argv[], x7::FloatApp app) {
     }
     const double x = pd_run.track_info.speed_stop_rad_s;
     if (!(std::isfinite(x) && x >= elbow_pd::kTrackSpeedStopMinRadS &&
-          x <= elbow_pd::kTrackSpeedStopRadS)) {
+          x <= elbow_pd::kTrackSpeedStopMaxRadS)) {
       std::fprintf(stderr,
                    "--speed-stop must be within [%g, %g] rad/s, not %s\n",
                    elbow_pd::kTrackSpeedStopMinRadS,
-                   elbow_pd::kTrackSpeedStopRadS,
+                   elbow_pd::kTrackSpeedStopMaxRadS,
                    pd_speed_stop_token.c_str());
       return 1;
     }

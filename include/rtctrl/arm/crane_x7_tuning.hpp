@@ -240,14 +240,19 @@ inline constexpr double kTrackEffortLimitNm = 1.5;
 // position (the owner's decision of 2026-12-04: the error cannot be known
 // before a run, and going on with an error is safer than a sudden stop);
 // its motion stop is on speed alone, the 50 ms mean of any arm joint,
-// kTrackSpeedStopRadS unless --speed-stop sets a lower one (not under
-// kTrackSpeedStopMinRadS). The motion is refused before any bus contact
+// kTrackSpeedStopRadS unless --speed-stop sets another one within
+// [kTrackSpeedStopMinRadS, kTrackSpeedStopMaxRadS]. The upper bound was
+// the default itself until 2026-12-10 (the owner's decision after the
+// pushed runs of sitting 21, where a joint let go at its feedback cap came
+// back at 2 rad/s: a stop above the default, for a run that is pushed by
+// hand). The motion is refused before any bus contact
 // when the elbow's column comes within kTrackClearanceRad of a soft limit
 // or its reference speed exceeds half the speed stop, and at the release
 // marker when the home move, the rest, the motion and kTrackTailS do not
 // fit in the evaluation window.
 inline constexpr double kTrackSpeedStopRadS = 4.0;
 inline constexpr double kTrackSpeedStopMinRadS = 0.5;
+inline constexpr double kTrackSpeedStopMaxRadS = 6.0;
 inline constexpr double kTrackClearanceRad = 0.174532925199432958;  // 10 deg
 inline constexpr double kTrackTailS = 1.0;
 // Low-pass on the host velocity estimate [s]: the default estimate, as on
