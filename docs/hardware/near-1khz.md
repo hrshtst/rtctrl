@@ -7171,10 +7171,10 @@ to write at most 4.9 us on average and 32 us at the most. The track's
   servo never reports certain positions (in the log's counts -32, 32,
   160, 224 and so on, mostly 64 apart): there the reading steps by two
   counts. In A3 the pan was released on one, and the reading flipped
-  across it 598 times. The velocity estimate's hysteresis is one
-  count wide and does not hold a two-count step, so each flip went
-  through the damping term (0.2 Nm) and kept the joint moving over 4
-  counts (0.35 degree) for the whole wait. In A1, A2 and A4 the pan
+  across it 598 times, the joint moving over 4 counts (0.35 degree)
+  for the whole wait. How the estimate passes this on is in the next
+  section (the first account here, that every flip went through the
+  damping term at 0.2 Nm, was wrong). In A1, A2 and A4 the pan
   was released 4 to 14 counts away and was quiet. Every joint's
   reading skips some codes (the pan twelve within the range swept
   here, the other six one to four); sitting 14's pan logs skip the
@@ -7209,3 +7209,122 @@ The two small joints set from simulation (0.02 and 0.08 Nm) are right.
 the manifest). No sheet is cleared. Next: friction levels from this
 table for a further all-joint sitting, and what to do about the
 skipped codes, both to the reviewer first.
+
+### Sitting 19's friction in the simulation, and its readings at two hysteresis widths (2026-12-10)
+
+Offline, after the sitting. Nothing here ran on the arm and no
+controller code changed.
+
+**The plant.** The hidden taught case of `arm_track_sim_test` has a
+further plant with the friction sitting 19's logs show (breakaway and
+sliding, Nm): pan 0.05 and 0.03, twist 0.07 and 0.05, elbow 0.80 and
+0.43, forearm twist 0.03 and 0.02, wrist flex 0.10 and 0.08, wrist
+rotation 0.03 and 0.02; the tilt keeps its load plant. The sliding
+figures are the motion's. The elbow's breakaway is what its slow home
+move needed before it slipped. The breakaway of the pan, the twist and
+the wrist rotation was not measured and is set a little over the
+sliding figure.
+
+**The set that ran, on that plant, against the arm** (largest error
+and rms in the motion, degrees):
+
+| Joint | The arm, A3 and A4 | Simulated |
+|---|---|---|
+| Pan | 1.02, 1.06 and 0.48 | 0.91 and 0.48 |
+| Tilt | 4.15, 4.27 and 1.88, 1.70 | 4.69 and 1.98 |
+| Twist | 1.22, 1.21 and 0.42 | 0.84 and 0.33 |
+| Elbow | 3.83, 4.55 and 1.99, 1.91 | 4.34 and 1.72 |
+| Forearm twist | 0.75, 0.72 and 0.17 | 0.52 and 0.12 |
+| Wrist flex | 1.13, 1.05 and 0.45, 0.43 | 1.09 and 0.38 |
+| Wrist rotation | 0.44, 0.43 and 0.14 | 0.43 and 0.11 |
+
+The plant repeats the arm's motion errors on the pan, the tilt, the
+elbow and the two wrist joints, and is somewhat better than the arm on
+the twist and the forearm twist. Its elbow stands for 3.46 s (the arm:
+2.3 s) and slips in the slow home move as the arm's did (4.5 degrees
+behind at most, 1.5 degrees short at the arrival; the arm rested 2.3
+to 4.0 degrees short).
+
+**The levels from sitting 19's table** (pan 0.03, tilt 0.45 fixed,
+twist 0.03, elbow 0.4, wrist rotation 0.02 Nm; the forearm twist's
+0.02 and the wrist flex's 0.08 as they are; gains, caps and limits
+unchanged), on the same plant:
+
+| Joint | The set that ran | With the levels |
+|---|---|---|
+| Pan | 0.91 and 0.48 | 0.27 and 0.08 |
+| Tilt | 4.69 and 1.98, standing 4.0 s | 3.09 and 1.37, standing 3.3 s |
+| Twist | 0.84 and 0.33 | 0.48 and 0.17 |
+| Elbow | 4.34 and 1.72, standing 3.5 s | 2.89 and 1.04, standing 2.4 s |
+| Forearm twist | 0.52 and 0.12 | 0.49 and 0.12 |
+| Wrist flex | 1.09 and 0.38 | 1.02 and 0.38 |
+| Wrist rotation | 0.43 and 0.11 | 0.20 and 0.11 |
+| The hand | 38.4 and 15.6 mm | 26.3 and 10.3 mm |
+
+No bound acts in either run, both end `DONE`, and the fastest joint
+stays under 1.0 rad/s. With the levels the elbow rests 2.0 degrees off
+after the motion (0.5 degree with the set that ran), and its slow home
+move is hardly better (3.0 degrees behind at most, 1.2 degrees short
+at the arrival): the level does not remove the slipping.
+
+**If the friction is not what one sitting showed** (the levels on
+other plants; every run ends `DONE` with no bound acting unless said):
+
+| Plant | Elbow, largest and rms | Tilt | Note |
+|---|---|---|---|
+| Sitting 19's at half | 2.70 and 1.35 | 1.42 and 0.67 | the elbow now leads; the set that ran has 1.55 and 0.45 there |
+| Next to no friction | 5.37 and 2.69 | 3.18 and 1.65 | the elbow leads and reaches 1.2 rad/s (the stop is 2) |
+| The earlier nominal plant | 2.20 and 1.15 | 3.19 and 1.25 | |
+| Sitting 19's, released on the first frame | 2.90 and 1.12 | 2.43 and 1.20 | |
+| Sitting 19's at one and a half | no motion | no motion | see below |
+
+- **The elbow's level is the one that costs if it is too high:** on an
+  elbow with half the friction the 0.4 Nm doubles its error against
+  the 0.2 Nm that ran. Sitting 19's two runs agree on 0.41 to 0.44 Nm,
+  on one day.
+- **At one and a half times the friction the motion does not start,
+  with either set.** The elbow's breakaway is then 1.2 Nm, over what
+  the slow home move brings up. With the set that ran the elbow's
+  feedback sits at its cap and the stall watch ends the track in the
+  home move, 8.8 degrees behind; with the levels the elbow is 6.4
+  degrees short at the arrival (`NOT ARRIVED`). Both are powered
+  holds. On the arm the elbow slipped at 0.7 to 0.83 Nm applied and
+  rested up to 4.0 degrees short, against a tolerance of 5.
+
+**The readings at two hysteresis widths.** Each run's recorded
+readings went through the velocity estimate offline
+(`JointPd`'s lines, ported), at the width the runs had (1.01 counts)
+and at 2.02 counts. At the runs' width the port gives the logged
+estimate within 0.0004 rad/s on every joint of the four logs. This is
+open loop: the readings are those the arm gave with the first width.
+
+- **How A3's swing passes through the estimate.** The hysteresis
+  keeps its held position within 1.01 counts of the reading on either
+  side, so a reading that alternates between two values two counts
+  apart is held: of the 521 two-count steps after the engagement the
+  held position moved in 55 updates only (8 to 32 a second), those in
+  which the reading went on to a third value (-34 or -30). Those
+  updates are the damping term's kicks of up to 0.2 Nm. The steps
+  that are held reach the damping term through the residual path, at
+  16 mNm rms against 3 to 9 mNm for the one-count flicker of A2's and
+  A4's waits; the proportional term steps by 25 mNm with them, against
+  12 mNm. The pan's friction is about 0.03 Nm. What starts the swing
+  is therefore
+  not established by the replay; that a two-count step doubles the
+  small terms on the joint with the least friction is what the logs
+  show.
+- **A3's pan at two counts' width, same readings:** the held position
+  moves in one update of the wait and the damping term's swing falls
+  from 0.42 to 0.21 Nm peak to peak (36 to 19 mNm rms), all of it by
+  the residual path. Whether the joint would then have stayed within
+  the two readings is a closed-loop question the replay cannot answer.
+- **At rest elsewhere** (every joint, the four runs) the two widths
+  give the same rms within 2 mNm.
+- **In the motion** the two estimates are the same where a joint moves
+  one way (the home move) and differ by up to 0.03 rad/s rms in the
+  taught motion, single updates by up to 0.7 rad/s.
+
+The simulation's readings skip no codes, so neither the pan's swing
+nor A4's ring is in these runs. Outputs: the scratch directory's
+`s19/an/` (`sim-final/`, `replay_hyst.txt`, `replay_paths.txt`,
+`replay_paths2.txt`).
