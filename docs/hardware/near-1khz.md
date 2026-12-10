@@ -3348,7 +3348,8 @@ posture is outside the limits or the home move from it does not fit the
 window.
 
 **The stop** is on speed alone (any arm joint, 50 ms mean), at 4 rad/s or
-the `--speed-stop` value (0.5 to 4). There is no stop on displacement.
+the `--speed-stop` value (0.5 to 4; up to 6 since sitting 21). There is no
+stop on displacement.
 
 **The log** gains a `# track:` line (the file's SHA-256, never its name,
 and every setting), nine columns (the reference's acceleration, the
@@ -7951,13 +7952,138 @@ none inside a motion.
 **The handoff.** The follower leaves the servos in its operating mode
 (3 or 5), which a power cycle does not undo. After the last run the
 torque switch was read as 0 on all eight servos, operating mode 0 was
-written back and read back, the power was cycled, and five registers
-of each servo (operating mode, torque switch, the three position
-gains) read as they had before the first run.
+written back and read back, and in the sheet's step after the power
+cycle five registers of each servo (operating mode, torque switch, the
+three position gains) read as they had before the first run. (The
+gains already read so right after the mode write, so the readout does
+not show the power cycle itself.)
 
 **State.** The four baselines the owner asked for are in: position
 mode (recorded and fresh), current-based position mode (fresh), the
 host-side computed torque (recorded, no tracking baseline) and the
 loop-rate simulation. The sitting is over and archived
-(`near1k-baseline-20261210/` in the manifest). Open: the pushed runs,
-which are the owner's decision.
+(`near1k-baseline-20261210/` in the manifest). The pushed runs
+followed the same evening (next section).
+
+### Sitting 21: the arm pushed by hand, in a hold and in the motion (2026-12-10)
+
+The owner wanted to feel how the arm reacts to a push while it moves,
+not to measure it. The sheet's fourth version therefore says nothing
+about how to push: it gives what the simulations showed and what ends
+a run. The reviewer's recommendation to hold both manual runs stood
+(the speed stop does not bound the contact force) and he did not read
+that version; running was the owner's decision. Build of `96b3f96`,
+sitting 20's gains and friction levels, reply-paced loop, SCHED_FIFO
+80 on CPU 3, after a clean torque-off probe (60,003 cycles, largest
+period 1.203 ms). No read or write failed in any launch.
+
+| Launch | What the log shows | End |
+|---|---|---|
+| `c1-hold` | The hold from the upright release, pushed three times in 14 s: the elbow up to 14.7 degrees off (1.26 rad/s), the tilt 6.2, the pan and the twist 6. The elbow's feedback at its 1 Nm cap in 1287 updates | The operator's ENTER, no stop |
+| `c2-track` | The track refused at the release: the home move from where the arm stood and the motion did not fit the 40 s window. The arm held | ENTER |
+| `c2-track-2`, `c2-track-2-2` | The taught motion, not pushed, at 1000.05 and 1000.04 Hz (largest interval 1.21 ms) | `DONE` twice |
+| `c2-track-3` | The elbow pushed 40 degrees off 3.4 s into the motion, its feedback at the cap; let go, it came back at 2.02 rad/s | The 2 rad/s speed stop |
+| `c2-track-4` | A first push survived (elbow 6.0 degrees off, tilt 5.4). Then the pan held back for 0.8 s, 15 degrees behind its reference; let go, it came back at 2.02 rad/s | The 2 rad/s speed stop |
+| `c2-track-stop-6` | Speed stop at 6 rad/s. Two pushes survived: the elbow 9.3 degrees off and the tilt 7.1; then the elbow 21.6 degrees off, back at 2.02 rad/s and within 2 degrees after 0.22 s. A third carried the elbow 33.7 degrees past its reference | TRACK LOST (20 degrees for 0.5 s) |
+| `c2-track-stop-6-2` | The first push carried the elbow 28.4 degrees behind its reference | TRACK LOST |
+
+- **The sheet ended the sitting on any update at a cap in the hold.**
+  The owner went on to the track after `c1-hold`: his decision at the
+  arm.
+- **The two runs without a push repeat sitting 20's.** Largest error
+  and rms over the motion [deg]: pan 0.50 and 0.16, then 0.49 and
+  0.17; tilt 4.26 and 1.10, 2.92 and 1.05; twist 0.70 and 0.21, 0.61
+  and 0.21; elbow 3.97 and 1.53, 3.55 and 1.49; forearm twist 0.71 and
+  0.18, 0.70 and 0.18; wrist flex 1.12 and 0.43, 1.15 and 0.37; wrist
+  rotation 0.20 and 0.05, 0.21 and 0.06. With B4 and its repeat that
+  makes four runs of these settings: the rms within 0.1 degree on
+  every joint but the elbow (1.37 to 1.53), the tilt's largest error
+  between 2.9 and 4.3 degrees.
+- **A light push is absorbed and the motion goes on.** With a joint up
+  to 9 degrees off, and once 21.6 degrees for less than half a second,
+  the arm came back to its moving reference within 2.2 s. No release
+  was followed by ringing.
+- **The elbow gives way first.** Its feedback reaches the 1 Nm cap at
+  about 6 degrees of error; past that a push meets a constant torque,
+  and a firm one carries the joint 20 to 40 degrees.
+- **A joint let go at its cap comes back at about 2 rad/s** (the elbow
+  from 21.6 and 40 degrees, the pan from 15). That is the value the
+  sheet had set the speed stop to, so the stop answered the return,
+  not the push. The simulations had shown the same: from 3 N on, the
+  return trips the 2 rad/s stop.
+- **The speed stop's upper bound became 6 rad/s** on the owner's word
+  after the first two pushed runs (`--speed-stop` accepted 4 at most;
+  the default stays 4; `82e2aeb`, a separate build). The reviewer has
+  not read that change. Under it the speed stop no longer fired, and
+  the loss watch ended both runs instead: the track is dropped and the
+  arm holds, powered, where it is.
+- **The owner's account.** Of the runs ended by the speed stop: "I
+  couldn't judge anything." He gave no judgement of the two runs at 6
+  rad/s. He first asked for every stop to be removed, then for the
+  reasons instead, and closed the sitting when taking out the loss and
+  stall watches turned out to need a code change with its simulation
+  (about an hour).
+
+**State.** The pushed runs are done and archived
+(`near1k-s21-20261210/` in the manifest). What the logs show is in the
+list above; how the push feels in the hand over a whole motion stays
+unjudged, because every firmly pushed track ended early by a stop or a
+watch.
+
+### Where the study stands at its close (2026-12-10)
+
+The owner closed the study with sitting 21. What it reached, each item
+with the section that carries its figures:
+
+- **The arm follows a taught motion under 1 kHz current-mode
+  control.** All seven arm joints run a plain PD with the model's
+  gravity and feedforward terms on the reply-paced loop (`x7_pd
+  --joint all --level A --track`), at 1000.04 Hz in sitting 21's two
+  completed tracks, their largest interval 1.21 ms.
+- **Tracking of the taught motion** (14.04 s, four runs of the final
+  settings in sittings 20 and 21): largest error 0.2 to 1.2 degrees on
+  the pan, the twist, the forearm twist and the two wrist joints, 2.9
+  to 4.3 on the tilt and 3.5 to 4.0 on the elbow.
+- **Against the servos' own 100 Hz modes** (the baseline sitting): the
+  1 kHz PD has a smaller rms error than position mode on every joint.
+  Against current-based position mode it is ahead on the tilt and the
+  elbow, behind on the forearm twist and the wrist flex, and level on
+  the other three.
+- **Pushed by hand** (sitting 21): a light push is absorbed and the
+  motion goes on, without ringing; a firm push ends the run by the
+  speed stop or the loss watch. How it feels over a whole motion is
+  not judged.
+
+The settings of the last qualified runs (sitting 20's B4), from the
+repository root with the motion file's path for `MOTION` and a new
+name for `LOG`:
+
+```sh
+./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \
+  --loop reply --rt-priority 80 --rt-cpu 3 --joint all --level A \
+  --gains pan:kd=0.375,ff_friction=0.03 \
+  --gains tilt:kp=12,kd=0.5,cap=2,effort=2.5,ff_friction=0.45 \
+  --gains twist:kd=0.3125,ff_friction=0.03 \
+  --gains forearm:ff_friction=0.02 --gains flex:ff_friction=0.08 \
+  --gains wrist:ff_friction=0.02 --gains elbow:ff_friction=0.3 \
+  --velocity-hysteresis --track MOTION --speed-stop 2 \
+  --evaluation-time 40 --log LOG 50
+```
+
+Left as they are:
+
+- **The remainders on the arm:** the elbow sticks and is up to 4.0
+  degrees off, the tilt keeps a one-sided error while it lifts, and
+  the forearm twist rings briefly. The owner holds that no further
+  friction level would act on them.
+- **One failed read** in sitting 20, at rest after a motion, cause
+  unknown; none in sitting 21's launches.
+- **The loss and stall watches are fixed in the code.** A run that is
+  meant to be pushed firmly through a whole motion needs them
+  switchable; that was not built.
+- **The reviewer has not read** the baseline sheet's last three
+  versions, the push sheet's fourth, or the speed stop's bound of 6
+  rad/s (`82e2aeb`).
+- **Hardware sessions** keep following [bring-up](bringup.md); every
+  powered start stays the owner's decision.
+

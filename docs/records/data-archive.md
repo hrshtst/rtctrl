@@ -1064,3 +1064,36 @@ control-rate sections; checksums taken 2026-12-10.
 | `servo-state-after-runs.txt` | After the last run, 18:58: mode 5, torque 0, the tuning's gains (position gain 900 on ID 5, damping gain 3525, 6375 on ID 3) | `dfd22bc33513c632448476f51f546464af003706e4263476dcf4ce27bfb45dcb` |
 | `servo-state-restored.txt` | After operating mode 0 was written back with the torque read as off: the same 40 values as before the first run (the file is byte-identical to `servo-state-before.txt`) | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
 | `servo-state-after-power.txt` | The handoff's last readout, taken by the block that follows the power cycle: the same 40 values again (byte-identical) | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
+
+## `near1k-s21-20261210/` (near-1 kHz sitting 21, the arm pushed by hand under the all-joint PD: a hold and the taught motion, 2026-12-10)
+
+Eight launches of `x7_pd --loop reply --joint all --level A
+--velocity-hysteresis` after a torque-off probe, from the upright
+release, with sitting 20's gains and friction feedforward levels (the
+elbow's 0.3 Nm): one hold, then seven of the taught motion, the first
+five on the operator's build of `96b3f96` with `--speed-stop 2`, the
+last two on a build of `82e2aeb` with `--speed-stop 6` (that commit
+raises the option's upper bound from 4 to 6 rad/s and changes nothing
+else in the program). The owner pushed the arm by hand in the hold and
+in four of the tracks, to feel its reaction; where and how is his and
+is not recorded. No read or write failure in any launch. Reply-paced
+loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration. The reviewer
+had recommended holding the manual runs; running them, and the 6 rad/s
+bound, were the owner's decisions. In the order the files were made.
+Kept on the same volume as the control-rate sections; checksums taken
+2026-12-10.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 11 files (254 MiB); taken from the originals and verified on the copies | `579d372b470882e5db351255cf5ce73541fac896af65372674b15fd3887fe7fc` |
+| `motion.zvs` | The recorded motion every track followed: the same file as sittings 19 and 20 | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `probe1.csv` | Torque-off probe at 19:25, reply-paced, 60 s: 60,003 cycles, largest period 1.203 ms, no overruns, no read or write failures | `fe80230c57a3c1610e6df88d1b4fd7f6ffc17def6c8b895c1d2d7a7589c2898a` |
+| `probe1.summary.toml` | Probe summary of the above | `0d9243fbc68cd97f91f191df78094238c313edef8f8be9ddf9de06774948db95` |
+| `c1-hold.csv` | C1, the hold of all seven joints from the upright release, pushed by hand: three pushes in the log, the elbow up to 14.7 deg off its reference at 1.26 rad/s, the tilt 6.2, the pan 6.1, the twist 6.2; the elbow's feedback at its cap in 1287 updates (the pan's and the twist's in one each); no stop; ended by the operator 17.9 s after the release | `10918b0bf8af01b540f4fd3847b9c5b0d7a1ac3b517c875a4effb354c3b42964` |
+| `c2-track.csv` | C2's first launch: the track refused at the release (the home move and the motion did not fit the 40 s window), the arm held at its release posture; one interval of 1.98 ms; ended by the operator | `25cf8c3b171e7926b070f9f70adc4d02b219540c212359a41ae5adfd5c7d6bc6` |
+| `c2-track-2.csv` | The home move and the taught motion, not pushed: `DONE`, no update at a cap; 1000.05 Hz, largest interval 1.212 ms; over the motion largest error and rms pan 0.50 and 0.16 deg, tilt 4.26 and 1.10, twist 0.70 and 0.21, elbow 3.97 and 1.53, forearm twist 0.71 and 0.18, wrist flex 1.12 and 0.43, wrist rotation 0.20 and 0.05 | `0b02b901038d79df8661ee9324e23bcc760decc699cae2602c202e3ff98c1ed4` |
+| `c2-track-2-2.csv` | The same once more, not pushed: `DONE`, no update at a cap; 1000.04 Hz, largest interval 1.155 ms; pan 0.49 and 0.17 deg, tilt 2.92 and 1.05, twist 0.61 and 0.21, elbow 3.55 and 1.49, forearm twist 0.70 and 0.18, wrist flex 1.15 and 0.37, wrist rotation 0.21 and 0.06 | `39cfe57f02ee4a9db8e74d8684afea974a3438bed096a110bdb6a679698462bd` |
+| `c2-track-3.csv` | Pushed 3.4 s into the motion: the elbow 40 deg off its reference with its feedback at the cap (940 updates), back at 2.02 rad/s after the release: the 2 rad/s speed stop at t=26.28 s | `d2b1ed555e942d835511976f6b8841241b9396eb23e39415847a9b6766942664` |
+| `c2-track-4.csv` | A first push survived (the elbow 6.0 deg off, the tilt 5.4); then the pan held 15 deg behind its reference for 0.8 s, back at 2.02 rad/s: the 2 rad/s speed stop at t=23.56 s | `caf6d09854825b95e38fccc8e564ace9f6f674153a8e171cdedb05b91b61cd80` |
+| `c2-track-stop-6.csv` | The build of `82e2aeb` with `--speed-stop 6` (the owner's name for the log): two pushes survived (the elbow 9.3 deg off; then 21.6 deg off, back at 2.02 rad/s and within 2 deg after 0.22 s); a third carried the elbow 33.7 deg past its reference: TRACK LOST at t=31.59 s, the arm holding powered after it; ended by the operator | `01a74129cd048ba613e5464fb599eb43bbd4acd6535d425ea5b60d6fba7cad50` |
+| `c2-track-stop-6-2.csv` | The same command once more: the first push carried the elbow 28.4 deg behind its reference: TRACK LOST at t=25.52 s; ended by the operator | `e2d2acbe5860a7d4c1b40a05a5e64adb4cc87b26d49850d7b9d4fb219ae61d59` |
