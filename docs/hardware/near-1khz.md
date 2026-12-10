@@ -7603,5 +7603,5 @@ The fourth version therefore prints sitting 19's figures for
 comparison only. The 1.01-count band and the two swing checks stay
 unchanged for sitting 20.
 
-**State.** The fourth version awaits the owner's confirmation; the go
-for sitting 20 is his.
+**State.** The owner confirmed the fourth version and it is the
+sheet for sitting 20. The go is his.
