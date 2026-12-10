@@ -7465,9 +7465,15 @@ in quarter counts: 4050 runs):
 
 - **With hysteresis and friction the flags sit within 0.75 count of
   the skipped code's centre.**
-- **The feedback's swing in the flagged runs** is 0.51 Nm peak to peak
-  without hysteresis, 0.36 Nm at 1.01 counts and 0.09 Nm at 2.02 (rms
-  30, 20 and 5 mNm).
+- **The feedback's swing on the skipped code** (friction 0.05 and
+  0.03 Nm, noise): over the seven releases within 0.75 count of the
+  code's centre the median peak to peak is 0.50 Nm without hysteresis,
+  0.25 Nm at 1.01 counts and 0.09 Nm at 2.02; on the ordinary code
+  0.40, 0.07 and 0.07 Nm. The figures first reported (0.51, 0.36 and
+  0.09 Nm) are medians over the releases whose reading reversed in
+  every sampled second: five without hysteresis, one release at each
+  of the two widths (the reviewer's qualification). One seed, so the
+  rerun shows that these cases repeat and no more.
 - **The arm showed more than this model does:** its reading went over
   4 counts (the simulation's never over 3) and its damping term kicked
   with the held position moving, which in this model would need the
@@ -7476,20 +7482,52 @@ in quarter counts: 4050 runs):
 **With a moving reference** (ramps of 0.01 to 0.3 rad/s across three
 skipped codes, and a move that turns on one: 648 runs): no ring in
 any. The most reversals in a second are 3 against the flag's 12. The
-tracking error is the same with and without skipped codes within 0.2
-count; the feedback's peaks are higher with them (0.47 against 0.34 Nm
-in one ramp). The widths 1.01 and 2.02 give nearly the same figures.
+rms of the tracking error is the same with and without skipped codes
+within 0.11 count. Its largest value is not: it differs by up to 1.9
+counts (10.4 against 8.5 on the stickier plant with noise in the
+slowest ramp, at 1.01 and at 2.02 counts alike). The feedback's peaks
+are higher with skipped codes (0.47 against 0.34 Nm in one ramp).
+Between the widths 1.01 and 2.02 the rms differs by 0.02 count at
+most and the largest error by 0.6 count.
 
 **What the wider band costs** (a step of 57 counts, a load of 0.2 Nm
 taken away, and the corner with twice the gains and 5 ms more dead
-time; no skipped code): nothing measurable. Overshoot differs by 0.4
-count at most between 1.01 and 2.02, settling by 0.45 s at most (2.02
-the earlier), and every corner run settles.
+time; no skipped code; 36 cases at each width). Small, and not all one
+way. The first account here (overshoot within 0.4 count, settling
+within 0.45 s, 2.02 the earlier) held for the step alone; the
+reviewer's reading of the load cases corrected it.
+
+- **Overshoot, 2.02 against 1.01 counts:** lower in 31 cases (by 0.28
+  count at most), equal in 4, higher in one: 5.94 against 5.04 counts
+  after the load is taken away (friction, rotor 0.05, no noise).
+- **Settling to within one count of the last reading:** earlier in 23
+  cases, the same in 10, later in 3 (by 0.09 s at most). The largest
+  gain is 0.34 s against 3.93 s (the load, friction, rotor 0.02,
+  noise).
+- **Settling to within one count of the reference** is another
+  matter: with friction the joint may rest more than a count off, and
+  then this never happens (5, 5 and 6 of the 36 cases without
+  hysteresis, at 1.01 and at 2.02). In the case of the largest gain
+  above the wider band never gets there (it rests 1.94 counts off,
+  1.87 at 1.01). In one corner case it gets there 0.97 s later (6.00
+  against 5.03 s; rotor 0.05, friction, noise), in another 0.59 s
+  earlier.
+- **Every corner run settles.**
 
 **What this says and does not say.**
 
-- The wider band has no cost in these cases and takes most of the
-  torque swing out of a reading that flips across a skipped code.
+- The wider band costs little in these cases (one overshoot higher by
+  0.9 count) and lowers the torque swing on a reading that flips across a skipped code. It does
+  not take the flag away: 2 of 25 releases are flagged at either
+  width on the plant with friction.
+- **The reviewer's reading: the study supports keeping 1.01 counts
+  for sitting 20.** He takes the nearest-neighbour encoder as a
+  reasonable first hypothesis and names the next observation worth
+  having: the raw position register together with an independent
+  measurement of the pan's or the link's motion in a flagged hold,
+  to tell a transition of the measurement from a motion of the joint
+  before a sticking encoder model, backlash in the plant, or a wider
+  band on the arm.
 - It is no evidence that the wider band stops the arm's swing: the
   simulation never has that swing. The likely missing part is in the
   plant (a rigid joint cannot move inside its gear's play), but that
@@ -7553,3 +7591,17 @@ is put to the reviewer and is not settled here.
 
 **State.** No sheet is cleared. Open: the reviewer's answer on the rule
 after a pause and on the skipped-code study; the owner's go.
+
+**The reviewer's answer (2026-12-10).** He accepts the third version
+as the record of the owner's decision procedure: the owner decides
+whether each powered run starts, after an allowed run as well (one
+change of wording, made in a fourth version). His recommendation
+stands beside it: an allowed B3 before B4 raises the elbow's level,
+and no permissible size or length of a swing derived from sitting 19
+(one flagged wait and two flagged seconds of motion establish none).
+The fourth version therefore prints sitting 19's figures for
+comparison only. The 1.01-count band and the two swing checks stay
+unchanged for sitting 20.
+
+**State.** The fourth version awaits the owner's confirmation; the go
+for sitting 20 is his.
