@@ -1063,7 +1063,7 @@ control-rate sections; checksums taken 2026-12-10.
 | `cbp/manifest.toml` | Current-based position mode, 18:56, the tuning `config/follow_cbp_75pct_d_id5_p900_params.toml`, every joint limited to 2.5 Nm, home tolerance 0.03 rad: `success`, home 0.0015 rad, 2307 cycles; pan 0.64 and 0.19 deg, tilt 5.99 and 2.69, twist 1.11 and 0.24, elbow 4.41 and 2.34, forearm twist 0.42 and 0.10, wrist flex 0.79 and 0.33, wrist rotation 0.23 and 0.07 | `79c1db7f4e71c01e8e7d9f797cd52f51c76e8a19d729e74fc6efad5b8ddc29a2` |
 | `servo-state-after-runs.txt` | After the last run, 18:58: mode 5, torque 0, the tuning's gains (position gain 900 on ID 5, damping gain 3525, 6375 on ID 3) | `dfd22bc33513c632448476f51f546464af003706e4263476dcf4ce27bfb45dcb` |
 | `servo-state-restored.txt` | After operating mode 0 was written back with the torque read as off: the same 40 values as before the first run (the file is byte-identical to `servo-state-before.txt`) | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
-| `servo-state-after-power.txt` | The handoff's last readout, taken by the block that follows the power cycle: the same 40 values again (byte-identical) | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
+| `servo-state-after-power.txt` | The handoff's last readout: the same 40 values again (byte-identical). Despite its name it was taken without a power cycle between it and the readout before (the owner's account); the servos were switched off only after sitting 21 | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
 
 ## `near1k-s21-20261210/` (near-1 kHz sitting 21, the arm pushed by hand under the all-joint PD: a hold and the taught motion, 2026-12-10)
 

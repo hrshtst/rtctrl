@@ -7952,11 +7952,17 @@ none inside a motion.
 **The handoff.** The follower leaves the servos in its operating mode
 (3 or 5), which a power cycle does not undo. After the last run the
 torque switch was read as 0 on all eight servos, operating mode 0 was
-written back and read back, and in the sheet's step after the power
-cycle five registers of each servo (operating mode, torque switch, the
-three position gains) read as they had before the first run. (The
-gains already read so right after the mode write, so the readout does
-not show the power cycle itself.)
+written back and read back, and five registers of each servo
+(operating mode, torque switch, the three position gains) read as they
+had before the first run, twice. The sheet places a power cycle
+between those two readouts; the owner did not cycle the power there
+(his account, given after sitting 21), so the second readout, whose
+file is named `servo-state-after-power.txt`, repeats the first on
+servos that had stayed powered. What the handoff shows is therefore
+the operating mode restored and those five registers equal; it does
+not show a servo's other volatile registers back at their power-on
+values. Sitting 21 ran on that state. The servos were switched off
+after it.
 
 **State.** The four baselines the owner asked for are in: position
 mode (recorded and fresh), current-based position mode (fresh), the
@@ -7972,7 +7978,10 @@ not to measure it. The sheet's fourth version therefore says nothing
 about how to push: it gives what the simulations showed and what ends
 a run. The reviewer's recommendation to hold both manual runs stood
 (the speed stop does not bound the contact force) and he did not read
-that version; running was the owner's decision. Build of `96b3f96`,
+that version; running was the owner's decision. The servos had not
+been power cycled since the baseline sitting's follower runs (see its
+handoff); the two unpushed tracks below repeat sitting 20's figures.
+Build of `96b3f96`,
 sitting 20's gains and friction levels, reply-paced loop, SCHED_FIFO
 80 on CPU 3, after a clean torque-off probe (60,003 cycles, largest
 period 1.203 ms). No read or write failed in any launch.
