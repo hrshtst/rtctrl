@@ -7792,6 +7792,8 @@ motion [deg]:
   other taught motions (2026-08-28 and 2026-09-01) it tracked the wrist
   and forearm joints better than position mode on all four and the tilt
   worse on all four (1.2 to 5.3 degrees rms against 0.6 to 2.3).
+  A fresh run of this motion followed the same evening (the baseline
+  sitting below).
 
 **The same controller at lower loop rates, in simulation** (the hidden
 taught case, sitting 20's settings on sitting 19's friction; the period
@@ -7880,3 +7882,81 @@ force-limited, measured, remotely applied disturbance or a simulation
 result as the alternatives. The decision is with the owner. Whether the position and current-based position
 modes run this motion on the arm once more is the owner's decision; the
 follower of this branch has not run on the arm.
+
+### The baseline sitting: the taught motion under the servos' 100 Hz modes (2026-12-10)
+
+The owner asked for one fresh run of the taught motion under 100 Hz
+current-based position mode. The sitting ran `x7_follow` of the build
+of `96b3f96` on the same file as sittings 19 and 20 (5 Hz low-pass,
+shape-preserving cubic): position mode first (F1), then current-based
+position mode with the provisional tuning of 2026-08-27
+(`config/follow_cbp_75pct_d_id5_p900_params.toml`, every joint limited
+to 2.5 Nm) (F2). The reviewer read the sheet through its fourth
+version (the fault paths and the handoff below are his); the later
+changes (the home tolerance, the paste blocks) were the owner's
+decisions and were not read.
+
+**The home move under the example's tolerance.** With `[home]
+tolerance_rad = 0.01` one of five position-mode starts completed; four
+ended in `home_not_converged` at 0.0123 or 0.0153 rad, with no fault on
+the bus. In position mode the elbow sags 0.03 to 0.08 rad under the
+forearm's weight after the home move, and the follower's correction
+raises its command in steps. The elbow sticks 0.012 to 0.03 rad short
+of the goal while the offset rises, breaks away at an offset of about
+0.09 rad, lands 0.0153 rad past the goal (10 encoder counts) and stays
+there while the offset is lowered; the retries run out. The tolerance
+lies inside the elbow's friction band, as the learning study found in
+November. The owner set 0.03 rad for the sitting
+(`config/follow_near1k_baseline.toml`: the example with that one value
+changed). Under it three position-mode runs and the current-based run
+all completed, each home move converging at its second measurement
+(0.012 to 0.015 rad left in position mode, 0.0015 rad in current-based
+position mode).
+
+**Tracking.** Largest and rms error over the motion's 14.04 s, each
+run against its own reference [deg]:
+
+| Joint | 100 Hz position mode | 100 Hz current-based position mode | 1 kHz PD with the levels (B4) |
+|---|---|---|---|
+| Shoulder pan | 1.95 / 0.71 | 0.64 / 0.19 | 0.47 / 0.15 |
+| Shoulder tilt | 2.80 / 1.16 | 5.99 / 2.69 | 2.91 / 1.04 |
+| Upper-arm twist | 1.48 / 0.42 | 1.11 / 0.24 | 0.61 / 0.19 |
+| Elbow | 5.72 / 2.78 | 4.41 / 2.34 | 3.64 / 1.42 |
+| Forearm twist | 1.20 / 0.30 | 0.42 / 0.10 | 0.73 / 0.18 |
+| Wrist flex | 2.57 / 0.74 | 0.79 / 0.33 | 1.18 / 0.42 |
+| Wrist rotation | 0.33 / 0.08 | 0.23 / 0.07 | 0.22 / 0.05 |
+
+- **Position mode repeats.** The four completed runs of the evening
+  agree within 0.1 degree of rms on every joint, and with the run of
+  2026-09-01 (the table above); the common delay is 60 ms again.
+- **Current-based position mode follows with about 15 ms of delay**
+  (the one delay for all seven joints that leaves the least error), so
+  its five lighter joints track two to four times closer than in
+  position mode.
+- **Its tilt is the worst of the three,** 2.69 degrees of rms and 6.0
+  at the most, as on the four other motions this tuning ran on.
+- **Beside the 1 kHz PD:** current-based position mode is behind on the
+  tilt (2.6 times the rms) and the elbow (1.6 times), ahead on the
+  forearm twist and the wrist flex, and level on the pan, the twist
+  and the wrist rotation. One run of each mode on one motion: a few
+  hundredths of a degree decide nothing, and as before the comparison
+  does not isolate the loop rate.
+
+**Deadline misses in the follower's log.** Every home measurement costs
+one controller deadline (the follower reads the arm's state without
+sending a command; the log shows one 20 ms row spacing there and none
+elsewhere): six in an aborted run, two in each run under 0.03 rad,
+none inside a motion.
+
+**The handoff.** The follower leaves the servos in its operating mode
+(3 or 5), which a power cycle does not undo. After the last run the
+torque switch was read as 0 on all eight servos, operating mode 0 was
+written back and read back, the power was cycled, and five registers
+of each servo (operating mode, torque switch, the three position
+gains) read as they had before the first run.
+
+**State.** The four baselines the owner asked for are in: position
+mode (recorded and fresh), current-based position mode (fresh), the
+host-side computed torque (recorded, no tracking baseline) and the
+loop-rate simulation. Open: the pushed runs, which are the owner's
+decision.
