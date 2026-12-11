@@ -1,0 +1,45 @@
+# rtctrlConfig.cmake: the installed rtctrl package.
+#
+#   find_package(rtctrl CONFIG REQUIRED)
+#   target_link_libraries(app PRIVATE rtctrl::rtctrl)
+#
+# mi-lib ships no CMake metadata: FindMiLib.cmake (installed beside this
+# file) finds it again through its <lib>-config scripts, so the mi-lib
+# prefix's bin/ must be on PATH when the consumer configures. A program
+# built with CMake's default build RPATH finds mi-lib's and DynamixelSDK's
+# shared libraries through it; an installed program needs its own RPATH
+# (or LD_LIBRARY_PATH).
+#
+# rtctrl_DATA_DIR is the installed share/rtctrl directory: models/ (e.g.
+# models/crane_x7/crane_x7.ztk) and config/ (e.g.
+# config/crane_x7_vendor_scale.toml). The library takes these files by the
+# path the program gives it.
+
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+set(_rtctrl_module_path "${CMAKE_MODULE_PATH}")
+list(INSERT CMAKE_MODULE_PATH 0 "${CMAKE_CURRENT_LIST_DIR}")
+find_dependency(MiLib COMPONENTS roki roki-fd dzco liw)
+set(CMAKE_MODULE_PATH "${_rtctrl_module_path}")
+unset(_rtctrl_module_path)
+find_dependency(Threads)
+
+# The DynamixelSDK shared library rtctrl was built with, installed beside
+# it (rtctrl links it; its headers are not installed).
+if(NOT TARGET rtctrl::dynamixel_sdk)
+  set_and_check(_rtctrl_dynamixel_sdk
+    "@PACKAGE_CMAKE_INSTALL_LIBDIR@/$<TARGET_FILE_NAME:dynamixel_sdk>")
+  add_library(rtctrl::dynamixel_sdk SHARED IMPORTED)
+  set_target_properties(rtctrl::dynamixel_sdk PROPERTIES
+    IMPORTED_LOCATION "${_rtctrl_dynamixel_sdk}"
+    IMPORTED_SONAME "$<TARGET_SONAME_FILE_NAME:dynamixel_sdk>")
+  unset(_rtctrl_dynamixel_sdk)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/rtctrlTargets.cmake")
+
+set_and_check(rtctrl_DATA_DIR "@PACKAGE_RTCTRL_INSTALL_DATADIR@")
+
+check_required_components(rtctrl)

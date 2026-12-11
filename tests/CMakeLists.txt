@@ -1162,3 +1162,16 @@ add_test(NAME x7_float_rejects_uncalibrated_acceptance
 set_tests_properties(x7_float_rejects_uncalibrated_acceptance PROPERTIES
   PASS_REGULAR_EXPRESSION "APPROVED vendor calibration"
   FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+
+# The installed package used from outside the repository: this build tree
+# installed into a fresh prefix (then moved), and tests/packaging/consumer
+# configured against that prefix alone, built and run (it opens no port).
+# Assumes the tree is built: the install takes the built library.
+add_test(NAME packaging_consumer_check
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/packaging/consumer_check.sh
+          ${CMAKE_BINARY_DIR} ${CMAKE_BINARY_DIR}/packaging_consumer_check
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(packaging_consumer_check PROPERTIES
+  ENVIRONMENT "CMAKE=${CMAKE_COMMAND}"
+  PASS_REGULAR_EXPRESSION "packaging consumer check OK"
+  LABELS integration)

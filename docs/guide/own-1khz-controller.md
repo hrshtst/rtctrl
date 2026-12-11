@@ -354,6 +354,51 @@ the [near-1 kHz page](../hardware/near-1khz.md#prerequisites): the bus
 profile, the real-time options (`--rt-priority`, `--rt-cpu`), a unique
 log per attempt, and the first motion small.
 
+## Building your program outside the repository
+
+The quickest place for a first program is `examples/` in this
+repository: copy `x7_float_1khz.cpp`, add two lines to
+`examples/CMakeLists.txt`, and it builds with everything else.
+
+A project of its own uses the installed package:
+
+```sh
+cmake --build build -j
+cmake --install build --prefix "$HOME/rtctrl-install"
+```
+
+```cmake
+find_package(rtctrl 0.1 CONFIG REQUIRED)
+add_executable(my_controller main.cpp)
+target_link_libraries(my_controller PRIVATE rtctrl::rtctrl)
+target_compile_definitions(my_controller PRIVATE
+  RTCTRL_DATA_DIR="${rtctrl_DATA_DIR}")
+```
+
+Configure the project with `-DCMAKE_PREFIX_PATH="$HOME/rtctrl-install"`.
+`rtctrl_DATA_DIR` is the installed `share/rtctrl` directory, with
+`models/` and `config/` in it: the library takes these files by the path
+the program gives it.
+
+What the install holds: the static library, the headers, the DynamixelSDK
+shared library it links, the models and configs, and the CMake package.
+No program is installed: the apps address the real arm by default.
+
+Limits to know:
+
+- mi-lib is not part of the package. Its `bin/` must be on `PATH` when
+  your project configures (the package finds mi-lib through its
+  `<lib>-config` scripts, as this repository does), and it must be the
+  mi-lib the library was built with; nothing checks that.
+- A program run from its build directory finds the shared libraries by
+  CMake's build RPATH. A program you install needs its own RPATH or
+  `LD_LIBRARY_PATH` for mi-lib and for the prefix's `lib/`.
+- Only the default static build of the library is tested
+  (`packaging_consumer_check` installs the tree into a scratch prefix,
+  moves it, and builds and runs a small program against it).
+- The version is 0.x: `find_package(rtctrl 0.1)` accepts 0.1.x only, and
+  a minor release may change the interface.
+
 ## What this page does not cover
 
 - `x7_float` and `x7_pd` keep their own start sequence in
