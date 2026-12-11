@@ -48,6 +48,7 @@ add_library(rtctrl
   src/hw/config.cpp
   src/hw/bus_profile.cpp
   src/hw/crane_x7.cpp
+  src/arm/current_session.cpp
   src/arm/real_arm.cpp
   src/arm/reply_paced_arm.cpp
   src/util/async_writer.cpp

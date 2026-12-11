@@ -684,7 +684,9 @@
 #include "rtctrl/arm/crane_x7_tuning.hpp"
 #include "rtctrl/arm/gravity_comp.hpp"
 #include "rtctrl/arm/joint_pd.hpp"
+#include "rtctrl/arm/joint_pd_setup.hpp"
 #include "rtctrl/arm/real_arm.hpp"
+#include "rtctrl/arm/reply_paced_1khz.hpp"
 #include "rtctrl/arm/reply_paced_arm.hpp"
 #include "rtctrl/arm/runner.hpp"
 #include "rtctrl/dxl/conversions.hpp"
@@ -696,6 +698,7 @@
 #include "rtctrl/model/zvector.hpp"
 #include "rtctrl/model/zvs_trajectory.hpp"
 #include "rtctrl/util/async_writer.hpp"
+#include "rtctrl/util/key_reader.hpp"
 #include "rtctrl/util/realtime.hpp"
 #include "common/operator_console.hpp"
 #include "common/timing_log.hpp"
@@ -1272,48 +1275,35 @@ void configurePd(arm::JointPd& pd, const PdRun& run) {
 // only. No reference grid and no bias limit: --rest-on-grid and --breakaway
 // are refused with --joint all.
 void configurePdAll(arm::JointPd& pd, const PdRun& run) {
+  // The library's arm::configureJointPd makes these setter calls, in this
+  // order, from one row per joint; the rows are the figures in force.
   const PdJointSpec& shared = *kPdJointSpecs[0];
-  pd.setDeferredEngage(true);
+  arm::tuning::arm_pd::Joint rows[kPdJointSpecCount];
   for (int j = 0; j < kPdJointSpecCount; ++j) {
+    const arm::tuning::arm_pd::Joint& f = *kPdJointSpecs[j]->figures;
     const x7::gravity::PdGains& g = run.gains_all.gains[j];
-    pd.setJoint(j, g.kp(), g.kd(), g.capNm());
+    rows[j] = f;
+    rows[j].joint = j;
+    rows[j].candidate_a = {g.kp(), g.kd()};
+    rows[j].candidate_a_cap_nm = g.capNm();
+    rows[j].track_ff_friction_nm = g.ffFrictionNm();
+    rows[j].track_effort_limit_nm = g.effortNm();
   }
-  pd.setVelocityFilterTau(shared.velocity_filter_tau);
-  if (run.velocity_hysteresis) {
-    pd.setVelocityHysteresis(shared.velocity_hysteresis_rad);
-    pd.setVelocityResidualTau(shared.velocity_residual_tau);
-  }
-  pd.setRampTime(shared.ramp_s);
-  if (run.track) {
-    for (int j = 0; j < kPdJointSpecCount; ++j) {
-      const arm::tuning::arm_pd::Joint& f = *kPdJointSpecs[j]->figures;
-      const x7::gravity::PdGains& g = run.gains_all.gains[j];
-      arm::JointPd::TrackFeedforward ff;
-      ff.rotor = f.track_ff_rotor;
-      ff.friction = g.ffFrictionNm();
-      ff.limit = f.track_ff_limit_nm;
-      ff.load_lift = 0.0;
-      ff.load_lower = 0.0;
-      pd.setTrackFeedforward(j, ff);
-      pd.setTrackEffortLimit(j, g.effortNm());
-    }
-    pd.setTrackModelFeedforward(true);
-  }
+  arm::JointPdSetup setup;
+  setup.deferred_engage = true;
+  setup.velocity_hysteresis = run.velocity_hysteresis;
+  setup.velocity_filter_tau = shared.velocity_filter_tau;
+  setup.velocity_hysteresis_rad = shared.velocity_hysteresis_rad;
+  setup.velocity_residual_tau = shared.velocity_residual_tau;
+  setup.ramp_s = shared.ramp_s;
+  setup.track = run.track;
+  arm::configureJointPd(pd, rows, kPdJointSpecCount, setup);
 }
 
 // x7_pd --track: the options JointPd::startTrack gets, every one from
 // elbow_pd::kTrack* (the track's procedure, shared by every joint).
 arm::JointPd::TrackOptions trackOptions() {
-  arm::JointPd::TrackOptions o;
-  o.home_peak_speed = elbow_pd::kTrackHomePeakSpeed;
-  o.home_peak_accel = elbow_pd::kTrackHomePeakAccel;
-  o.home_rest_s = elbow_pd::kTrackHomeRestS;
-  o.arrival_tol = elbow_pd::kTrackArrivalTolRad;
-  o.arrival_dwell_s = elbow_pd::kTrackArrivalDwellS;
-  o.arrival_speed = elbow_pd::kTrackArrivalSpeed;
-  o.loss_error = elbow_pd::kTrackLossErrorRad;
-  o.loss_time_s = elbow_pd::kTrackLossTimeS;
-  return o;
+  return arm::jointPdTrackOptions(/*stall_watch=*/false);
 }
 
 // x7_pd --joint all --track: the same, with the stall watch (a joint that
@@ -1321,75 +1311,19 @@ arm::JointPd::TrackOptions trackOptions() {
 // the hold a loss ends it in; elbow_pd::kTrackStall*). One joint's track
 // has none.
 arm::JointPd::TrackOptions trackOptionsAll() {
-  arm::JointPd::TrackOptions o = trackOptions();
-  o.stall_time_s = elbow_pd::kTrackStallTimeS;
-  o.stall_progress = elbow_pd::kTrackStallProgressRad;
-  return o;
+  return arm::jointPdTrackOptions(/*stall_watch=*/true);
 }
 
-// Standard input made non-blocking for the release key, once.
-void configureReleaseKey() {
-  static bool configured = false;
-  if (!configured) {
-    const int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-    if (flags >= 0) fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
-    configured = true;
-  }
-}
+// The release key is read with the library's non-blocking key reader
+// (rtctrl/util/key_reader.hpp: standard input made non-blocking once, one
+// read of it per call, and the startup drain of keys typed before the run).
+using rtctrl::util::drainStaleKeys;
+using rtctrl::util::KeyRead;
+using rtctrl::util::kStaleKeyReads;
+using rtctrl::util::readKeys;
 
-// One non-blocking read of standard input.
-enum class KeyRead {
-  kEmpty,  // nothing waiting
-  kEnter,  // bytes that include a newline: an ENTER press
-  kOther,  // anything else: no press, and not an empty input either
-};
-
-// On a TERMINAL only "nothing waiting" (EAGAIN) is empty: a zero-byte read
-// there is a typed Ctrl-D, and a line typed after it can still be queued
-// behind it (review finding: with Ctrl-D and ENTER typed before the
-// launch, taking the zero-byte read for "empty" issued READY one read too
-// early, the queued ENTER became the release marker, and the operator's
-// release press ended the run). Any other input (a pipe, /dev/null) keeps
-// its end-of-input and error behavior: nothing more can arrive from it.
-KeyRead readKeys() {
-  configureReleaseKey();
-  static const bool terminal = isatty(STDIN_FILENO) == 1;
-  char buf[256];
-  const ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
-  if (n > 0) {
-    return std::memchr(buf, '\n', static_cast<std::size_t>(n)) != nullptr
-               ? KeyRead::kEnter
-               : KeyRead::kOther;
-  }
-  if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-    return KeyRead::kEmpty;
-  }
-  if (terminal || (n < 0 && errno == EINTR)) return KeyRead::kOther;
-  return KeyRead::kEmpty;
-}
-
-// Nonblocking check for the release key: ENTER is a newline. Bytes
-// without one are discarded and never count (review finding), and EOF on
-// a piped stdin must never read as a keypress. Presses that arrive in one
-// read are one press.
-bool pollReleaseKey() { return readKeys() == KeyRead::kEnter; }
-
-// Whatever is waiting on standard input before the run is live was typed
-// before it, and is discarded. At most this many non-blocking reads per
-// cycle (a terminal returns one line per read), so a cycle stays short.
-constexpr int kStaleKeyReads = 16;
-
-// One cycle's share of the startup drain. True once a read has found
-// standard input EMPTY: only then may READY be issued and a key accepted.
-// False when the reads were used up with input still arriving: the caller
-// continues on the next cycle (review finding: stopping after one cycle's
-// reads let the next stale line become the release marker).
-bool drainStaleKeys() {
-  for (int i = 0; i < kStaleKeyReads; ++i) {
-    if (readKeys() == KeyRead::kEmpty) return true;
-  }
-  return false;
-}
+// Nonblocking check for the release key (ENTER): rtctrl::util::pollEnterKey.
+bool pollReleaseKey() { return rtctrl::util::pollEnterKey(); }
 
 // Marker state shared between the observer (which detects and
 // terminates) and main (which interprets the run's end).
@@ -4298,61 +4232,11 @@ void printMotionStopEnd(const ReleaseMarker& marker,
 }
 
 // --loop reply (docs/records/near-1khz.md): every number of the
-// reply-paced loop, in one place.
-struct ReplyLoop {
-  hw::CraneX7::Options session;     // the CraneX7's read path
-  arm::ReplyPacedArm::Options arm;  // its stop rules and floor
-  arm::SamplePolicy policy;         // the runner's limits
-  // The log writer's queue (util::AsyncWriter::Options::capacity_bytes).
-  std::size_t log_capacity_bytes = 0;
-};
+// reply-paced loop, in one place: the library's preset
+// (rtctrl/arm/reply_paced_1khz.hpp, where each number is explained).
+using ReplyLoop = arm::ReplyPaced1kHz;
 
-ReplyLoop replyLoop() {
-  ReplyLoop loop;
-  hw::CraneX7::Options& s = loop.session;
-  // The adapter's 1 ms receive tick paces the loop; the full-feedback
-  // schedule counts this cycle.
-  s.control_cycle_s = 0.001;
-  // Current, velocity and position by one Fast Sync Read every cycle; the
-  // full window (adding voltage and temperature) every 100 ms.
-  s.feedback_read.motion_only = true;
-  s.feedback_read.aux_interval_s = 0.1;
-  s.feedback_read.instruction = rtctrl::dxl::GroupedRead::kFastSync;
-  // The bounded read. A reply normally arrives within 1 ms of its request
-  // and within 2 ms after a missed adapter tick; one later than 3 ms
-  // counts as a failed read. After a failure the bus stays quiet for the
-  // 2 ms guard: one adapter tick plus a full reply at 4 Mbps. A lost or
-  // corrupted reply is therefore retried 5 ms after its request and
-  // answered about 6 ms after the last good feedback, which leaves 4 ms
-  // to the 10 ms stop; a second failure in a row passes it. With 5 ms for
-  // host scheduling and 2 ms for the transport, the longest silence on
-  // the bus (12 ms) stays below the 100 ms Bus Watchdog less one 20 ms
-  // unit, which activation verifies. The bus profile is the default one
-  // (Return Delay Time 0, replies on, adapter latency timer 1 ms where
-  // exposed).
-  s.bounded_read.enabled = true;
-  s.bounded_read.budget = std::chrono::milliseconds(3);
-  s.bounded_read.guard = std::chrono::milliseconds(2);
-  s.bounded_read.scheduling_allowance = std::chrono::milliseconds(5);
-  s.bounded_read.transport_allowance = std::chrono::milliseconds(2);
-  // The owner-approved limits of the 1 kHz regime, as the library defines
-  // them: three failed reads in a row or 10 ms without fresh feedback stop
-  // the arm (and a command from feedback that old is refused); an interval
-  // above 10 ms stops the run; one above 5 ms is counted.
-  loop.arm = arm::ReplyPacedArm::Options{};
-  loop.policy = arm::replyPaced1kHzPolicy();
-  // The log queue. A row is about 0.5 kB (0.47 kB measured on the
-  // emulator; about 0.6 kB with every field at its widest), so the default
-  // 4 MiB queue would absorb only about 8 s of a stalled writer at
-  // 1000 rows/s, where the 100 Hz log has about 30 s. A dropped row voids
-  // the attempt, so the queue holds the whole longest session instead:
-  // 48 MiB is 60 s at 1000 rows/s of rows up to 0.8 kB. The writer
-  // reserves it twice (queue and batch); pages are touched only as far as
-  // the queue ever fills (a few kB per 20 ms flush while the writer keeps
-  // up).
-  loop.log_capacity_bytes = std::size_t{48} << 20;
-  return loop;
-}
+ReplyLoop replyLoop() { return arm::replyPaced1kHz(); }
 
 // The run's end as one word, for the log footer.
 const char* runEndToken(arm::RunEnd end) {

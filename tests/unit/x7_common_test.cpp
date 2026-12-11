@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "common/x7_common.hpp"
+#include "rtctrl/hw/shutdown_guard.hpp"
 
 namespace {
 
@@ -46,7 +47,7 @@ TEST_CASE("shutdown guard: clean deactivation, idempotent run",
           "[x7_common]") {
   FakeHw hw;
   {
-    x7::ShutdownGuardT<FakeHw> guard{hw};
+    rtctrl::hw::ShutdownGuardT<FakeHw> guard{hw};
     CHECK(guard.run());
     CHECK(hw.deactivates == 1);
     CHECK(hw.quiesces == 0);
@@ -62,7 +63,7 @@ TEST_CASE("shutdown guard: failed deactivation quiesces exactly once",
           "[x7_common][safety]") {
   FakeHw hw;
   hw.ok = false;
-  x7::ShutdownGuardT<FakeHw> guard{hw};
+  rtctrl::hw::ShutdownGuardT<FakeHw> guard{hw};
   CHECK_FALSE(guard.run());
   CHECK(hw.deactivates == 1);
   CHECK(hw.quiesces == 1);
@@ -78,7 +79,7 @@ TEST_CASE("shutdown guard: throwing deactivation is an unclean "
   // and report — and must not escape run() (review finding)
   FakeHw hw;
   hw.throws = true;
-  x7::ShutdownGuardT<FakeHw> guard{hw};
+  rtctrl::hw::ShutdownGuardT<FakeHw> guard{hw};
   bool clean = true;
   REQUIRE_NOTHROW(clean = guard.run());
   CHECK_FALSE(clean);
@@ -90,21 +91,21 @@ TEST_CASE("shutdown guard: destructor is the exception net",
           "[x7_common][safety]") {
   SECTION("scope exit without an explicit run() deactivates") {
     FakeHw hw;
-    { x7::ShutdownGuardT<FakeHw> guard{hw}; }
+    { rtctrl::hw::ShutdownGuardT<FakeHw> guard{hw}; }
     CHECK(hw.deactivates == 1);
     CHECK(hw.quiesces == 0);
   }
   SECTION("failing variant still quiesces from the destructor") {
     FakeHw hw;
     hw.ok = false;
-    { x7::ShutdownGuardT<FakeHw> guard{hw}; }
+    { rtctrl::hw::ShutdownGuardT<FakeHw> guard{hw}; }
     CHECK(hw.deactivates == 1);
     CHECK(hw.quiesces == 1);
   }
   SECTION("throwing variant neither propagates nor skips the quiesce") {
     FakeHw hw;
     hw.throws = true;
-    REQUIRE_NOTHROW([&] { x7::ShutdownGuardT<FakeHw> guard{hw}; }());
+    REQUIRE_NOTHROW([&] { rtctrl::hw::ShutdownGuardT<FakeHw> guard{hw}; }());
     CHECK(hw.deactivates == 1);
     CHECK(hw.quiesces == 1);
   }

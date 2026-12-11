@@ -1,9 +1,9 @@
-// x7_pd --track's pure logic (apps/gravity/track_support.hpp): the SHA-256
-// the log records of the motion's file, the home move's duration against
+// x7_pd --track's pure logic: the SHA-256 the log records of the motion's
+// file (apps/gravity/track_support.hpp); the home move's duration against
 // JointPd's own, the motion's column on a 1 ms grid, the refusals before
 // any bus contact (naming the run's joint) and the decision at the release
-// marker; and the per-joint table of candidate A and the track
-// (crane_x7_tuning.hpp, arm_pd::kJoints).
+// marker (rtctrl/arm/track_start.hpp); and the per-joint table of
+// candidate A and the track (crane_x7_tuning.hpp, arm_pd::kJoints).
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -21,6 +21,7 @@
 #include "gravity/track_support.hpp"
 #include "rtctrl/arm/crane_x7_tuning.hpp"
 #include "rtctrl/arm/joint_pd.hpp"
+#include "rtctrl/arm/track_start.hpp"
 #include "rtctrl/model/chain_model.hpp"
 #include "rtctrl/model/joint_map.hpp"
 #include "rtctrl/model/spline_trajectory.hpp"
@@ -29,6 +30,7 @@
 
 using Catch::Matchers::ContainsSubstring;
 using Catch::Matchers::WithinAbs;
+namespace arm = rtctrl::arm;
 namespace gravity = x7::gravity;
 namespace elbow = rtctrl::arm::tuning::elbow_pd;
 using rtctrl::arm::JointCommand;
@@ -106,12 +108,12 @@ TEST_CASE("x7_pd --track's shortest text reads back as the same number",
           "[gravity][track]") {
   for (double v : {8.6, 0.1 + 0.2, 3.0 + 0.2 + 1.0 + 3.4 + 1.0, 12.0,
                    1.0 / 3.0, 5.2}) {
-    const std::string text = gravity::shortestText(v);
+    const std::string text = arm::shortestText(v);
     INFO(text);
     CHECK(std::strtod(text.c_str(), nullptr) == v);
   }
-  CHECK(gravity::shortestText(8.6) == "8.6");
-  CHECK(gravity::shortestText(12.0) == "12");
+  CHECK(arm::shortestText(8.6) == "8.6");
+  CHECK(arm::shortestText(12.0) == "12");
 }
 
 // The home move's duration repeats JointPd::startTrack's: for the elbow
@@ -155,31 +157,31 @@ TEST_CASE("x7_pd --track's home move lasts what JointPd's lasts",
     REQUIRE(pd.startTrack(motion, 1.0, o));
     const double first = q0[elbow::kJoint];
     INFO("distance " << d);
-    CHECK(gravity::trackHomeDurationS(first - anchor) ==
+    CHECK(arm::trackHomeDurationS(first - anchor) ==
           pd.trackHomeDuration());
-    const gravity::TrackStartDecision decision = gravity::decideTrackStart(
+    const arm::TrackStartDecision decision = arm::decideTrackStart(
         anchor, -2.8, 0.0, first, motion.duration(), 50.0);
     CHECK(decision.refused == 0);
     CHECK(decision.distance == first - anchor);
     CHECK(decision.home_s == pd.trackHomeDuration());
   }
   // the regimes, by the formula's own terms
-  CHECK(gravity::trackHomeDurationS(0.0) == gravity::kTrackHomeMinS);
-  CHECK(gravity::trackHomeDurationS(0.001) == gravity::kTrackHomeMinS);
-  CHECK(gravity::trackHomeDurationS(0.05) ==
+  CHECK(arm::trackHomeDurationS(0.0) == arm::kTrackHomeMinS);
+  CHECK(arm::trackHomeDurationS(0.001) == arm::kTrackHomeMinS);
+  CHECK(arm::trackHomeDurationS(0.05) ==
         std::sqrt((10.0 / std::sqrt(3.0)) * 0.05 / elbow::kTrackHomePeakAccel));
-  CHECK(gravity::trackHomeDurationS(0.5) ==
+  CHECK(arm::trackHomeDurationS(0.5) ==
         (15.0 / 8.0) * 0.5 / elbow::kTrackHomePeakSpeed);
-  CHECK(gravity::trackHomeDurationS(-0.5) == gravity::trackHomeDurationS(0.5));
+  CHECK(arm::trackHomeDurationS(-0.5) == arm::trackHomeDurationS(0.5));
 }
 
 TEST_CASE("x7_pd --track needs the wait, the home move, the rest, the "
           "motion and the tail in its window",
           "[gravity][track]") {
-  CHECK(gravity::trackNeededWindowS(0.2, 3.4) ==
+  CHECK(arm::trackNeededWindowS(0.2, 3.4) ==
         elbow::kTrackStartDelayS + 0.2 + elbow::kTrackHomeRestS + 3.4 +
             elbow::kTrackTailS);
-  CHECK_THAT(gravity::trackNeededWindowS(gravity::kTrackHomeMinS, 3.4),
+  CHECK_THAT(arm::trackNeededWindowS(arm::kTrackHomeMinS, 3.4),
              WithinAbs(8.6, 1e-12));
 }
 
@@ -192,18 +194,17 @@ TEST_CASE("x7_pd --track is refused at the marker with the anchor outside "
   // outside either way: refused 1, nothing else computed
   for (double anchor : {-2.5078125, -0.2421875, -3.0, 0.5}) {
     INFO("anchor " << anchor);
-    const auto d = gravity::decideTrackStart(anchor, lo, hi, first, motion,
-                                             50.0);
+    const auto d = arm::decideTrackStart(anchor, lo, hi, first, motion, 50.0);
     CHECK(d.refused == 1);
     CHECK(d.home_s == 0.0);
     CHECK(d.needed_s == 0.0);
   }
-  CHECK(gravity::decideTrackStart(std::nan(""), lo, hi, first, motion, 50.0)
+  CHECK(arm::decideTrackStart(std::nan(""), lo, hi, first, motion, 50.0)
             .refused == 1);
   // exactly on a limit is inside
-  CHECK(gravity::decideTrackStart(lo, lo, hi, first, motion, 50.0).refused ==
+  CHECK(arm::decideTrackStart(lo, lo, hi, first, motion, 50.0).refused ==
         0);
-  CHECK(gravity::decideTrackStart(hi, lo, hi, first, motion, 50.0).refused ==
+  CHECK(arm::decideTrackStart(hi, lo, hi, first, motion, 50.0).refused ==
         0);
 }
 
@@ -214,24 +215,22 @@ TEST_CASE("x7_pd --track is refused at the marker when it does not fit in "
   // 0.5 rad away: a home move of 15/8 x 0.5 / 0.25 = 3.75 s, a window of
   // 3 + 3.75 + 1 + 3 + 1 = 11.75 s
   const double anchor = -2.0;
-  const auto fits = gravity::decideTrackStart(anchor, lo, hi, first, motion,
-                                              11.75);
+  const auto fits = arm::decideTrackStart(anchor, lo, hi, first, motion, 11.75);
   CHECK(fits.refused == 0);
   CHECK(fits.distance == 0.5);
   CHECK(fits.home_s == 3.75);
   CHECK(fits.needed_s == 11.75);
-  const auto short_by_a_bit = gravity::decideTrackStart(
+  const auto short_by_a_bit = arm::decideTrackStart(
       anchor, lo, hi, first, motion, 11.749999);
   CHECK(short_by_a_bit.refused == 2);
   CHECK(short_by_a_bit.home_s == 3.75);
   CHECK(short_by_a_bit.needed_s == 11.75);
   // on the first frame: the floor, and the CLI's own figure
-  const auto on = gravity::decideTrackStart(first, lo, hi, first, motion,
-                                            8.2);
+  const auto on = arm::decideTrackStart(first, lo, hi, first, motion, 8.2);
   CHECK(on.refused == 0);
-  CHECK(on.home_s == gravity::kTrackHomeMinS);
+  CHECK(on.home_s == arm::kTrackHomeMinS);
   CHECK(on.needed_s ==
-        gravity::trackNeededWindowS(gravity::kTrackHomeMinS, motion));
+        arm::trackNeededWindowS(arm::kTrackHomeMinS, motion));
 }
 
 TEST_CASE("x7_pd --track's column of a minimum-jerk motion on the 1 ms grid",
@@ -244,7 +243,7 @@ TEST_CASE("x7_pd --track's column of a minimum-jerk motion on the 1 ms grid",
   q0[elbow::kJoint] = -1.0;
   qf[elbow::kJoint] = -0.5;
   const MinJerkTrajectory motion(q0.get(), qf.get(), 2.0);
-  const gravity::TrackColumn c = gravity::trackColumn(motion, elbow::kJoint);
+  const arm::TrackColumn c = arm::trackColumn(motion, elbow::kJoint);
   CHECK(c.finite);
   CHECK(c.duration_s == 2.0);
   CHECK(c.samples == 2001);
@@ -270,7 +269,7 @@ TEST_CASE("x7_pd --track's column of a recorded motion at rest",
   for (auto& f : frames) f[elbow::kJoint] = -1.25;
   const auto spline =
       rtctrl::model::SplineTrajectory(frames, 0.01, {});
-  const gravity::TrackColumn c = gravity::trackColumn(spline, elbow::kJoint);
+  const arm::TrackColumn c = arm::trackColumn(spline, elbow::kJoint);
   CHECK(c.finite);
   // 30 frames and 20 rest frames at each end, 10 ms apart
   CHECK_THAT(c.duration_s, WithinAbs(0.69, 1e-12));
@@ -284,8 +283,8 @@ TEST_CASE("x7_pd --track's column of a recorded motion at rest",
 
 namespace {
 
-gravity::TrackColumn column(double lo, double hi, double peak_speed = 0.1) {
-  gravity::TrackColumn c;
+arm::TrackColumn column(double lo, double hi, double peak_speed = 0.1) {
+  arm::TrackColumn c;
   c.duration_s = 3.0;
   c.first_rad = lo;
   c.last_rad = hi;
@@ -303,17 +302,17 @@ TEST_CASE("x7_pd --track keeps its clearance from the soft limits",
   // limits [-2.5, 0], 0.25 rad of clearance: the column may go from -2.25
   // to -0.25, both included
   const double lo = -2.5, hi = 0.0, clearance = 0.25;
-  CHECK(gravity::trackClearanceRefusal(column(-2.25, -0.25), lo, hi,
-                                       clearance, "model", "elbow")
+  CHECK(arm::trackClearanceRefusal(column(-2.25, -0.25), lo, hi, clearance,
+                                   "model", "elbow")
             .empty());
-  const std::string below = gravity::trackClearanceRefusal(
+  const std::string below = arm::trackClearanceRefusal(
       column(-2.2578125, -1.0), lo, hi, clearance, "the model's", "elbow");
   CHECK_THAT(below, ContainsSubstring("the motion takes the elbow to -129.36 "
                                       "degrees (-2.2578 rad), below -128.92 "
                                       "degrees (-2.2500 rad): its lower limit "
                                       "of -143.24 degrees (the model's) plus "
                                       "the 14 degrees of clearance"));
-  const std::string above = gravity::trackClearanceRefusal(
+  const std::string above = arm::trackClearanceRefusal(
       column(-2.0, -0.2421875), lo, hi, clearance, "the servo's", "elbow");
   CHECK_THAT(above, ContainsSubstring("the motion takes the elbow to -13.88 "
                                       "degrees (-0.2422 rad), above -14.32 "
@@ -321,16 +320,16 @@ TEST_CASE("x7_pd --track keeps its clearance from the soft limits",
                                       "of 0.00 degrees (the servo's) less the "
                                       "14 degrees of clearance"));
   // the elbow's own clearance on its model limits
-  CHECK_FALSE(gravity::trackClearanceRefusal(
+  CHECK_FALSE(arm::trackClearanceRefusal(
                   column(-1.0, -0.1), -2.8, 0.0, elbow::kTrackClearanceRad,
                   "model", "elbow")
                   .empty());
-  gravity::TrackColumn bad = column(-1.0, -0.5);
+  arm::TrackColumn bad = column(-1.0, -0.5);
   bad.finite = false;
-  CHECK_THAT(gravity::trackClearanceRefusal(bad, lo, hi, clearance, "model",
-                                            "elbow"),
-             ContainsSubstring("the motion gives the elbow a value that is "
-                               "not a number"));
+  CHECK_THAT(
+      arm::trackClearanceRefusal(bad, lo, hi, clearance, "model", "elbow"),
+      ContainsSubstring("the motion gives the elbow a value that is "
+                        "not a number"));
 }
 
 // The refusals name the run's joint (x7_pd --joint's value), with the same
@@ -338,10 +337,10 @@ TEST_CASE("x7_pd --track keeps its clearance from the soft limits",
 TEST_CASE("x7_pd --track's clearance refusal names the run's joint",
           "[gravity][track]") {
   const double lo = -2.5, hi = 0.0, clearance = 0.25;
-  CHECK(gravity::trackClearanceRefusal(column(-2.25, -0.25), lo, hi,
-                                       clearance, "model", "pan")
+  CHECK(arm::trackClearanceRefusal(column(-2.25, -0.25), lo, hi, clearance,
+                                   "model", "pan")
             .empty());
-  const std::string below = gravity::trackClearanceRefusal(
+  const std::string below = arm::trackClearanceRefusal(
       column(-2.2578125, -1.0), lo, hi, clearance, "the model's", "pan");
   CHECK_THAT(below, ContainsSubstring("the motion takes the pan to -129.36 "
                                       "degrees (-2.2578 rad), below -128.92 "
@@ -349,41 +348,41 @@ TEST_CASE("x7_pd --track's clearance refusal names the run's joint",
                                       "of -143.24 degrees (the model's) plus "
                                       "the 14 degrees of clearance"));
   CHECK(below.find("elbow") == std::string::npos);
-  const std::string above = gravity::trackClearanceRefusal(
+  const std::string above = arm::trackClearanceRefusal(
       column(-2.0, -0.2421875), lo, hi, clearance, "the servo's", "flex");
   CHECK_THAT(above, ContainsSubstring("the motion takes the flex to -13.88 "
                                       "degrees (-0.2422 rad), above -14.32 "
                                       "degrees (-0.2500 rad): its upper limit "
                                       "of 0.00 degrees (the servo's) less the "
                                       "14 degrees of clearance"));
-  gravity::TrackColumn bad = column(-1.0, -0.5);
+  arm::TrackColumn bad = column(-1.0, -0.5);
   bad.finite = false;
-  CHECK_THAT(gravity::trackClearanceRefusal(bad, lo, hi, clearance, "model",
-                                            "wrist"),
-             ContainsSubstring("the motion gives the wrist a value that is "
-                               "not a number"));
+  CHECK_THAT(
+      arm::trackClearanceRefusal(bad, lo, hi, clearance, "model", "wrist"),
+      ContainsSubstring("the motion gives the wrist a value that is "
+                        "not a number"));
 }
 
 TEST_CASE("x7_pd --track's reference speed stays within half the speed stop",
           "[gravity][track]") {
-  CHECK(gravity::trackSpeedRefusal(column(-1.0, -0.5, 2.0), 4.0, "elbow")
+  CHECK(arm::trackSpeedRefusal(column(-1.0, -0.5, 2.0), 4.0, "elbow")
             .empty());
-  CHECK(gravity::trackSpeedRefusal(column(-1.0, -0.5, 0.25), 0.5, "elbow")
+  CHECK(arm::trackSpeedRefusal(column(-1.0, -0.5, 0.25), 0.5, "elbow")
             .empty());
   const std::string fast =
-      gravity::trackSpeedRefusal(column(-1.0, -0.5, 1.0000001), 2.0, "elbow");
+      arm::trackSpeedRefusal(column(-1.0, -0.5, 1.0000001), 2.0, "elbow");
   CHECK_THAT(fast, ContainsSubstring("the motion's peak elbow speed is 1.0000 "
                                      "rad/s, above 1.0000 rad/s: half the "
                                      "speed stop of 2 rad/s"));
   CHECK_THAT(
-      gravity::trackSpeedRefusal(column(-1.0, -0.5, 0.4), 0.75, "elbow"),
+      arm::trackSpeedRefusal(column(-1.0, -0.5, 0.4), 0.75, "elbow"),
       ContainsSubstring("above 0.3750 rad/s: half the speed stop of "
                         "0.75 rad/s"));
   // another joint: its name, the same figures
-  CHECK(gravity::trackSpeedRefusal(column(-1.0, -0.5, 2.0), 4.0, "tilt")
+  CHECK(arm::trackSpeedRefusal(column(-1.0, -0.5, 2.0), 4.0, "tilt")
             .empty());
   CHECK_THAT(
-      gravity::trackSpeedRefusal(column(-1.0, -0.5, 1.0000001), 2.0, "tilt"),
+      arm::trackSpeedRefusal(column(-1.0, -0.5, 1.0000001), 2.0, "tilt"),
       ContainsSubstring("the motion's peak tilt speed is 1.0000 rad/s, above "
                         "1.0000 rad/s: half the speed stop of 2 rad/s"));
 }
@@ -531,30 +530,30 @@ TEST_CASE("x7_pd --track's common home move is the longest of the joints' "
     INFO(set.what);
     double longest = 0.0;
     for (int i = 0; i < kArmJoints; ++i) {
-      longest = std::max(longest, gravity::trackHomeDurationS(set.d[i]));
+      longest = std::max(longest, arm::trackHomeDurationS(set.d[i]));
     }
-    CHECK(gravity::trackCommonHomeDurationS(set.d, kArmJoints) == longest);
+    CHECK(arm::trackCommonHomeDurationS(set.d, kArmJoints) == longest);
     // with other peaks too
     double slow = 0.0;
     for (int i = 0; i < kArmJoints; ++i) {
-      slow = std::max(slow, gravity::trackHomeDurationS(set.d[i], 0.125, 0.5));
+      slow = std::max(slow, arm::trackHomeDurationS(set.d[i], 0.125, 0.5));
     }
-    CHECK(gravity::trackCommonHomeDurationS(set.d, kArmJoints, 0.125, 0.5) ==
+    CHECK(arm::trackCommonHomeDurationS(set.d, kArmJoints, 0.125, 0.5) ==
           slow);
   }
   // one joint is the single-joint duration; none is the floor
   for (double d : {0.0, 0.05, -0.5, 1.0}) {
-    CHECK(gravity::trackCommonHomeDurationS(&d, 1) ==
-          gravity::trackHomeDurationS(d));
+    CHECK(arm::trackCommonHomeDurationS(&d, 1) ==
+          arm::trackHomeDurationS(d));
   }
-  CHECK(gravity::trackCommonHomeDurationS(nullptr, 0) ==
-        gravity::kTrackHomeMinS);
+  CHECK(arm::trackCommonHomeDurationS(nullptr, 0) ==
+        arm::kTrackHomeMinS);
   // the regimes, by the formula's own terms
-  CHECK(gravity::trackCommonHomeDurationS(kDistanceSets[1].d, kArmJoints) ==
-        gravity::kTrackHomeMinS);
-  CHECK(gravity::trackCommonHomeDurationS(kDistanceSets[2].d, kArmJoints) ==
+  CHECK(arm::trackCommonHomeDurationS(kDistanceSets[1].d, kArmJoints) ==
+        arm::kTrackHomeMinS);
+  CHECK(arm::trackCommonHomeDurationS(kDistanceSets[2].d, kArmJoints) ==
         std::sqrt((10.0 / std::sqrt(3.0)) * 0.05 / elbow::kTrackHomePeakAccel));
-  CHECK(gravity::trackCommonHomeDurationS(kDistanceSets[3].d, kArmJoints) ==
+  CHECK(arm::trackCommonHomeDurationS(kDistanceSets[3].d, kArmJoints) ==
         (15.0 / 8.0) * 0.75 / elbow::kTrackHomePeakSpeed);
 }
 
@@ -574,20 +573,20 @@ TEST_CASE("x7_pd --track's common home move lasts what JointPd's lasts with "
     double seen[kArmJoints];
     const double pd_home =
         sevenJointHomeDuration(model, map, anchors, set.d, seen);
-    CHECK(gravity::trackCommonHomeDurationS(seen, kArmJoints) == pd_home);
-    gravity::TrackJointStart joints[kArmJoints];
+    CHECK(arm::trackCommonHomeDurationS(seen, kArmJoints) == pd_home);
+    arm::TrackJointStart joints[kArmJoints];
     for (int i = 0; i < kArmJoints; ++i) {
       joints[i].anchor = anchors[i];
       joints[i].lo = -3.0;
       joints[i].hi = 3.0;
       joints[i].first = anchors[i] + set.d[i];
     }
-    const gravity::TrackStartDecision d =
-        gravity::decideCommonTrackStart(joints, kArmJoints, 2.0, 50.0);
+    const arm::TrackStartDecision d =
+        arm::decideCommonTrackStart(joints, kArmJoints, 2.0, 50.0);
     CHECK(d.refused == 0);
     CHECK(d.joint == -1);
     CHECK(d.home_s == pd_home);
-    CHECK(d.needed_s == gravity::trackNeededWindowS(pd_home, 2.0));
+    CHECK(d.needed_s == arm::trackNeededWindowS(pd_home, 2.0));
   }
 }
 
@@ -595,10 +594,10 @@ TEST_CASE("x7_pd --track's common home move from the taught motion's "
           "release takes 4 pi s",
           "[gravity][track][track_all]") {
   const double* d = kDistanceSets[4].d;
-  const double T = gravity::trackCommonHomeDurationS(d, kArmJoints);
+  const double T = arm::trackCommonHomeDurationS(d, kArmJoints);
   // The shoulder pan's 96 degrees decide at the peak speed: 15/8 of 96
   // degrees is 180, pi rad at 0.25 rad/s.
-  CHECK(T == gravity::trackHomeDurationS(d[0]));
+  CHECK(T == arm::trackHomeDurationS(d[0]));
   CHECK(T == (15.0 / 8.0) * d[0] / elbow::kTrackHomePeakSpeed);
   CHECK_THAT(T, WithinAbs(4.0 * M_PI, 1e-12));
   // 12.566 s: 12.56 cut to two decimals, 12.57 as the app's %.2f prints it
@@ -610,7 +609,7 @@ TEST_CASE("x7_pd --track's common home move from the taught motion's "
   // every other joint's own move is shorter
   for (int i = 1; i < kArmJoints; ++i) {
     INFO("joint " << i);
-    CHECK(gravity::trackHomeDurationS(d[i]) < T - 7.0);
+    CHECK(arm::trackHomeDurationS(d[i]) < T - 7.0);
   }
 }
 
@@ -620,8 +619,8 @@ TEST_CASE("x7_pd --track's common home move from the taught motion's "
 // longest), joint 2 0.0625 rad back (0.60 s, the acceleration deciding).
 namespace {
 constexpr double kLo = -2.5, kHi = -0.25, kMotion = 3.0;
-gravity::TrackJointStart startOf(double anchor, double first) {
-  gravity::TrackJointStart j;
+arm::TrackJointStart startOf(double anchor, double first) {
+  arm::TrackJointStart j;
   j.anchor = anchor;
   j.lo = kLo;
   j.hi = kHi;
@@ -633,11 +632,11 @@ gravity::TrackJointStart startOf(double anchor, double first) {
 TEST_CASE("x7_pd --track on several joints starts when every anchor is "
           "inside and the common move fits",
           "[gravity][track][track_all]") {
-  const gravity::TrackJointStart joints[] = {
+  const arm::TrackJointStart joints[] = {
       startOf(-1.5, -1.375), startOf(-2.0, -1.5), startOf(-1.0, -1.0625)};
   // 3 + 3.75 + 1 + 3 + 1 = 11.75 s, exactly enough
-  const gravity::TrackStartDecision d =
-      gravity::decideCommonTrackStart(joints, 3, kMotion, 11.75);
+  const arm::TrackStartDecision d =
+      arm::decideCommonTrackStart(joints, 3, kMotion, 11.75);
   CHECK(d.refused == 0);
   CHECK(d.joint == -1);
   CHECK(d.home_joint == 1);
@@ -646,40 +645,39 @@ TEST_CASE("x7_pd --track on several joints starts when every anchor is "
   CHECK(d.needed_s == 11.75);
   // the joints' own moves, the longest of them the common one
   const double dist[] = {0.125, 0.5, -0.0625};
-  CHECK(d.home_s == gravity::trackCommonHomeDurationS(dist, 3));
-  CHECK(gravity::trackHomeDurationS(0.125) == 0.9375);
-  CHECK(gravity::trackHomeDurationS(-0.0625) ==
+  CHECK(d.home_s == arm::trackCommonHomeDurationS(dist, 3));
+  CHECK(arm::trackHomeDurationS(0.125) == 0.9375);
+  CHECK(arm::trackHomeDurationS(-0.0625) ==
         std::sqrt((10.0 / std::sqrt(3.0)) * 0.0625));
   // the farthest joint of either sign, wherever it stands; the first of two
   // equally far
-  const gravity::TrackJointStart back[] = {
+  const arm::TrackJointStart back[] = {
       startOf(-1.5, -1.375), startOf(-1.0, -1.0625), startOf(-1.5, -2.25)};
-  const gravity::TrackStartDecision b =
-      gravity::decideCommonTrackStart(back, 3, kMotion, 50.0);
+  const arm::TrackStartDecision b =
+      arm::decideCommonTrackStart(back, 3, kMotion, 50.0);
   CHECK(b.refused == 0);
   CHECK(b.home_joint == 2);
   CHECK(b.distance == -0.75);
   CHECK(b.home_s == (15.0 / 8.0) * 0.75 / elbow::kTrackHomePeakSpeed);
-  const gravity::TrackJointStart tie[] = {startOf(-1.5, -1.25),
-                                          startOf(-1.0, -1.25)};
-  CHECK(gravity::decideCommonTrackStart(tie, 2, kMotion, 50.0).home_joint ==
+  const arm::TrackJointStart tie[] = {startOf(-1.5, -1.25),
+                                      startOf(-1.0, -1.25)};
+  CHECK(arm::decideCommonTrackStart(tie, 2, kMotion, 50.0).home_joint ==
         0);
   // every joint on its first frame: the floor, the CLI's own figure
-  const gravity::TrackJointStart on[] = {startOf(-1.5, -1.5),
-                                         startOf(-2.0, -2.0)};
-  const gravity::TrackStartDecision o =
-      gravity::decideCommonTrackStart(on, 2, kMotion, 8.2);
+  const arm::TrackJointStart on[] = {startOf(-1.5, -1.5), startOf(-2.0, -2.0)};
+  const arm::TrackStartDecision o =
+      arm::decideCommonTrackStart(on, 2, kMotion, 8.2);
   CHECK(o.refused == 0);
-  CHECK(o.home_s == gravity::kTrackHomeMinS);
+  CHECK(o.home_s == arm::kTrackHomeMinS);
   CHECK(o.needed_s ==
-        gravity::trackNeededWindowS(gravity::kTrackHomeMinS, kMotion));
+        arm::trackNeededWindowS(arm::kTrackHomeMinS, kMotion));
   CHECK(o.home_joint == 0);
   CHECK(o.distance == 0.0);
   // one joint is decideTrackStart's decision, with the joint named
-  const gravity::TrackStartDecision one =
-      gravity::decideCommonTrackStart(joints + 1, 1, kMotion, 11.75);
-  const gravity::TrackStartDecision single =
-      gravity::decideTrackStart(-2.0, kLo, kHi, -1.5, kMotion, 11.75);
+  const arm::TrackStartDecision one =
+      arm::decideCommonTrackStart(joints + 1, 1, kMotion, 11.75);
+  const arm::TrackStartDecision single =
+      arm::decideTrackStart(-2.0, kLo, kHi, -1.5, kMotion, 11.75);
   CHECK(one.refused == single.refused);
   CHECK(one.distance == single.distance);
   CHECK(one.home_s == single.home_s);
@@ -697,10 +695,10 @@ TEST_CASE("x7_pd --track on several joints is refused naming the joint "
   // a number: refused 1 naming it, nothing else computed
   for (double anchor : {-0.2421875, -2.5078125, std::nan("")}) {
     INFO("anchor " << anchor);
-    const gravity::TrackJointStart joints[] = {
+    const arm::TrackJointStart joints[] = {
         startOf(-1.5, -1.375), startOf(-2.0, -1.5), startOf(anchor, -1.0)};
-    const gravity::TrackStartDecision d =
-        gravity::decideCommonTrackStart(joints, 3, kMotion, 50.0);
+    const arm::TrackStartDecision d =
+        arm::decideCommonTrackStart(joints, 3, kMotion, 50.0);
     CHECK(d.refused == 1);
     CHECK(d.joint == 2);
     CHECK(d.home_joint == -1);
@@ -709,19 +707,18 @@ TEST_CASE("x7_pd --track on several joints is refused naming the joint "
     CHECK(d.needed_s == 0.0);
   }
   // two outside: the first is named; a window too short does not matter
-  const gravity::TrackJointStart two[] = {
+  const arm::TrackJointStart two[] = {
       startOf(-1.5, -1.375), startOf(-3.0, -1.5), startOf(0.5, -1.0)};
-  const gravity::TrackStartDecision d =
-      gravity::decideCommonTrackStart(two, 3, kMotion, 1.0);
+  const arm::TrackStartDecision d =
+      arm::decideCommonTrackStart(two, 3, kMotion, 1.0);
   CHECK(d.refused == 1);
   CHECK(d.joint == 1);
   // exactly on a limit is inside
-  const gravity::TrackJointStart edges[] = {startOf(kLo, -1.5),
-                                            startOf(kHi, -1.0)};
-  CHECK(gravity::decideCommonTrackStart(edges, 2, kMotion, 50.0).refused == 0);
+  const arm::TrackJointStart edges[] = {startOf(kLo, -1.5), startOf(kHi, -1.0)};
+  CHECK(arm::decideCommonTrackStart(edges, 2, kMotion, 50.0).refused == 0);
   // no joint at all: refused 1, no joint named
-  const gravity::TrackStartDecision none =
-      gravity::decideCommonTrackStart(nullptr, 0, kMotion, 50.0);
+  const arm::TrackStartDecision none =
+      arm::decideCommonTrackStart(nullptr, 0, kMotion, 50.0);
   CHECK(none.refused == 1);
   CHECK(none.joint == -1);
   CHECK(none.home_s == 0.0);
@@ -730,11 +727,11 @@ TEST_CASE("x7_pd --track on several joints is refused naming the joint "
 TEST_CASE("x7_pd --track on several joints is refused when the common home "
           "move does not fit in the window",
           "[gravity][track][track_all]") {
-  const gravity::TrackJointStart joints[] = {
+  const arm::TrackJointStart joints[] = {
       startOf(-1.5, -1.375), startOf(-2.0, -1.5), startOf(-1.0, -1.0625)};
   // short by a bit: refused 2, with the common move and the window it needs
-  const gravity::TrackStartDecision d =
-      gravity::decideCommonTrackStart(joints, 3, kMotion, 11.749999);
+  const arm::TrackStartDecision d =
+      arm::decideCommonTrackStart(joints, 3, kMotion, 11.749999);
   CHECK(d.refused == 2);
   CHECK(d.joint == -1);
   CHECK(d.home_joint == 1);
@@ -743,15 +740,15 @@ TEST_CASE("x7_pd --track on several joints is refused when the common home "
   CHECK(d.needed_s == 11.75);
   // in a window of 10 s joint 0 alone would fit (8.9375 s) and so would
   // joint 2; together with joint 1 the track does not
-  CHECK(gravity::decideTrackStart(-1.5, kLo, kHi, -1.375, kMotion, 10.0)
+  CHECK(arm::decideTrackStart(-1.5, kLo, kHi, -1.375, kMotion, 10.0)
             .refused == 0);
-  CHECK(gravity::decideTrackStart(-1.0, kLo, kHi, -1.0625, kMotion, 10.0)
+  CHECK(arm::decideTrackStart(-1.0, kLo, kHi, -1.0625, kMotion, 10.0)
             .refused == 0);
-  const gravity::TrackStartDecision ten =
-      gravity::decideCommonTrackStart(joints, 3, kMotion, 10.0);
+  const arm::TrackStartDecision ten =
+      arm::decideCommonTrackStart(joints, 3, kMotion, 10.0);
   CHECK(ten.refused == 2);
   CHECK(ten.home_s == 3.75);
-  const gravity::TrackJointStart without_1[] = {joints[0], joints[2]};
-  CHECK(gravity::decideCommonTrackStart(without_1, 2, kMotion, 10.0).refused ==
+  const arm::TrackJointStart without_1[] = {joints[0], joints[2]};
+  CHECK(arm::decideCommonTrackStart(without_1, 2, kMotion, 10.0).refused ==
         0);
 }

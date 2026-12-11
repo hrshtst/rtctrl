@@ -1,4 +1,4 @@
-// The non-blocking operator console (apps/common/operator_console.hpp,
+// The non-blocking operator console (rtctrl/util/operator_console.hpp,
 // x7_float --loop reply): what each kind of standard output does with a
 // line written from a control thread that must never wait, measured here
 // on real pipes, pseudo-terminals, sockets, files and /dev/null.
@@ -18,7 +18,9 @@
 #include <string>
 #include <thread>
 
-#include "common/operator_console.hpp"
+#include "rtctrl/util/operator_console.hpp"
+
+using rtctrl::util::OperatorConsole;
 
 namespace {
 
@@ -28,7 +30,7 @@ bool blocking(int fd) { return (::fcntl(fd, F_GETFL) & O_NONBLOCK) == 0; }
 
 // Writes 4 kB lines until the console refuses one; the bytes accepted. A
 // refusal must come at once (a blocking write would hang the test).
-std::size_t fill(x7::OperatorConsole& console) {
+std::size_t fill(OperatorConsole& console) {
   const std::string chunk(4096, 'x');
   std::size_t total = 0;
   for (int i = 0; i < 1000; ++i) {
@@ -86,10 +88,10 @@ TEST_CASE("a pipe console: whole lines, and a full pipe refuses without "
           "[x7][console]") {
   int p[2];
   REQUIRE(::pipe(p) == 0);
-  x7::OperatorConsole console;
+  OperatorConsole console;
   std::string why;
   REQUIRE(console.open(p[1], &why));
-  CHECK(console.kind() == x7::OperatorConsole::Kind::kPipe);
+  CHECK(console.kind() == OperatorConsole::Kind::kPipe);
   // Its own description: the original write end stays blocking.
   CHECK(blocking(p[1]));
   std::size_t written = 0;
@@ -126,7 +128,7 @@ TEST_CASE("a pipe with no reader fails the write without a SIGPIPE death",
   REQUIRE(::sigaction(SIGPIPE, &default_action, &old_action) == 0);
   int p[2];
   REQUIRE(::pipe(p) == 0);
-  x7::OperatorConsole console;
+  OperatorConsole console;
   std::string why;
   REQUIRE(console.open(p[1], &why));
   ::close(p[0]);
@@ -143,10 +145,10 @@ TEST_CASE("a pseudo-terminal console: written without blocking, refused "
           "when stopped or full",
           "[x7][console]") {
   Pty pty;
-  x7::OperatorConsole console;
+  OperatorConsole console;
   std::string why;
   REQUIRE(console.open(pty.slave, &why));
-  CHECK(console.kind() == x7::OperatorConsole::Kind::kTerminal);
+  CHECK(console.kind() == OperatorConsole::Kind::kTerminal);
   CHECK(blocking(pty.slave));
   REQUIRE(console.writeLine("line\n", 5));
   // Accepted is all the writer learns: the line is there for the master
@@ -197,10 +199,10 @@ TEST_CASE("a socket console: a full buffer refuses without blocking",
           "[x7][console]") {
   int s[2];
   REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0);
-  x7::OperatorConsole console;
+  OperatorConsole console;
   std::string why;
   REQUIRE(console.open(s[0], &why));
-  CHECK(console.kind() == x7::OperatorConsole::Kind::kSocket);
+  CHECK(console.kind() == OperatorConsole::Kind::kSocket);
   CHECK(blocking(s[0]));  // send(MSG_DONTWAIT): no flag change
   REQUIRE(console.writeLine("line\n", 5));
   char buf[16];
@@ -220,9 +222,9 @@ TEST_CASE("a regular file is refused, /dev/null is accepted",
   {
     std::FILE* file = std::tmpfile();
     REQUIRE(file != nullptr);
-    x7::OperatorConsole console;
+    OperatorConsole console;
     CHECK_FALSE(console.open(::fileno(file), &why));
-    CHECK(console.kind() == x7::OperatorConsole::Kind::kNone);
+    CHECK(console.kind() == OperatorConsole::Kind::kNone);
     CHECK(why.find("regular file") != std::string::npos);
     CHECK(why.find("tee") != std::string::npos);
     CHECK_FALSE(console.writeLine("line\n", 5));
@@ -232,9 +234,9 @@ TEST_CASE("a regular file is refused, /dev/null is accepted",
   }
   const int null = ::open("/dev/null", O_WRONLY);
   REQUIRE(null >= 0);
-  x7::OperatorConsole sink;
+  OperatorConsole sink;
   REQUIRE(sink.open(null, &why));
-  CHECK(sink.kind() == x7::OperatorConsole::Kind::kNull);
+  CHECK(sink.kind() == OperatorConsole::Kind::kNull);
   const std::string big(1 << 20, 'x');
   const auto start = Clock::now();
   for (int i = 0; i < 64; ++i) CHECK(sink.writeLine(big.data(), big.size()));
@@ -245,7 +247,7 @@ TEST_CASE("a regular file is refused, /dev/null is accepted",
 TEST_CASE("an unsupported standard output is refused", "[x7][console]") {
   std::string why;
   {
-    x7::OperatorConsole console;
+    OperatorConsole console;
     int p[2];
     REQUIRE(::pipe(p) == 0);
     ::close(p[1]);
@@ -256,11 +258,11 @@ TEST_CASE("an unsupported standard output is refused", "[x7][console]") {
   for (const char* path : {".", "/dev/zero"}) {
     const int fd = ::open(path, O_RDONLY);
     REQUIRE(fd >= 0);
-    x7::OperatorConsole console;
+    OperatorConsole console;
     CHECK_FALSE(console.open(fd, &why));
     CHECK(why.find("cannot be written without blocking") !=
           std::string::npos);
-    CHECK(console.kind() == x7::OperatorConsole::Kind::kNone);
+    CHECK(console.kind() == OperatorConsole::Kind::kNone);
     ::close(fd);
   }
 }

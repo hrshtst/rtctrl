@@ -63,7 +63,14 @@ add_executable(unit_tests
   unit/dxl_parameters_test.cpp
   unit/baud_switch_test.cpp
   unit/x7_common_test.cpp
-  unit/operator_console_test.cpp)
+  unit/key_reader_test.cpp
+  unit/operator_console_test.cpp
+  unit/current_start_test.cpp
+  unit/reply_paced_1khz_test.cpp
+  unit/motion_envelope_config_test.cpp
+  unit/joint_pd_setup_test.cpp
+  unit/stop_signal_test.cpp
+  unit/cycle_log_test.cpp)
 target_link_libraries(unit_tests PRIVATE rtctrl::rtctrl Catch2::Catch2WithMain)
 # track_common_test preserves the backed-up practical app orchestration
 # (settle gate and latency verification) directly from apps.
@@ -286,7 +293,10 @@ catch_discover_tests(integration_tests
 # and the loop's 10 ms stop rule, which a normally scheduled emulator meets
 # only without the parallel suite's load (observed 2026-11-28 under
 # ctest -j 8: a read failed before the scripted fault).
-add_executable(reply_paced_pty_tests integration/reply_paced_pty_test.cpp)
+# arm::CurrentSession's tests (current_session_pty_test.cpp) run a session
+# on the same loop and share the executable.
+add_executable(reply_paced_pty_tests integration/reply_paced_pty_test.cpp
+  integration/current_session_pty_test.cpp)
 target_link_libraries(reply_paced_pty_tests PRIVATE rtctrl::rtctrl
   Catch2::Catch2WithMain)
 catch_discover_tests(reply_paced_pty_tests

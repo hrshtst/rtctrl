@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "common/gap_arm.hpp"
+#include "rtctrl/arm/gap_arm.hpp"
 #include "rtctrl/arm/runner.hpp"
 
 namespace arm = rtctrl::arm;
@@ -69,7 +69,7 @@ struct Sample {
 
 // `cycles` cycles of read, write tau[0] = cycle index, step; returns the
 // sample read at the top of each cycle plus one final read.
-std::vector<Sample> drive(x7::GapArm& gap, int cycles) {
+std::vector<Sample> drive(arm::GapArm& gap, int cycles) {
   std::vector<Sample> samples;
   arm::JointState state;
   arm::JointCommand cmd;
@@ -115,7 +115,7 @@ struct HoldController : arm::Controller {
 TEST_CASE("a gap step advances 1 + n periods with the command held",
           "[gap_arm]") {
   TickArm inner;
-  x7::GapArm gap(inner, std::vector<x7::ScheduledGap>{{2, 2}});
+  arm::GapArm gap(inner, std::vector<arm::ScheduledGap>{{2, 2}});
   const auto samples = drive(gap, 5);
   // the read after cycle 2 jumps 3 periods, its sequence by one
   CHECK(periods(samples) == std::vector<long>{1, 1, 3, 1, 1});
@@ -136,8 +136,8 @@ TEST_CASE("a gap step advances 1 + n periods with the command held",
 TEST_CASE("the schedule is honoured in any order and nowhere else",
           "[gap_arm]") {
   TickArm inner;
-  x7::GapArm gap(inner,
-                 std::vector<x7::ScheduledGap>{{5, 3}, {1, 1}, {6, 1}});
+  arm::GapArm gap(inner,
+                  std::vector<arm::ScheduledGap>{{5, 3}, {1, 1}, {6, 1}});
   const auto samples = drive(gap, 9);
   CHECK(periods(samples) ==
         std::vector<long>{1, 2, 1, 1, 1, 4, 2, 1, 1});
@@ -152,7 +152,7 @@ TEST_CASE("the schedule is honoured in any order and nowhere else",
 TEST_CASE("an empty schedule forwards everything unchanged",
           "[gap_arm]") {
   TickArm inner;
-  x7::GapArm gap(inner, std::vector<x7::ScheduledGap>{});
+  arm::GapArm gap(inner, std::vector<arm::ScheduledGap>{});
   CHECK(gap.dof() == inner.dof());
   CHECK(gap.dt() == kDt);
   const auto samples = drive(gap, 4);
@@ -174,7 +174,7 @@ TEST_CASE("a failed inner step inside a gap fails the step",
           "[gap_arm]") {
   TickArm inner;
   inner.fail_step_at = 4;  // the second extra step of cycle 2's gap
-  x7::GapArm gap(inner, std::vector<x7::ScheduledGap>{{2, 3}});
+  arm::GapArm gap(inner, std::vector<arm::ScheduledGap>{{2, 3}});
   arm::JointState state;
   arm::JointCommand cmd;
   for (int k = 0; k < 2; ++k) {
@@ -188,35 +188,35 @@ TEST_CASE("a failed inner step inside a gap fails the step",
 
 TEST_CASE("invalid gap parameters are rejected", "[gap_arm]") {
   TickArm inner;
-  using Schedule = std::vector<x7::ScheduledGap>;
-  CHECK_THROWS_AS(x7::GapArm(inner, Schedule{{3, 0}}),
+  using Schedule = std::vector<arm::ScheduledGap>;
+  CHECK_THROWS_AS(arm::GapArm(inner, Schedule{{3, 0}}),
                   std::invalid_argument);
-  CHECK_THROWS_AS(x7::GapArm(inner, Schedule{{-1, 1}}),
+  CHECK_THROWS_AS(arm::GapArm(inner, Schedule{{-1, 1}}),
                   std::invalid_argument);
-  CHECK_THROWS_AS(x7::GapArm(inner, Schedule{{4, 1}, {4, 2}}),
+  CHECK_THROWS_AS(arm::GapArm(inner, Schedule{{4, 1}, {4, 2}}),
                   std::invalid_argument);
-  CHECK_THROWS_AS(x7::GapArm(inner, x7::RandomGaps{1, 0.5, 1, 3}),
+  CHECK_THROWS_AS(arm::GapArm(inner, arm::RandomGaps{1, 0.5, 1, 3}),
                   std::invalid_argument);
-  CHECK_THROWS_AS(x7::GapArm(inner, x7::RandomGaps{1, 100.0, 0, 3}),
+  CHECK_THROWS_AS(arm::GapArm(inner, arm::RandomGaps{1, 100.0, 0, 3}),
                   std::invalid_argument);
-  CHECK_THROWS_AS(x7::GapArm(inner, x7::RandomGaps{1, 100.0, 3, 2}),
+  CHECK_THROWS_AS(arm::GapArm(inner, arm::RandomGaps{1, 100.0, 3, 2}),
                   std::invalid_argument);
 }
 
 TEST_CASE("seeded gaps are deterministic and within their bounds",
           "[gap_arm]") {
-  const x7::RandomGaps spec{7, 10.0, 1, 3};
-  const auto runOnce = [](const x7::RandomGaps& random,
+  const arm::RandomGaps spec{7, 10.0, 1, 3};
+  const auto runOnce = [](const arm::RandomGaps& random,
                           std::vector<Sample>* samples) {
     TickArm inner;
-    x7::GapArm gap(inner, random);
+    arm::GapArm gap(inner, random);
     *samples = drive(gap, 2000);
     return gap.injected();
   };
   std::vector<Sample> a_samples, b_samples, c_samples;
   const auto a = runOnce(spec, &a_samples);
   const auto b = runOnce(spec, &b_samples);
-  x7::RandomGaps other = spec;
+  arm::RandomGaps other = spec;
   other.seed = 8;
   const auto c = runOnce(other, &c_samples);
 
@@ -262,7 +262,7 @@ TEST_CASE("through the runner a gap is a long measured interval, not a "
   {
     // 3 extra periods: a 4 ms interval, accepted and not long
     TickArm inner;
-    x7::GapArm gap(inner, std::vector<x7::ScheduledGap>{{10, 3}});
+    arm::GapArm gap(inner, std::vector<arm::ScheduledGap>{{10, 3}});
     arm::RunReport report;
     CHECK(arm::run(gap, ctl, 0.05, nullptr, &report, policy));
     CHECK(report.long_intervals == 0);
@@ -272,7 +272,7 @@ TEST_CASE("through the runner a gap is a long measured interval, not a "
   {
     // 6 extra periods: a 7 ms interval, counted as long
     TickArm inner;
-    x7::GapArm gap(inner, std::vector<x7::ScheduledGap>{{10, 6}});
+    arm::GapArm gap(inner, std::vector<arm::ScheduledGap>{{10, 6}});
     arm::RunReport report;
     CHECK(arm::run(gap, ctl, 0.05, nullptr, &report, policy));
     CHECK(report.long_intervals == 1);
@@ -281,7 +281,7 @@ TEST_CASE("through the runner a gap is a long measured interval, not a "
   {
     // 11 extra periods: a 12 ms interval stops the run in the next cycle
     TickArm inner;
-    x7::GapArm gap(inner, std::vector<x7::ScheduledGap>{{10, 11}});
+    arm::GapArm gap(inner, std::vector<arm::ScheduledGap>{{10, 11}});
     arm::RunReport report;
     CHECK_FALSE(arm::run(gap, ctl, 0.05, nullptr, &report, policy));
     CHECK(report.end == arm::RunEnd::kSampleInterval);
