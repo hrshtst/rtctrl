@@ -851,6 +851,23 @@ set_tests_properties(x7_float_reply_smoke PROPERTIES
   RUN_SERIAL TRUE
   LABELS integration)
 
+# examples/x7_float_1khz (a program of one's own on the reply-paced 1 kHz
+# loop: arm::CurrentSession, the 1 kHz preset, arm::runReplyPaced, the
+# motion stop, the stop signal, the key reader and arm::CycleLog) over the
+# pty emulator: the refusals before the bus, a float ended by the time, by
+# ENTER and by SIGINT, and the motion stop on a carried wrist. About 20 s.
+# RUN_SERIAL for the reason x7_float_reply_smoke's is.
+add_test(NAME x7_float_1khz_example_smoke
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/float_1khz_example_smoke.sh
+          $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_float_1khz>
+          $<TARGET_FILE:dxl_inspect>
+          ${CMAKE_BINARY_DIR}/float_1khz_example_smoke)
+set_tests_properties(x7_float_1khz_example_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "float 1 kHz example smoke OK"
+  RUN_SERIAL TRUE
+  LABELS integration)
+
 # x7_pd (a joint PD on x7_float's skeleton) over the pty emulator, one
 # script for both loops: a hold ended by the operator, a move whose window
 # completes, the marker timeout, a motion refused for lack of room at the
