@@ -972,7 +972,7 @@ The project position is unchanged: the proper form stays in simulation.
 | Scheme | What is learned | Persists between trials | Transfers to a new trajectory | What the cited papers prove | What the position form adds | Status here |
 |---|---|---|---|---|---|---|
 | ILC (Arimoto) | offset signal $\delta(t)$ | $\delta(t)$ | no | convergence without gravity or with direct compensation; no delay | advance $\Delta$, zero-phase $Q$, identical start | simulation acceptance done ([verdict](#the-plan-and-its-verdict)); on the arm, demonstrated on one taught reference on 2026-11-12: aggregate RMS 20.34 to 2.09 mrad over five updates ([hardware demonstration](#hardware-demonstration)) |
-| FEL (Kawato), trial-wise | regressor weights $w$ | $w$ | yes, within the regressors' span | open-loop identifier converges in mean; no closed-loop proof | position-unit regressors, delayed pairing, batch update | simulation acceptance done ([results](#feedback-error-learning-between-trials)); hardware stage prepared, not run ([hardware demonstration](#hardware-demonstration)) |
+| FEL (Kawato), trial-wise | regressor weights $w$ | $w$ | yes, within the regressors' span | open-loop identifier converges in mean; no closed-loop proof | position-unit regressors, delayed pairing, batch update | simulation acceptance done ([results](#feedback-error-learning-between-trials)); on the arm, run on one taught reference on 2026-12-11: aggregate RMS 19.311 to 3.838 mrad over five updates, one series; transfer of the weights to another reference not tested ([hardware demonstration](#hardware-demonstration)) |
 | Slotine and Li, desired-compensation form | parameters $\hat a$ | $\hat a$ | yes | stability with large gains and an auxiliary term (Sadegh and Horowitz) | servo PD as $-K_D s$, $D\dot q_d$ regressor | in the loop: works in simulation within a narrow stability window, not proposed for hardware ([study](#slotine-and-li-in-simulation)); between trials it is the FEL update |
 | Slotine and Li, proper form | parameters $\hat a$ | $\hat a$ | yes | Lyapunov stability for torque input, rigid model, no delay | host-side feedback through the 100 Hz lag | simulation only: in-loop adaptation drives the offset to its clamp for every $\Lambda > 0$ tested, while fixed physical weights are stable ([study](#slotine-and-li-in-simulation)) |
 
@@ -1114,6 +1114,11 @@ transfer to another motion was tested
 Slotine and Li has no hardware result, and neither of its forms is proposed
 for hardware
 ([Slotine and Li in simulation](#slotine-and-li-in-simulation)).
+
+**The settings.** The settings of both series next to the library defaults,
+why they were chosen, what each one does and what to watch at every update
+are collected in the usage guide's
+[choosing the settings](../guide/usage.md#choosing-the-settings).
 
 ## References
 

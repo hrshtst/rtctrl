@@ -974,11 +974,14 @@ convention and their limits are in the
 This section is the workflow in simulation, with `x7_follow_sim`. On the
 physical arm, learned offsets have been applied under the
 [learning trials](../hardware/learning-trials.md) procedure, which
-demonstrated ILC on one taught reference on 2026-11-12 (see the note's
+demonstrated ILC on one taught reference on 2026-11-12 and ran feedback-error
+learning on the same reference on 2026-12-11 (see the note's
 [hardware demonstration](../theory/learning-control.md#hardware-demonstration)
 and [comparison](../theory/learning-control.md#comparison)); what the simulation
 showed is in the note's
 [simulation acceptance](../theory/learning-control.md#simulation-acceptance).
+The settings those two series used, and how to choose them, are in
+[choosing the settings](#choosing-the-settings).
 
 #### The follower with an offset
 
@@ -1244,6 +1247,12 @@ are errors that name the key:
 | `fel.regressors.smooth_sigma_s` | `0.04` | zero-phase Gaussian smoothing of the reference [s] (0 = none) |
 | `fel.regressors.coulomb_v0_rad_s` | `0.05` | speed scale of the regressor `tanh(dq / v0)` [rad/s], > 0 |
 
+These are the library's defaults, not recommendations. The values used on the
+arm differ from them (for ILC in `phi`, which is 0, ILC off, by default; for
+feedback-error learning in the step, the gain and the regressor smoothing),
+and are listed with their reasons in
+[choosing the settings](#choosing-the-settings).
+
 `phi` and `psi_s` are one number for the seven arm joints, or an array of all
 eight canonical joints whose gripper entry (the last) is 0: the gripper is
 never learned. ILC is off until they are set: with both 0 on every joint (the
@@ -1401,6 +1410,248 @@ lineage only: the emulated servo has no gravity or dynamics.
   same reference; that offset's parent is the weights file. `synth` applies
   trained weights to another reference: the transfer test. The scheme removes
   only what the regressors can express.
+
+#### Choosing the settings
+
+This is a practical guide to the settings of a learning series, drawn from
+the two series run on the arm. The procedure for the arm is the
+[learning trials](../hardware/learning-trials.md) page, which this section
+does not repeat.
+
+**What the evidence covers.** One arm, one taught reference, and one series
+per method with five updates each: ILC on 2026-11-12, feedback-error learning
+on 2026-12-11. The values below are the ones that worked there, not tuned
+optima and not defaults. Statements that rest on the simulation or on offline
+predictions say so; a simulation pass is necessary, never sufficient.
+
+**ILC**, the second series of 2026-11-12
+([H1 of the second series](../hardware/learning-trials.md#h1-of-the-second-series)):
+
+| Key | Library default | Used on the arm |
+|---|---|---|
+| `ilc.phi` | `0.0` (ILC off) | `0.5` |
+| `ilc.psi_s` | `0.0` | `0.0` |
+| `ilc.advance_s` | `0.05` s | `0.05` s |
+| `ilc.cutoff_hz` | `2.0` Hz | `2.0` Hz |
+| `ilc.max_trial_step_rad` | `0.05` rad | `0.05` rad |
+| `limits.max_offset_rad`, `limits.max_offset_rate_rad_s` | `0.15` rad, `0.5` rad/s | the defaults; the follow configuration's `[learning]` limits equal to them |
+
+Outcome: the aggregate RMS fell at every trial, from 20.340 to 2.094 mrad
+in five updates. The largest rate of offsets 1 to 5 was 0.147, 0.220, 0.258,
+0.278 and 0.286 rad/s, growing by less at every update; the trial-step clamp
+acted only in the first update, on 12 samples of the elbow.
+
+**Feedback-error learning**, the third series of 2026-12-11
+([H2 of the third series](../hardware/learning-trials.md#h2-of-the-third-series)):
+
+| Key | Library default | Used on the arm |
+|---|---|---|
+| `fel.step` | `"normalised-gradient"` | `"least-squares"` |
+| `fel.gain` | `0.2` | `0.5` |
+| `fel.regressors.smooth_sigma_s` | `0.04` s | `0.25` s |
+| every other `[fel]` and `[fel.regressors]` key, and `[limits]` | as in the [learn configuration table](#the-learning-tool) | the defaults |
+
+Outcome: the aggregate RMS fell at every trial, from 19.311 to 3.838 mrad
+in five updates. The largest rate of offsets 1 to 5 was 0.149, 0.272, 0.363,
+0.429 and 0.474 rad/s: larger at every update, and still rising at the last
+(see what to read at every update, below).
+
+!!! warning "The feedback-error learning defaults are not the values used on the arm"
+    The defaults `step = "normalised-gradient"`, `gain = 0.2` and
+    `regressors.smooth_sigma_s = 0.04` were not used on the arm. The arm's
+    three values were chosen from the simulation acceptance and from the
+    rough search of 2026-11-19 on the hardware page
+    ([stage H2](../hardware/learning-trials.md#stage-h2-feedback-error-learning-and-the-transfer-check)),
+    which are *simulation and one-log predictions, never hardware evidence*.
+
+Why the arm's feedback-error learning values were chosen:
+
+- **Least squares, not the normalised gradient.** In the simulation
+  acceptance all four feedback-error cases met their criteria, but the
+  normalised gradient at its default gain (case F3) kept a larger error at the
+  two ends of the reference: 6.2 and 6.7 mrad over the first and the last
+  second, against 3.1 mrad in the middle
+  ([feedback-error learning between trials](../theory/learning-control.md#feedback-error-learning-between-trials)).
+  In the rough search the normalised gradient at gain 0.5 settled higher
+  (4.60 mrad at simulated trial 5) with a larger offset rate, and at gain 1
+  the tool refused it (its eigenvalue guard).
+- **Regressor smoothing 0.25 s.** On this reference the default 0.04 s ran
+  into the offset rate limit in simulation: least squares at gain 0.5 was
+  refused by the rate limit after trial 3, when its offset's rate had reached
+  0.47 rad/s. One least-squares update at gain 1 on the second series'
+  trial-0 log gives the offset a series converges to; for 0.12, 0.16, 0.20,
+  0.25 and 0.30 s it predicted an offset rate of 0.518, 0.507, 0.419, 0.324
+  and 0.252 rad/s (the first two refused by the 0.5 rad/s limit) and, for the
+  last three, a settled aggregate RMS of 3.93, 3.99 and 4.14 mrad. 0.25 s was
+  preferred to 0.20 s for its margin under the 0.45 rad/s of stop rule S6
+  (0.13 against 0.03 rad/s), at a predicted cost of 0.06 mrad.
+- **Gain 0.5.** In the search's simulated series the gain set only the speed:
+  for a given smoothing every gain settled at the same level (4.03 mrad at
+  0.25 s). At gain 0.5 the simulated fall from trial 2 to trial 3 was 2.2 mrad,
+  against 0.5 mrad at gain 0.7 and none at 1.0; with a non-repeatable RMS of
+  0.750 mrad (2026-11-12), noise alone could break a required fall over
+  trials 0 to 3 at the higher gains. Trial 5 was within 0.1 mrad of the
+  settled level, and the first offset was predicted smaller: at most 51 mrad
+  and 0.162 rad/s, against 71 mrad and 0.227 rad/s at gain 0.7.
+- **Every other key** tried in the search (`advance_s` 0.03 and 0.08,
+  `error_lead_s` 0.05, `error_smooth_sigma_s` 0 and 0.10, `ridge` 1e-3)
+  changed the simulated trial-5 RMS by less than 0.05 mrad, and all stayed at
+  their defaults.
+
+On the arm the error predictions held (near 20, near 11 and near 4 mrad,
+against 19.311, 10.577 and 3.838 mrad measured in trials 0, 1 and 5); the
+prediction of the offset's rate did not.
+
+**What each setting does.** For ILC (the theory note's
+[iterative learning control in position form](../theory/learning-control.md#iterative-learning-control-in-position-form)):
+
+- **`ilc.phi`**, the position-error gain: how much of the filtered error
+  enters the next offset. At low frequency the update contracts only for
+  0 < `phi` < 2 (the [sampled law](../theory/learning-control.md#what-100-hz-sampling-adds)),
+  and the tool refuses 2 or more. At 0.5 the error roughly halved per update,
+  in the simulation acceptance and on the arm (20.340, 10.145 and 6.011 mrad
+  in trials 0 to 2). A higher gain is faster but leaves less margin: on this
+  reference in simulation, `phi = 1.0` had 698 clamped samples in its first
+  update, and `phi = 1.5` was refused by the rate limit after trial 0
+  ([the demonstration reference](../theory/learning-control.md#the-demonstration-reference)).
+  With a non-repeatable error, a larger gain also raises the floor the error
+  converges to ([limits](../theory/learning-control.md#limits)).
+- **`ilc.advance_s`** pairs the offset at `t` with the error at
+  `t + advance_s`, because an offset shows in the error only after the dead
+  time and the servo's lag. The lag measured on the arm is 39 to 77 ms on
+  joints 0 to 5 (the note's [evidence](../theory/learning-control.md#evidence)),
+  and 0.05 s lies inside it. On this reference in simulation, advances of
+  0.03 to 0.12 s ended trial 7 between 1.58 and 1.66 mrad, and 0 and 0.2 s
+  higher (1.80 and 2.00 mrad). The update needs `advance_s / dt` final-hold
+  rows, rounded up (5 at 100 Hz).
+- **`ilc.cutoff_hz`** is the cut-off of the zero-phase low-pass Q: learning is
+  cut off above it. Q must stop learning above the frequency where the phase
+  of the learning operator times the servo's response leaves ±90 degrees, and
+  without it the non-repeatable error accumulates in the offset above the
+  servo's bandwidth. On this reference in simulation the offset rate limit
+  bounds it: at 1 Hz trial 7 ended at 3.80 mrad (offset rate 0.15 rad/s), at
+  2 Hz at 1.61 mrad, at 3 Hz at 0.904 mrad (0.47 rad/s), and 5 and 8 Hz were
+  refused by the rate limit after trial 2.
+- **`ilc.psi_s`**, the velocity-error gain, was 0 on the arm. On this
+  reference in simulation 0.03 and 0.06 s ended trial 7 lower (1.47 and
+  1.32 mrad, against 1.61), and 0.1 s was refused by the rate limit after
+  trial 1. The tool's ceiling of 0.1 s is an engineering cap, not a derived
+  bound ([conditions](../theory/learning-control.md#conditions-the-papers-assume));
+  no nonzero value has run on the arm.
+- **`ilc.max_trial_step_rad`** bounds the change of any sample in one update.
+  On the arm it acted only in the first update (12 samples of the elbow), as
+  in the simulation of this reference (50 samples, first update only).
+
+For feedback-error learning (the note's
+[two update steps](../theory/learning-control.md#the-two-update-steps-as-implemented)):
+
+- **`fel.step`**: least squares solves for the step of all of a joint's
+  weights at once; the normalised gradient moves each weight along its own
+  scaled gradient and learns weakly excited weight directions slowly. The
+  evidence for least squares is above.
+- **`fel.gain`** is the fraction of that step applied. By the rough search it
+  sets only the speed, not the settled level (simulation). Least squares at
+  gain 1 removed nearly all of the simulated error in one update (case F1,
+  22.4 to 0.908 mrad), in a simulation that is exactly what the regressors
+  express.
+- **`fel.regressors.smooth_sigma_s`** smooths the reference the regressors
+  are built from. More smoothing lowers the offset's rate and raises the
+  settled error: from 0.20 to 0.30 s, the predicted rate fell from 0.419 to
+  0.252 rad/s while the predicted settled RMS rose from 3.93 to 4.14 mrad
+  (predictions from one log).
+  The weights file records the regressor options, and `fel` refuses weights
+  learned with others: a changed option starts again from `init-weights`.
+
+**What to read at every update.** The update's report (`--report`, read
+before the trial runs) and each run's
+[`anatomy`](#learnability-analysis-of-follow-logs):
+
+- **The offset's largest value and largest rate**, `[offset] max_abs_rad`,
+  `max_rate_rad_s` per joint and `aggregate_max_rate_rad_s`, against the
+  follower's limits of 0.15 rad and 0.5 rad/s. An offset beyond the learn
+  configuration's limits is refused, never clipped, and the follower refuses
+  one beyond its `[learning]` limits. The rate is what bounded the settings on
+  this reference in simulation, and what stopped the over-aggressive case
+  ([S1](../theory/learning-control.md#an-over-aggressive-setting)) while its
+  aggregate RMS never rose above trial 0's.
+- **For feedback-error learning, the rate at every update.** On the arm the
+  largest rate grew at every update, to 0.474 rad/s in offset 5. It came
+  almost entirely from the `coulomb` term at the elbow's velocity reversal
+  (-0.435 of the -0.474 rad/s in offset 5), while the elbow's `coulomb`
+  weight grew from 6.5 to 24.3 mrad over the five updates without settling.
+  The rate predicted before the run for the settled offset, 0.324 rad/s, was
+  wrong: offset 3 already passed it (0.363 rad/s). The simulated series of
+  the same configuration stayed at 0.081 to 0.170 rad/s. Do not rely on a rate
+  prediction, from the simulation or from a log; read the report at every
+  update.
+- **For ILC, the clamps**, `[ilc] step_clamped` and `abs_clamped`. A nonzero
+  `abs_clamped` means the offset has reached its value limit: in the
+  simulation of this reference that happened only with a servo half as stiff
+  as assumed, and the error then stopped falling.
+- **The error above 3 Hz**, aggregate and per joint, from `anatomy`, against
+  trial 0's. Neither series lowered it, so watch it for growth: in the
+  over-aggressive case it grew while the aggregate RMS never rose above trial
+  0's. On the arm it neither fell nor grew over either series: ILC 0.788 mrad
+  in trial 0 and 0.780 in trial 5 (0.719 to 0.771 in between),
+  feedback-error learning 0.748 and 0.731 (0.815 in trial 1, the highest).
+- **The number of final-hold rows**, the report's `tail_samples`: at most
+  200 (2 s at 100 Hz). The ILC update filters the hold rows together with the
+  tracking rows, so fewer than 200 means the hold was cut short and the update
+  read a different record from the simulated one; the ILC procedure stops
+  there. In the third series three holds were ended early (189, 172 and 192
+  rows); recomputing the updates with holds cut that short (the reviewer's
+  offline check) gave the same weights and offsets, because the
+  feedback-error weights are fitted on the tracking rows.
+
+**The follower settings of a series.**
+
+- **Keep the follow configuration fixed within a series.** The
+  [reference signature](#the-reference-signature) binds an offset to the
+  reference file, `control.rate_hz`, `control.mode` and every
+  `[reference_processing]` setting, and the update filters the error over the
+  tracking and hold rows, so `[finalization]` stays the same too. On the arm
+  any changed key started a new series, declared before its first run, with
+  its own simulated series
+  ([preconditions](../hardware/learning-trials.md#preconditions)).
+- **The home tolerance**, `[home] tolerance_rad`. After the first home
+  correction the elbow sticks below home (7.7 to 23.0 mrad low over the 20
+  runs recorded before the third series), and further corrections can make
+  it slip to the other side
+  ([the home sequence](../hardware/learning-trials.md#the-home-sequence-and-the-third-series-tolerance)).
+  At 0.01 rad (the first series) three of five zero-offset runs ended
+  `home_not_converged`. The second series' 0.02 rad lies inside the elbow's
+  resting range (12.3 to 23.0 mrad low in that series): its eight H0 and H1
+  runs passed at the first check, but a later replay rested 23.0 mrad low,
+  and its two further corrections let the elbow slip to 0.0 mrad. A tolerance
+  inside that range makes the start posture less repeatable, not more. The
+  third series used 0.03 rad, and each of its eight runs passed at the first
+  check after one correction. Each change was declared for a new series
+  before its first run and is recorded on the hardware page as a widening.
+  Within a series a run that ends `home_not_converged` is a void attempt
+  under the [home failures](../hardware/learning-trials.md#home-failures)
+  rule, not a reason to change the tolerance.
+- **The final hold.** With `[finalization] wait_time_s = 0` the hold lasts
+  until the operator's Enter. Keep hands off the arm for its first 2 s,
+  which the update reads, then support the arm and press Enter
+  ([conducting one run](../hardware/learning-trials.md#conducting-one-run)).
+- **Zero-offset runs first.** Two zero-offset runs before trial 0 (itself a
+  zero-offset run), with `repeat` over the three, give the day's run-to-run
+  variation: a non-repeatable RMS of 0.750 mrad on 2026-11-12 and 0.604 mrad
+  on 2026-12-11. Between trials, a fall smaller than that level can be
+  reversed by noise alone (the reason the rough search preferred gain 0.5).
+  Replayed 15 to 20 minutes after the ILC series, the same offsets of trials
+  1 to 4 gave errors 0.7 to 0.9 mrad higher than the originals (trial 5,
+  whose home sequence differed, 1.36 mrad).
+
+**The order of work.** Simulate the whole series first in the
+[servo-like simulation](#servo-like-simulation), with the same reference,
+follow and learn configuration and number of updates
+([a learning loop in simulation](#a-learning-loop-in-simulation)); no
+simulated offset is carried to the arm. Check every offset with `--check`
+before its run (`command offset accepted: ...` with the expected method,
+trial and SHA-256). Then run the arm by the
+[learning trials](../hardware/learning-trials.md) procedure, under the
+[bring-up checklist](../hardware/bringup.md).
 
 #### Limitations
 
