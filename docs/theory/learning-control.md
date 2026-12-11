@@ -1091,20 +1091,26 @@ updates. The error above 3 Hz did not fall (0.79 to 0.78 mrad): the method
 does not act there. No transfer to another motion was tested. The offset is
 valid only for this reference, rate and mode.
 
-**Feedback-error learning and Slotine and Li** have no hardware result.
-Feedback-error learning between trials is prepared as stage H2 (least
-squares at gain 0.5, regressor smoothing 0.25 s, set from offline
-predictions on the hardware trial-0 log) and has not been run; its numbers
-were confirmed by the owner on 2026-11-19
+**Feedback-error learning and Slotine and Li.** Feedback-error learning
+between trials was prepared as stage H2 (least squares at gain 0.5,
+regressor smoothing 0.25 s, set from offline predictions on the hardware
+trial-0 log); its numbers were confirmed by the owner on 2026-11-19
 ([stage H2](../hardware/learning-trials.md#stage-h2-feedback-error-learning-and-the-transfer-check)).
-It is prepared for a third series with a home tolerance of 0.03 rad, a
+It was prepared for a third series with a home tolerance of 0.03 rad, a
 widening decided on 2026-11-19, since the elbow was found to rest up to
 23.0 mrad low after the first home correction
 ([the home sequence](../hardware/learning-trials.md#the-home-sequence-and-the-third-series-tolerance));
-a rough search of its settings expects it to settle near 4 mrad on this
+a rough search of its settings expected it to settle near 4 mrad on this
 reference (*a prediction from simulation and one hardware log*), above the
-2.094 mrad that ILC reached.
-Neither Slotine and Li form is proposed for hardware
+2.094 mrad that ILC reached. *Measured* on the arm on 2026-12-11, in the
+third series: aggregate RMS 19.311 to 3.838 mrad over five updates (ratio
+0.199), so the error prediction held. The offset's maximum rate, predicted
+to converge at 0.324 rad/s, reached 0.474 rad/s at update 5 and was still
+rising. After the sitting the owner set the series' stop rules aside; no
+transfer to another motion was tested
+([H2 of the third series](../hardware/learning-trials.md#h2-of-the-third-series)).
+Slotine and Li has no hardware result, and neither of its forms is proposed
+for hardware
 ([Slotine and Li in simulation](#slotine-and-li-in-simulation)).
 
 ## References

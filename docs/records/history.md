@@ -35,6 +35,7 @@ append-only in spirit — the decisions below are closed.
 | 11-04 | Control-rate torque-off runs on the bounded read path (Phase R): 1,000,929 reads without a transport fault and the same pass or fail as the legacy path; the reviewer closed Phase R for development, and the motion-only read and Fast Sync Read proceed |
 | 11-12 | Learning between follow trials on hardware: a first series ended in H0 (the 0.01 rad home tolerance lies inside the elbow's stick-slip band at home); the second series, at 0.02 rad, passed H0 and ran H1, ILC on one taught reference, aggregate RMS 20.340 to 2.094 mrad over five updates with no stop rule triggered; H2 (feedback-error learning) prepared, not run |
 | 11-19 | Learning trials, offline decisions: the home tolerance of 0.02 rad lies inside the elbow's resting range after the first home correction (7.7 to 23.0 mrad low over the 20 recorded runs); H2 is to run in a third series declared with 0.03 rad (a widening, at the owner's request on the reviewer's recommendation), the home-failure rule unchanged; the H2 numbers confirmed by the owner, with a triggered S4, S5 or S6 handled by the reviewer's ruling; the FEL settings kept after a rough search in simulation; H2 not run |
+| 12-11 | Learning trials, H2 on hardware: feedback-error learning in the third series (home tolerance 0.03 rad, bus at 4 Mbps), aggregate RMS 19.311 to 3.838 mrad over five updates (ratio 0.199; ILC on 11-12: 20.340 to 2.094 mrad); the offset's rate reached 0.474 rad/s at update 5, above the predicted 0.324 rad/s; after the sitting the owner set the stop rules aside for the series ("Ignore the stop rules.") and closed it; the transfer check open |
 
 ## Decision ledger
 
@@ -823,6 +824,48 @@ that such an `operating_mode` difference in the `before` dump is recorded and
 does not stop the series
 ([opening steps](../hardware/learning-trials.md#opening-steps-at-power-on-and-after-any-issue)).
 H2 had not been run.
+
+**H2 on the arm: the third series (2026-12-11).** Feedback-error learning
+ran in the third series (`learning-fel-20261119-220423`), 18:03 to 18:17,
+operated by the owner, at commit `5ed2ea7` (683/683 tests), with the arm's
+bus at 4 Mbps, `[home] tolerance_rad = 0.03`, and the learn settings of
+2026-11-19 (least squares at gain 0.5, regressor smoothing 0.25 s), in one
+opening. Eight runs, all `success` at the first attempt with one home
+correction each: `zero_1`, `zero_2`, trial 0 (zero offset) and trials 1 to
+5; no void attempt. Over the three zero-offset runs: repeatable
+19.211 mrad, non-repeatable 0.604 mrad (2026-11-12: 0.750 mrad). Aggregate
+RMS 19.311, 10.577, 6.495, 4.857, 4.137 and 3.838 mrad over trials 0 to 5
+(ratio 0.199); the elbow 47.09 to 7.37 mrad RMS; the error above 3 Hz did
+not fall (0.748 to 0.731 mrad). The offsets of updates 1 to 5 reached
+47.4 to 94.4 mrad and 0.149 to 0.474 rad/s, always on the elbow, whose
+`tau_dyn` weight (0.184 to 0.540) had not settled at update 5. The
+predictions of 2026-11-19 for the error held (trial 0 near 20, trial 1 near
+11, settling near 4 mrad); the converged-rate prediction, 0.324 rad/s, did
+not. The dumps `params_1_first.toml` and `params_1_after.toml` are
+byte-identical: the recorded fields are equal; `params_1_before.toml`
+differs from them only in `operating_mode` (0 against 3), and all three read
+`baud_rate = 6`. Against ILC (2026-11-12): 20.340 to 2.094 mrad, ratio
+0.103, on another day with another home tolerance and bus speed; one series
+each. The full record is the procedure page's
+[H2 of the third series](../hardware/learning-trials.md#h2-of-the-third-series);
+the files are listed in the archive manifest
+([third series](data-archive.md#learning-fel-20261119-220423-learning-trials-third-series-h2-2026-12-11)).
+
+**Decisions of 2026-12-11 (after the sitting).** The owner decided: "Ignore
+the stop rules." The stop rules and the success statement declared for H2
+are set aside by the owner for this series and are not evaluated in its
+results. The facts they were about: the offset of trial 5 has a maximum rate
+of 0.474 rad/s, above the 0.45 rad/s declared for S6 and below the
+follower's own 0.5 rad/s limit, and trial 5 was run with it; the final holds
+of trials 1, 3 and 4 were ended after 1.89, 1.72 and 1.92 s (the page asks
+for 2 s; recomputing updates with the hold cut that short gives the same
+weights and offsets); from trial 1 on the owner ran the series alone, and
+the console lines of the eight runs (result, timing and fault lines, exit
+status) were not recorded, so those rest on the bundles' `status` alone
+([the stop rules in the third series](../hardware/learning-trials.md#the-stop-rules-in-the-third-series)).
+"The sitting is over": the third series is closed, and nothing further runs
+in it. The transfer check (the weights on a second taught reference) was not
+part of the sitting and is still an open decision.
 
 ## Consistency audit
 

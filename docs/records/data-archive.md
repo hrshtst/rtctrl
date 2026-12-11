@@ -11,8 +11,9 @@ below were archived on 2026-07-28. The control-rate sections (`e0/`,
 `e1_prod/`, `e1_cal/`, `r4_bounded/`; checksums taken 2026-11-04)
 are kept on a separate volume of the same private archive; their paths are
 relative to that volume's project folder. The learning-study sections
-(`learning-ilc-20261112-224931/`, `learning-ilc-20261112-234148/`;
-checksums taken 2026-11-19) are kept on the same separate volume; their
+(`learning-ilc-20261112-224931/`, `learning-ilc-20261112-234148/`,
+checksums taken 2026-11-19; `learning-fel-20261119-220423/`, checksums
+taken 2026-12-11) are kept on the same separate volume; their
 paths are relative to the learning study's own folder there. A citation in the project records
 is verifiable by checking the named file against its hash. Project
 records and code comments cite these datasets by
@@ -549,8 +550,8 @@ it). Not listed: the derived directories `sim/`, `report/`, `animation/`,
 configuration, zero offset and weights, a simulated series, the settings
 search) and `home_tolerance_20261119/` (the home-sequence analysis of
 2026-11-19), which hold simulations, figures, clips and analyses, no
-hardware telemetry. H2 (feedback-error learning, prepared, not run) runs in
-a third series of its own, which gets its own section when H2 closes.
+hardware telemetry. H2 (feedback-error learning) ran in a third series of
+its own, which has its own section below.
 
 | file | role | sha256 |
 |---|---|---|
@@ -595,3 +596,62 @@ a third series of its own, which gets its own section when H2 closes.
 | `replay-20261113-002953/trial_3/manifest.toml` | Replay of offset 3 for the video, not part of the result | `ded3607a99e75de4d4ac7b53730748c9a67d31a48604e49874cca5eb6bb403af` |
 | `replay-20261113-002953/trial_4/manifest.toml` | Replay of offset 4 for the video, not part of the result | `2a78bbdd7051be13c5b09fa5a6160638b03ab83718a107451f361de23811edaa` |
 | `replay-20261113-002953/trial_5/manifest.toml` | Replay of offset 5 for the video, not part of the result | `00720095224c53968f9fd4d738f396d2bff3f09704ff55bb4ef8b52068072a7e` |
+
+## `learning-fel-20261119-220423/`: learning trials, third series, H2 (2026-12-11)
+
+The third series of the
+[learning trials](../hardware/learning-trials.md#h2-of-the-third-series),
+declared with home tolerance 0.03 rad and otherwise the second series'
+follow configuration, at `5ed2ea7` with the arm's bus at 4 Mbps: H2 (two
+zero-offset runs, trial 0, and five feedback-error-learning updates and
+trials, aggregate RMS 19.311 to 3.838 mrad). The series is closed: nothing
+further runs in it. Cited in
+[history.md](history.md#learning-between-trials-h0-and-h1-on-hardware-2026-11-12).
+Checksums taken 2026-12-11. The table lists the hardware bundles (by
+`manifest.toml`), their inputs (offsets and weights) and the analysis files.
+Not yet listed: the sitting notes (`notes.txt`) and the files under
+`report/`, which are not final. Not listed: the derived directory `sim/`
+(the simulated series), which holds no hardware telemetry.
+
+| file | role | sha256 |
+|---|---|---|
+| `follow.toml` | Follow configuration: the second series' with `[home] tolerance_rad = 0.03` | `849df9d85bfbb1132484d5d4a7e976a148c5b9a7b68d3de4f4809b2fb7d63740` |
+| `learn-fel.toml` | Learn configuration: `config/follow_learn_example.toml` with `[fel] step = "least-squares"`, `gain = 0.5` and `[fel.regressors] smooth_sigma_s = 0.25`; equals the second series' `fel/learn-fel.toml` | `a5e6033f7458d0b3beb83123ae857b91c387112c078b67a75a3e3cb7f71050c8` |
+| `reference.zvs` | The taught reference (the first two series' file) | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `offset_0.csv` | Zero offset (zero-offset runs and trial 0); equals the first two series' file | `0897d49bc2ee3f5c342377dec4818aa8626f89a7ce56490b03d0cc7a120f54cb` |
+| `offset_1.csv` | Offset of update 1, from `trial_0`: max 47.4 mrad (elbow), max rate 0.149 rad/s | `5344ad7adaf704ea8e315e72df8e206dfc1c73801b5a37d25d2a569e33db2a40` |
+| `offset_2.csv` | Offset of update 2, from `trial_1`: max 70.8 mrad (elbow), max rate 0.272 rad/s | `b48e7093415c6bc6ceb4248df6a0ca9958fee3768a361d2eacd789afb982bcdf` |
+| `offset_3.csv` | Offset of update 3, from `trial_2`: max 82.8 mrad (elbow), max rate 0.363 rad/s | `37cf6eebb22a7810db4bddabb96e70c905cd2d6be1d6bbb665a2c37d0dee8009` |
+| `offset_4.csv` | Offset of update 4, from `trial_3`: max 89.9 mrad (elbow), max rate 0.429 rad/s | `4a9dde41cdaf13ac79dff0bb4e75e1e2adcd187bf407f95aaa840815620ed4c9` |
+| `offset_5.csv` | Offset of update 5, from `trial_4`: max 94.4 mrad (elbow), max rate 0.474 rad/s | `6f759af5ba5d6bc8c06b61c2895f37ba3eec2ea6b37dd925e0545909849b0e90` |
+| `weights_0.toml` | Zero weights (trial 0) | `96b359529652c2e9cb284ec407400d9af4aeaa2fa579101d8cc6ad4793e1798e` |
+| `weights_1.toml` | Weights of update 1, from `trial_0` | `2a932d7ec10c5d91239bf348009fcbf9687009eb34a3ea5941c81405a557d44a` |
+| `weights_2.toml` | Weights of update 2, from `trial_1` | `44be4fe7c1a4150a209c5838a3c544d272d323521e7f8ae118b0a86b8faa6142` |
+| `weights_3.toml` | Weights of update 3, from `trial_2` | `838c4f6a620fd550241723dc148fa74e456ff66fc45c01b1c08c90e6057c3871` |
+| `weights_4.toml` | Weights of update 4, from `trial_3` | `055f6af6043b95652929f94f1f42585f4864fa506d9371938f1266efc95186fd` |
+| `weights_5.toml` | Weights of update 5, from `trial_4` | `bedcbf580930a24cd1d4354b524d159c6b93e9719b285d51b30f0911ad117ff8` |
+| `report_1.toml` | Report of update 1 (reads `trial_0`, 200 hold rows; writes `offset_1.csv` and `weights_1.toml`) | `4af50c022ad15adf359d49c1077c59d5754acecc81a51ce41ec3bc6e0dfe2325` |
+| `report_2.toml` | Report of update 2 (reads `trial_1`, 189 hold rows; writes `offset_2.csv` and `weights_2.toml`) | `159b357726e26020f4cfecd4d92e4424709a813d6d0f72760975f8872518eec6` |
+| `report_3.toml` | Report of update 3 (reads `trial_2`, 200 hold rows; writes `offset_3.csv` and `weights_3.toml`) | `4aaeb15a28e9c0b3d1d71b8b0bf65ef671ad98df2b6d929181067d40e2ef6cdd` |
+| `report_4.toml` | Report of update 4 (reads `trial_3`, 172 hold rows; writes `offset_4.csv` and `weights_4.toml`) | `1e6b4ee42a2134b216a80dfd03b0aad4528c2c924bd6da5b8b7d18b2b0e94585` |
+| `report_5.toml` | Report of update 5 (reads `trial_4`, 192 hold rows; writes `offset_5.csv` and `weights_5.toml`) | `033057ce67223b806524a6c1fee780f5dfbc60e067ce8594c751be8c87054336` |
+| `h0_repeat.json` | `repeat` over `zero_1`, `zero_2` and `trial_0`: repeatable 19.211 mrad (19.208 mrad debiased), non-repeatable 0.604 mrad (3.1 %), initial-state spread 6.136 mrad | `74e46c7937945e87549609c8a5d6421d12bd2cbd21e7a06f9b2c3cb630f027a3` |
+| `anatomy_0.json` | `anatomy` of `trial_0`: aggregate RMS 19.311 mrad, above 3 Hz 0.748 mrad | `09d1337b678da17311733a8667d66e2e4947a9112d809d2e3a339c5da70f1491` |
+| `anatomy_1.json` | `anatomy` of `trial_1`: aggregate RMS 10.577 mrad, above 3 Hz 0.815 mrad | `e72561edab4aa4331ac643f12337eb5c1696b4d6146ae6113c565e21e503ac6d` |
+| `anatomy_2.json` | `anatomy` of `trial_2`: aggregate RMS 6.495 mrad, above 3 Hz 0.750 mrad | `3c82a436b2e8189611e93fee0ffcf80a08482f110f357bf54e55eb8e3fb9ba4c` |
+| `anatomy_3.json` | `anatomy` of `trial_3`: aggregate RMS 4.857 mrad, above 3 Hz 0.758 mrad | `2035c1860bec839015adfa13fef020c49dfa232473b9953c142301748727e1dd` |
+| `anatomy_4.json` | `anatomy` of `trial_4`: aggregate RMS 4.137 mrad, above 3 Hz 0.752 mrad | `af54e29340e10ffa305e397facb694b646fa8bffe0b47d07a853a8d5e46c49b8` |
+| `anatomy_5.json` | `anatomy` of `trial_5`: aggregate RMS 3.838 mrad, above 3 Hz 0.731 mrad | `6926c4bb0295d39175be2e8df5b228afe57bf68dcd5c529cc8a09ef394ff49b3` |
+| `anatomy_zero_1.json` | `anatomy` of `zero_1`: aggregate RMS 19.027 mrad, above 3 Hz 0.749 mrad | `3412aff47b065d98744747bf29cb9c9b3eaef275d8dbb98ac91d4000bd72bf62` |
+| `anatomy_zero_2.json` | `anatomy` of `zero_2`: aggregate RMS 19.312 mrad, above 3 Hz 0.765 mrad | `a1c4ef660982377588b503baf458f1a6ca359327cdea8d4f536aa59d399b0e06` |
+| `params_1_after.toml` | Servo parameter dump of opening 1 after the series' last run (`trial_5`); byte-identical to `params_1_first.toml` | `5cd50def841d0b70d4a33568eea7c685bd3ba16840cf4d7cb0ffaecb00a9a376` |
+| `params_1_before.toml` | Servo parameter dump of opening 1, before the first follower run; differs from the later dumps only in `operating_mode` (0 against 3) | `12d9a2bdadb7f42f7374df95f2355ea95ee9885d405acc84e38f2afc3d77cbbe` |
+| `params_1_first.toml` | Servo parameter dump of opening 1 after the first follower run (`zero_1`) | `5cd50def841d0b70d4a33568eea7c685bd3ba16840cf4d7cb0ffaecb00a9a376` |
+| `zero_1/manifest.toml` | Zero-offset run 1: success, home 10.7 mrad, worst tracking 99.8 mrad | `6cdff0e627bca2ca3c330c4f9998e017b6689599a197d3535ca6996b8e8f6479` |
+| `zero_2/manifest.toml` | Zero-offset run 2: success, home 12.3 mrad, worst tracking 102.1 mrad | `8717bcf954db21bc534b9bb3e2f21fd1cfddbeca00b5f74cbbdd11b12c99e82b` |
+| `trial_0/manifest.toml` | Zero-offset run 3 and H2 trial 0 (zero offset): success, aggregate RMS 19.311 mrad | `7c302273fd0d8c0a3c5914e5fd549e18d174117a658f1c846f848fd3f64a956a` |
+| `trial_1/manifest.toml` | H2 trial 1 (offset 1): success, aggregate RMS 10.577 mrad | `dfb14f986cd7671555278c43b6a639d88f22960ca84fc769d4e0d634491d39df` |
+| `trial_2/manifest.toml` | H2 trial 2 (offset 2): success, aggregate RMS 6.495 mrad | `898837a0966eedd8d292b4c38230646a56f29f985a32bedd838ca536efa1b663` |
+| `trial_3/manifest.toml` | H2 trial 3 (offset 3): success, aggregate RMS 4.857 mrad | `336a7045bd1056b67c3810f03cd02efbb674d3a5794cdf94753791b8470177c3` |
+| `trial_4/manifest.toml` | H2 trial 4 (offset 4): success, aggregate RMS 4.137 mrad | `9ef2b58d434cd982963b4356286c2c10418ea391ef5ce6cddf5037c7522ed92b` |
+| `trial_5/manifest.toml` | H2 trial 5 (offset 5): success, aggregate RMS 3.838 mrad | `79e8550371b9cd80548343c429d9211e8c3a9c9701bc07d905f8944a772da248` |

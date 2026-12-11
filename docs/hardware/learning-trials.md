@@ -1,13 +1,14 @@
 # Learning trials on hardware
 
-!!! warning "Status: H0 and H1 run on 2026-11-12; H2 prepared, not run"
+!!! warning "Status: H0 and H1 run on 2026-11-12; H2 run on 2026-12-11"
     **Stages H0** (repeated zero-offset runs) **and H1** (the ILC series)
     **were run on the arm on 2026-11-12**, in a second series after the first
     series had ended in H0; what happened is in [results](#results). **H2**
-    (feedback-error learning) **is prepared and has not been run**. Its
-    numbers were confirmed by the owner on 2026-11-19, and it runs as a third
-    series, with a home tolerance of 0.03 rad
-    ([stage H2](#stage-h2-feedback-error-learning-and-the-transfer-check)).
+    (feedback-error learning) **was run on the arm on 2026-12-11**, in a
+    third series with a home tolerance of 0.03 rad; after the sitting the
+    owner set its stop rules aside, and the series is closed
+    ([H2 of the third series](#h2-of-the-third-series)). The transfer check
+    has not been run.
     The procedure rests on the method's
     [simulation acceptance](../theory/learning-control.md#simulation-acceptance),
     which is necessary and never sufficient: a simulation pass does not show
@@ -795,9 +796,11 @@ zero-phase low-pass, trial-step clamp 0.05 rad, value clamp 0.15 rad).
 The owner wants H2 (2026-11-12). It comes after H1: it starts only after H1
 has been run and reviewed, with its numbers fixed before it starts in the
 same way as H1's ([how the numbers are fixed](#how-the-numbers-are-fixed)).
-H1 has been run and reviewed ([results](#h1-of-the-second-series)). H2 is
-prepared and has not been run; its numbers were confirmed by the owner on
-2026-11-19 (below).
+H1 has been run and reviewed ([results](#h1-of-the-second-series)). H2's
+numbers were confirmed by the owner on 2026-11-19 (below), and H2 was run on
+the arm on 2026-12-11 in the third series; after the sitting the owner set
+its stop rules aside for that series ([results](#h2-of-the-third-series),
+[the stop rules in the third series](#the-stop-rules-in-the-third-series)).
 
 **Where it runs.** H2 was prepared on 2026-11-13 for a later sitting of the
 second series, in that series' directory under `fel/`. As decided on
@@ -934,7 +937,10 @@ and S8 are as written for H1.
 A triggered S4, S5 or S6 stops the series as written, and is then handled as
 [a triggered S4, S5 or S6 in H2](#a-triggered-s4-s5-or-s6-in-h2) sets. What
 result of the transfer check (step 3) counts is decided after H2; the check
-is not part of the H2 sitting.
+is not part of the H2 sitting. *As run (noted 2026-12-11):* after the
+sitting the owner set these stop rules and the success statement aside for
+the third series
+([the stop rules in the third series](#the-stop-rules-in-the-third-series)).
 
 **The simulated series** of the third series (its `sim/`, precondition 8
 with `fel`; *simulation, never hardware evidence*): aggregate RMS 24.236,
@@ -1039,13 +1045,14 @@ The stages run so far are recorded here, in one section before the
 [records](#records) rather than under each stage, because the first series
 ended in H0 and its finding shaped the second series. The numbers come from
 the sitting notes, each bundle's `result.toml`, and the `repeat`, `anatomy`
-and update-report files of the two series directories, which the
+and update-report files of the series directories, which the
 [data archive manifest](../records/data-archive.md) lists. Aggregate RMS
 values are over all 8 joints; the worst home and tracking errors are those
 the result line reports, as each bundle's `result.toml` holds them. As run,
-the `anatomy` files are named `anatomy_zero_1.json`, `anatomy_zero_2.json`
-and `anatomy_trial_K.json` (H0 step 5 and H1 step 4 name them
-`anatomy_0.json` and `anatomy_K.json`).
+the second series' `anatomy` files are named `anatomy_zero_1.json`,
+`anatomy_zero_2.json` and `anatomy_trial_K.json` (H0 step 5 and H1 step 4
+name them `anatomy_0.json` and `anatomy_K.json`); the third series uses the
+names of the steps.
 
 ### The first series and the home tolerance
 
@@ -1279,6 +1286,150 @@ unchanged and in force for the third series. H2 runs in this series
 ([stage H2](#stage-h2-feedback-error-learning-and-the-transfer-check)); the
 second series is closed.
 
+### H2 of the third series
+
+`learning-fel-20261119-220423`, 2026-12-11 18:03 to 18:17, operator: the
+owner; binaries and procedure at the reviewed commit `5ed2ea7` (683/683
+tests on that build); the arm's bus at 4 Mbps;
+`[home] tolerance_rad = 0.03`; `learn-fel.toml` as in
+[stage H2](#stage-h2-feedback-error-learning-and-the-transfer-check) (least
+squares, gain 0.5, regressor smoothing 0.25 s; six regressors per joint,
+`g`, `tau_dyn`, `ddq`, `dq`, `coulomb` and `constant`), five updates. The
+opening steps were done once (opening 1). Eight runs, each `success` at the
+first attempt: `zero_1` and `zero_2` (the optional zero-offset runs), trial
+0 (zero offset) and trials 1 to 5; no void attempt. Every bundle records the
+commit `5ed2ea7` with `git_dirty = false`, and every `trial_K` bundle the
+SHA-256 of `offset_K.csv`; the offsets and weights of updates 1 to 5
+regenerate byte-identically from the logs (the reviewer's offline check).
+From trial 1 on the owner ran the series alone, and the console lines of the
+eight runs were not recorded
+([the stop rules](#the-stop-rules-in-the-third-series), below).
+
+| Run | Worst home error [mrad] | Worst tracking error [mrad] | Aggregate RMS [mrad] | Above 3 Hz [mrad] | Elbow RMS [mrad] |
+|---|---|---|---|---|---|
+| `zero_1` | 10.7 | 99.8 | 19.027 | 0.749 | 46.39 |
+| `zero_2` | 12.3 | 102.1 | 19.312 | 0.765 | 47.25 |
+| `trial_0` | 10.7 | 100.6 | 19.311 | 0.748 | 47.09 |
+
+`repeat` over these three runs (`h0_repeat.json`): repeatable error
+19.211 mrad (19.208 mrad debiased), non-repeatable 0.604 mrad (3.1 % of the
+debiased), initial-state spread 6.136 mrad (the elbow). The H0 of
+2026-11-12 measured a non-repeatable 0.750 mrad. As stage H2 step 1 says,
+these runs do not reopen the H0 gate. In all eight runs: 2 missed cycles,
+both in `home_correction` (one per home-error measurement), none in
+`offset_ramp`, tracking or the first 200 hold rows (from `anatomy`).
+
+Trial 0 is the third zero-offset run; trial K ran `offset_K.csv`, computed
+by update K from trial K - 1 (the update also writes `weights_K.toml`).
+Trial 1 ran at 18:12 and trial 5 at 18:17. The last two columns are those of
+the offset the trial ran.
+
+| Trial | Worst home error [mrad] | Worst tracking error [mrad] | Aggregate RMS [mrad] | Above 3 Hz [mrad] | Elbow RMS [mrad] | Largest offset [mrad] | Largest offset rate [rad/s] |
+|---|---|---|---|---|---|---|---|
+| 0 | 10.7 | 100.6 | 19.311 | 0.748 | 47.09 | 0 | 0 |
+| 1 | 10.7 | 63.2 | 10.577 | 0.815 | 25.54 | 47.4 | 0.149 |
+| 2 | 12.3 | 44.7 | 6.495 | 0.750 | 14.96 | 70.8 | 0.272 |
+| 3 | 13.8 | 37.0 | 4.857 | 0.758 | 10.59 | 82.8 | 0.363 |
+| 4 | 13.8 | 36.3 | 4.137 | 0.752 | 8.44 | 89.9 | 0.429 |
+| 5 | 16.9 | 36.3 | 3.838 | 0.731 | 7.37 | 94.4 | 0.474 |
+
+The aggregate RMS fell at every trial, by 8.734, 4.082, 1.639, 0.719 and
+0.299 mrad; `RMS_5 / RMS_0` = 0.199. The error above 3 Hz did not fall
+(0.748 mrad in trial 0, 0.815 in trial 1, 0.731 in trial 5).
+
+- **Per joint**, RMS of joints 0 to 7 in trial 0: 12.40, 19.48, 7.24, 47.09,
+  5.29, 12.17, 1.32, 1.80 mrad; in trial 5: 3.03, 3.78, 2.49, 7.37, 2.73,
+  4.71, 0.80, 1.87 mrad; the ratio of trial 5 to trial 0: 0.24, 0.19, 0.34,
+  0.16, 0.52, 0.39, 0.61, 1.04. The elbow (joint 3) carries the largest
+  error throughout and has the smallest ratio; its largest error fell from
+  96.9 to 26.3 mrad. The gripper (joint 7) has no motion in the reference
+  and is not learned.
+- **The offsets and weights.** The largest value and the largest rate of
+  every offset are the elbow's, the rate at t = 10.26 s of the tracking
+  (9.79 s in offset 1). The follower's own limits are 0.15 rad and
+  0.5 rad/s. The elbow's weight on `tau_dyn` grew over updates 1 to 5 as
+  0.184, 0.261, 0.403, 0.481 and 0.540, and had not settled at update 5.
+- **The home sequences.** Every run applied one home correction (on the
+  elbow, the clamped 50 mrad) and passed at the first check after it. The
+  elbow then rested 7.7, 9.2, 12.3, 13.8, 15.3 and 16.9 mrad low over
+  trials 0 to 5, more at every trial, and 10.7 and 12.3 mrad low in
+  `zero_1` and `zero_2`, inside the 30 mrad tolerance. These are read from
+  the last `home_correction` row, as in
+  [the home sequence](#the-home-sequence-and-the-third-series-tolerance);
+  the reading flickers by one encoder step (1.5 mrad), and trial 4's elbow
+  was measured at 13.8 mrad at its home check. Joint 1 rested 7.7 to
+  10.7 mrad high in trials 0 to 4 and 13.8 mrad low in trial 5; it gives the
+  worst home error of trials 0 and 1.
+- **Servo parameters.** `params_1_first.toml` (after `zero_1`) and
+  `params_1_after.toml` (after trial 5) are byte-identical: the recorded
+  fields are equal. `params_1_before.toml`, taken at the opening, differs
+  from them only in `operating_mode` (0 against 3, on all eight servos), the
+  difference declared in the series' notes before the first run and
+  described in part (b) of the rule after
+  [opening step 6](#opening-steps-at-power-on-and-after-any-issue). All
+  three read `baud_rate = 6`; apart from it, the recorded fields of the
+  first and after dumps equal those of the second series' dumps.
+- **The simulated series** of the same configuration (the series' `sim/`),
+  *simulation, quoted for comparison only and never as hardware evidence*:
+  24.236, 12.605, 7.207, 5.024, 4.314 and 4.110 mrad, offset rates 0.081 to
+  0.170 rad/s. On the arm trial 0 and trial 5 were both lower than in the
+  simulation, and the offset's rate was higher at every update.
+
+**Predictions against measurements.** The predictions of 2026-11-19 were
+made from one log, the second series' `trial_0/hardware.csv` (*offline
+predictions, not results*; see
+[stage H2](#stage-h2-feedback-error-learning-and-the-transfer-check)):
+
+| | Predicted | Measured |
+|---|---|---|
+| Trial 0 aggregate RMS | near 20 mrad | 19.311 mrad |
+| Trial 1 aggregate RMS | near 11 mrad | 10.577 mrad |
+| Settled aggregate RMS | near 4 mrad | 3.838 mrad in trial 5, 0.299 mrad below trial 4 |
+| First offset | at most 51 mrad, 0.162 rad/s | 47.4 mrad, 0.149 rad/s |
+| Converged offset | at most 102 mrad, 0.324 rad/s | at update 5: 94.4 mrad, 0.474 rad/s, still rising |
+
+The error predictions held. The rate prediction did not: the offset's rate
+passed 0.324 rad/s at update 3 (0.363 rad/s) and reached 0.474 rad/s at
+update 5, still rising with the elbow's `tau_dyn` weight.
+
+**Against H1** (the ILC series of 2026-11-12): feedback-error learning took
+the aggregate RMS from 19.311 to 3.838 mrad in five updates (ratio 0.199),
+ILC from 20.340 to 2.094 mrad (ratio 0.103). The two ran 29 days apart,
+with home tolerances of 0.03 and 0.02 rad and the bus at 4 and 3 Mbps, on
+the same reference and otherwise the same follow configuration; each is one
+series.
+
+**Limits.** One reference, one sitting, one arm, five updates. The error
+above 3 Hz did not fall. The transfer of the weights to another motion was
+not tested. The offsets are valid only for this reference, rate and mode.
+
+**Closure.** "The sitting is over" (the owner, 2026-12-11): the third series
+is closed, and nothing further runs in it.
+
+#### The stop rules in the third series
+
+After the sitting, on 2026-12-11, the owner decided: "Ignore the stop
+rules." The stop rules and the success statement declared for H2
+([H2's numbers](#stage-h2-feedback-error-learning-and-the-transfer-check))
+are set aside by the owner for this series, and they are not evaluated in
+its results. The facts those rules were about:
+
+- The offset of trial 5, `offset_5.csv`, has a maximum rate of 0.474 rad/s
+  (the elbow), above the 0.45 rad/s declared for S6 and below the
+  follower's own limit of 0.5 rad/s. Trial 5 was run with it.
+- The final holds of trials 1, 3 and 4 were ended by the operator's Enter
+  after 1.89, 1.72 and 1.92 s; the page asks for 2 s
+  ([conducting one run](#conducting-one-run)). The updates that read these
+  logs (updates 2, 4 and 5) report `tail_samples` 189, 172 and 192.
+  Recomputing updates with the hold cut that short (updates 1 and 3, with
+  172 and with 189 hold rows; the reviewer's offline check) gives the same
+  weights and offset values: the FEL weights are fitted on the tracking
+  rows. The other five holds lasted 2.00 to 7.33 s.
+- From trial 1 on the owner ran the series alone. The console lines of the
+  eight runs (the result line, the `hardware timing:` and `hardware faults:`
+  lines, any `warning:` line, the exit status) were not recorded, so those
+  rest on the bundles' `status` alone, `success` in all eight.
+
 ## Records
 
 Kept for every trial: the bundle (recommended: `--bundle` binds the inputs,
@@ -1309,7 +1460,11 @@ The second series is closed, and its `notes.txt` is listed there too. Its
 `fel/` (the preparation of H2) and `home_tolerance_20261119/` (the analysis
 of [the home sequence](#the-home-sequence-and-the-third-series-tolerance))
 are derived, hold no hardware telemetry, and are not listed. The third
-series, `learning-fel-20261119-220423`, is listed when H2 closes.
+series, `learning-fel-20261119-220423`, is closed ("The sitting is over",
+the owner, 2026-12-11) and is listed there too
+([third series](../records/data-archive.md#learning-fel-20261119-220423-learning-trials-third-series-h2-2026-12-11));
+its sitting notes are added to that list when they are final. Its `sim/`
+(the simulated series) is derived and is not listed.
 
 The learning curve reported is `RMS_0` to `RMS_5` (from the update reports and
 `anatomy`), together with the H0 `repeat` result and each trial's `anatomy`
@@ -1319,10 +1474,11 @@ archived records; a simulation result is never quoted as hardware evidence.
 
 ## Open decisions for the owner
 
-What is still open (2026-11-19):
+What is still open (2026-12-11):
 
-- What result of the H2 transfer check counts: decided after H2. The check
-  is not part of the H2 sitting.
+- The H2 transfer check (the weights of feedback-error learning on a second
+  taught reference), and what result of it counts. The check was not part of
+  the H2 sitting of 2026-12-11.
 - The number of trials per sitting, and whether a series may span days.
   H2 no longer makes the second series span days, since it runs in a series
   of its own; the question would arise again if the transfer check, which
@@ -1351,3 +1507,9 @@ Settled since the decisions of 2026-11-12:
   ([the home sequence and the third series' tolerance](#the-home-sequence-and-the-third-series-tolerance)).
 - The learn settings of H2: kept after the rough search of 2026-11-19
   ([stage H2](#stage-h2-feedback-error-learning-and-the-transfer-check)).
+- The stop rules of H2 (2026-12-11, after the sitting): "Ignore the stop
+  rules." The owner set them and the success statement aside for the third
+  series ([the stop rules in the third series](#the-stop-rules-in-the-third-series)).
+- The third series (2026-12-11): "The sitting is over." The series is
+  closed, and nothing further runs in it
+  ([H2 of the third series](#h2-of-the-third-series)).
