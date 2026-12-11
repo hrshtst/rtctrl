@@ -525,7 +525,9 @@ independent actuator-power cutoff within reach
 |---|---|---|
 | unit | `ctest -L unit` | pure logic + in-process emulator |
 | integration | `ctest -L integration` | wire-level emulator through the real SDK; roki dynamics sim |
+| slow | `RTCTRL_SLOW_TESTS=1 ctest -L slow` | `x7_pd` end to end on the emulator at the 1 kHz loop's limits (four tests, each alone; skipped without the variable) |
 | hardware | staged apps | the physical checklist + controller phases |
 
 CI runs the first two from a clean clone, including the mi-lib
-bootstrap.
+bootstrap, and so skips the slow tests: they are run on the development
+machine, with nothing else loading it.

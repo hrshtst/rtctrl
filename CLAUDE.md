@@ -16,7 +16,9 @@ rtctrl — C++17 control library for the CRANE-X7 7-DOF arm (mi-lib dynamics, Dy
 - Tests: `ctest --test-dir build --output-on-failure` (labels `unit` and
   `integration`; integration is headless — pty emulator + roki sim). Tests run
   with the repo root as working directory (they load `models/` and `config/` by
-  relative path).
+  relative path). The four long `x7_pd` tests on the 1 kHz loop carry the label
+  `slow` and are skipped (and listed as skipped) unless `RTCTRL_SLOW_TESTS=1`
+  is set; the full suite is `RTCTRL_SLOW_TESTS=1 ctest --test-dir build`.
 - Docs: `uv run mkdocs build --strict` from the repo root. There are TWO
   separate uv projects: the root pyproject is docs-only; analysis tooling runs
   as `uv run --project tools tools/ident_analysis.py …`.
@@ -56,7 +58,10 @@ rtctrl — C++17 control library for the CRANE-X7 7-DOF arm (mi-lib dynamics, Dy
   A new operating regime (such as the 1 kHz loop) gets its own limits, agreed
   with the owner before the first run.
 - Scale validation to the change: affected tests while working, the full suite
-  once before a merge. No sealed packets, host freezes, or tracing unless a
+  (with `RTCTRL_SLOW_TESTS=1`) once before a merge and before an operator
+  build. The `slow` tests also run when a change touches the PD app,
+  `JointPd`, the reply-paced loop, the hardware or `dxl` layer, the emulator or
+  the log checker. No sealed packets, host freezes, or tracing unless a
   specific failure needs diagnosis.
 - Docs prose avoids em dashes: use a colon (explanation/consequence), semicolon
   (independent clauses), comma (light aside), or parentheses (interruptions)

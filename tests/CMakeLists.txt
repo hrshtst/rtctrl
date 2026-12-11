@@ -863,6 +863,15 @@ set_tests_properties(x7_float_reply_smoke PROPERTIES
 # by pd_phases.py and pd_track.py (through uv) with its outcome, and
 # tampered copies of the completed one refused. The reply
 # loop's test is RUN_SERIAL for the reason x7_float_reply_smoke's is.
+#
+# The four long x7_pd tests on the reply loop (reply, joints, all,
+# breakaway) carry the label `slow` and run only on request
+# (tests/integration/slow_gate.sh: RTCTRL_SLOW_TESTS=1): they took 24.5 of
+# the suite's 27 minutes (2026-12-10), each alone. A plain ctest run
+# reports them as skipped. They are the only tests that run x7_pd end to
+# end at the 1 kHz limits, so a change to the PD app, JointPd, the
+# reply-paced loop, the hardware layer or the log checker runs them, and so
+# does the full suite before a merge or an operator build.
 add_test(NAME x7_pd_log_smoke
   COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh grid
           $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
@@ -872,7 +881,8 @@ set_tests_properties(x7_pd_log_smoke PROPERTIES
   PASS_REGULAR_EXPRESSION "pd smoke OK \\(grid\\)"
   LABELS integration)
 add_test(NAME x7_pd_reply_smoke
-  COMMAND ${CMAKE_COMMAND} -E env
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/slow_gate.sh
+    ${CMAKE_COMMAND} -E env
     UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
     bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh reply
       $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
@@ -881,7 +891,8 @@ set_tests_properties(x7_pd_reply_smoke PROPERTIES
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PASS_REGULAR_EXPRESSION "pd smoke OK \\(reply\\)"
   RUN_SERIAL TRUE
-  LABELS integration)
+  SKIP_REGULAR_EXPRESSION "SLOW TEST SKIPPED"
+  LABELS "integration;slow")
 # The joints mode: candidate A on every arm joint but the elbow (x7_pd
 # --joint pan, tilt, twist, forearm, flex or wrist --level A), on the reply
 # loop, each run on a fresh emulator: per joint a hold, a positive step
@@ -899,7 +910,8 @@ set_tests_properties(x7_pd_reply_smoke PROPERTIES
 # swinging the forearm behind the tilt's axis), tampered copies of those
 # and the "# pd_lift:" line's boundary. RUN_SERIAL as the reply smoke.
 add_test(NAME x7_pd_joints_smoke
-  COMMAND ${CMAKE_COMMAND} -E env
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/slow_gate.sh
+    ${CMAKE_COMMAND} -E env
     UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
     bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh joints
       $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
@@ -908,7 +920,8 @@ set_tests_properties(x7_pd_joints_smoke PROPERTIES
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PASS_REGULAR_EXPRESSION "pd smoke OK \\(joints\\)"
   RUN_SERIAL TRUE
-  LABELS integration)
+  SKIP_REGULAR_EXPRESSION "SLOW TEST SKIPPED"
+  LABELS "integration;slow")
 # x7_pd --joint all (phase W of pd_smoke.sh) over the pty emulator, reply
 # loop only: the refusals before the bus, a hold of every arm joint, a
 # quiet track of every joint's column with --gains on five joints, the same
@@ -921,7 +934,8 @@ set_tests_properties(x7_pd_joints_smoke PROPERTIES
 # or the key at fault named, the swapped pair by the replay alone.
 # RUN_SERIAL as the reply smoke.
 add_test(NAME x7_pd_all_smoke
-  COMMAND ${CMAKE_COMMAND} -E env
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/slow_gate.sh
+    ${CMAKE_COMMAND} -E env
     UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
     bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh all
       $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
@@ -930,7 +944,8 @@ set_tests_properties(x7_pd_all_smoke PROPERTIES
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PASS_REGULAR_EXPRESSION "pd smoke OK \\(all\\)"
   RUN_SERIAL TRUE
-  LABELS integration)
+  SKIP_REGULAR_EXPRESSION "SLOW TEST SKIPPED"
+  LABELS "integration;slow")
 # x7_pd --joint elbow --breakaway (the breakaway probe) over the pty
 # emulator, reply loop only: the run's ceiling (the 0.6 Nm default, 0.1,
 # the 2.0 Nm maximum, a request above it capped), onset both ways, reverse,
@@ -947,7 +962,8 @@ set_tests_properties(x7_pd_all_smoke PROPERTIES
 # the option refusals, and rate_limits.py and pd_phases.py reading probe
 # logs (through uv). RUN_SERIAL for the reason x7_float_reply_smoke's is.
 add_test(NAME x7_pd_breakaway_smoke
-  COMMAND ${CMAKE_COMMAND} -E env
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/slow_gate.sh
+    ${CMAKE_COMMAND} -E env
     UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
     bash ${CMAKE_SOURCE_DIR}/tests/integration/breakaway_smoke.sh reply
       $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
@@ -956,7 +972,8 @@ set_tests_properties(x7_pd_breakaway_smoke PROPERTIES
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PASS_REGULAR_EXPRESSION "breakaway smoke OK \\(reply\\)"
   RUN_SERIAL TRUE
-  LABELS integration)
+  SKIP_REGULAR_EXPRESSION "SLOW TEST SKIPPED"
+  LABELS "integration;slow")
 
 add_test(NAME x7_teach_smoke
   COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/teach_smoke.sh
