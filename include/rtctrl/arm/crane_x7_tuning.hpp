@@ -55,7 +55,7 @@ struct PdLevel {
 };
 
 // The wrist PD of the reply-paced 1 kHz loop (arm::JointPd on the wrist
-// rotation joint; docs/hardware/near-1khz.md). One source for the app, the
+// rotation joint; docs/records/near-1khz.md). One source for the app, the
 // sim acceptance and the tests. The three levels ran on the arm on
 // 2026-11-30; the velocity hysteresis was added after that sitting and ran
 // on the wrist at all three levels the same day.
@@ -89,7 +89,7 @@ inline constexpr double kVelocityFilterTau = 0.003;
 // ripple drops to about a fifth, but the simulated margin corner (twice
 // the top gain with 5 ms of extra dead time, light inertia) no longer
 // settles, which is why the default estimate stays as it ran on the arm
-// (joint_pd_1khz_sim_test, docs/hardware/near-1khz.md).
+// (joint_pd_1khz_sim_test, docs/records/near-1khz.md).
 inline constexpr double kVelocityHysteresis = 1.01 * 2.0 * M_PI / 4096.0;
 inline constexpr double kVelocityResidualTau = 0.030;
 // Gain ramp after the first sample [s].
@@ -101,8 +101,9 @@ inline constexpr double kMovePeakSpeed = 0.5;
 }  // namespace wrist_pd
 
 // The elbow PD of the reply-paced 1 kHz loop (arm::JointPd on the elbow,
-// every other joint floating; docs/hardware/near-1khz.md). Chosen in
-// simulation after the gate-2 review; NOT yet run on the arm.
+// every other joint floating; docs/records/near-1khz.md). Chosen in
+// simulation after the gate-2 review; its gain ladder first ran on the arm
+// on 2026-12-01.
 namespace elbow_pd {
 // Canonical joint 3 (the elbow, DXL id 5): the first gravity-loaded joint
 // under the PD. Its link-side inertia is 0.028 to 0.031 kg m^2 over the
@@ -133,7 +134,7 @@ inline constexpr double kTorqueCapNm = 0.5;
 // Candidate A: one stiffer setting OUTSIDE the ladder, with its own bound
 // on the feedback torque, selected by name and never by a ladder index
 // (owner's choice after the dry-friction screen, reviewer 2026-12-03;
-// docs/hardware/near-1khz.md). The ladder cannot start a return against the
+// docs/records/near-1khz.md). The ladder cannot start a return against the
 // elbow's friction: at 10 degrees its top level asks for 0.26 Nm, and the
 // arm showed breakaway levels of 0.4 Nm and more. A asks for 1.4 Nm there
 // and its cap passes 1.0 Nm. The price, accepted by the owner:
@@ -147,7 +148,7 @@ inline constexpr double kTorqueCapNm = 0.5;
 //  * the damping gain is the ladder's largest, so the ripple and
 //    flexible-mode bounds above are unchanged, but a one-count toggle of
 //    the encoder is answered with about 0.11 Nm.
-// NOT yet run on the arm.
+// First run on the arm in sitting 9 (2026-12-03, the hands-off hold).
 inline constexpr PdLevel kCandidateA = {8.0, 0.25};
 inline constexpr double kCandidateATorqueCapNm = 1.0;
 // Candidate A's reference step (JointPd::startStep; x7_pd --level A
@@ -160,7 +161,7 @@ inline constexpr double kCandidateATorqueCapNm = 1.0;
 // hold's scored window (gain ramp 0.5 s, 0.5 s more, 6 s) with 1 s to
 // spare. It needs the step's size plus kCandidateAStepClearanceRad of room
 // to the joint's soft limit on its side: the return overshot by up to 5.6
-// degrees in simulation. NOT yet run on the arm.
+// degrees in simulation. First run on the arm in sitting 10 (2026-12-04).
 inline constexpr double kCandidateAStepRad = 0.174532925199432958;  // 10 deg
 inline constexpr double kCandidateAStepDelayS = 8.0;
 inline constexpr double kCandidateAStepClearanceRad = 0.174532925199432958;
@@ -177,7 +178,8 @@ inline constexpr double kCandidateAStepRestS = 0.5;
 // --level A --track): a home move in current mode from the release
 // posture to the motion's first frame, an arrival check, then the motion,
 // with a feedforward outside the feedback cap (the owner's decisions and
-// the reviewer's reading of 2026-12-04). NOT yet run on the arm.
+// the reviewer's reading of 2026-12-04). First run on the arm in sitting
+// 11 (2026-12-04, the elbow alone).
 //  * The home move starts kTrackStartDelayS after the release marker (the
 //    gain ramp and time to take the hands off) and keeps both a peak speed
 //    (x7_follow's) and a peak acceleration; then kTrackHomeRestS at rest.
@@ -273,9 +275,12 @@ inline constexpr double kMovePeakSpeed = 0.3;
 // floating): one row per canonical arm joint 0..6, indexed by it (the
 // gripper, 7, is not offered). The elbow's row is elbow_pd's own figures,
 // referenced. Every other row is a FIRST figure borrowed from the elbow or
-// the wrist, screened only in the rigid tracking simulation
-// (tests/integration/joint_track_sim_test.cpp) and NOT yet run on the arm,
-// to be replaced joint by joint after its own runs.
+// the wrist, screened in the rigid tracking simulation
+// (tests/integration/joint_track_sim_test.cpp). Every row has since run on
+// the arm (sittings 13 to 21, 2026-12-07 to 2026-12-10), and the rows are
+// kept as they were: the recorded commands give their own figures as --gains
+// on top of them. The figures those sittings arrived at for the all-joint
+// track are kAllJointTrack, below.
 // Everything else of candidate A and of the track is SHARED by every joint
 // and stays in elbow_pd, where it was chosen: the step's delay, clearance and
 // rest check (kCandidateAStepDelayS, kCandidateAStepClearanceRad,
@@ -291,7 +296,7 @@ namespace arm_pd {
 // encoder has the same count). Not the default. Offered since 2026-12-07:
 // in the shoulder pan's first hold under candidate A the reading moved
 // over three counts, with feedback kicks of 0.1 Nm from one-count flips
-// (docs/hardware/near-1khz.md).
+// (docs/records/near-1khz.md).
 inline constexpr double kVelocityHysteresis = wrist_pd::kVelocityHysteresis;
 inline constexpr double kVelocityResidualTau = wrist_pd::kVelocityResidualTau;
 
@@ -358,6 +363,39 @@ inline constexpr Joint kJoints[kJointCount] = {
     {6, {5.0, 0.25}, 0.5, 0.05, 0.01, 0.5, 1.0, kSmallStepRad},
 };
 
+// The all-joint track as last run on the arm (x7_pd --joint all --level A
+// --track, run B4 of sitting 20 and its three repeats in sittings 20 and 21,
+// 2026-12-10; docs/hardware/near-1khz.md has the command and the results):
+// kJoints with those runs' --gains applied, one row per canonical arm joint.
+// The rotor inertia, the feedforward bound and the step are kJoints' (the
+// option does not offer the first two, and the all-joint mode takes no
+// step). The friction levels belong to that arm and that motion.
+// A RECORD for callers of the library: x7_pd does not read these rows (its
+// --level A is kJoints, and a run's own figures are its --gains), so no run
+// changes with them. tests/unit/pd_gains_option_test.cpp keeps them equal to
+// the recorded command.
+inline constexpr Joint kAllJointTrack[kJointCount] = {
+    // 0: shoulder pan: kd=0.375, ff_friction=0.03
+    {0, {8.0, 0.375}, 1.0, 0.03, 0.02, 1.0, 1.5, kSmallStepRad},
+    // 1: shoulder tilt: kp=12, kd=0.5, cap=2, effort=2.5, ff_friction=0.45
+    {1, {12.0, 0.5}, 2.0, 0.45, 0.02, 1.0, 2.5, elbow_pd::kCandidateAStepRad},
+    // 2: upper-arm twist: kd=0.3125, ff_friction=0.03
+    {2, {8.0, 0.3125}, 1.0, 0.03, 0.02, 1.0, 1.5, kSmallStepRad},
+    // 3: elbow: ff_friction=0.3
+    {3, {8.0, 0.25}, 1.0, 0.3, 0.02, 1.0, 1.5, elbow_pd::kCandidateAStepRad},
+    // 4: forearm twist: ff_friction=0.02
+    {4, {5.0, 0.25}, 0.5, 0.02, 0.01, 0.5, 1.0, kSmallStepRad},
+    // 5: wrist flex: ff_friction=0.08
+    {5, {5.0, 0.25}, 0.5, 0.08, 0.01, 0.5, 1.0, kSmallStepRad},
+    // 6: wrist rotation: ff_friction=0.02
+    {6, {5.0, 0.25}, 0.5, 0.02, 0.01, 0.5, 1.0, kSmallStepRad},
+};
+// Those runs' other two settings: the velocity estimate with the hysteresis
+// (--velocity-hysteresis: kVelocityHysteresis, kVelocityResidualTau) and the
+// motion stop's speed limit [rad/s] (--speed-stop 2).
+inline constexpr bool kAllJointTrackVelocityHysteresis = true;
+inline constexpr double kAllJointTrackSpeedStopRadS = 2.0;
+
 // x7_pd --level A --gains KEY=VALUE[,KEY=VALUE...]: candidate A's figures set
 // for one run (the joint then runs with its own gains). These are the BOUNDS
 // OF THE OPTION, per arm joint: a safety gate on what may be typed for a run,
@@ -366,7 +404,7 @@ inline constexpr Joint kJoints[kJointCount] = {
 // is inclusive. Offered since 2026-12-08, after sitting 14: in the shoulder
 // pan's swing at rest the damping term supplied the larger part of the
 // feedback, and the shoulder tilt stood still through its taught motion
-// with 8 Nm/rad and 1 Nm in a loaded posture (docs/hardware/near-1khz.md).
+// with 8 Nm/rad and 1 Nm in a loaded posture (docs/records/near-1khz.md).
 //  * kp [Nm/rad] and kd [Nm s/rad]: candidate A's stiffness and damping;
 //  * cap [Nm]: the bound on the PD's feedback torque;
 //  * ff_friction [Nm]: the track feedforward's friction level (--track only);
@@ -379,7 +417,7 @@ inline constexpr Joint kJoints[kJointCount] = {
 //    0 to ff_load_max where ff_load_offered, the four large joints, and not
 //    offered on the three small ones. Offered since 2026-12-09 for the
 //    shoulder tilt, whose resistance grows with the load it carries
-//    (docs/hardware/near-1khz.md). kJoints has no such share: without the
+//    (docs/records/near-1khz.md). kJoints has no such share: without the
 //    keys both are 0 and the level is the row's.
 // The track's rotor inertia and feedforward bound, the step's size and every
 // shared setting are not offered.

@@ -156,8 +156,8 @@
 //   session accepted on the arm at 100 Hz: arm::RealArm, whose background
 //   thread reads, limits and writes on a host-timer grid and retransmits
 //   the latest command. reply is the near-1 kHz loop
-//   (docs/hardware/near-1khz.md), EXPERIMENTAL until its first supervised
-//   hardware sitting: arm::ReplyPacedArm, whose bus IO runs on this thread
+//   (docs/hardware/near-1khz.md; it has run on the arm since 2026-11-30):
+//   arm::ReplyPacedArm, whose bus IO runs on this thread
 //   with no host timer (the feedback reply, delivered on the USB adapter's
 //   1 ms tick, paces the loop), over the bounded Fast Sync Read of the
 //   motion-only feedback window, with the runner's 1 kHz sample policy
@@ -4297,7 +4297,7 @@ void printMotionStopEnd(const ReleaseMarker& marker,
   std::printf("An unsuccessful run (NOT a completed demonstration).\n");
 }
 
-// --loop reply (docs/hardware/near-1khz.md): every number of the
+// --loop reply (docs/records/near-1khz.md): every number of the
 // reply-paced loop, in one place.
 struct ReplyLoop {
   hw::CraneX7::Options session;     // the CraneX7's read path

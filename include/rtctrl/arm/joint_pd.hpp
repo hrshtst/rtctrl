@@ -35,7 +35,7 @@ inline bool stepIsLift(double q_rad, double tau_gravity_nm, int sign) {
 }
 
 // Joint PD with gravity feedforward in current (torque) mode, for the
-// reply-paced 1 kHz loop (docs/hardware/near-1khz.md):
+// reply-paced 1 kHz loop (docs/records/near-1khz.md):
 //
 //   tau_i = g_i(q) + clamp(ramp * (Kp_i (q_ref_i - q_i)
 //                                  + Kd_i (dq_ref_i - v_i)), +-cap_i)
@@ -273,7 +273,7 @@ class JointPd : public Controller {
   // on a reading the joint can rest at zero error. Whether that residual
   // is what made the shoulder pan swing after its steps is not shown (on
   // the nearest reading it is below one count of goal current): the
-  // option is there to test it (docs/hardware/near-1khz.md). The move is
+  // option is there to test it (docs/records/near-1khz.md). The move is
   // at most half a grid step; it comes and goes as the reference stops
   // and starts, a change of at most kp * grid / 2 in the feedback.
   // Telemetry reports the reference in force. Before the first update()
@@ -460,7 +460,7 @@ class JointPd : public Controller {
   // Telemetry::tau_g), and lift is dq_ref_i g_i > 0, the reference moving
   // the way the gravity term pushes, that is against gravity (the shoulder
   // tilt's resistance grows with the load it carries, lifting more than
-  // lowering: docs/hardware/near-1khz.md). A reference at rest gives no
+  // lowering: docs/records/near-1khz.md). A reference at rest gives no
   // friction term whatever the load (tanh(0) = 0). The bound acts on the
   // three terms' sum, so a level at or above it does not by itself mean a
   // bound acting. With both shares 0 (the default) the level is friction

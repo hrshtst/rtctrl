@@ -7,7 +7,7 @@
 // the log's counts -32, 32, 160, 224 and so on, mostly 64 apart); there the
 // reading steps by two counts. Released on one such code the pan swung over
 // 4 counts for its whole wait at rest; released 4 to 14 counts away it was
-// quiet (sitting 19, docs/hardware/near-1khz.md). The reviewer asked for a
+// quiet (sitting 19, docs/records/near-1khz.md). The reviewer asked for a
 // simulated encoder that skips codes, in closed loop, before any wider
 // velocity hysteresis: the release varied around the gap, at rest and with
 // a moving reference. What starts the swing is not known, and nothing here

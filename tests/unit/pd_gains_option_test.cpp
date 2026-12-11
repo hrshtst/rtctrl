@@ -998,3 +998,62 @@ TEST_CASE("x7_pd --joint all --gains does not offer the load shares",
                     "ff_lift=0.4,ff_lower=0.27"},
                    true) == "x7_pd --gains on the tilt: ff_lift" + kNoShares);
 }
+
+TEST_CASE("kAllJointTrack is kJoints with the recorded command's --gains",
+          "[gravity][pd_gains]") {
+  // The --gains of the last all-joint track runs on the arm (sitting 20's
+  // B4, docs/hardware/near-1khz.md), one list per joint as the command gives
+  // them. Parsed as x7_pd parses them in a --track run, each gives exactly
+  // its row of the library's record of those runs.
+  struct Given {
+    int joint;
+    const char* name;
+    const char* list;
+  };
+  const Given given[] = {
+      {0, "pan", "kd=0.375,ff_friction=0.03"},
+      {1, "tilt", "kp=12,kd=0.5,cap=2,effort=2.5,ff_friction=0.45"},
+      {2, "twist", "kd=0.3125,ff_friction=0.03"},
+      {3, "elbow", "ff_friction=0.3"},
+      {4, "forearm", "ff_friction=0.02"},
+      {5, "flex", "ff_friction=0.08"},
+      {6, "wrist", "ff_friction=0.02"},
+  };
+  int rows = 0;
+  for (const Given& g : given) {
+    INFO("the " << g.name);
+    const gravity::PdGains run = accepted(g.list, g.joint, g.name, true);
+    const arm_pd::Joint& row = arm_pd::kAllJointTrack[g.joint];
+    const arm_pd::Joint& table = arm_pd::kJoints[g.joint];
+    const arm_pd::GainLimits& lim = arm_pd::kGainLimits[g.joint];
+    CHECK(row.joint == g.joint);
+    CHECK(row.candidate_a.kp == run.kp());
+    CHECK(row.candidate_a.kd == run.kd());
+    CHECK(row.candidate_a_cap_nm == run.capNm());
+    CHECK(row.track_ff_friction_nm == run.ffFrictionNm());
+    CHECK(row.track_effort_limit_nm == run.effortNm());
+    // what the option does not offer stays the table's
+    CHECK(row.track_ff_rotor == table.track_ff_rotor);
+    CHECK(row.track_ff_limit_nm == table.track_ff_limit_nm);
+    CHECK(row.step_rad == table.step_rad);
+    // inside the option's bounds, as every figure a run can take
+    CHECK(row.candidate_a.kp >= lim.kp_min);
+    CHECK(row.candidate_a.kp <= lim.kp_max);
+    CHECK(row.candidate_a.kd >= lim.kd_min);
+    CHECK(row.candidate_a.kd <= lim.kd_max);
+    CHECK(row.candidate_a_cap_nm >= lim.cap_min_nm);
+    CHECK(row.candidate_a_cap_nm <= lim.cap_max_nm);
+    CHECK(row.track_ff_friction_nm >= lim.ff_friction_min_nm);
+    CHECK(row.track_ff_friction_nm <= lim.ff_friction_max_nm);
+    CHECK(row.track_effort_limit_nm <= lim.effort_max_nm);
+    CHECK(row.track_effort_limit_nm >= row.candidate_a_cap_nm);
+    ++rows;
+  }
+  CHECK(rows == arm_pd::kJointCount);
+  CHECK(arm_pd::kAllJointTrackVelocityHysteresis);
+  CHECK(arm_pd::kAllJointTrackSpeedStopRadS == 2.0);
+  CHECK(arm_pd::kAllJointTrackSpeedStopRadS >=
+        rtctrl::arm::tuning::elbow_pd::kTrackSpeedStopMinRadS);
+  CHECK(arm_pd::kAllJointTrackSpeedStopRadS <=
+        rtctrl::arm::tuning::elbow_pd::kTrackSpeedStopMaxRadS);
+}

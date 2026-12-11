@@ -361,7 +361,7 @@ ArmPlant nearFreePlant() {
   return p;
 }
 
-// What sitting 19's logs show (docs/hardware/near-1khz.md), every figure
+// What sitting 19's logs show (docs/records/near-1khz.md), every figure
 // times `scale`: sliding friction from the taught motion (pan 0.03, twist
 // 0.05, elbow 0.41 to 0.44, wrist rotation about 0.02 Nm; the forearm twist
 // and the wrist flex as the nominal plant has them), the elbow's breakaway
