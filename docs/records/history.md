@@ -808,6 +808,22 @@ do (they follow the last documentation commit before the sitting, and their
 commit and result go into the third series' notes), and H2 had not been
 run.
 
+**The parameter dumps before the third series (2026-12-11).** Two changes to
+the arm, made outside this study, reach the third series' dumps. On
+2026-11-28 the servos' Baud Rate registers were switched from 3 Mbps to
+4 Mbps (all eight verified), and the branch follows in commit `977a58d`; the
+third series' dumps read `baud_rate = 6` where those of the first two series
+read 5, which is expected, recorded with the series and not a stop. Between
+the second series and H2 the arm was used in current mode (operating mode 0);
+the Operating Mode register is non-volatile, so the `before` dump of H2's
+opening can read `operating_mode = 0` while the dumps after a follower run
+read the configured mode (position mode, 3). On 2026-12-11, before the third
+series' first run, the opening-steps rule on parameter dumps was amended so
+that such an `operating_mode` difference in the `before` dump is recorded and
+does not stop the series
+([opening steps](../hardware/learning-trials.md#opening-steps-at-power-on-and-after-any-issue)).
+H2 had not been run.
+
 ## Consistency audit
 
 A post-closure audit (executed 2026-07-28, two commits) unified

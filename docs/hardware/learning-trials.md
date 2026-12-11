@@ -320,11 +320,20 @@ the next number for each repetition).
 
 `params_P_first.toml` and `params_P_after.toml`, the two dumps that bracket
 the follower runs, must be identical; a difference stops the series until the
-owner has reviewed it. The `before`
-dump may differ from them in gain and profile registers, since every
-activation writes the operating mode (on which the servo resets its gains and
-profiles), then the follower's position P gain and any motor-parameter file
-([backing up and restoring motor parameters](../guide/usage.md#backing-up-and-restoring-motor-parameters)).
+owner has reviewed it. The `before` dump may differ from them in two ways:
+
+- (a) in gain and profile registers, since every activation writes the
+  operating mode (on which the servo resets its gains and profiles), then the
+  follower's position P gain and any motor-parameter file
+  ([backing up and restoring motor parameters](../guide/usage.md#backing-up-and-restoring-motor-parameters));
+- (b) in the `operating_mode` field itself, when the last program that used
+  the arm before this opening left another mode in the register (for example
+  current mode, 0, from work outside this study): the register is
+  non-volatile, and every activation writes the configured mode. For
+  `x7_move_simple` (the modes of `config/crane_x7.toml`) and `x7_follow`
+  (`mode = "position"`) that is position mode, 3, on all eight servos. Part
+  (b) was added on 2026-12-11, before the first run of the third series.
+
 Record such a difference; a difference in any other field stops the series.
 
 ### Conducting one run
@@ -803,6 +812,18 @@ Its `reference.zvs` has the same SHA-256 as the second series' reference.
 The second series is closed: nothing further runs in it, and its `fel/`
 stays as preparation only. The third series' notes hold the declarations of
 2026-11-19, written before its first run.
+
+**The bus speed and the operating mode.** Since 2026-11-28 the arm's bus runs
+at 4 Mbps: that day the servos' Baud Rate registers were switched from 3 Mbps
+to 4 Mbps (all eight verified), and this branch follows in commit `977a58d`
+(the configurations, the defaults and the emulated servos' register). The
+third series' parameter dumps therefore read `baud_rate = 6` where the dumps
+of the first two series read 5; this is expected, is recorded in the third
+series' notes, and is not a stop. Between the second series and H2 the arm
+was also used in current mode (operating mode 0) by work outside this study,
+so the `before` dump of H2's opening can read `operating_mode = 0` while the
+dumps after a follower run read 3, as the paragraph after
+[opening step 6](#opening-steps-at-power-on-and-after-any-issue) allows.
 
 H2 has its own learn configuration and its own simulated series (the loop of
 precondition 8 with `fel` in place of `ilc`, as
