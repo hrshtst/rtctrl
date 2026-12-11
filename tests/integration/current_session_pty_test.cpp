@@ -14,9 +14,12 @@
 #include <signal.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "rtctrl/arm/current_session.hpp"
@@ -157,8 +160,122 @@ TEST_CASE("the steps are refused out of order", "[pty][session]") {
   CHECK_FALSE(session.open(kVendorConfig));
   CHECK(session.refusal() == arm::CurrentSession::Refusal::kOrder);
   CHECK_FALSE(session.enterCurrentMode(std::vector<double>(8, 0.0)));
+  // an order refusal changes nothing
+  CHECK(session.stage() == arm::CurrentSession::Stage::kOpen);
   // no servo was written: torque is off everywhere
   r.checkEveryServo(reg::kTorqueEnable, 0);
+  // A shutdown before the activation has nothing to deactivate: true, and
+  // shutdownDone() says that no shutdown ran (a program must not report a
+  // limp arm on it).
+  CHECK(session.shutdown());
+  CHECK_FALSE(session.shutdownDone());
+  CHECK_FALSE(session.shutdownClean());
+}
+
+TEST_CASE("a customize hook that takes a joint out of position mode is "
+          "refused before any bus contact",
+          "[pty][session]") {
+  arm::CurrentSession::Options options(arm::TorqueScale::vendor());
+  options.port = kNoPort;
+  options.customize = [](hw::Config& config) {
+    config.joints[3].operating_mode = 0;  // current mode: no hold
+  };
+  arm::CurrentSession session(options);
+  CHECK_FALSE(session.open(kVendorConfig));
+  CHECK(session.refusal() == arm::CurrentSession::Refusal::kConfig);
+  CHECK(session.error().find("position mode") != std::string::npos);
+  CHECK(session.stage() == arm::CurrentSession::Stage::kClosed);
+}
+
+TEST_CASE("a switch too long after the activation is refused: the servos' "
+          "Bus Watchdog may have halted them",
+          "[pty][session]") {
+  Rig r;
+  arm::CurrentSession session(r.options(arm::TorqueScale::vendor()));
+  REQUIRE(session.open(kVendorConfig));
+  REQUIRE(session.hold());
+  // 70 ms of bus silence: more than half the 100 ms watchdog time.
+  std::this_thread::sleep_for(std::chrono::milliseconds(70));
+  CHECK_FALSE(session.enterCurrentMode(std::vector<double>(8, 0.0)));
+  CHECK(session.refusal() == arm::CurrentSession::Refusal::kHoldSilence);
+  CHECK(session.stage() == arm::CurrentSession::Stage::kOver);
+  CHECK(session.shutdownDone());
+  // never switched, and released
+  r.checkEveryServo(reg::kOperatingMode, 3);
+  r.checkEveryServo(reg::kTorqueEnable, 0);
+}
+
+TEST_CASE("runReplyPaced refuses a bad duration before the switch and a "
+          "session already in current mode, and releases the arm",
+          "[pty][session]") {
+  model::ChainModel chain(kModel);
+  model::JointMap map(chain);
+  arm::GravityComp controller(chain, map);
+  {
+    Rig r;
+    arm::CurrentSession session(r.options(arm::TorqueScale::vendor()));
+    REQUIRE(session.open(kVendorConfig));
+    REQUIRE(session.hold());
+    const arm::ReplyPacedResult result = arm::runReplyPaced(
+        session, std::vector<double>(8, 0.0), controller,
+        std::numeric_limits<double>::quiet_NaN(), nullptr, r.loop);
+    CHECK_FALSE(result.entered);
+    CHECK(result.report.end == arm::RunEnd::kInvalidDuration);
+    CHECK(result.clean);
+    CHECK(session.stage() == arm::CurrentSession::Stage::kOver);
+    // the arm never left position mode
+    r.checkEveryServo(reg::kOperatingMode, 3);
+    r.checkEveryServo(reg::kTorqueEnable, 0);
+  }
+  {
+    Rig r;
+    arm::CurrentSession session(r.options(arm::TorqueScale::vendor()));
+    REQUIRE(session.open(kVendorConfig));
+    REQUIRE(session.hold());
+    REQUIRE(session.enterCurrentMode(chain, map));
+    const arm::ReplyPacedResult result = arm::runReplyPaced(
+        session, std::vector<double>(8, 0.0), controller, 0.3, nullptr,
+        r.loop);
+    CHECK_FALSE(result.entered);
+    CHECK_FALSE(result.error.empty());
+    CHECK(result.clean);
+    CHECK(session.stage() == arm::CurrentSession::Stage::kOver);
+    r.checkEveryServo(reg::kTorqueEnable, 0);
+  }
+}
+
+TEST_CASE("a controller that throws in a run leaves a released arm: the "
+          "verified shutdown runs before the exception goes on",
+          "[pty][session]") {
+  Rig r;
+  model::ChainModel chain(kModel);
+  model::JointMap map(chain);
+  struct Throwing : arm::Controller {
+    Throwing(model::ChainModel& chain, const model::JointMap& map)
+        : gravity(chain, map) {}
+    void update(const arm::JointState& state, arm::JointCommand& cmd,
+                double t) override {
+      if (++calls == 50) throw std::runtime_error("controller fault");
+      gravity.update(state, cmd, t);
+    }
+    arm::GravityComp gravity;
+    int calls = 0;
+  } controller(chain, map);
+  arm::CurrentSession session(r.options(arm::TorqueScale::vendor()));
+  REQUIRE(session.open(kVendorConfig));
+  REQUIRE(session.hold());
+  const std::vector<double> preload = arm::gravityPreload(
+      session.config(), chain, map, session.heldFeedback());
+  CHECK_THROWS_AS(
+      arm::runReplyPaced(session, preload, controller, 1.0, nullptr, r.loop),
+      std::runtime_error);
+  CHECK(controller.calls == 50);
+  CHECK(session.stage() == arm::CurrentSession::Stage::kOver);
+  CHECK(session.shutdownDone());
+  CHECK(session.shutdownClean());
+  r.checkEveryServo(reg::kOperatingMode, 0);
+  r.checkEveryServo(reg::kTorqueEnable, 0);
+  r.checkEveryServo(reg::kGoalCurrent, 0);
 }
 
 TEST_CASE("a session holds in position mode, floats on the reply-paced "

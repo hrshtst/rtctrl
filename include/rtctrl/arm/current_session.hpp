@@ -32,17 +32,28 @@
 //     real-time policy is set: a thread created after it would inherit
 //     SCHED_FIFO and the CPU pin and starve behind a busy control loop.
 //     open() is called on the control thread.
-//   * AFTER THE SWITCH. On the reply-paced loop no thread retransmits the
-//     preload, and the servos' Bus Watchdog (100 ms) stops them once no
-//     packet arrives. Build the arm, the controller and the observer and
-//     print the instructions before enterCurrentMode(); between its return
-//     and the first cycle do nothing that can wait (no output, no file
-//     I/O). runReplyPaced() below keeps this rule.
+//   * BUS SILENCE. Nothing talks to the bus between hold() and the switch,
+//     and on the reply-paced loop no thread retransmits the preload after
+//     it. The servos' Bus Watchdog (100 ms) halts them once no packet
+//     arrives, and a halted servo REFUSES goal writes: a switch after a
+//     longer silence would carry a preload the servos drop, and the arm
+//     would fall under a loop that looks healthy. So:
+//       - everything slow comes BEFORE hold(): the model, the controller,
+//         the observers, the operator's instructions (printed and
+//         flushed), any prompt;
+//       - between hold() and enterCurrentMode() only the preload is
+//         computed; enterCurrentMode() refuses (kHoldSilence) when more
+//         than kHoldSilenceShare of the watchdog time has passed since the
+//         activation;
+//       - between the switch's return and the first cycle do nothing that
+//         can wait (no output, no file I/O). runReplyPaced() below keeps
+//         this rule.
 //
 // deactivate() is not an emergency stop: a hardware session requires an
 // independent actuator-power cutoff within reach (docs/hardware/bringup.md).
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -109,6 +120,8 @@ class CurrentSession {
     kFeedback,     // the held posture could not be read
     kStartLimit,   // a joint is within the buffer of a soft limit
     kPreload,      // the preload is not one value per joint
+    kHoldSilence,  // too long since the activation: the servos' Bus
+                   // Watchdog may have halted them
     kModeSwitch,   // the switch to current mode failed
   };
 
@@ -121,18 +134,27 @@ class CurrentSession {
   // Steps 1 to 3. False with refusal() and error(); nothing was written to
   // a servo.
   bool open(const std::string& config_path);
-  // Steps 4 to 6. False with refusal() and error(); after a refusal that
-  // follows the activation the verified shutdown has run (shutdownClean()).
+  // A step called out of order (kOrder) changes nothing: the session and
+  // the arm stay as they were.
+  //
+  // Steps 4 to 6. False with refusal() and error(). A failed activation
+  // (kActivation) has released the servos best effort, unverified
+  // (shutdownDone() stays false); after a later refusal the verified
+  // shutdown has run (shutdownDone(), shutdownClean()).
   bool hold();
   // Step 7 with the program's own preload currents [A], one per joint in
-  // canonical order. False with refusal() and error(); the verified
-  // shutdown has then run, and error() says which state the arm is in.
+  // canonical order. False with refusal() and error(); unless the call was
+  // out of order the verified shutdown has then run, and error() says
+  // which state the arm is in.
   bool enterCurrentMode(const std::vector<double>& preload_amps);
   // Step 7 with the gravity current of `chain` at the held posture.
   bool enterCurrentMode(model::ChainModel& chain, const model::JointMap& map);
-  // Step 8. True when the deactivation was confirmed (or there was nothing
-  // to deactivate); false after a SHUTDOWN FAULT, which it has reported on
-  // standard error. Idempotent.
+  // Step 8. False after a SHUTDOWN FAULT, which it has reported on
+  // standard error. True when the deactivation was confirmed, AND when
+  // this session never activated the arm (nothing to deactivate: the
+  // servos are as they were found): shutdownDone() tells the two apart,
+  // and only a true shutdownDone() with a true result says "limp".
+  // Idempotent.
   bool shutdown();
 
   Stage stage() const { return stage_; }
@@ -177,7 +199,15 @@ class CurrentSession {
   std::unique_ptr<hw::CraneX7> hw_;
   std::unique_ptr<hw::ShutdownGuard> guard_;
   std::vector<dxl::Feedback> held_;
+  std::chrono::steady_clock::time_point activated_at_{};
 };
+
+// The share of the Bus Watchdog time (hw::CraneX7::Options::
+// bus_watchdog_timeout_s) that may pass between the activation and the
+// switch to current mode. Half of it: the last packet of the activation is
+// older than the time the session measures from, and the servo counts in
+// units of 20 ms.
+inline constexpr double kHoldSilenceShare = 0.5;
 
 const char* describe(CurrentSession::Refusal refusal);
 
@@ -186,6 +216,12 @@ const char* describe(CurrentSession::Refusal refusal);
 // preload, starts the cycles at once, runs, and shuts down (verified).
 // Nothing is printed and no file is touched between the switch and the
 // end of the run. The session must have been opened with `loop.session`.
+//
+// Whenever it returns or throws with a session that had activated the
+// arm, the verified shutdown has run: after a refused duration (checked
+// before the switch), a refused switch, a session already in current
+// mode, the end of the run, and an exception from the controller or an
+// observer (which is thrown on after the shutdown).
 struct ReplyPacedResult {
   bool entered = false;  // current mode was entered and the loop started
   bool ran = false;      // arm::run's result: the duration was completed

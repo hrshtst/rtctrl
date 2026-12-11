@@ -4,7 +4,9 @@
 # library's 1 kHz preset unchanged:
 #  1. refusals before any bus contact: no --port (there is no default
 #     port), the default config (torque scale 1.0: not the vendor scale the
-#     example states), a log file that exists;
+#     example states), a log file that exists; and a model that cannot be
+#     loaded, which ends the program before it switched anything on (no
+#     RUN OVER then);
 #  2. a float of 3 s ended by the time: exit 0, RUN OVER, no failed read or
 #     write, one log row per cycle with arm::CycleLog's 57 columns (no
 #     columns of the program's own), every servo limp afterwards;
@@ -91,6 +93,22 @@ set -e
 [ "$RC" -eq 1 ] || { echo "existing log: expected exit 1, got $RC"; exit 1; }
 echo "$R" | grep -q "^cannot create log file .*never overwritten" || {
   echo "existing log: missing the refusal"; echo "$R"; exit 1; }
+
+# A model that cannot be loaded: the program ends before it switched
+# anything on, and must not report a limp arm from a shutdown that never
+# ran (review finding).
+set +e
+R=$("$FLOAT" --port "$LINK" --log "$OUT/nomodel.csv" \
+    --model /nonexistent-rtctrl-model.ztk 3 2>&1 </dev/null); RC=$?
+set -e
+[ "$RC" -eq 1 ] || { echo "bad model: expected exit 1, got $RC"; exit 1; }
+if echo "$R" | grep -q "RUN OVER"; then
+  echo "bad model: RUN OVER although nothing was switched on"; echo "$R"
+  exit 1
+fi
+echo "$R" | grep -q "^this program switched nothing on" || {
+  echo "bad model: missing its line"; echo "$R"; exit 1; }
+every_servo_limp "$LINK"
 
 # ---- 2. ended by the time
 set +e

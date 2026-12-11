@@ -433,11 +433,15 @@ their operator protocol.
    (`lastFeedback()`) and refused within the buffer of a soft limit
    (`arm::startLimitViolation`).
 5. `arm::gravityPreload`: the preload currents at the held posture (or
-   the program's own).
-6. The program constructs the controller and the observers, prints what
-   the operator must read, and flushes stdio. All before the switch:
-   after it no thread retransmits the preload, and the Bus Watchdog stops
-   the servos when no instruction arrives.
+   the program's own). Nothing else happens between the hold and the
+   switch: nothing talks to the bus there, the Bus Watchdog halts the
+   servos after 100 ms of silence, and a halted servo refuses the preload.
+   `CurrentSession` refuses a switch later than half that time.
+6. So the program has constructed the controller and the observers,
+   printed what the operator must read and flushed stdio before step 4
+   (`x7_float` and `x7_pd` do part of this between steps 4 and 7, with
+   short, fixed work). After the switch no thread retransmits the
+   preload either.
 7. `arm::runReplyPaced()` does the rest without anything that can wait:
    it constructs the `arm::ReplyPacedArm`, calls
    `CurrentSession::enterCurrentMode(preload)`
@@ -447,8 +451,9 @@ their operator protocol.
    within 10 ms), then `arm::run(arm, controller, duration, &observer,
    &report, replyPaced1kHzPolicy())`.
 8. It copies `stats()` and `stop()` and runs the verified shutdown:
-   `deactivate()` checked, and `requestQuiesce()` when that is unclean.
-   Only then `AsyncWriter::close()` and ordinary output.
+   `deactivate()` checked, and `requestQuiesce()` when that is unclean
+   (also when the controller or an observer throws). Only then
+   `AsyncWriter::close()` and ordinary output.
 
 A program that skips steps 3 to 5 and activates a current-mode config
 directly (as `tests/integration/reply_paced_pty_test.cpp` does against

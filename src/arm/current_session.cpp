@@ -37,6 +37,7 @@ const char* describe(CurrentSession::Refusal refusal) {
     case CurrentSession::Refusal::kFeedback: return "held-posture read";
     case CurrentSession::Refusal::kStartLimit: return "soft-limit buffer";
     case CurrentSession::Refusal::kPreload: return "preload";
+    case CurrentSession::Refusal::kHoldSilence: return "bus silence";
     case CurrentSession::Refusal::kModeSwitch: return "mode switch";
   }
   return "unknown";
@@ -69,6 +70,17 @@ bool CurrentSession::open(const std::string& config_path) {
     if (options_.customize) {
       options_.customize(config_);
       config_.validate();
+      // The hold needs position mode: a hook must not undo it.
+      for (const auto& joint : config_.joints) {
+        if (joint.operating_mode !=
+            static_cast<std::uint8_t>(ControlMode::Position)) {
+          return refuse(Refusal::kConfig,
+                        "the customize hook changed the operating mode of "
+                        "joint '" + joint.name +
+                            "': the arm is held in position mode before "
+                            "the switch");
+        }
+      }
     }
   } catch (const std::exception& e) {
     return refuse(Refusal::kConfig, e.what());
@@ -129,6 +141,7 @@ bool CurrentSession::hold() {
     stage_ = Stage::kOver;
     return refuse(Refusal::kActivation, hw_->lastError());
   }
+  activated_at_ = std::chrono::steady_clock::now();
   // 5. Every exit from here on deactivates and checks it.
   guard_ = std::make_unique<hw::ShutdownGuard>(*hw_);
   stage_ = Stage::kHeld;
@@ -175,6 +188,26 @@ bool CurrentSession::enterCurrentMode(
     return refuse(Refusal::kPreload,
                   "the preload is not one current per joint");
   }
+  // Nothing has talked to the bus since the activation. Past the servos'
+  // Bus Watchdog time they have halted and refuse goal writes: the switch
+  // would carry a preload they drop. Refused well before that time.
+  const double silence_s = std::chrono::duration<double>(
+      std::chrono::steady_clock::now() - activated_at_).count();
+  const double watchdog_s = options_.session.bus_watchdog_timeout_s;
+  if (!(silence_s <= kHoldSilenceShare * watchdog_s)) {
+    const bool clean = shutdown();
+    return refuse(
+        Refusal::kHoldSilence,
+        formatted("%.0f ms passed between the activation and the switch, "
+                  "more than %.0f ms (%.0f %% of the Bus Watchdog time): "
+                  "do the slow work before hold(). %s",
+                  1e3 * silence_s, 1e3 * kHoldSilenceShare * watchdog_s,
+                  1e2 * kHoldSilenceShare,
+                  clean ? "The arm has been deactivated."
+                        : "The shutdown was NOT confirmed (servos whose "
+                          "watchdog had tripped refuse its goal write): "
+                          "see the SHUTDOWN FAULT."));
+  }
   // 7. The switch in place, with the preload.
   if (!hw_->switchToCurrentModeWithPreload(preload_amps)) {
     // Two hardware states (CraneX7's contract): a refusal before the
@@ -219,8 +252,24 @@ ReplyPacedResult runReplyPaced(CurrentSession& session,
                                CycleObserver* observer,
                                const ReplyPaced1kHz& loop) {
   ReplyPacedResult result;
+  if (session.stage() == CurrentSession::Stage::kCurrent) {
+    // Entered by the caller: torqued in current mode with no traffic.
+    result.error = "runReplyPaced() enters current mode itself: it needs a "
+                   "session that hold() holds; the arm has been shut down";
+    result.clean = session.shutdown();
+    return result;
+  }
   if (session.stage() != CurrentSession::Stage::kHeld) {
     result.error = "runReplyPaced() needs a session that hold() holds";
+    return result;
+  }
+  // The runner's own rule, applied before the switch: a duration it would
+  // refuse must not cost a switch to current mode and back.
+  if (!std::isfinite(duration_s) || duration_s <= 0.0) {
+    result.report.end = RunEnd::kInvalidDuration;
+    result.error = "the duration must be finite and positive; the arm has "
+                   "been shut down";
+    result.clean = session.shutdown();
     return result;
   }
   // No bus access until its first read.
@@ -237,8 +286,15 @@ ReplyPacedResult runReplyPaced(CurrentSession& session,
     return result;
   }
   result.entered = true;
-  result.ran = run(arm, controller, duration_s, observer, &result.report,
-                   loop.policy);
+  try {
+    result.ran = run(arm, controller, duration_s, observer, &result.report,
+                     loop.policy);
+  } catch (...) {
+    // A controller or an observer threw: the arm is in current mode with
+    // no traffic. The verified shutdown first, then the exception.
+    (void)session.shutdown();
+    throw;
+  }
   result.stats = arm.stats();
   result.stop = arm.stop();
   result.clean = session.shutdown();

@@ -130,6 +130,12 @@ TEST_CASE("the watched joints can be chosen", "[motion_envelope][config]") {
     CHECK(env.watched(7));
     CHECK(env.displacementLimit(7) == arm::kMotionStopDisplacementRad);
     REQUIRE(env.setJointDisplacementLimit(7, 0.1));
+    // watching a joint that is watched keeps the limits it was given
+    REQUIRE(env.watchJoint(7, true));
+    CHECK(env.displacementLimit(7) == 0.1);
+    REQUIRE(env.setJointDisplacementLimit(2, 0.2));
+    REQUIRE(env.watchJoint(2, true));
+    CHECK(env.displacementLimit(2) == 0.2);
     env.arm(0.0, start.data());
     const double stop = ramp(env, start, 7, 0.5, 0.0, 1.0);
     REQUIRE(stop > 0.0);

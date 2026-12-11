@@ -217,19 +217,12 @@ int main(int argc, char* argv[]) {
     model::ChainModel chain(model_path);
     model::JointMap map(chain);
 
-    // Position mode: the servos hold the arm.
-    if (!session.hold()) {
-      std::fprintf(stderr, "refused (%s): %s\n",
-                   arm::describe(session.refusal()), session.error().c_str());
-      if (session.shutdownDone() && session.shutdownClean()) {
-        std::printf("RUN OVER: the verified shutdown completed; torque is "
-                    "off and the arm is limp\n");
-      }
-      return 1;
-    }
-
-    // The controller and the observers, built before the switch. Every
-    // cycle: the log's row, then the ENTER key, the motion stop and Ctrl-C.
+    // Everything slow comes BEFORE the hold: between the activation and
+    // the switch nothing talks to the bus, and the servos' Bus Watchdog
+    // (100 ms) allows no long silence (arm/current_session.hpp).
+    //
+    // The controller and the observers. Every cycle: the log's row, then
+    // the ENTER key, the motion stop and Ctrl-C.
     arm::GravityComp controller(chain, map);
     arm::CycleLog cycle_log(log);
     EndKeyObserver end_key(&cycle_log);
@@ -240,20 +233,36 @@ int main(int argc, char* argv[]) {
                                         &end_key);
     arm::SignalStopObserver observer(&motion_stop);
 
-    const std::vector<double> preload = arm::gravityPreload(
-        session.config(), chain, map, session.heldFeedback());
-
     std::printf(
-        "The arm is held. It will FLOAT for %.0f s: it stays where it is "
-        "put and can be moved by hand.\n"
+        "The servos will hold the arm, and it will then FLOAT for %.0f s: "
+        "it stays where it is put and can be moved by hand.\n"
         "At the end of the run the arm goes LIMP: take hold of it before "
         "the time is up.\n"
         "ENTER or Ctrl-C ends the run at once (hold the arm first).\n"
         "A joint faster than %.0f rad/s ends it too.\n"
-        "switching to current mode in place (gravity preload armed)...\n",
+        "holding, then switching to current mode in place (gravity "
+        "preload)...\n",
         seconds, kSpeedStopRadS);
-    // Nothing is printed between the switch and the end of the run.
+    // Nothing is printed between here and the end of the run.
     std::fflush(stdout);
+    if (util::StopSignal::requested()) {
+      std::printf("stopped by a signal before anything was switched on\n");
+      return 1;
+    }
+
+    // Position mode: the servos hold the arm.
+    if (!session.hold()) {
+      std::fprintf(stderr, "refused (%s): %s\n",
+                   arm::describe(session.refusal()), session.error().c_str());
+      if (session.shutdownDone() && session.shutdownClean()) {
+        std::printf("RUN OVER: the verified shutdown completed; torque is "
+                    "off and the arm is limp\n");
+      }
+      return 1;
+    }
+    // Only the preload between the hold and the switch.
+    const std::vector<double> preload = arm::gravityPreload(
+        session.config(), chain, map, session.heldFeedback());
 
     const arm::ReplyPacedResult result = arm::runReplyPaced(
         session, preload, controller, seconds, &observer, loop);
@@ -275,7 +284,10 @@ int main(int argc, char* argv[]) {
       } else if (end_key.pressed()) {
         why = "ENTER";
       }
-      std::printf("run ended after %.2f s: %s\n", result.report.run_t, why);
+      std::printf("run ended after %.2f s: %s\n",
+                  std::isfinite(result.report.run_t) ? result.report.run_t
+                                                     : 0.0,
+                  why);
       if (envelope.stopped()) {
         std::printf("MOTION STOP: joint %d at %.2f rad/s (limit %.2f) at "
                     "t=%.3f s\n",
@@ -317,9 +329,15 @@ int main(int argc, char* argv[]) {
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());
     // Whatever was reached: the verified shutdown, and only its result.
-    if (session.shutdown()) {
+    // RUN OVER is said only when a shutdown ran and was confirmed; a
+    // program that never activated the arm has nothing to report on it.
+    const bool clean = session.shutdown();
+    if (session.shutdownDone() && clean) {
       std::printf("RUN OVER: the verified shutdown completed; torque is "
                   "off and the arm is limp\n");
+    } else if (!session.shutdownDone()) {
+      std::printf("this program switched nothing on: the servos are as "
+                  "they were found\n");
     }
     return 1;
   }

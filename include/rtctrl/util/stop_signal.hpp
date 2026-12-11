@@ -8,8 +8,8 @@
 // reads it (arm::SignalStopObserver ends the run), and the program's
 // verified shutdown then releases the arm and reports the result.
 //
-// A second signal of the same kind restores its default action and raises
-// it again: a program that no longer reads the flag can still be killed
+// A second signal, of either kind, restores that signal's default action
+// and raises it again: a program that no longer reads the flag can still be killed
 // from the keyboard, and the Bus Watchdog is then the stop, as before.
 //
 // The handler only stores to a sig_atomic_t; it is installed with

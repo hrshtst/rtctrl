@@ -93,10 +93,12 @@ class MotionEnvelope {
   const Limits& limits() const { return limits_; }
 
   // Adds joint j (0..kCanonicalDof-1) to the watched joints or takes it
-  // out. A joint that is added gets the common limits. Before the arming
-  // only (false after it, and for a joint outside the range).
+  // out. A joint that is added gets the common limits; a joint that is
+  // already watched keeps its own. Before the arming only (false after
+  // it, and for a joint outside the range).
   bool watchJoint(int j, bool watched) {
     if (armed_ || j < 0 || j >= model::kCanonicalDof) return false;
+    if (watched_[j] == watched) return true;
     watched_[j] = watched;
     displacement_limit_[j] = limits_.displacement_rad;
     speed_limit_[j] = limits_.speed_rad_s;

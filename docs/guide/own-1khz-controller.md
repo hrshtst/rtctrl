@@ -58,7 +58,8 @@ util::AsyncWriter log(log_file, util::AsyncWriter::AdoptStream{}, log_options);
 const util::StopSignal stop_signal;   // Ctrl-C becomes a request
 ```
 
-**3. The session.** The torque scale is stated; there is no default.
+**3. The session, opened.** The torque scale is stated; there is no
+default.
 
 ```cpp
 arm::CurrentSession::Options options(arm::TorqueScale::vendor());
@@ -67,43 +68,54 @@ options.port = port;              // the device the operator named
 options.realtime = realtime;      // SCHED_FIFO and a CPU, or nothing
 arm::CurrentSession session(options);
 if (!session.open(config_path)) { /* refused before any bus contact */ }
-if (!session.hold())            { /* refused; the arm was released */ }
 ```
 
-After `hold()` the servos hold the arm in position mode.
-
-**4. The controller and the observers, built before the switch.** After
-the switch to current mode nothing retransmits the preload, so nothing
-that can wait may stand between the switch and the first cycle.
+**4. Everything slow, before the hold.** The model, the controller, the
+observers, and what the operator must read (printed and flushed).
 
 ```cpp
+model::ChainModel chain(model_path);
+model::JointMap map(chain);
 arm::GravityComp controller(chain, map);
 arm::CycleLog cycle_log(log);
 EndKeyObserver end_key(&cycle_log);              // ENTER ends the run
 arm::MotionStopObserver motion_stop(arm::MotionEnvelope(limits), &end_key);
 arm::SignalStopObserver observer(&motion_stop);  // Ctrl-C ends the run
-const std::vector<double> preload = arm::gravityPreload(
-    session.config(), chain, map, session.heldFeedback());
 ```
 
-Print what the operator must read, and flush standard output.
-
-**5. The run.**
+**5. The hold, the preload, the run.**
 
 ```cpp
+if (!session.hold()) { /* refused; see session.error() */ }
+const std::vector<double> preload = arm::gravityPreload(
+    session.config(), chain, map, session.heldFeedback());
 const arm::ReplyPacedResult result = arm::runReplyPaced(
     session, preload, controller, seconds, &observer, loop);
 ```
 
-`runReplyPaced` switches to current mode with the preload, starts the
-cycles at once, runs until the time is up or something ends the run, and
-performs the verified shutdown. When it returns the arm is limp, and
-`result` says how the run ended and whether the shutdown was confirmed.
+After `hold()` the servos hold the arm in position mode. `runReplyPaced`
+switches to current mode with the preload, starts the cycles at once, runs
+until the time is up or something ends the run, and performs the verified
+shutdown. When it returns the arm is limp, and `result` says how the run
+ended and whether the shutdown was confirmed.
+
+!!! warning "No waiting between the hold and the run"
+    Nothing talks to the bus between `hold()` and the switch, and the
+    servos' Bus Watchdog halts them after 100 ms of silence. A halted
+    servo refuses goal writes: a switch after a longer silence would carry
+    a preload the servos drop, and the arm would fall under a loop that
+    looks healthy. Compute only the preload there. No model load, no
+    prompt, no output. `enterCurrentMode()` refuses the switch and
+    releases the arm when more than half the watchdog time (50 ms) has
+    passed since the activation.
 
 **6. After the run.** Close the log (file I/O is allowed again), print the
 result, and never print a success line over an unconfirmed shutdown.
 
 To make it your own controller, replace `GravityComp` in step 4.
+
+If the controller or an observer throws during the run, `runReplyPaced`
+runs the verified shutdown and throws the exception on.
 
 ## Your controller
 
@@ -146,7 +158,7 @@ The order of the start is fixed. Its values are options of
 | `port` | the config's | The serial device |
 | `start_limit_buffer_rad` | 0.05 rad | How close to a soft limit a start is refused |
 | `realtime` | nothing | `SCHED_FIFO` priority and CPU of the control thread |
-| `customize` | none | A change to the loaded config, validated again |
+| `customize` | none | A change to the loaded config, validated again; it may not change an operating mode |
 | `on_escalate` | none | A callback after the port was closed on a deadman escalation |
 
 The preload is an argument of `enterCurrentMode()` or `runReplyPaced()`:
