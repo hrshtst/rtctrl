@@ -161,8 +161,8 @@ class CurrentSession {
   Refusal refusal() const { return refusal_; }
   const std::string& error() const { return error_; }
   // The verified shutdown has run / has confirmed the arm limp.
-  bool shutdownDone() const { return guard_ != nullptr && guard_->done; }
-  bool shutdownClean() const { return guard_ != nullptr && guard_->clean; }
+  bool shutdownDone() const { return guard_.has_value() && guard_->done; }
+  bool shutdownClean() const { return guard_.has_value() && guard_->clean; }
 
   // The details of a kTorqueScale or kStartLimit refusal.
   const std::optional<TorqueScaleMismatch>& torqueScaleMismatch() const {
@@ -197,16 +197,21 @@ class CurrentSession {
   // the CraneX7, then the port.
   std::unique_ptr<dxl::Port> port_;
   std::unique_ptr<hw::CraneX7> hw_;
-  std::unique_ptr<hw::ShutdownGuard> guard_;
+  // Stored inline: installing it after the activation allocates nothing
+  // and cannot throw, so no activated arm is ever without its guard
+  // (reviewer's finding, 2026-12-12).
+  std::optional<hw::ShutdownGuard> guard_;
   std::vector<dxl::Feedback> held_;
   std::chrono::steady_clock::time_point activated_at_{};
 };
 
-// The share of the Bus Watchdog time (hw::CraneX7::Options::
-// bus_watchdog_timeout_s) that may pass between the activation and the
-// switch to current mode. Half of it: the last packet of the activation is
-// older than the time the session measures from, and the servo counts in
-// units of 20 ms.
+// The share of the Bus Watchdog time that may pass between the activation
+// and the switch to current mode. The time is the interval the servos were
+// PROGRAMMED with (hw::CraneX7::busWatchdogProgrammedS(): the requested
+// bus_watchdog_timeout_s in units of 20 ms, at most 127 of them), not the
+// request. Half of it: the last packet of the activation is older than the
+// time the session measures from. It is a host-side time check: it catches
+// a program that waits there, and certifies nothing about a servo's state.
 inline constexpr double kHoldSilenceShare = 0.5;
 
 const char* describe(CurrentSession::Refusal refusal);

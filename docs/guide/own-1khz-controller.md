@@ -107,7 +107,18 @@ ended and whether the shutdown was confirmed.
     looks healthy. Compute only the preload there. No model load, no
     prompt, no output. `enterCurrentMode()` refuses the switch and
     releases the arm when more than half the watchdog time (50 ms) has
-    passed since the activation.
+    passed since the activation. The time is the interval the servos were
+    programmed with (units of 20 ms, at most 2.54 s), and the check is the
+    host's clock: it catches a program that waits there, and certifies
+    nothing about a servo's state.
+
+!!! warning "`refused (activation)`: torque state unknown"
+    When `hold()` fails with `Refusal::kActivation`, the activation's
+    rollback was best effort and is not verified. Treat the torque state
+    as unknown: stay clear and cut the servo power
+    ([bring-up checklist](../hardware/bringup.md)). Every other refusal
+    after the activation ends with the verified shutdown, and only that
+    may be reported as a limp arm.
 
 **6. After the run.** Close the log (file I/O is allowed again), print the
 result, and never print a success line over an unconfirmed shutdown.

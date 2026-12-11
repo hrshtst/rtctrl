@@ -8016,10 +8016,14 @@ period 1.203 ms). No read or write failed in any launch.
   makes four runs of these settings: the rms within 0.1 degree on
   every joint but the elbow (1.37 to 1.53), the tilt's largest error
   between 2.9 and 4.3 degrees.
-- **A light push is absorbed and the motion goes on.** With a joint up
+- **Tracking resumed after some observed deviations.** With a joint up
   to 9 degrees off, and once 21.6 degrees for less than half a second,
-  the arm came back to its moving reference within 2.2 s. No release
-  was followed by ringing.
+  the track went on, and no deviation was followed by ringing in the
+  log. (Reworded on 2026-12-12 after the reviewer's reading. This item
+  said "a light push is absorbed" and gave a return "within 2.2 s". The
+  force of a push and the moment of its release were not measured, so
+  the logs establish neither how light a push was nor a recovery time
+  from the release.)
 - **The elbow gives way first.** Its feedback reaches the 1 Nm cap at
   about 6 degrees of error; past that a push meets a constant torque,
   and a firm one carries the joint 20 to 40 degrees.
@@ -8066,10 +8070,11 @@ with the section that carries its figures:
   Against current-based position mode it is ahead on the tilt and the
   elbow, behind on the forearm twist and the wrist flex, and level on
   the other three.
-- **Pushed by hand** (sitting 21): a light push is absorbed and the
-  motion goes on, without ringing; a firm push ends the run by the
-  speed stop or the loss watch. How it feels over a whole motion is
-  not judged.
+- **Pushed by hand** (sitting 21): tracking resumed after some observed
+  deviations, with no ringing in the log; larger ones ended the run, by
+  the speed stop at 2 rad/s and by the elbow's loss watch (`TRACK LOST`)
+  in both runs at 6 rad/s. The force and the release times were not
+  measured. How it feels over a whole motion is not judged.
 
 The settings of the last qualified runs (sitting 20's B4), from the
 repository root with the motion file's path for `MOTION` and a new

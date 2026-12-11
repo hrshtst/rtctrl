@@ -257,6 +257,12 @@ int main(int argc, char* argv[]) {
       if (session.shutdownDone() && session.shutdownClean()) {
         std::printf("RUN OVER: the verified shutdown completed; torque is "
                     "off and the arm is limp\n");
+      } else if (session.refusal() ==
+                 arm::CurrentSession::Refusal::kActivation) {
+        // A failed activation rolls back best effort, unverified.
+        std::printf("TORQUE STATE UNKNOWN: the activation failed and its "
+                    "rollback is not verified. Stay clear and cut the "
+                    "servo power.\n");
       }
       return 1;
     }

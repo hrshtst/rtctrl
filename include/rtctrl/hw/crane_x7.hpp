@@ -496,6 +496,11 @@ class CraneX7 {
   // targets are updated to current/preload.
   bool switchToCurrentModeWithPreload(const std::vector<double>& amps);
 
+  // The Bus Watchdog interval the activation programs [s]:
+  // Options::bus_watchdog_timeout_s rounded to the register's 20 ms units
+  // and clamped to 1..127 of them (a request of 6 s programs 2.54 s).
+  double busWatchdogProgrammedS() const;
+
   // Per-servo parameter writes (all joints). The profile setters come
   // in two forms: RAW register passthroughs (deliberate register-level
   // work — 0 means MAXIMUM on the X series) and SI variants matching

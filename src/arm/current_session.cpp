@@ -5,9 +5,16 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <type_traits>
 #include <utility>
 
 namespace rtctrl::arm {
+
+// hold() installs the guard in place right after the activation: that must
+// not be able to throw (an activated arm without its guard).
+static_assert(
+    std::is_nothrow_constructible<hw::ShutdownGuard, hw::CraneX7&>::value,
+    "hw::ShutdownGuard must be nothrow-constructible");
 
 namespace {
 
@@ -141,9 +148,11 @@ bool CurrentSession::hold() {
     stage_ = Stage::kOver;
     return refuse(Refusal::kActivation, hw_->lastError());
   }
+  // 5. Every exit from here on deactivates and checks it. Installed in
+  // place, first thing after the activation: no allocation, nothing that
+  // can throw between a torqued arm and its guard.
+  guard_.emplace(*hw_);
   activated_at_ = std::chrono::steady_clock::now();
-  // 5. Every exit from here on deactivates and checks it.
-  guard_ = std::make_unique<hw::ShutdownGuard>(*hw_);
   stage_ = Stage::kHeld;
   // 6. The held posture, and its distance from the soft limits.
   held_ = hw_->lastFeedback();
@@ -193,7 +202,8 @@ bool CurrentSession::enterCurrentMode(
   // would carry a preload they drop. Refused well before that time.
   const double silence_s = std::chrono::duration<double>(
       std::chrono::steady_clock::now() - activated_at_).count();
-  const double watchdog_s = options_.session.bus_watchdog_timeout_s;
+  // The interval the servos were programmed with, not the requested one.
+  const double watchdog_s = hw_->busWatchdogProgrammedS();
   if (!(silence_s <= kHoldSilenceShare * watchdog_s)) {
     const bool clean = shutdown();
     return refuse(
@@ -237,7 +247,7 @@ bool CurrentSession::enterCurrentMode(
 
 bool CurrentSession::shutdown() {
   // Before the activation there is nothing to deactivate.
-  if (guard_ == nullptr) {
+  if (!guard_.has_value()) {
     if (stage_ == Stage::kOpen) stage_ = Stage::kOver;
     return true;
   }

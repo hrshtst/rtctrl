@@ -309,11 +309,14 @@ elbow, behind on the forearm twist and the wrist flex, and level on the
 other three. Both 100 Hz modes keep the hand below its reference through
 the whole motion (10 to 52 mm); the 1 kHz PD has no such one-sided
 offset. The comparison does not isolate the loop rate: the controllers
-differ in structure and in where the loop closes.
+differ in structure, in where the loop closes and in how each processes
+its reference. It is a comparison joint by joint on this one motion.
 
-Pushed by hand during the motion, the arm gives way and returns to its
-moving reference without ringing; a displacement of more than 20 degrees
-for 0.5 s ends the track by the loss watch.
+Pushed by hand during the motion, tracking resumed after some observed
+deviations, with no ringing in the logs. The force of a push and the
+moment of its release were not measured, so the logs give neither how
+hard a push was nor a recovery time from the release. A displacement of
+more than 20 degrees for 0.5 s ends the track by the loss watch.
 
 ## Testing without the arm
 

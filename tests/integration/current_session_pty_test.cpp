@@ -9,6 +9,7 @@
 // loop's stop rules and the runner's policy are the 1 kHz preset's. The
 // preset's own read path runs end to end in the example's smoke test
 // (float_1khz_example_smoke.sh, on dxl_emu).
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <signal.h>
@@ -201,6 +202,30 @@ TEST_CASE("a switch too long after the activation is refused: the servos' "
   CHECK(session.stage() == arm::CurrentSession::Stage::kOver);
   CHECK(session.shutdownDone());
   // never switched, and released
+  r.checkEveryServo(reg::kOperatingMode, 3);
+  r.checkEveryServo(reg::kTorqueEnable, 0);
+}
+
+TEST_CASE("the silence bound follows the watchdog interval the servos were "
+          "programmed with, not the requested one",
+          "[pty][session]") {
+  Rig r;
+  arm::CurrentSession::Options options =
+      r.options(arm::TorqueScale::vendor());
+  // A request of 6 s programs 127 units of 20 ms: 2.54 s, so the bound is
+  // 1.27 s (half of the request would be 3 s).
+  options.session.bus_watchdog_timeout_s = 6.0;
+  arm::CurrentSession session(options);
+  REQUIRE(session.open(kVendorConfig));
+  CHECK(session.hw().busWatchdogProgrammedS() == Catch::Approx(2.54));
+  REQUIRE(session.hold());
+  r.checkEveryServo(reg::kBusWatchdog, 127);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1400));
+  CHECK_FALSE(session.enterCurrentMode(std::vector<double>(8, 0.0)));
+  CHECK(session.refusal() == arm::CurrentSession::Refusal::kHoldSilence);
+  // within the programmed interval: no watchdog tripped, a clean release
+  CHECK(session.shutdownDone());
+  CHECK(session.shutdownClean());
   r.checkEveryServo(reg::kOperatingMode, 3);
   r.checkEveryServo(reg::kTorqueEnable, 0);
 }

@@ -112,6 +112,10 @@ bool CraneX7::verifyDriveModes() {
   return true;
 }
 
+double CraneX7::busWatchdogProgrammedS() const {
+  return watchdogUnits() * dxl::kBusWatchdogUnitSeconds;
+}
+
 std::uint8_t CraneX7::watchdogUnits() const {
   return static_cast<std::uint8_t>(std::clamp(
       std::lround(options_.bus_watchdog_timeout_s /

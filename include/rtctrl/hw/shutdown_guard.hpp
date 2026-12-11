@@ -17,7 +17,7 @@ namespace rtctrl::hw {
 // substitute a fake hardware type.
 template <class Hw>
 struct ShutdownGuardT {
-  explicit ShutdownGuardT(Hw& h) : hw(h) {}
+  explicit ShutdownGuardT(Hw& h) noexcept : hw(h) {}
   ShutdownGuardT(const ShutdownGuardT&) = delete;
   ShutdownGuardT& operator=(const ShutdownGuardT&) = delete;
 
