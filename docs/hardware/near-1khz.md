@@ -11,6 +11,9 @@ Related pages:
 - [The joint PD](../theory/joint-pd.md): the control law with its formulae.
 - [Architecture](../guide/architecture.md#the-near-1-khz-loop): the library
   components and what a program must do around them.
+- [Writing your own 1 kHz controller](../guide/own-1khz-controller.md): a
+  program of your own on this loop, from the library and the example
+  `x7_float_1khz`.
 - [Usage](../guide/usage.md): every option of `x7_float` and `x7_pd`.
 - [The study's record](../records/near-1khz.md): the dated account of
   every sitting on the arm, with its figures. This page states results;
@@ -319,8 +322,7 @@ the arm.
 
 - **Simulation.** `arm::SimArm` steps the rigid-body model with joint
   friction at a 1 ms period; the tests wrap it with one cycle of dead
-  time and random feedback gaps (`LaggedArm`, `GapArm` in
-  `apps/common/`). `joint_pd_1khz_sim_test`, `joint_track_sim_test` and
+  time and random feedback gaps (`arm::LaggedArm`, `arm::GapArm`). `joint_pd_1khz_sim_test`, `joint_track_sim_test` and
   `arm_track_sim_test` under `tests/integration/` are the working
   examples.
 - **Emulator.** `dxl_emu` answers on a pseudo-terminal, and the smoke

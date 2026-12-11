@@ -68,6 +68,7 @@ nav:
       - Getting started: guide/getting-started.md
       - Architecture: guide/architecture.md
       - Usage: guide/usage.md
+      - Your own 1 kHz controller: guide/own-1khz-controller.md
       - Teaching playback: guide/teaching-playback.md
       - Host-side controller comparison: guide/host-side-controller-comparison.md
   - Theory:

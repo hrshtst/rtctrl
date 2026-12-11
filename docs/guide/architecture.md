@@ -251,7 +251,8 @@ apps/         sources by domain: bus/ (dxl_emu, dxl_inspect,
               common/ (shared app headers); binaries land flat in
               build/apps/
 examples/     make_motion, make_pose (kinematic .zvs), x7_wave
-              (bridge demo), x7_ct_mass_error (offline study)
+              (bridge demo), x7_ct_mass_error (offline study),
+              x7_float_1khz (a minimal program on the 1 kHz loop)
 models/crane_x7/   crane_x7.ztk + meshes + contactinfo.ztk  (generated, committed),
               crane_x7.init.ztk (hand-written rk_pen posture)
 config/       crane_x7.toml (bus, joints, limits, margins),
@@ -366,8 +367,10 @@ released.
 
 The third `Arm`, `ReplyPacedArm`, runs a current-mode controller once per
 bus reply: on the arm, once per 1 ms tick of the USB adapter. This section
-is for someone who writes a controller for it. Running the shipped
-programs is on the [near-1 kHz page](../hardware/near-1khz.md), the study
+is for someone who writes a controller for it; the step-by-step guide,
+with the example program, is
+[Writing your own 1 kHz controller](own-1khz-controller.md). Running the
+shipped programs is on the [near-1 kHz page](../hardware/near-1khz.md), the study
 behind the loop is in its [dated record](../records/near-1khz.md), and the
 shipped controller's law is on the [joint PD page](../theory/joint-pd.md).
 
@@ -391,9 +394,10 @@ One thread reads, computes, writes and logs.
   allocates its scratch vectors on its first dynamics call.
 - **No blocking output.** Log rows go through `util::AsyncWriter`, whose
   `commitRow()` only appends to memory; its `close()` blocks and comes
-  after the arm is released. The apps' few console lines go through
-  `x7::OperatorConsole` (`apps/common/operator_console.hpp`), which never
-  waits and refuses a regular file as standard output.
+  after the arm is released. Console lines during the run go through
+  `util::OperatorConsole` (`util/operator_console.hpp`), which never
+  waits and refuses a regular file as standard output; the ENTER key is
+  read with `util/key_reader.hpp`.
 - **A missed tick is a 2 ms cycle.** The runner carries on with the
   measured time up to 10 ms, so filters and differences must use the
   measured interval, never a constant period (`arm/runner.hpp`; `JointPd`
@@ -403,78 +407,91 @@ One thread reads, computes, writes and logs.
 
 ### The call sequence of a hardware session
 
-This is what `x7_float` and `x7_pd` do today with `--loop reply`
-(`apps/gravity/float_app.cpp`). Steps marked (app) are app code, not
-library.
+`arm::CurrentSession` (`arm/current_session.hpp`) performs the start and
+the stop in this order; `examples/x7_float_1khz.cpp` is the smallest
+program that uses it. `x7_float` and `x7_pd` perform the same steps with
+the same library checks in `apps/gravity/float_app.cpp`, interleaved with
+their operator protocol.
 
-1. `replyLoop()` (app) gives the loop's numbers: the `CraneX7::Options`
-   (a 1 ms cycle, the motion-only Fast Sync Read with the full window
-   every 0.1 s, the bounded read with a 3 ms budget and a 2 ms guard),
-   the default `ReplyPacedArm::Options`, `replyPaced1kHzPolicy()`, and a
-   log queue sized for the whole session.
-2. Before any bus contact: `OperatorConsole::open` (app), the
-   vendor-scale gate (app), then the log's `util::AsyncWriter`, which
-   starts its writer thread.
-3. Only then `util::applyRealtimePolicy` on this thread: a thread created
-   later would inherit the policy and the CPU pin.
-4. `x7::openSession` (app) with those options and position mode on every
-   joint: the config, the `dxl::Port`, the `hw::CraneX7`, and the
+1. `arm::replyPaced1kHz()` gives the loop's numbers: the
+   `CraneX7::Options` (a 1 ms cycle, the motion-only Fast Sync Read with
+   the full window every 0.1 s, the bounded read with a 3 ms budget and a
+   2 ms guard), the default `ReplyPacedArm::Options`,
+   `replyPaced1kHzPolicy()`, and a log queue sized for the whole session.
+2. Before any bus contact the program creates its other threads: the
+   log's `util::AsyncWriter` above all. It also sets up
+   `util::OperatorConsole` and `util::StopSignal` if it uses them.
+3. `CurrentSession::open()`: the config is loaded and its command torque
+   scale compared with the one the program states (`arm::TorqueScale`);
+   then `util::applyRealtimePolicy` on this thread (a thread created
+   later would inherit the policy and the CPU pin); then the `dxl::Port`
+   and the `hw::CraneX7` in position mode on every joint, with the
    escalation hook (`onEscalate`) that closes the port.
-5. `CraneX7::activate()`: the arm is held in position mode and the
-   bounded read is armed. Then `x7::ShutdownGuard` (app), which every
-   later exit runs.
-6. `lastFeedback()`, and the start soft-limit check (app).
-7. `x7::gravity::gravityPreload` (app): the preload currents at the held
-   posture.
-8. Construct the `arm::ReplyPacedArm`, the controller and the observer,
-   print what the operator must read, and flush stdio. All before the
-   switch: after it no thread retransmits the preload, and the Bus
-   Watchdog stops the servos when no instruction arrives.
-9. `CraneX7::switchToCurrentModeWithPreload(preload)`; on false, run the
-   guard.
-10. `ReplyPacedArm::activate()`: the `CraneX7` is already active, so it
-    only begins the inline cycles. The first read must bring feedback
-    within 10 ms.
-11. `arm::run(arm, controller, duration, &observer, &report,
-    replyPaced1kHzPolicy())`.
-12. Copy `stats()` and `stop()`, run the guard (`deactivate()`, and
-    `requestQuiesce()` when that is unclean), then `AsyncWriter::close()`.
+4. `CurrentSession::hold()`: `CraneX7::activate()` holds the arm in
+   position mode and arms the bounded read. From here on
+   `hw::ShutdownGuard` guards every exit. The held posture is read
+   (`lastFeedback()`) and refused within the buffer of a soft limit
+   (`arm::startLimitViolation`).
+5. `arm::gravityPreload`: the preload currents at the held posture (or
+   the program's own).
+6. The program constructs the controller and the observers, prints what
+   the operator must read, and flushes stdio. All before the switch:
+   after it no thread retransmits the preload, and the Bus Watchdog stops
+   the servos when no instruction arrives.
+7. `arm::runReplyPaced()` does the rest without anything that can wait:
+   it constructs the `arm::ReplyPacedArm`, calls
+   `CurrentSession::enterCurrentMode(preload)`
+   (`CraneX7::switchToCurrentModeWithPreload`; on false the guard runs),
+   then `ReplyPacedArm::activate()` (the `CraneX7` is already active, so
+   it only begins the inline cycles; the first read must bring feedback
+   within 10 ms), then `arm::run(arm, controller, duration, &observer,
+   &report, replyPaced1kHzPolicy())`.
+8. It copies `stats()` and `stop()` and runs the verified shutdown:
+   `deactivate()` checked, and `requestQuiesce()` when that is unclean.
+   Only then `AsyncWriter::close()` and ordinary output.
 
-The smallest user of the library alone is
-`tests/integration/reply_paced_pty_test.cpp`: a current-mode config, a
-`dxl::Port`, a `hw::CraneX7` with such options,
-`ReplyPacedArm::activate()`, a hand-written `readState`, `writeCommand`,
-`step` loop, and `deactivate()`. It runs against the pty emulator. On the
-arm that sequence alone would turn torque on at zero current, the arm
-unsupported until the first command; steps 5 to 9 avoid that.
+A program that skips steps 3 to 5 and activates a current-mode config
+directly (as `tests/integration/reply_paced_pty_test.cpp` does against
+the emulator) would, on the arm, turn torque on at zero current: the arm
+unsupported until the first command.
 
-### What lives in the apps, not in the library
+### What the library provides, and what stays in the apps
 
-The library provides the loop, its stop rules on feedback and bus health,
-the current limiter and the two watchdog layers. This is app code today:
+For a program of your own the library provides, beyond the loop, its stop
+rules on feedback and bus health, the current limiter and the two
+watchdog layers:
 
-- the 1 kHz session numbers: `replyLoop()` in
-  `apps/gravity/float_app.cpp` (the library's `CraneX7::Options` default
+- the 1 kHz session numbers: `arm::replyPaced1kHz()`
+  (`arm/reply_paced_1khz.hpp`; the library's `CraneX7::Options` default
   to the 100 Hz session);
-- `ShutdownGuard` and `openSession`, with the escalation hook:
-  `apps/common/x7_common.hpp`;
-- the gravity preload, the vendor-scale gate and the start-limit check:
-  `apps/gravity/gravity_support.hpp`;
-- the motion stop `MotionEnvelope` (displacement from the release
-  posture, mean speed over 50 ms), applied by `x7_pd`'s observer:
-  `apps/gravity/motion_envelope.hpp`;
-- the track pre-checks and the start decision:
-  `apps/gravity/track_support.hpp`;
-- the `--gains` parsing: `apps/gravity/pd_gains_option.hpp`;
-- the simulation wrappers `GapArm` (missed ticks) and `LaggedArm`
-  (command latency, encoder quantization): `apps/common/gap_arm.hpp`,
-  `apps/common/lagged_arm.hpp`;
-- the non-blocking console: `apps/common/operator_console.hpp`.
+- the start and the verified shutdown: `arm::CurrentSession`, with the
+  stated torque scale, the start-limit check and the gravity preload
+  (`arm/current_start.hpp`) and `hw::ShutdownGuard`
+  (`hw/shutdown_guard.hpp`);
+- the motion stop: `arm::MotionEnvelope` (displacement from the posture
+  at its arming, mean speed over a window, per joint) and
+  `arm::MotionStopObserver` (`arm/motion_envelope.hpp`);
+- the stop on Ctrl-C: `util::StopSignal` and `arm::SignalStopObserver`;
+- a `JointPd` from the tuning table: `arm::configureJointPd`
+  (`arm/joint_pd_setup.hpp`), and the track pre-checks and start decision
+  (`arm/track_start.hpp`);
+- the simulation wrappers `arm::GapArm` (missed ticks) and
+  `arm::LaggedArm` (command latency, encoder quantization);
+- the non-blocking console and key reader, and the per-cycle log
+  `arm::CycleLog`.
 
-A program that uses the library without these has no motion stop and no
-safe current-mode start of its own. `ReplyPacedArm` stops on stale or
-missing feedback and on bus failures, not on where or how fast the arm
-moves, and `JointPd` stops no run.
+`ReplyPacedArm` stops on stale or missing feedback and on bus failures,
+not on where or how fast the arm moves, and `JointPd` stops no run: a
+program without the motion stop has none.
+
+This stays app code: the operator protocol of `x7_float` and `x7_pd`
+(the release marker, READY, the console texts, their log format and its
+checker), the `--gains` parsing (`apps/gravity/pd_gains_option.hpp`), the
+breakaway probe, and the apps' own copy of the start sequence. The
+headers under `apps/common/` and `apps/gravity/` that used to hold the
+moved code (`gap_arm.hpp`, `lagged_arm.hpp`, `operator_console.hpp`,
+`gravity_support.hpp`, `motion_envelope.hpp`, the track part of
+`track_support.hpp`) now only forward to the library.
 
 ## Safety architecture (hardware)
 

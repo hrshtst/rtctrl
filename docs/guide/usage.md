@@ -1094,6 +1094,13 @@ measurements are in [the study's record](../records/near-1khz.md). The
 components of this loop are described in
 [architecture](architecture.md#the-near-1-khz-loop).
 
+A program of your own on this loop starts from `arm::replyPaced1kHz()`
+(the loop's numbers), `arm::CurrentSession` (the start in current mode and
+the verified shutdown) and `arm::runReplyPaced()`; the motion stop, the
+stop on Ctrl-C and the per-cycle log are library classes as well.
+[Writing your own 1 kHz controller](own-1khz-controller.md) walks through
+`examples/x7_float_1khz.cpp`, the smallest such program.
+
 `x7_float --loop reply` runs the gravity float on this loop. Every gate of
 the default loop stays as it is (vendor calibration, exclusive `--log`,
 soft-limit start check, gravity preload, release marker, verified shutdown).

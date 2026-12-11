@@ -13,6 +13,8 @@ wire protocol.
 3. [Architecture](guide/architecture.md): layers, canonical
    coordinates, the bridge, safety
 4. [Usage](guide/usage.md): the library as an API, with code
+5. [Writing your own 1 kHz controller](guide/own-1khz-controller.md):
+   a current-mode program of your own on the reply-paced loop
 
 ## Theory
 
