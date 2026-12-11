@@ -1081,21 +1081,26 @@ exactly this pattern; see the
 [theory documents](../theory/gravity-compensation.md) and their
 sources for worked examples.
 
-### The reply-paced 1 kHz loop (experimental)
+### The reply-paced 1 kHz loop
 
 `arm::ReplyPacedArm` is a second real-robot `arm::Arm`, for current-mode
 control near 1 kHz. It has no background thread and no host timer: the
 calling thread sends the feedback read, waits for the reply and writes the
 command straight after it, so the USB adapter's 1 ms receive tick paces the
 loop. Drive it with `arm::run(..., &report, arm::replyPaced1kHzPolicy())`,
-the limits agreed for that regime. The design, the limits and the torque-off
-measurements are on [near-1 kHz control](../hardware/near-1khz.md).
+the limits agreed for that regime. The design, the limits and how to run it
+are on [near-1 kHz control](../hardware/near-1khz.md); the dated
+measurements are in [the study's record](../records/near-1khz.md). The
+components of this loop are described in
+[architecture](architecture.md#the-near-1-khz-loop).
 
 `x7_float --loop reply` runs the gravity float on this loop. Every gate of
 the default loop stays as it is (vendor calibration, exclusive `--log`,
 soft-limit start check, gravity preload, release marker, verified shutdown).
-The option is experimental until its first supervised hardware sitting; the
-default, `--loop grid`, is the session accepted at 100 Hz.
+The float has run on the arm on this loop since 2026-11-30
+([record](../records/near-1khz.md#measurements-2026-11-30-torque-on)). Its
+logs are not acceptance evidence for the float, whose acceptance was defined
+at 100 Hz; the default, `--loop grid`, is the session accepted at 100 Hz.
 
 ```sh
 ./build/apps/x7_float --config config/crane_x7_vendor_scale.toml \
@@ -1185,12 +1190,16 @@ too. Nothing else is printed during the run.
 
 `x7_pd` is the same program as `x7_float` with one addition: one arm
 joint runs `arm::JointPd`, a PD with gravity feedforward, while every other
-joint floats. The wrist and the elbow's gain ladder have run on the arm; the
-elbow's candidate A (below) has not yet, and neither has candidate A on any
-other joint. It takes the float's options except `--feel`, plus:
+joint floats; with `--joint all` all seven arm joints run it at once. The
+control law is on [the joint PD](../theory/joint-pd.md). The wrist's and the
+elbow's gain ladders and candidate A (below) on every arm joint have run on
+the arm, candidate A also on all seven joints together (the sittings are in
+[the study's record](../records/near-1khz.md)). It takes the float's options
+except `--feel`, plus:
 
 - `--joint NAME` (default `wrist`): the joint under the PD, one of the
-  seven arm joints (the gripper is not offered). `pan` is the shoulder pan
+  seven arm joints (the gripper is not offered; `--joint all` is described
+  further down). `pan` is the shoulder pan
   (canonical joint 0, servo ID 2), `tilt` the shoulder tilt (1, ID 3),
   `twist` the upper-arm twist (2, ID 4), `elbow` the elbow (3, ID 5),
   `forearm` the forearm twist (4, ID 6), `flex` the wrist flex (5, ID 7)
@@ -1211,16 +1220,18 @@ other joint. It takes the float's options except `--feel`, plus:
   the pan, the tilt, the twist and the elbow, 5 Nm/rad, 0.25 Nm s/rad and
   0.5 Nm on the forearm, the flex and the wrist. Only the elbow's are its
   own; the others are first figures borrowed from the elbow or the wrist,
-  screened only in a rigid tracking simulation, to be replaced joint by
-  joint after their own runs. It runs as a hold, as a hold with
-  one reference step (`--step`, below) or following a recorded motion
+  and the table still holds them. The last runs on the arm set other
+  values for some of them with `--gains` (below); those per-joint settings
+  are kept apart, in `arm_pd::kAllJointTrack`. It runs as a hold, as a hold
+  with one reference step (`--step`, below) or following a recorded motion
   (`--track`, below), each with or without `--velocity-hysteresis`;
   `--move` is refused.
   Once the elbow's friction lets go it returns the forearm
   fast, up to about 2 rad/s in simulation, which is where the motion
   stop acts; where friction plus an opposing load reach the cap it does
-  not return at all. On the other joints how fast it returns is not yet
-  known. The instructions printed before the switch say so.
+  not return at all. For the other joints the program gives no figure: its
+  instructions printed before the switch say that how fast the joint
+  returns is not yet known.
 - `--step positive|negative` (with `--level A` only):
   candidate A's reference step. 8 s after the release marker the joint's
   reference moves in that direction of the joint, all at once, and stays
@@ -1233,7 +1244,7 @@ other joint. It takes the float's options except `--feel`, plus:
   on the other joints the instructions name the joint's own direction.
   The joint's moving part (the forearm on the elbow) then swings
   about that far by itself, fast (about 2 rad/s in simulation on the
-  elbow; not yet known on the other joints), or does
+  elbow; the program gives no figure for the other joints), or does
   not move at all if friction holds it; either way the PD keeps pushing
   with up to candidate A's cap until the run ends, and the moving part may
   swing when it is touched. A step run is therefore ended with the arm
@@ -1282,7 +1293,7 @@ other joint. It takes the float's options except `--feel`, plus:
   most 1.0 Nm and 1.5 Nm in all on the pan, the tilt, the twist and the
   elbow, 0.5 Nm and 1.0 Nm on the forearm, the flex and the wrist. A track
   run's motion stop has no displacement limit, only the
-  speed limit set by `--speed-stop` (0.5 to 4 rad/s, default 4); it ends
+  speed limit set by `--speed-stop` (0.5 to 6 rad/s, default 4); it ends
   like a step run, with the arm untouched. The log adds a `# track:` line
   (with the file's SHA-256, never its name), nine columns and a
   `# track_summary:` line.
@@ -1296,7 +1307,9 @@ other joint. It takes the float's options except `--feel`, plus:
 - `--velocity-hysteresis` (the wrist's gain levels, and `--level A` on
   every joint): the velocity estimate that keeps
   encoder flicker out of the damping torque. It costs stability margin in
-  simulation and is not the default (see the near-1 kHz page). With it the
+  simulation and is not the default (see
+  [the record](../records/near-1khz.md#the-velocity-estimate-and-the-ripple)).
+  With it the
   console's controller line and headline say `velocity hysteresis on`, and
   the log's `# pd:` line carries its two values.
 - `--rest-on-grid` (`--level A` on every joint, in a hold or with
@@ -1307,8 +1320,10 @@ other joint. It takes the float's options except `--feel`, plus:
   nearest count: 57 counts (5.01 degrees) where the table says 5 degrees,
   114 counts (10.02 degrees) where it says 10. Without it a 5 degree step
   ends 0.11 count from a reading, where the proportional term cannot
-  reach zero; whether that is what made the shoulder pan swing after its
-  steps is what the option is there to test (see the near-1 kHz page).
+  reach zero. The option was added to test whether that made the shoulder
+  pan swing after its steps. It did not: a hold with its reference on a
+  reading swung as well, so the option is no remedy for the swing (see
+  [the record](../records/near-1khz.md#the-pans-step-with-the-grid-is-not-taken-a-hold-on-a-reading-swings-too-2026-12-08)).
   Not the default. With it the console's controller line and headline say
   `references at rest on the encoder grid`, and the log's `# pd:` line
   ends with `ref_grid_rad=0.00153398079`.
@@ -1375,6 +1390,111 @@ other joint. It takes the float's options except `--feel`, plus:
   result from the logged values, and ties those values to the engaging
   row and to the deciding row (`q1`, and `tau_request1` less `pd_tau` as
   the gravity term) within the rows' print.
+- `--joint all` (with `--level A --loop reply` only): candidate A on all
+  seven arm joints at once, each with its own figures. The gripper is never
+  put under the PD: it floats throughout (its gravity term only). Without a
+  motion option the run is a hold: from the first ENTER on every arm joint
+  is held where it was at that moment. With `--track` the seven joints
+  follow one recorded motion together (next item). No other motion is
+  offered. Refused before the log is created and before any bus contact,
+  each with one line that names the option: `--breakaway`,
+  `--breakaway-ceiling`, `--step`, `--lift-only`, `--move`,
+  `--rest-on-grid`, `--feel`, a level other than `A` (or none) and a loop
+  other than `reply` (or none). `--velocity-hysteresis` is accepted and
+  applies to every joint: the velocity filter, the hysteresis and the gain
+  ramp are the same on all seven. `--gains` then takes the form
+  `--gains NAME:KEY=VALUE[,KEY=VALUE...]` and may be given once per joint,
+  `NAME` one of the seven joint names. The keys and their bounds are the
+  single joint's (above): `kp`, `kd` and `cap`, and with `--track` also
+  `ff_friction` and `effort`; `ff_lift` and `ff_lower` are refused on every
+  joint. A joint that no `--gains` names keeps its row of the table. A
+  value without a `NAME:` prefix, an unknown name, a joint named by two
+  values, nothing after the colon, and a list that changes none of its
+  joint's values are refused with their reason, as is everything the
+  single joint's list is refused for. In a hold the motion stop keeps its
+  usual limits (30 degrees, 2 rad/s). The run ends as a step run does, with
+  the arm untouched, the hold too: every joint may still push, so the
+  second ENTER is pressed without taking hold and only `RUN OVER` confirms
+  torque-off.
+  The instructions printed before the switch list each joint's figures
+  (and, where `--gains` set them, the candidate A figures they replace).
+  The log says `# run_mode: arm-pd`. Its `# pd:` line carries the shared
+  settings (`joints=0-6 level=A`, the velocity filter, the hysteresis, the
+  ramp, `motion=hold` or `motion=track`) and ends with `gains=own` when
+  any joint ran with its own figures. One `# pd_joint:` line per joint
+  follows, with the joint's `kp`, `kd` and `cap_nm` in force and
+  `gains=table` or `gains=own`. Each row appends one group of columns per
+  arm joint N (0 to 6), in the joints' order: `pd_q_refN`, `pd_dq_refN`,
+  `pd_vN`, `pd_tauN` and `pd_flagsN` (bit 0 set when the cap acted, bit 1
+  when the feedforward's bound acted, bit 2 when the effort limit acted).
+  After the loop's footer come `# pd_summary:` (the engagement only), one
+  `# pd_joint_summary:` line per joint (the updates in which its cap, its
+  feedforward's bound and its effort limit acted, and the rows on which
+  the limiter clamped or gated its command) and `# motion_stop_summary:`.
+  The console's closing block starts `all-joint PD, candidate A on all
+  seven arm joints` and gives the outcome and one line per joint with the
+  same counts.
+- `--joint all --track FILE.zvs [--speed-stop RAD_S]`: every arm joint
+  follows its own column of the one recorded motion. The file is loaded
+  and checked before any bus contact as for one joint, for each of the
+  seven columns (at least 10 degrees inside the model's limits, a peak
+  speed of at most half the speed stop, each refusal naming the joint),
+  and the window against the shortest home move. The clearance is checked
+  again against each servo's own soft limits right after the activation.
+  The track's timing and watches are the single joint's (above), taken
+  over all seven joints. At the release marker one home move is decided
+  for all of them: it starts 3 s after the marker and lasts as long as the
+  joint farthest from its first posture needs at no more than 0.25 rad/s
+  and 1.0 rad/s^2, and the `arm track set` line gives its length, that
+  joint and when the motion would start. With a joint outside its limits
+  at the marker, or a home move too long for the window, the track is
+  refused (`arm track refused`) and every joint holds for the whole run.
+  After the home move the references rest 1 s on the first posture, follow
+  the motion and then hold its last posture; one console line marks each
+  change (`arm home move started`, `arm references on the motion's first
+  posture`, `arm motion started`, `arm motion over`). Three watches can
+  end the track, each line naming the joint that broke it: `arm NOT
+  ARRIVED` (in the last 0.5 s of the rest a joint more than 5 degrees from
+  its first posture or faster than 0.5 rad/s, so the motion never starts),
+  `arm TRACK LOST` (during the home move or the motion a joint more than
+  20 degrees off its moving reference for 0.5 s) and `arm TRACK STALLED`.
+  The stall watch exists only here; one joint's track has none. It acts
+  during the home move and the motion: a joint whose feedback stays at
+  its cap, on one side, for 1.0 s without its reading travelling 0.5
+  degree the way it is pushed ends the track. The watch starts again
+  whenever the joint has travelled that far, stops when the cap does not
+  act, and is not kept over the rest before the motion; the loss watch is
+  decided first. It is for a joint that stands still while its reference
+  stays within 20 degrees of it, which the loss watch cannot see. In all
+  three cases the run goes on: every arm joint stays powered and holds
+  where it is. The motion stop is the track's: no displacement limit, only
+  the speed limit of `--speed-stop` on any arm joint. The run ends with
+  the arm untouched, as above. The closing block says how the track ended
+  (`recorded motion followed from t=... to its end, then its last posture
+  held`, `NOT ARRIVED`, `TRACK LOST`, `TRACK STALLED`, `track REFUSED`, or
+  that the run ended before or during the motion) and gives the home
+  move's length and the joint that set it. In the log each `# pd_joint:`
+  line adds the joint's column (first and last value, range, peak speed
+  and acceleration) and its feedforward figures and effort limit in
+  force. The `# track:` line keeps the keys every joint shares (the
+  file's SHA-256, never its name, and the shared track settings) and
+  carries `stall_time_s` and `stall_progress_rad`. Each joint's column group
+  becomes `pd_q_refN`, `pd_dq_refN`, `pd_vN`, `pd_tauN`, `pd_ddq_refN`,
+  `pd_ff_modelN`, `pd_tau_ffN`, `pd_tau_appliedN` and `pd_flagsN` (the
+  reference, its rate, the velocity estimate, the feedback torque, the
+  reference's acceleration, the chain model's feedforward term, the
+  bounded feedforward and the torque added to the gravity term), and one
+  `pd_track_state` column ends the row (0 none, 1 pending, 2 home move, 3
+  rest on the first posture, 4 following the motion, 5 done, 6 not
+  arrived, 7 held after a loss or a stall). A `# track_summary:` line
+  comes before `# motion_stop_summary:` with the track's times and the
+  arrival, loss and stall watches' records (`stall_joint`,
+  `stall_progress`, `stall_error`, `stall_since`, `stall_t`).
+  `check_float_log.py --pd` accepts a track log only with
+  `--track-motion FILE.zvs`: the file's SHA-256 must be the log's, and
+  every joint's reference is compared with the motion row by row.
+  `tools/pd_track.py`, `tools/pd_phases.py` and `tools/pd_osc.py` report
+  every joint of such a log.
 
 ```sh
 ./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \
@@ -1382,18 +1502,51 @@ other joint. It takes the float's options except `--feel`, plus:
   --log <unique name>.csv
 ```
 
+The settings of the last qualified runs on the arm with all seven joints
+(2026-12-10, from the closing section of
+[the study's record](../records/near-1khz.md#where-the-study-stands-at-its-close-2026-12-10)),
+from the repository root with the motion file's path for `MOTION` and a new
+name for `LOG`:
+
+```sh
+./build/apps/x7_pd --config config/crane_x7_vendor_scale.toml \
+  --loop reply --rt-priority 80 --rt-cpu 3 --joint all --level A \
+  --gains pan:kd=0.375,ff_friction=0.03 \
+  --gains tilt:kp=12,kd=0.5,cap=2,effort=2.5,ff_friction=0.45 \
+  --gains twist:kd=0.3125,ff_friction=0.03 \
+  --gains forearm:ff_friction=0.02 --gains flex:ff_friction=0.08 \
+  --gains wrist:ff_friction=0.02 --gains elbow:ff_friction=0.3 \
+  --velocity-hysteresis --track MOTION --speed-stop 2 \
+  --evaluation-time 40 --log LOG 50
+```
+
+The same per-joint settings are in the library as
+`rtctrl::arm::tuning::arm_pd::kAllJointTrack` (`crane_x7_tuning.hpp`). The
+run itself, step by step, is on
+[near-1 kHz control](../hardware/near-1khz.md#running-the-joint-pd-on-all-joints).
+
 The release procedure is the float's: support the arm, wait for `READY`,
 press ENTER as you let go, and press ENTER again, holding the arm, to end
-the run. The joint floats with the rest of the arm until that first ENTER;
-from then on the PD holds it where it was at that moment. Its feedback
-torque is capped at 0.5 Nm (candidate A: its own cap, 1.0 Nm on the elbow). After the first ENTER the run ends by itself,
-with the arm limp, if any arm joint moves more than 30 degrees from where
-it was at that ENTER or faster than 2 rad/s (`MOTION STOP`); nothing stops
-it on tracking error, so the power cutoff stays within reach. Runs are demonstrations (default window
+the run (a step run, a track run and every `--joint all` run end with the
+arm untouched instead, as described above). The joint floats with the rest
+of the arm until that first ENTER; from then on the PD holds it where it
+was at that moment. Its feedback torque is capped at 0.5 Nm at a gain
+level and at candidate A's own cap with `--level A` (1.0 Nm on the elbow,
+or the run's own with `--gains`). After the first ENTER the run ends by
+itself, with the arm limp (`MOTION STOP`), if any arm joint moves faster
+than the speed limit, averaged over 50 ms, or farther than the
+displacement limit from where it was at that ENTER. The limits are 2 rad/s
+and 30 degrees, except in a track run, which has no displacement limit and
+takes its speed limit from `--speed-stop` (default 4 rad/s). Nothing ends
+a run on tracking error: a track's `NOT ARRIVED`, `TRACK LOST` and
+`TRACK STALLED` end the track only and leave the joints powered, so the
+power cutoff stays within reach. Runs are demonstrations (default window
 30 s; the float's 10 s acceptance window is refused), and their logs
-validate only with `check_float_log.py --pd`. The design, the gain levels
-and the simulation results are on the
-[near-1 kHz page](../hardware/near-1khz.md).
+validate only with `check_float_log.py --pd`. The control law is on
+[the joint PD](../theory/joint-pd.md), and the loop and its use on
+[near-1 kHz control](../hardware/near-1khz.md). The gain levels, the
+simulation results and each sitting on the arm are in
+[the study's record](../records/near-1khz.md).
 
 `tools/pd_hold.py LOG.csv [--rule 2026-12-03|2026-12-04]` scores a hold
 log of the wrist or the elbow (any level) against the owner's criteria
@@ -1605,7 +1758,8 @@ control thread. A buffered write to a regular file can block in the kernel for
 tens to hundreds of milliseconds (journal commits, device power states, other
 processes' `fsync` calls; a 162 ms append was measured on the development
 workstation). On hardware a 25 ms stall makes `arm::run` abort on the feedback
-gap, and a 250 ms stall trips the submission deadman. Queue the rows through
+gap (a 10 ms stall under `arm::replyPaced1kHzPolicy()`), and a 250 ms stall
+trips the submission deadman. Queue the rows through
 `util::AsyncWriter` instead; every app run log uses it:
 
 ```cpp

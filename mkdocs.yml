@@ -74,6 +74,7 @@ nav:
       - Dynamics foundations: theory/dynamics-foundations.md
       - Gravity compensation: theory/gravity-compensation.md
       - Computed torque: theory/computed-torque.md
+      - Joint PD with model feedforward: theory/joint-pd.md
       - Flexible-mode identification: theory/identification.md
   - Hardware:
       - Bring-up checklist: hardware/bringup.md
@@ -82,5 +83,6 @@ nav:
       - Gravity demo (x7_gravity_demo): hardware/gravity-demo.md
   - Project records:
       - Project history: records/history.md
+      - Near-1 kHz study record: records/near-1khz.md
       - Data archive manifest: records/data-archive.md
       - Vendor parity: records/parity.md

@@ -271,6 +271,21 @@ command-application lag. Preserve the complete campaign directory: the plots
 are summaries, while the child bundles contain the inputs and evidence needed
 to interpret or reproduce each run.
 
+## Following the taught motion under the 1 kHz joint PD
+
+A motion recorded by `x7_teach` can also be followed in current mode by the
+host-side joint PD on the reply-paced 1 kHz loop:
+`x7_pd --joint all --level A --track FILE.zvs` takes the bundle's
+`trajectory.zvs` as it is. The program checks the file before any bus contact
+and refuses it with the reason: the frames must be evenly spaced, every arm
+joint must stay at least 10 degrees inside its limits throughout, no joint's
+reference may be faster than half the run's speed stop (2 rad/s with the
+default stop of 4 rad/s), and the evaluation window must cover the whole
+track. This route is separate from the position and CBP comparison above: it
+does not use the follow configuration or its filter, and it has its own
+prerequisites, stops and release procedure, described under
+[running the joint PD on all joints](../hardware/near-1khz.md#running-the-joint-pd-on-all-joints).
+
 ## Follow override reference
 
 `x7_follow_sim` and `x7_follow` share these comparison overrides:

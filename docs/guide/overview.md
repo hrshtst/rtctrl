@@ -92,7 +92,8 @@ The consolidated record of every decision and hardware finding is
 4. Theory: [foundations](../theory/dynamics-foundations.md) ·
    [gravity compensation](../theory/gravity-compensation.md) ·
    [computed torque](../theory/computed-torque.md).
-5. Hardware: [bring-up checklist](../hardware/bringup.md).
+5. Hardware: [bring-up checklist](../hardware/bringup.md) ·
+   [near-1 kHz control](../hardware/near-1khz.md).
 
 ## Acknowledgments
 

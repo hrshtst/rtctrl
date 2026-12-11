@@ -1,9 +1,17 @@
-# Near-1 kHz current-mode control
+# Near-1 kHz control: the study's record
+
+*This is the archival record of the near-1 kHz study (2026-11-27 to
+2026-12-10), kept as it was written, sitting by sitting. Statements near
+the top were true at their date and are superseded further down; the
+closing summary is the last section. For the loop as it stands, its
+prerequisites and the settings to run, read
+[near-1 kHz control](../hardware/near-1khz.md); for the control law,
+[the joint PD](../theory/joint-pd.md).*
 
 This page describes the reply-paced 1 kHz loop: why it exists, how it is
 paced, the limits agreed for it, and what has been measured so far. It
 replaces the strict qualification route of
-[control-rate qualification](control-rate.md) for the 1 kHz goal; that page
+[control-rate qualification](../hardware/control-rate.md) for the 1 kHz goal; that page
 remains the record of the earlier investigation. The 100 Hz loops and their
 limits are unchanged.
 
@@ -138,7 +146,7 @@ gives the time budget between the reply and the next request at 4 Mbps
 
 The loop is therefore designed for at most about 200 us of host work per
 cycle. The logs are in the data archive under `near1k-20261128/`
-([manifest](../records/data-archive.md)).
+([manifest](data-archive.md)).
 
 ## Measurements (2026-11-30, torque on)
 
@@ -186,7 +194,7 @@ What this does not show:
   was defined at 100 Hz, and a run the operator ends is never evidence.
 
 The logs are in the data archive under `near1k-s2-20261130/`
-([manifest](../records/data-archive.md)).
+([manifest](data-archive.md)).
 
 ## Simulation and emulator checks
 
@@ -460,7 +468,7 @@ What this does not show:
   are kept and are valid timing data.
 
 The logs are in the data archive under `near1k-s3-20261130/`
-([manifest](../records/data-archive.md)).
+([manifest](data-archive.md)).
 
 ### The velocity estimate and the ripple
 
@@ -562,7 +570,7 @@ because the shoulder tilt was outside its start range; the app writes
 nothing in that case, and the empty log is kept.
 
 The logs are in the data archive under `near1k-s4-20261130/`
-([manifest](../records/data-archive.md)).
+([manifest](data-archive.md)).
 
 ### Log
 
@@ -827,7 +835,7 @@ now, see the usage page). The arm was limp and verified after every
 failure.
 
 The logs, with the failed attempts, are in the data archive under
-`near1k-s5-20261201/` ([manifest](../records/data-archive.md)).
+`near1k-s5-20261201/` ([manifest](data-archive.md)).
 
 ## The breakaway probe (after the elbow sitting)
 
@@ -5195,7 +5203,7 @@ five probes has a feedback interval over 1.22 ms.
 
 **The owner closed sitting 14 on 2026-12-08.** Its 25 files are archived
 with their inventory (`near1k-s14-20261207/` in the
-[data archive](../records/data-archive.md)).
+[data archive](data-archive.md)).
 
 ### Sitting 14 read again: the tilt stood still in its track, and the reviewer's reading (2026-12-08)
 
@@ -5572,7 +5580,7 @@ is not available and keeps its answer (25 self-tests pass).
   made in a row; their logs were read together afterwards.
 
 The owner closed the sitting. It is archived as `near1k-s15-20261208/`
-with its inventory (see the [data archive](../records/data-archive.md)).
+with its inventory (see the [data archive](data-archive.md)).
 He wants to go on to the two stronger rungs; the sheet allows them only
 after a tilt that stood, so that question goes to the reviewer first.
 
@@ -5583,7 +5591,7 @@ of this section were changed in place:
 
 - **The count.** The section said thirteen powered runs. There were
   eleven; the two probes are torque-off runs of `x7_bus_timing`. The
-  [data archive](../records/data-archive.md)'s section had the same
+  [data archive](data-archive.md)'s section had the same
   error.
 - **The tilt's heading and the reading of its table.** They said that
   the lift starts once the cap is about two thirds of the gravity term.
@@ -8093,6 +8101,6 @@ Left as they are:
 - **The reviewer has not read** the baseline sheet's last three
   versions, the push sheet's fourth, or the speed stop's bound of 6
   rad/s (`82e2aeb`).
-- **Hardware sessions** keep following [bring-up](bringup.md); every
+- **Hardware sessions** keep following [bring-up](../hardware/bringup.md); every
   powered start stays the owner's decision.
 

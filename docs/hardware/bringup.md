@@ -125,12 +125,15 @@ described in the
 [computed-torque theory notes](../theory/computed-torque.md#what-the-hardware-taught-us).
 Feature coverage is mapped in [parity.md](../records/parity.md).
 
-Hardware loops run at 100 Hz, the only validated rate. Measuring and
-qualifying higher rates follows [control-rate qualification](control-rate.md),
-starting with the torque-off `x7_bus_timing` probe. The reply-paced loop for
-current-mode control near 1 kHz is described in
-[near-1 kHz control](near-1khz.md); it is experimental until its first
-powered sitting.
+Hardware loops on the host timer run at 100 Hz, the only rate validated for
+them. Measuring and qualifying higher rates for those loops follows
+[control-rate qualification](control-rate.md), starting with the torque-off
+`x7_bus_timing` probe. Current-mode control at 1 kHz runs on a separate,
+reply-paced loop (`x7_float --loop reply` and `x7_pd --loop reply`), which
+has run on the arm with torque on since 2026-11-30. Its prerequisites,
+limits and run procedure are on [near-1 kHz control](near-1khz.md); its runs
+are demonstrations, not acceptance evidence, and every rule of this
+checklist applies to them.
 
 `x7_follow_sim` and `x7_follow` are the servo-side trajectory-following route.
 They do not unpark `x7_track`: feedback remains inside the Dynamixel servo.

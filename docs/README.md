@@ -33,6 +33,9 @@ wire protocol.
 
 - [Bring-up checklist](hardware/bringup.md): the ordered physical
   procedure, safety rules, watchdog drill, troubleshooting
+- [Near-1 kHz control](hardware/near-1khz.md): the reply-paced
+  current-mode loop at 1 kHz, its prerequisites and limits, running the
+  float and the joint PD on it, and the results on the arm
 - [Gravity demo](hardware/gravity-demo.md): the simplified floating-arm
   demonstration with customizable torque constants; the
   experimental-calibration policy, never acceptance evidence
