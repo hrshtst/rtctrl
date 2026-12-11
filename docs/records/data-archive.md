@@ -604,14 +604,15 @@ The third series of the
 declared with home tolerance 0.03 rad and otherwise the second series'
 follow configuration, at `5ed2ea7` with the arm's bus at 4 Mbps: H2 (two
 zero-offset runs, trial 0, and five feedback-error-learning updates and
-trials, aggregate RMS 19.311 to 3.838 mrad). The series is closed: nothing
-further runs in it. Cited in
+trials, aggregate RMS 19.311 to 3.838 mrad). Cited in
 [history.md](history.md#learning-between-trials-h0-and-h1-on-hardware-2026-11-12).
 Checksums taken 2026-12-11. The table lists the hardware bundles (by
-`manifest.toml`), their inputs (offsets and weights) and the analysis files.
-Not yet listed: the sitting notes (`notes.txt`) and the files under
-`report/`, which are not final. Not listed: the derived directory `sim/`
-(the simulated series), which holds no hardware telemetry.
+`manifest.toml`), their inputs (offsets and weights), the analysis files and
+the sitting notes (`notes.txt`, closed: the series is closed and nothing
+further runs in it). Not listed: the derived directories `sim/` (the
+simulated series) and `report/` (the report page of the experiment, its
+figures as PNG and SVG, and the scripts and data behind them), which hold
+no hardware telemetry.
 
 | file | role | sha256 |
 |---|---|---|
@@ -647,6 +648,7 @@ Not yet listed: the sitting notes (`notes.txt`) and the files under
 | `params_1_after.toml` | Servo parameter dump of opening 1 after the series' last run (`trial_5`); byte-identical to `params_1_first.toml` | `5cd50def841d0b70d4a33568eea7c685bd3ba16840cf4d7cb0ffaecb00a9a376` |
 | `params_1_before.toml` | Servo parameter dump of opening 1, before the first follower run; differs from the later dumps only in `operating_mode` (0 against 3) | `12d9a2bdadb7f42f7374df95f2355ea95ee9885d405acc84e38f2afc3d77cbbe` |
 | `params_1_first.toml` | Servo parameter dump of opening 1 after the first follower run (`zero_1`) | `5cd50def841d0b70d4a33568eea7c685bd3ba16840cf4d7cb0ffaecb00a9a376` |
+| `notes.txt` | Notes of the series, closed (nothing further runs in the series): the declarations and preparation of 2026-11-19, the reviewer's re-verification of 2026-12-11, the sitting notes, the reviewer's verification after the sitting (with its correction of the rate attribution), and the owner's decisions and closure | `212ceb53ef23effc0af1e17d752aadcd6ee7b46e1358b1a8f282261640441180` |
 | `zero_1/manifest.toml` | Zero-offset run 1: success, home 10.7 mrad, worst tracking 99.8 mrad | `6cdff0e627bca2ca3c330c4f9998e017b6689599a197d3535ca6996b8e8f6479` |
 | `zero_2/manifest.toml` | Zero-offset run 2: success, home 12.3 mrad, worst tracking 102.1 mrad | `8717bcf954db21bc534b9bb3e2f21fd1cfddbeca00b5f74cbbdd11b12c99e82b` |
 | `trial_0/manifest.toml` | Zero-offset run 3 and H2 trial 0 (zero offset): success, aggregate RMS 19.311 mrad | `7c302273fd0d8c0a3c5914e5fd549e18d174117a658f1c846f848fd3f64a956a` |

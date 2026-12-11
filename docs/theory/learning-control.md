@@ -1106,7 +1106,9 @@ reference (*a prediction from simulation and one hardware log*), above the
 third series: aggregate RMS 19.311 to 3.838 mrad over five updates (ratio
 0.199), so the error prediction held. The offset's maximum rate, predicted
 to converge at 0.324 rad/s, reached 0.474 rad/s at update 5 and was still
-rising. After the sitting the owner set the series' stop rules aside; no
+rising; it lies at the elbow's velocity reversal and comes almost entirely
+from the term of the Coulomb regressor. After the sitting the owner set the
+series' stop rules aside; no
 transfer to another motion was tested
 ([H2 of the third series](../hardware/learning-trials.md#h2-of-the-third-series)).
 Slotine and Li has no hardware result, and neither of its forms is proposed

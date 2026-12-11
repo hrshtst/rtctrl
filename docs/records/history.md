@@ -837,8 +837,15 @@ correction each: `zero_1`, `zero_2`, trial 0 (zero offset) and trials 1 to
 RMS 19.311, 10.577, 6.495, 4.857, 4.137 and 3.838 mrad over trials 0 to 5
 (ratio 0.199); the elbow 47.09 to 7.37 mrad RMS; the error above 3 Hz did
 not fall (0.748 to 0.731 mrad). The offsets of updates 1 to 5 reached
-47.4 to 94.4 mrad and 0.149 to 0.474 rad/s, always on the elbow, whose
-`tau_dyn` weight (0.184 to 0.540) had not settled at update 5. The
+47.4 to 94.4 mrad and 0.149 to 0.474 rad/s, always on the elbow. The
+largest rate lies at the elbow's velocity reversal (t = 10.26 s) and comes
+almost entirely from the `coulomb` term (in offset 5, -0.435 of the
+-0.474 rad/s; `tau_dyn` -0.020); the elbow's `coulomb` weight grew from 6.5
+to 24.3 mrad over updates 1 to 5 and had not settled, nor had its `tau_dyn`
+weight (0.184 to 0.540 rad/Nm), whose term carries only 3.7 mrad RMS of the
+elbow's offset 5. The reviewer's first reading had attributed the rate to
+the `tau_dyn` weight; the term-by-term split made for the report page of
+the experiment corrected it the same day. The
 predictions of 2026-11-19 for the error held (trial 0 near 20, trial 1 near
 11, settling near 4 mrad); the converged-rate prediction, 0.324 rad/s, did
 not. The dumps `params_1_first.toml` and `params_1_after.toml` are

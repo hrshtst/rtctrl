@@ -1026,6 +1026,16 @@ warning. It meets the confirmed numbers: the RMS falls at every trial,
     and S5 with the zero-offset run of the second reference in place of
     trial 0.
 
+    *As run (noted 2026-12-11; the study's reviewer's ruling):* the
+    transfer check was not run. The third series is closed, so if the owner
+    wants the check, it runs as a new series of its own, declared before
+    its first run. With the stop rules set aside by the owner for the third
+    series
+    ([the stop rules in the third series](#the-stop-rules-in-the-third-series)),
+    the condition of this step (all five updates without a stop) is neither
+    met nor failed; whether the check runs is the owner's open decision
+    ([open decisions](#open-decisions-for-the-owner)).
+
 The simulation flatters this scheme. On hardware logs recorded without an
 offset, the same regressors predicted a held-out trajectory's error only to a
 mean baseline-to-residual ratio of 2.47 (theory note
@@ -1346,9 +1356,18 @@ The aggregate RMS fell at every trial, by 8.734, 4.082, 1.639, 0.719 and
   and is not learned.
 - **The offsets and weights.** The largest value and the largest rate of
   every offset are the elbow's, the rate at t = 10.26 s of the tracking
-  (9.79 s in offset 1). The follower's own limits are 0.15 rad and
-  0.5 rad/s. The elbow's weight on `tau_dyn` grew over updates 1 to 5 as
-  0.184, 0.261, 0.403, 0.481 and 0.540, and had not settled at update 5.
+  (9.79 s in offset 1), at the elbow's velocity reversal. The follower's own
+  limits are 0.15 rad and 0.5 rad/s. The largest rate comes almost entirely
+  from the `coulomb` term: in offset 5, at the step of the largest rate, the
+  terms give `coulomb` -0.435, `dq` -0.040, `ddq` +0.022, `tau_dyn` -0.020
+  and `g` -0.002 of the total -0.474 rad/s. Over updates 1 to 5 the elbow's
+  `coulomb` weight grew as 6.5, 13.0, 18.0, 21.8 and 24.3 mrad, and its
+  `tau_dyn` weight as 0.184, 0.261, 0.403, 0.481 and 0.540 rad/Nm; neither
+  had settled at update 5. Of the elbow's offset 5 (48.9 mrad RMS), the `g`
+  term carries 38.4 mrad RMS, the `coulomb` term 20.5 and the `tau_dyn`
+  term 3.7. The reviewer's first reading attributed the growing rate to the
+  `tau_dyn` weight; the term-by-term split made for the report page (which
+  reproduces the offset files to 3e-17 rad) corrected it.
 - **The home sequences.** Every run applied one home correction (on the
   elbow, the clamped 50 mrad) and passed at the first check after it. The
   elbow then rested 7.7, 9.2, 12.3, 13.8, 15.3 and 16.9 mrad low over
@@ -1390,14 +1409,20 @@ predictions, not results*; see
 
 The error predictions held. The rate prediction did not: the offset's rate
 passed 0.324 rad/s at update 3 (0.363 rad/s) and reached 0.474 rad/s at
-update 5, still rising with the elbow's `tau_dyn` weight.
+update 5, still rising with the elbow's `coulomb` weight, whose term carries
+the largest rate at the elbow's velocity reversal.
 
 **Against H1** (the ILC series of 2026-11-12): feedback-error learning took
 the aggregate RMS from 19.311 to 3.838 mrad in five updates (ratio 0.199),
 ILC from 20.340 to 2.094 mrad (ratio 0.103). The two ran 29 days apart,
 with home tolerances of 0.03 and 0.02 rad and the bus at 4 and 3 Mbps, on
 the same reference and otherwise the same follow configuration; each is one
-series.
+series. A report page of the experiment, with a comparison with ILC, was
+made on 2026-12-11, and its files are in the series' `report/` (derived, not
+listed in the manifest); it gives the hand (TCP) position error by the
+model's forward kinematics (*computed, not measured at the hand*), RMS over
+trials 0 to 5: 22.80, 11.96, 6.80, 4.71, 3.70 and 3.49 mm (ILC series:
+23.88, 11.66, 6.71, 3.97, 2.62 and 1.91 mm).
 
 **Limits.** One reference, one sitting, one arm, five updates. The error
 above 3 Hz did not fall. The transfer of the weights to another motion was
@@ -1463,8 +1488,9 @@ are derived, hold no hardware telemetry, and are not listed. The third
 series, `learning-fel-20261119-220423`, is closed ("The sitting is over",
 the owner, 2026-12-11) and is listed there too
 ([third series](../records/data-archive.md#learning-fel-20261119-220423-learning-trials-third-series-h2-2026-12-11));
-its sitting notes are added to that list when they are final. Its `sim/`
-(the simulated series) is derived and is not listed.
+its sitting notes (`notes.txt`) are listed there too. Its `sim/` (the
+simulated series) and `report/` (the report page of the experiment) are
+derived, hold no hardware telemetry, and are not listed.
 
 The learning curve reported is `RMS_0` to `RMS_5` (from the update reports and
 `anatomy`), together with the H0 `repeat` result and each trial's `anatomy`
@@ -1483,7 +1509,10 @@ What is still open (2026-12-11):
   H2 no longer makes the second series span days, since it runs in a series
   of its own; the question would arise again if the transfer check, which
   is not part of the H2 sitting, were run in the third series on a later
-  day. The offset is bound to the reference, its processing, the rate and
+  day. *As run (noted 2026-12-11):* the closure of the third series rules
+  that out; a transfer check would run as a new series of its own
+  ([stage H2](#stage-h2-feedback-error-learning-and-the-transfer-check),
+  step 3). The offset is bound to the reference, its processing, the rate and
   the mode, not to the day; servo temperature is not controlled, and the
   servo gains are checked only through the parameter dumps.
 
