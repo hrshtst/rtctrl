@@ -230,7 +230,7 @@ flowchart TB
   writing their Baud Rate register, with checks before and verification
   after; every servo must be torque-off. The apps hold more than command
   lines: see
-  [what lives in the apps](#what-lives-in-the-apps-not-in-the-library).
+  [what lives in the apps](#what-the-library-provides-and-what-stays-in-the-apps).
 
 Include-dependency rule (what may `#include` what; the build is one
 library, so this, not linkage, is the real boundary): `dxl` and
