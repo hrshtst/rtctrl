@@ -40,15 +40,17 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ctest --test-dir build -L unit       # fast suite
 ctest --test-dir build               # + wire-level & dynamics-sim tests
-RTCTRL_SLOW_TESTS=1 ctest --test-dir build   # + the four slow 1 kHz tests
+RTCTRL_SLOW_TESTS=1 ctest --test-dir build   # + the six slow 1 kHz tests
 ```
 
-A plain `ctest` run skips the four tests labelled `slow` and lists them as
-skipped: they run `x7_pd` end to end on the emulator at the 1 kHz loop's
-limits, each alone, and take about 25 minutes together. Run them (the
-third command, or only them with `-L slow`) after a change to the PD app,
-the reply-paced loop, the hardware layer or the log checker, and before a
-merge; nothing else should load the machine meanwhile.
+A plain `ctest` run skips the six tests labelled `slow` and lists them as
+skipped: they run `x7_pd`, `x7_float --loop reply` and the `x7_float_1khz`
+example end to end on the emulator at the 1 kHz loop's limits, each alone,
+and take about 26 minutes together. Run them (the third command, or only
+them with `-L slow`) after a change to the PD app, the float app, the
+example, the reply-paced loop, the hardware layer, the emulator or the log
+checker, and before a merge; nothing else should load the machine
+meanwhile.
 
 `bootstrap_milib.sh` drives the `third_party/mi-lib` metapackage:
 member libraries are cloned on the first run and pinned by the

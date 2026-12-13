@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The gate of the tests labelled `slow` (tests/CMakeLists.txt): each of them
 # keeps the 1 kHz limits of the reply-paced loop, so it runs alone
-# (RUN_SERIAL), and together they take most of the suite's time. A plain
-# ctest run therefore skips them, and says so; they run on request:
+# (RUN_SERIAL) on a machine nothing else loads (a shared CI runner is not
+# one), and together they take most of the suite's time. A plain ctest run
+# therefore skips them, and says so; they run on request:
 #
 #   RTCTRL_SLOW_TESTS=1 ctest --test-dir build            # everything
 #   RTCTRL_SLOW_TESTS=1 ctest --test-dir build -L slow    # only these

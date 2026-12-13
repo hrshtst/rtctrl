@@ -16,9 +16,11 @@ rtctrl — C++17 control library for the CRANE-X7 7-DOF arm (mi-lib dynamics, Dy
 - Tests: `ctest --test-dir build --output-on-failure` (labels `unit` and
   `integration`; integration is headless — pty emulator + roki sim). Tests run
   with the repo root as working directory (they load `models/` and `config/` by
-  relative path). The four long `x7_pd` tests on the 1 kHz loop carry the label
-  `slow` and are skipped (and listed as skipped) unless `RTCTRL_SLOW_TESTS=1`
-  is set; the full suite is `RTCTRL_SLOW_TESTS=1 ctest --test-dir build`.
+  relative path). The six tests that run a program end to end at the 1 kHz
+  loop's limits (the four long `x7_pd` tests, `x7_float_reply_smoke` and
+  `x7_float_1khz_example_smoke`) carry the label `slow` and are skipped (and
+  listed as skipped) unless `RTCTRL_SLOW_TESTS=1` is set; CI does not set it.
+  The full suite is `RTCTRL_SLOW_TESTS=1 ctest --test-dir build`.
 - Docs: `uv run mkdocs build --strict` from the repo root. There are TWO
   separate uv projects: the root pyproject is docs-only; analysis tooling runs
   as `uv run --project tools tools/ident_analysis.py …`.
@@ -59,7 +61,8 @@ rtctrl — C++17 control library for the CRANE-X7 7-DOF arm (mi-lib dynamics, Dy
   with the owner before the first run.
 - Scale validation to the change: affected tests while working, the full suite
   (with `RTCTRL_SLOW_TESTS=1`) once before a merge and before an operator
-  build. The `slow` tests also run when a change touches the PD app,
+  build. The `slow` tests also run when a change touches the PD app, the
+  float app, the `x7_float_1khz` example or the session code it starts with,
   `JointPd`, the reply-paced loop, the hardware or `dxl` layer, the emulator or
   the log checker. No sealed packets, host freezes, or tracing unless a
   specific failure needs diagnosis.

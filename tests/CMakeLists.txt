@@ -945,8 +945,13 @@ set_tests_properties(x7_float_log_smoke PROPERTIES LABELS integration)
 # budget: one lost reply and its retry made a 10.0 ms interval, and the
 # run stopped as designed). The test runs alone rather than with any
 # limit widened.
+# Labelled `slow` (see the note at the x7_pd tests below): a shared CI
+# runner cannot keep these limits either (2026-12-13: a 5.8 ms stall of
+# the runner cost one read, where the test demands none), and CI runs
+# without RTCTRL_SLOW_TESTS.
 add_test(NAME x7_float_reply_smoke
-  COMMAND ${CMAKE_COMMAND} -E env
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/slow_gate.sh
+    ${CMAKE_COMMAND} -E env
     UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
     bash ${CMAKE_SOURCE_DIR}/tests/integration/float_reply_smoke.sh
       $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_float>
@@ -955,16 +960,18 @@ set_tests_properties(x7_float_reply_smoke PROPERTIES
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PASS_REGULAR_EXPRESSION "float reply smoke OK"
   RUN_SERIAL TRUE
-  LABELS integration)
+  SKIP_REGULAR_EXPRESSION "SLOW TEST SKIPPED"
+  LABELS "integration;slow")
 
 # examples/x7_float_1khz (a program of one's own on the reply-paced 1 kHz
 # loop: arm::CurrentSession, the 1 kHz preset, arm::runReplyPaced, the
 # motion stop, the stop signal, the key reader and arm::CycleLog) over the
 # pty emulator: the refusals before the bus, a float ended by the time, by
 # ENTER and by SIGINT, and the motion stop on a carried wrist. About 20 s.
-# RUN_SERIAL for the reason x7_float_reply_smoke's is.
+# RUN_SERIAL, and labelled `slow`, for the reasons x7_float_reply_smoke's is.
 add_test(NAME x7_float_1khz_example_smoke
-  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/float_1khz_example_smoke.sh
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/slow_gate.sh
+    bash ${CMAKE_SOURCE_DIR}/tests/integration/float_1khz_example_smoke.sh
           $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_float_1khz>
           $<TARGET_FILE:dxl_inspect>
           ${CMAKE_BINARY_DIR}/float_1khz_example_smoke)
@@ -972,7 +979,8 @@ set_tests_properties(x7_float_1khz_example_smoke PROPERTIES
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PASS_REGULAR_EXPRESSION "float 1 kHz example smoke OK"
   RUN_SERIAL TRUE
-  LABELS integration)
+  SKIP_REGULAR_EXPRESSION "SLOW TEST SKIPPED"
+  LABELS "integration;slow")
 
 # x7_pd (a joint PD on x7_float's skeleton) over the pty emulator, one
 # script for both loops: a hold ended by the operator, a move whose window
@@ -997,14 +1005,19 @@ set_tests_properties(x7_float_1khz_example_smoke PROPERTIES
 # tampered copies of the completed one refused. The reply
 # loop's test is RUN_SERIAL for the reason x7_float_reply_smoke's is.
 #
-# The four long x7_pd tests on the reply loop (reply, joints, all,
-# breakaway) carry the label `slow` and run only on request
-# (tests/integration/slow_gate.sh: RTCTRL_SLOW_TESTS=1): they took 24.5 of
-# the suite's 27 minutes (2026-12-10), each alone. A plain ctest run
-# reports them as skipped. They are the only tests that run x7_pd end to
-# end at the 1 kHz limits, so a change to the PD app, JointPd, the
-# reply-paced loop, the hardware layer or the log checker runs them, and so
-# does the full suite before a merge or an operator build.
+# The six tests that run a program end to end at the reply-paced loop's
+# 1 kHz limits carry the label `slow` and run only on request
+# (tests/integration/slow_gate.sh: RTCTRL_SLOW_TESTS=1): the four long
+# x7_pd tests below (reply, joints, all, breakaway), which took 24.5 of the
+# suite's 27 minutes (2026-12-10), each alone, and the two float tests
+# above (x7_float_reply_smoke, x7_float_1khz_example_smoke, since
+# 2026-12-13). A plain ctest run reports them as skipped, and so does CI.
+# They are the only tests that run x7_pd, x7_float --loop reply and the
+# example end to end at those limits, so a change to the PD app, the float
+# app, the example or the session code it starts with, JointPd, the
+# reply-paced loop, the hardware layer, the emulator or the log checker
+# runs them, and so does the full suite before a merge or an operator
+# build.
 add_test(NAME x7_pd_log_smoke
   COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh grid
           $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
