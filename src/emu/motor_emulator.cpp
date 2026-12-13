@@ -278,6 +278,29 @@ void MotorEmulator::tick(double dt) {
       }
       case dxl::OperatingMode::kCurrent:
         poke(reg::kPresentCurrent, peek(reg::kGoalCurrent));
+        if (std::any_of(ramps_.begin(), ramps_.end(),
+                        [](const Ramp& r) { return !r.done; })) {
+          ramp_clock_s_ += dt;
+          for (Ramp& ramp : ramps_) {
+            if (ramp.done) continue;
+            const double s = ramp_clock_s_ - ramp.delay_s;
+            if (s <= 0.0) continue;
+            if (!ramp.started) {
+              ramp.started = true;
+              ramp.base = present;
+            }
+            const double u = std::min(1.0, s / ramp.duration_s);
+            const auto target =
+                ramp.base + static_cast<std::int32_t>(
+                                std::lround(ramp.delta_pulses * u));
+            present = target;
+            ramp.done = u >= 1.0;
+            // the ramp's own speed while it lasts (a one-tick difference
+            // would read a whole count or nothing)
+            velocity_pulses =
+                ramp.done ? 0.0 : ramp.delta_pulses / ramp.duration_s;
+          }
+        }
         break;
       default:
         break;
@@ -296,6 +319,22 @@ void MotorEmulator::tick(double dt) {
 
 void MotorEmulator::setHardwareError(std::uint8_t status) {
   table_[reg::kHardwareErrorStatus.addr] = status;
+}
+
+void MotorEmulator::setCurrentModeRamp(double delay_s, double delta_rad,
+                                       double duration_s) {
+  ramps_.clear();
+  ramp_clock_s_ = 0.0;
+  addCurrentModeRamp(delay_s, delta_rad, duration_s);
+}
+
+void MotorEmulator::addCurrentModeRamp(double delay_s, double delta_rad,
+                                       double duration_s) {
+  Ramp ramp;
+  ramp.delay_s = delay_s;
+  ramp.delta_pulses = delta_rad * dxl::kPulsesPerRevolution / (2.0 * M_PI);
+  ramp.duration_s = duration_s;
+  ramps_.push_back(ramp);
 }
 
 double MotorEmulator::presentPositionRad() const {

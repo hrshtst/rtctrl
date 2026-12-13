@@ -13,6 +13,8 @@ wire protocol.
 3. [Architecture](guide/architecture.md): layers, canonical
    coordinates, the bridge, safety
 4. [Usage](guide/usage.md): the library as an API, with code
+5. [Writing your own 1 kHz controller](guide/own-1khz-controller.md):
+   a current-mode program of your own on the reply-paced loop
 
 ## Theory
 
@@ -33,6 +35,9 @@ wire protocol.
 
 - [Bring-up checklist](hardware/bringup.md): the ordered physical
   procedure, safety rules, watchdog drill, troubleshooting
+- [Near-1 kHz control](hardware/near-1khz.md): the reply-paced
+  current-mode loop at 1 kHz, its prerequisites and limits, running the
+  float and the joint PD on it, and the results on the arm
 - [Gravity demo](hardware/gravity-demo.md): the simplified floating-arm
   demonstration with customizable torque constants; the
   experimental-calibration policy, never acceptance evidence

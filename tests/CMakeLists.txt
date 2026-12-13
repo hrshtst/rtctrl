@@ -21,6 +21,7 @@ add_executable(unit_tests
   unit/link_force_bundle_test.cpp
   unit/posture_test.cpp
   unit/trajectory_test.cpp
+  unit/spline_trajectory_test.cpp
   unit/zvs_trajectory_test.cpp
   unit/ptp_planner_test.cpp
   unit/ptp_config_test.cpp
@@ -35,17 +36,21 @@ add_executable(unit_tests
   unit/wire_budget_test.cpp
   unit/status_parser_test.cpp
   unit/cycle_timing_test.cpp
+  unit/reply_pacing_test.cpp
   unit/cycle_record_test.cpp
   unit/timing_log_test.cpp
   unit/hw_test.cpp
   unit/hw_bounded_read_test.cpp
   unit/hw_modes_test.cpp
+  unit/reply_paced_arm_test.cpp
   unit/gravity_test.cpp
+  unit/joint_pd_test.cpp
   unit/runner_test.cpp
   unit/computed_torque_test.cpp
   unit/track_common_test.cpp
   unit/two_mass_arm_test.cpp
   unit/lagged_arm_test.cpp
+  unit/gap_arm_test.cpp
   unit/command_current_test.cpp
   unit/vendor_gravity_test.cpp
   unit/efl_test.cpp
@@ -54,11 +59,26 @@ add_executable(unit_tests
   unit/ident_common_test.cpp
   unit/gravity_demo_test.cpp
   unit/gravity_support_test.cpp
+  unit/wrist_pd_support_test.cpp
+  unit/pd_gains_option_test.cpp
+  unit/track_support_test.cpp
+  unit/motion_envelope_test.cpp
+  unit/breakaway_probe_test.cpp
+  unit/breakaway_sequence_test.cpp
   unit/teach_config_test.cpp
   unit/teach_recording_test.cpp
   unit/bringup_test.cpp
   unit/dxl_parameters_test.cpp
+  unit/baud_switch_test.cpp
   unit/x7_common_test.cpp
+  unit/key_reader_test.cpp
+  unit/operator_console_test.cpp
+  unit/current_start_test.cpp
+  unit/reply_paced_1khz_test.cpp
+  unit/motion_envelope_config_test.cpp
+  unit/joint_pd_setup_test.cpp
+  unit/stop_signal_test.cpp
+  unit/cycle_log_test.cpp
   unit/regressor_feedforward_test.cpp)
 target_link_libraries(unit_tests PRIVATE rtctrl::rtctrl Catch2::Catch2WithMain)
 # track_common_test preserves the backed-up practical app orchestration
@@ -321,11 +341,23 @@ set_tests_properties(x7_plan_ptp_plot_smoke PROPERTIES
 
 add_executable(integration_tests
   integration/sim_arm_test.cpp
+  integration/sim_friction_test.cpp
   integration/link_force_sim_test.cpp
   integration/link_force_run_test.cpp
   integration/pty_test.cpp
   integration/thread_test.cpp
   integration/gravity_sim_test.cpp
+  integration/gravity_1khz_sim_test.cpp
+  integration/joint_pd_1khz_sim_test.cpp
+  integration/skipped_code_sim_test.cpp
+  integration/joint_pd_elbow_sim_test.cpp
+  integration/elbow_track_explore_sim_test.cpp
+  integration/elbow_track_sim_test.cpp
+  integration/joint_track_sim_test.cpp
+  integration/arm_track_sim_test.cpp
+  integration/arm_track_explore_sim_test.cpp
+  integration/breakaway_probe_sim_test.cpp
+  integration/breakaway_sequence_sim_test.cpp
   integration/tracking_sim_test.cpp
   integration/ident_sim_test.cpp
   integration/quiesce_pty_test.cpp
@@ -339,6 +371,21 @@ catch_discover_tests(integration_tests
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PROPERTIES LABELS integration)
 
+# The reply-paced arm over the pty emulator. Its own executable so that it
+# can run alone (RUN_SERIAL): the lost-reply case uses a 4 ms read budget
+# and the loop's 10 ms stop rule, which a normally scheduled emulator meets
+# only without the parallel suite's load (observed 2026-11-28 under
+# ctest -j 8: a read failed before the scripted fault).
+# arm::CurrentSession's tests (current_session_pty_test.cpp) run a session
+# on the same loop and share the executable.
+add_executable(reply_paced_pty_tests integration/reply_paced_pty_test.cpp
+  integration/current_session_pty_test.cpp)
+target_link_libraries(reply_paced_pty_tests PRIVATE rtctrl::rtctrl
+  Catch2::Catch2WithMain)
+catch_discover_tests(reply_paced_pty_tests
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PROPERTIES LABELS integration RUN_SERIAL TRUE)
+
 # The bounded read's deadline with a receiver paused across it. This
 # executable defines read() (one armed call pauses), so it stays apart from
 # the other integration tests.
@@ -349,6 +396,22 @@ target_link_libraries(bounded_read_deadline_test PRIVATE rtctrl::rtctrl
 catch_discover_tests(bounded_read_deadline_test
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   PROPERTIES LABELS integration)
+
+# The recorded motion as check_float_log.py's arm-pd replay rebuilds it
+# (tests/integration/track_motion.py) against the C++ it ports
+# (track_motion_dump: model::ZvsTrajectory, SplineTrajectory::fromZvs and
+# gravity/track_support.hpp's trackColumn; no bus contact), double for
+# double on generated motions, and the files both refuse.
+add_executable(track_motion_dump integration/track_motion_dump.cpp)
+target_link_libraries(track_motion_dump PRIVATE rtctrl::rtctrl)
+target_include_directories(track_motion_dump PRIVATE ${CMAKE_SOURCE_DIR}/apps)
+add_test(NAME track_motion_port
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/integration/track_motion_port_test.py
+    $<TARGET_FILE:track_motion_dump> ${CMAKE_BINARY_DIR}/track_motion_port
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(track_motion_port PROPERTIES
+  PASS_REGULAR_EXPRESSION "track motion port OK"
+  LABELS unit)
 
 # Dataset-integrity regressions for the offline analysis (frozen vs
 # live-integrator merge refusal, frozen-bias record validity). The
@@ -392,6 +455,98 @@ add_test(NAME follow_learn_study_regressions
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(follow_learn_study_regressions PROPERTIES
   PASS_REGULAR_EXPRESSION "follow learn study regressions OK"
+  LABELS unit)
+
+# Near-1 kHz feedback limits (rate windows, gap percentiles, failures)
+# on synthetic x7_bus_timing logs.
+add_test(NAME rate_limits_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_rate_limits.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(rate_limits_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "rate limits regressions OK"
+  LABELS unit)
+
+# Per-phase joint excursions of an x7_pd log (peak against final
+# displacement, the three limiter counts) on a synthetic log.
+add_test(NAME pd_phases_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_phases.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_phases_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd phases regressions OK"
+  LABELS unit)
+
+# The hands-off hold of an x7_pd log scored against the owner's criteria
+# (H1 to H3 over the 6 s window; PASS, MISS or INDETERMINATE) on synthetic
+# logs.
+add_test(NAME pd_hold_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_hold.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_hold_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd hold regressions OK"
+  LABELS unit)
+
+# The return of an x7_pd step run scored against the owner's criteria (C1
+# to C4 over the 4 s after the reference step, C5 recorded; PASS, MISS or
+# INDETERMINATE) on synthetic logs.
+add_test(NAME pd_step_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_step.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_step_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd step regressions OK"
+  LABELS unit)
+
+# The plain report of an x7_pd --track log (its outcome, the home move, the
+# arrival, the motion, the speeds, torques, bounds and steps; no verdict) on
+# synthetic logs.
+add_test(NAME pd_track_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_track.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_track_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd track regressions OK"
+  LABELS unit)
+
+# The second by second trace of the PD joint in an x7_pd log (the error's
+# swing, its reversals, the capped rows; the flags that stop a sitting
+# between two powered runs) on synthetic logs.
+add_test(NAME pd_osc_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_osc.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_osc_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd osc regressions OK"
+  LABELS unit)
+
+# The one decision between two powered runs of x7_pd --joint all (next run
+# allowed or pause for review), its rule case by case; no log is read.
+add_test(NAME pd_between_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_pd_between.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(pd_between_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "pd between regressions OK"
+  LABELS unit)
+
+# x7_pd --breakaway logs read back (interval, still position, approach,
+# current medians, repeatability) on synthetic logs.
+add_test(NAME breakaway_regressions
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    uv run --project tools python tools/test_breakaway.py
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(breakaway_regressions PROPERTIES
+  PASS_REGULAR_EXPRESSION "breakaway regressions OK"
   LABELS unit)
 
 # SI profile flags: strict nonnegative doubles; raw and SI forms of
@@ -517,6 +672,99 @@ add_test(NAME x7_float_rejects_malformed_scale
 set_tests_properties(x7_float_rejects_malformed_scale PROPERTIES
   PASS_REGULAR_EXPRESSION "command_torque_scale"
   FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+# --loop (near-1 kHz) and the reply loop's real-time options: a malformed
+# or misplaced value is refused BEFORE any bus contact (no "bus:" line).
+add_test(NAME x7_float_rejects_bogus_loop COMMAND x7_float --loop bogus)
+set_tests_properties(x7_float_rejects_bogus_loop PROPERTIES
+  PASS_REGULAR_EXPRESSION "--loop must be grid or reply, not bogus"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_valueless_loop COMMAND x7_float --loop)
+set_tests_properties(x7_float_rejects_valueless_loop PROPERTIES
+  PASS_REGULAR_EXPRESSION "--loop requires a value"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_flag_as_loop_value
+  COMMAND x7_float --loop --feel 20)
+set_tests_properties(x7_float_rejects_flag_as_loop_value PROPERTIES
+  PASS_REGULAR_EXPRESSION "--loop requires a value"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_rt_priority_without_reply
+  COMMAND x7_float --rt-priority 80 --rt-cpu 3 20)
+set_tests_properties(x7_float_rejects_rt_priority_without_reply PROPERTIES
+  PASS_REGULAR_EXPRESSION "apply to --loop reply only"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_rt_cpu_with_grid_loop
+  COMMAND x7_float --loop grid --rt-cpu 3 20)
+set_tests_properties(x7_float_rejects_rt_cpu_with_grid_loop PROPERTIES
+  PASS_REGULAR_EXPRESSION "apply to --loop reply only"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+# The reply loop writes its console lines without ever blocking, which
+# needs a terminal, a pipe, a socket or /dev/null as standard output:
+# anything else (here /dev/zero, a character device that is neither a
+# terminal nor /dev/null) is refused before the log or the bus is touched
+# (the port is never opened).
+add_test(NAME x7_float_reply_rejects_unobservable_stdout
+  COMMAND bash -c "\"$0\" --config config/crane_x7_vendor_scale.toml \
+--port /nonexistent-rtctrl-port --loop reply \
+--log /nonexistent-rtctrl-dir/f.csv 20 >/dev/zero" $<TARGET_FILE:x7_float>
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(x7_float_reply_rejects_unobservable_stdout PROPERTIES
+  PASS_REGULAR_EXPRESSION
+    "refuses this standard output: .*cannot be written without blocking"
+  FAIL_REGULAR_EXPRESSION "cannot open log file|error:" LABELS unit)
+# A regular file is refused the same way, since a write to it can wait on
+# its storage inside the control loop (pipe the output instead), and the
+# refusal says so. Standard error is the test's own, so the message is
+# seen; nothing reaches the file.
+add_test(NAME x7_float_reply_rejects_regular_file_stdout
+  COMMAND bash -c "\"$0\" --config config/crane_x7_vendor_scale.toml \
+--port /nonexistent-rtctrl-port --loop reply \
+--log /nonexistent-rtctrl-dir/f.csv 20 >\"$1\"; \
+if [ -s \"$1\" ]; then echo 'standard output reached the file'; fi"
+    $<TARGET_FILE:x7_float> ${CMAKE_BINARY_DIR}/x7_float_reply_stdout.txt
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(x7_float_reply_rejects_regular_file_stdout PROPERTIES
+  PASS_REGULAR_EXPRESSION
+    "refuses this standard output: standard output is a regular file.*tee"
+  FAIL_REGULAR_EXPRESSION "cannot open log file|error:|reached the file"
+  LABELS unit)
+# util::validateRealtimePolicy: a SCHED_FIFO priority needs a dedicated
+# cpu (the bounded read busy-polls), and the ranges are its.
+add_test(NAME x7_float_rejects_rt_priority_without_cpu
+  COMMAND x7_float --loop reply --rt-priority 80 20)
+set_tests_properties(x7_float_rejects_rt_priority_without_cpu PROPERTIES
+  PASS_REGULAR_EXPRESSION "requires a dedicated cpu"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_out_of_range_rt_priority
+  COMMAND x7_float --loop reply --rt-priority 100 --rt-cpu 3 20)
+set_tests_properties(x7_float_rejects_out_of_range_rt_priority PROPERTIES
+  PASS_REGULAR_EXPRESSION "real-time priority must be 0 \\(off\\) or 1..99"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_malformed_rt_priority
+  COMMAND x7_float --loop reply --rt-priority high --rt-cpu 3 20)
+set_tests_properties(x7_float_rejects_malformed_rt_priority PROPERTIES
+  PASS_REGULAR_EXPRESSION "--rt-priority: not a valid integer: high"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_rejects_valueless_rt_cpu
+  COMMAND x7_float --loop reply --rt-priority 80 --rt-cpu)
+set_tests_properties(x7_float_rejects_valueless_rt_cpu PROPERTIES
+  PASS_REGULAR_EXPRESSION "--rt-cpu requires a value"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+# Every pre-bus gate still holds in reply mode: the approved vendor
+# calibration, then the required log (a valid reply-loop command line
+# reaches it, and no real-time policy is applied before it).
+add_test(NAME x7_float_reply_rejects_uncalibrated
+  COMMAND x7_float --loop reply 30
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(x7_float_reply_rejects_uncalibrated PROPERTIES
+  PASS_REGULAR_EXPRESSION "APPROVED vendor calibration"
+  FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+add_test(NAME x7_float_reply_requires_log
+  COMMAND x7_float --config config/crane_x7_vendor_scale.toml --loop reply
+          --rt-priority 80 --rt-cpu 3 20
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(x7_float_reply_requires_log PROPERTIES
+  PASS_REGULAR_EXPRESSION "--log is REQUIRED"
+  FAIL_REGULAR_EXPRESSION "bus:|real-time policy refused" LABELS unit)
 
 # x7_gravity_demo (the simplified demonstration app): CLI gates fail
 # fast BEFORE any bus contact — the kt bounds in operator units (the
@@ -683,6 +931,182 @@ add_test(NAME x7_float_log_smoke
           ${CMAKE_BINARY_DIR}/float_log_smoke
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(x7_float_log_smoke PROPERTIES LABELS integration)
+
+# x7_float --loop reply (near-1 kHz) over the pty emulator: the
+# reply-paced loop end to end, its log in check_float_log.py's reply mode
+# (and refused as 100 Hz evidence), rate_limits.py on it (through uv: the
+# build-local cache keeps the test hermetic), the marker timeout, a stale
+# ENTER that never counts, stalled console readers (pipe, full pipe), and
+# a terminal that resumes reading only after the app has exited.
+# RUN_SERIAL: the loop keeps its 1 kHz limits here (a reply later than
+# 3 ms is a failed read; 10 ms without fresh feedback stops the run),
+# which the normally scheduled emulator meets only without the parallel
+# suite's load (observed 2026-11-28 under ctest -j 8 with a 5 ms read
+# budget: one lost reply and its retry made a 10.0 ms interval, and the
+# run stopped as designed). The test runs alone rather than with any
+# limit widened.
+add_test(NAME x7_float_reply_smoke
+  COMMAND ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    bash ${CMAKE_SOURCE_DIR}/tests/integration/float_reply_smoke.sh
+      $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_float>
+      $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/float_reply_smoke)
+set_tests_properties(x7_float_reply_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "float reply smoke OK"
+  RUN_SERIAL TRUE
+  LABELS integration)
+
+# examples/x7_float_1khz (a program of one's own on the reply-paced 1 kHz
+# loop: arm::CurrentSession, the 1 kHz preset, arm::runReplyPaced, the
+# motion stop, the stop signal, the key reader and arm::CycleLog) over the
+# pty emulator: the refusals before the bus, a float ended by the time, by
+# ENTER and by SIGINT, and the motion stop on a carried wrist. About 20 s.
+# RUN_SERIAL for the reason x7_float_reply_smoke's is.
+add_test(NAME x7_float_1khz_example_smoke
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/float_1khz_example_smoke.sh
+          $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_float_1khz>
+          $<TARGET_FILE:dxl_inspect>
+          ${CMAKE_BINARY_DIR}/float_1khz_example_smoke)
+set_tests_properties(x7_float_1khz_example_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "float 1 kHz example smoke OK"
+  RUN_SERIAL TRUE
+  LABELS integration)
+
+# x7_pd (a joint PD on x7_float's skeleton) over the pty emulator, one
+# script for both loops: a hold ended by the operator, a move whose window
+# completes, the marker timeout, a motion refused for lack of room at the
+# anchor, a wrist carried 30 degrees before the release (a second emulator,
+# dxl_emu --ramp), the motion stop by displacement and by speed (a floating
+# joint carried after the release, a fresh emulator each), tampered logs
+# that check_float_log.py --pd refuses, every float mode refusing a PD log;
+# on the grid loop the option refusals before any bus contact, on the reply
+# loop the elbow (hold and move) and rate_limits.py reading the PD logs
+# (through uv, as the float's reply smoke). The reply mode also covers the
+# elbow's candidate A (--level A): its selection, deferred engagement and
+# ramp, its 1.0 Nm cap both ways with the elbow's gravity term positive and
+# negative and the limiter leaving the totals alone, its motion stop and its
+# normal end. The reply mode also covers candidate A following a recorded
+# motion (--track): completed, NOT ARRIVED, TRACK LOST in the motion and in
+# the home move, refused at the marker (outside the soft limits, a window
+# too short), refused right after the activation (the servo's limit leaving
+# less than 10 degrees of clearance: exit 1, never in current mode) and the
+# speed stop; every track log accepted by check_float_log.py --pd and read
+# by pd_phases.py and pd_track.py (through uv) with its outcome, and
+# tampered copies of the completed one refused. The reply
+# loop's test is RUN_SERIAL for the reason x7_float_reply_smoke's is.
+#
+# The four long x7_pd tests on the reply loop (reply, joints, all,
+# breakaway) carry the label `slow` and run only on request
+# (tests/integration/slow_gate.sh: RTCTRL_SLOW_TESTS=1): they took 24.5 of
+# the suite's 27 minutes (2026-12-10), each alone. A plain ctest run
+# reports them as skipped. They are the only tests that run x7_pd end to
+# end at the 1 kHz limits, so a change to the PD app, JointPd, the
+# reply-paced loop, the hardware layer or the log checker runs them, and so
+# does the full suite before a merge or an operator build.
+add_test(NAME x7_pd_log_smoke
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh grid
+          $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
+          $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/pd_log_smoke)
+set_tests_properties(x7_pd_log_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "pd smoke OK \\(grid\\)"
+  LABELS integration)
+add_test(NAME x7_pd_reply_smoke
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/slow_gate.sh
+    ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh reply
+      $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
+      $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/pd_reply_smoke)
+set_tests_properties(x7_pd_reply_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "pd smoke OK \\(reply\\)"
+  RUN_SERIAL TRUE
+  SKIP_REGULAR_EXPRESSION "SLOW TEST SKIPPED"
+  LABELS "integration;slow")
+# The joints mode: candidate A on every arm joint but the elbow (x7_pd
+# --joint pan, tilt, twist, forearm, flex or wrist --level A), on the reply
+# loop, each run on a fresh emulator: per joint a hold, a positive step
+# and a track of a small motion of its own column (COMPLETED), the
+# console naming the joint and the log carrying its table's figures; one
+# track NOT ARRIVED (the tilt); every log accepted by check_float_log.py
+# --pd and read by pd_phases.py and pd_hold.py, pd_step.py or pd_track.py
+# (through uv), and tampered copies of the forearm's refused, each for its
+# own reason; on the pan also a hold and a track with x7_pd --gains (the
+# joint's own gains, gains=own) and tampered copies of those; on the tilt
+# the step with x7_pd --lift-only from two recorded release postures
+# (forward: taken; backward: refused, the reading and the gravity term
+# printed), two steps set as lifts but dropped at their time as not a lift
+# (dxl_emu --ramp: the tilt carried one count to zero, and the twist
+# swinging the forearm behind the tilt's axis), tampered copies of those
+# and the "# pd_lift:" line's boundary. RUN_SERIAL as the reply smoke.
+add_test(NAME x7_pd_joints_smoke
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/slow_gate.sh
+    ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh joints
+      $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
+      $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/pd_joints_smoke)
+set_tests_properties(x7_pd_joints_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "pd smoke OK \\(joints\\)"
+  RUN_SERIAL TRUE
+  SKIP_REGULAR_EXPRESSION "SLOW TEST SKIPPED"
+  LABELS "integration;slow")
+# x7_pd --joint all (phase W of pd_smoke.sh) over the pty emulator, reply
+# loop only: the refusals before the bus, a hold of every arm joint, a
+# quiet track of every joint's column with --gains on five joints, the same
+# NOT ARRIVED on the tilt, and the stall watch (TRACK STALLED on the tilt
+# and on the wrist flex during the motion, on the elbow during the home
+# move, and NOT ARRIVED where that comes first), and the swapped pair (two
+# motions with alike column figures); each log checked by the script itself
+# and by check_float_log.py --pd (a track's against its recorded motion,
+# --track-motion), and tampered copies refused by the latter with the joint
+# or the key at fault named, the swapped pair by the replay alone.
+# RUN_SERIAL as the reply smoke.
+add_test(NAME x7_pd_all_smoke
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/slow_gate.sh
+    ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    bash ${CMAKE_SOURCE_DIR}/tests/integration/pd_smoke.sh all
+      $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
+      $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/pd_all_smoke)
+set_tests_properties(x7_pd_all_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "pd smoke OK \\(all\\)"
+  RUN_SERIAL TRUE
+  SKIP_REGULAR_EXPRESSION "SLOW TEST SKIPPED"
+  LABELS "integration;slow")
+# x7_pd --joint elbow --breakaway (the breakaway probe) over the pty
+# emulator, reply loop only: the run's ceiling (the 0.6 Nm default, 0.1,
+# the 2.0 Nm maximum, a request above it capped), onset both ways, reverse,
+# another
+# joint, not still, the elbow's own 5-degree motion stop, the limiter's
+# clamp ending the probe (a lowered Current Limit register), positions
+# exactly on the ties of the comparisons in encoder counts (the elbow 2.5
+# counts and the forearm twist 6.5 counts from a half-count still position),
+# the upper-arm twist's own limit (12 counts near zero: a 10-count creep
+# that the staircase goes on past, recorded where the earlier 6 would have
+# ended it, and 14 counts ending it; 6 counts with its still position
+# outside 10 degrees), the servos' temperatures line, tampered logs
+# check_float_log.py --pd refuses, the earlier formats it still accepts,
+# the option refusals, and rate_limits.py and pd_phases.py reading probe
+# logs (through uv). RUN_SERIAL for the reason x7_float_reply_smoke's is.
+add_test(NAME x7_pd_breakaway_smoke
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/slow_gate.sh
+    ${CMAKE_COMMAND} -E env
+    UV_CACHE_DIR=${CMAKE_BINARY_DIR}/uv-cache
+    bash ${CMAKE_SOURCE_DIR}/tests/integration/breakaway_smoke.sh reply
+      $<TARGET_FILE:dxl_emu> $<TARGET_FILE:x7_pd> $<TARGET_FILE:x7_float>
+      $<TARGET_FILE:dxl_inspect> ${CMAKE_BINARY_DIR}/breakaway_smoke)
+set_tests_properties(x7_pd_breakaway_smoke PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  PASS_REGULAR_EXPRESSION "breakaway smoke OK \\(reply\\)"
+  RUN_SERIAL TRUE
+  SKIP_REGULAR_EXPRESSION "SLOW TEST SKIPPED"
+  LABELS "integration;slow")
 
 add_test(NAME x7_teach_smoke
   COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/teach_smoke.sh
@@ -875,3 +1299,16 @@ add_test(NAME x7_float_rejects_uncalibrated_acceptance
 set_tests_properties(x7_float_rejects_uncalibrated_acceptance PROPERTIES
   PASS_REGULAR_EXPRESSION "APPROVED vendor calibration"
   FAIL_REGULAR_EXPRESSION "bus:" LABELS unit)
+
+# The installed package used from outside the repository: this build tree
+# installed into a fresh prefix (then moved), and tests/packaging/consumer
+# configured against that prefix alone, built and run (it opens no port).
+# Assumes the tree is built: the install takes the built library.
+add_test(NAME packaging_consumer_check
+  COMMAND bash ${CMAKE_SOURCE_DIR}/tests/packaging/consumer_check.sh
+          ${CMAKE_BINARY_DIR} ${CMAKE_BINARY_DIR}/packaging_consumer_check
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(packaging_consumer_check PROPERTIES
+  ENVIRONMENT "CMAKE=${CMAKE_COMMAND}"
+  PASS_REGULAR_EXPRESSION "packaging consumer check OK"
+  LABELS integration)

@@ -1,5 +1,14 @@
 # Control-rate qualification
 
+*Note (2026-12-11). This page is the record of the strict qualification
+route for the host-timer loops, and its statements were true at their date.
+A different design later reached 1 kHz in current mode: the reply-paced
+loop of the near-1 kHz work, which is paced by the servos' feedback reply
+instead of a host timer. It has run on the arm with torque on since
+2026-11-30, and its study closed on 2026-12-10. See
+[near-1 kHz control](near-1khz.md). The loops described on this page are
+unchanged and stay at 100 Hz.*
+
 rtctrl's hardware loops run at 100 Hz, the only rate validated on the arm.
 This page is the procedure for measuring and qualifying higher rates (200, 500
 and 1000 Hz), one operating mode at a time. It follows the approved plan
@@ -18,6 +27,8 @@ selected communication options exist, the motion-only read (B2) and Fast
 Sync Read (B3), and await their torque-off measurements; the rate-derived
 safety options come next. No rate above 100 Hz is qualified,
 and every rate other than 100 Hz prints an experimental warning.
+(The reply-paced loop that later reached 1 kHz is outside this procedure:
+see the note at the top of the page.)
 
 ## What the numbers mean
 
@@ -317,7 +328,9 @@ and 11 calibration runs under SCHED_FIFO.
 - **Verdicts.** Pass or fail matched the legacy runs in all 33 paired runs.
   200 Hz is still the highest rate that passes every criterion, 500 Hz fails
   the headroom criterion (T6a) in every run, and 1000 Hz is infeasible on
-  this read.
+  this read. (The later reply-paced loop, on the Fast Sync Read of the
+  motion-only window, reached 1 kHz: see
+  [near-1 kHz control](near-1khz.md).)
 - **Calibration.** The completion bound stayed as loose as on the legacy
   path (median 1.91 ms, values about 1 ms apart).
 - **Default scheduling under load.** Transactions were slower than in the

@@ -101,13 +101,65 @@ class SimArm : public Arm {
     // what keeps low-inertia links (fingers: ~3e-5 kg·m² bare) from
     // clamp-driven chatter that no real Dynamixel joint exhibits.
     double reflected_inertia = 0.05;  // [kg·m²]
+    // Per-joint override of the above, canonical order (the second finger
+    // takes the gripper's value); empty = reflected_inertia on every
+    // joint. For sensitivity tests that vary one axis alone.
+    std::vector<double> reflected_inertia8;
     // Small inertia-scaled viscous term standing in for the real joints'
     // (unmodeled) friction; keeps a fully limp arm from whipping
     // through the joint limits.
     double numeric_damping_ratio = 0.05;
+    // Per-joint override of the ratio, canonical order (the second finger
+    // takes the gripper's value); empty = the ratio above on every joint.
+    // The coefficient it gives is not small on every joint: at 0.05 the
+    // elbow gets about 1 Nm s/rad, several times a PD's damping gain, so
+    // an acceptance of a controller's damping must also run with its own
+    // joint at 0.
+    std::vector<double> numeric_damping_ratio8;
     std::vector<double> initial_q8;  // canonical start pose (default zeros)
     std::vector<double> effort_limit8 = {10.0, 10.0, 4.0, 4.0,
                                          4.0,  4.0,  4.0, 4.0};  // [Nm]
+    // Dry joint friction with sticking, canonical order [Nm]. A joint at
+    // rest is held by a constraint torque: it stays exactly at rest
+    // (velocity 0.0, position unchanged) while the torque that holds it
+    // in the coupled dynamics is within +-static. Beyond that it breaks
+    // away and slides against a constant kinetic torque opposing its
+    // velocity; a sliding joint whose velocity reaches or crosses zero in
+    // a substep is caught at rest and tested for sticking again on the
+    // next substep. The viscous numeric damping above still applies while
+    // sliding. Both empty (or every static entry 0) = no friction and the
+    // original arithmetic. Otherwise 8 finite entries each, 0 <= kinetic
+    // <= static, and the gripper's (entry 7) 0. Not combinable with a
+    // link force (setLinkForce refuses).
+    std::vector<double> static_friction8;   // largest torque held at rest
+    std::vector<double> kinetic_friction8;  // opposes motion while sliding
+    // Friction that follows the load (optional, on top of the friction
+    // above), canonical order. g_i is joint i's gravity holding torque at
+    // the substep's posture (the torque that holds the chain still there:
+    // the inverse dynamics at zero rate and acceleration, the sign of
+    // JointPd's gravity term). A sliding joint lifts while it moves in the
+    // direction of g_i (v_i g_i > 0) and lowers otherwise; a joint at rest
+    // pushes up when its impending motion (the direction its holding
+    // constraint torque f_i keeps it from, -sign(f_i)) is that of g_i, and
+    // pushes down otherwise. Then
+    //   sliding: kinetic_i + (lifting ? kinetic_load_lift_i
+    //                                 : kinetic_load_lower_i) |g_i|,
+    //   held while |f_i| <= static_i + (pushing up ? static_load_lift_i
+    //                                              : static_load_lower_i) |g_i|,
+    // with kinetic_i the kinetic_lower_friction8 entry while lowering when
+    // that is given (kinetic_friction8's both ways otherwise). Each empty
+    // = 0 on every joint; all five empty = the friction above, bit for
+    // bit. Otherwise 8 finite entries >= 0 each, the gripper's 0, nonzero
+    // only on a joint with static friction, and per direction the kinetic
+    // figure not above the static one (kinetic_lower_friction8 not above
+    // static_friction8, kinetic_load_lift8 not above static_load_lift8,
+    // kinetic_load_lower8 not above static_load_lower8). Needs the
+    // friction above (static_friction8 given).
+    std::vector<double> kinetic_lower_friction8;  // [Nm] base while lowering
+    std::vector<double> kinetic_load_lift8;       // [-] share while lifting
+    std::vector<double> kinetic_load_lower8;      // [-] share while lowering
+    std::vector<double> static_load_lift8;        // [-] share pushing up
+    std::vector<double> static_load_lower8;       // [-] share pushing down
   };
 
   explicit SimArm(Options options);
@@ -133,6 +185,9 @@ class SimArm : public Arm {
   void setDisturbance(int canonical_or_finger_b, double torque);
   double time() const { return time_; }
   double fingerBDis() const;
+  // Whether the joint (canonical) is held by static friction: at rest
+  // after the last substep. False without friction and while sliding.
+  bool stuck(int canonical) const;
   rkChain* chain() const { return model_.chain(); }
   void logTo(model::ZvsWriter* writer) { log_ = writer; }  // per control step
 
@@ -167,6 +222,7 @@ class SimArm : public Arm {
  private:
   void computeTorques();
   void substep(double dt);
+  void integrateWithFriction(double dt);
   double shortenToProfileBreakpoint(double dt) const;
   LinkForceStatus substepWithLinkForce(double dt);
   bool stepPlain();
@@ -195,15 +251,46 @@ class SimArm : public Arm {
   model::ZVector limit_hi_{model::kModelDof};
   model::ZVector effort9_{model::kModelDof};
   model::ZVector damping9_{model::kModelDof};
+  model::ZVector reflected9_{model::kModelDof};
   model::ZVector disturbance_{model::kCanonicalDof + 1};  // [8] = finger_b
   // Resolved per-joint servo gains (kp8/kd8, else the scalars) and the
-  // joint friction (canonical order; friction_ false = the path without it).
+  // smooth joint friction of fc8/fv8 (canonical order; smooth_friction_
+  // false = the path without it). Not the dry friction below: the two
+  // cannot be combined (the constructor refuses it).
   std::array<double, model::kCanonicalDof> kp8_{};
   std::array<double, model::kCanonicalDof> kd8_{};
-  bool friction_ = false;
+  bool smooth_friction_ = false;
   std::array<double, model::kCanonicalDof> fc8_{};
   std::array<double, model::kCanonicalDof> fv8_{};
   model::ZvsWriter* log_ = nullptr;
+
+  // Joint friction (see Options::static_friction8), model coordinates.
+  // Only the seven arm joints can carry it.
+  static constexpr int kMaxStuck = model::kCanonicalDof - 1;
+  bool friction_ = false;
+  std::array<double, model::kModelDof> static9_{};
+  std::array<double, model::kModelDof> kinetic9_{};
+  std::array<bool, model::kModelDof> stuck9_{};
+  // The friction that follows the load (Options::kinetic_load_lift8 ...):
+  // load_friction_ when any of the five is given; the lowering kinetic
+  // base (kinetic9_ unless given) and the four shares, model coordinates;
+  // grav9_ the gravity holding torques of the substep's posture.
+  bool load_friction_ = false;
+  std::array<double, model::kModelDof> kinetic_lower9_{};
+  std::array<double, model::kModelDof> kinetic_lift_share9_{};
+  std::array<double, model::kModelDof> kinetic_lower_share9_{};
+  std::array<double, model::kModelDof> static_lift_share9_{};
+  std::array<double, model::kModelDof> static_lower_share9_{};
+  model::ZVector grav9_{model::kModelDof};
+  model::ZVector zero9_{model::kModelDof};
+  // Joint i's kinetic friction moving in direction dir (+-1) and its static
+  // limit with impending motion in direction dir, at the substep's posture.
+  double kineticFriction(int i, double dir) const;
+  double staticFriction(int i, double dir) const;
+  // M^-1 e_j for each joint held this substep (column per held joint)
+  std::array<std::array<double, model::kModelDof>, kMaxStuck> held_cols_{};
+  model::ZVector unit9_{model::kModelDof};
+  model::ZVector col9_{model::kModelDof};
 
   // Link-force state (see setLinkForce).
   model::LinkForceSpec lf_spec_;

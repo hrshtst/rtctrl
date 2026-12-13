@@ -16,7 +16,9 @@ rtctrl — C++17 control library for the CRANE-X7 7-DOF arm (mi-lib dynamics, Dy
 - Tests: `ctest --test-dir build --output-on-failure` (labels `unit` and
   `integration`; integration is headless — pty emulator + roki sim). Tests run
   with the repo root as working directory (they load `models/` and `config/` by
-  relative path).
+  relative path). The four long `x7_pd` tests on the 1 kHz loop carry the label
+  `slow` and are skipped (and listed as skipped) unless `RTCTRL_SLOW_TESTS=1`
+  is set; the full suite is `RTCTRL_SLOW_TESTS=1 ctest --test-dir build`.
 - Docs: `uv run mkdocs build --strict` from the repo root. There are TWO
   separate uv projects: the root pyproject is docs-only; analysis tooling runs
   as `uv run --project tools tools/ident_analysis.py …`.
@@ -33,8 +35,10 @@ rtctrl — C++17 control library for the CRANE-X7 7-DOF arm (mi-lib dynamics, Dy
 
 ## Conventions
 
-- Conventional Commits, committed straight to `main` and pushed; a commit is a
-  module plus its tests.
+- Conventional Commits; a commit is a module plus its tests. Small standalone
+  work goes straight to `main` and is pushed. A multi-step feature lives on its
+  own branch from the start (the near-1 kHz control work: `feature/near-1khz`)
+  and merges to `main` when a step is complete.
 - Canonical 8-DOF joint order everywhere above the `dxl` layer; SI units (rad,
   Nm, A, V) outside `dxl/conversions.hpp` — raw servo units never leak upward
   (deliberate exceptions: operating-mode codes and the raw profile-register
@@ -44,9 +48,21 @@ rtctrl — C++17 control library for the CRANE-X7 7-DOF arm (mi-lib dynamics, Dy
   behavior → the pty fixture in `tests/integration/`; anything producing motion
   → `SimArm` acceptance first, hardware only after. A sim pass is necessary,
   never sufficient.
-- Controller, protocol, and safety-gate changes go through the owner's external
-  reviewer: implement reviewer directives exactly, and never widen tolerances,
-  gates, or timeouts as a remedy for a failing check.
+- The owner's external reviewer is consulted at agreed gates, not per commit:
+  before the first torque-on with a new control loop, and before widening
+  powered motion beyond the wrist. Remind the owner when a gate is near.
+  A reviewer finding marked as a blocker (it names a concrete failure scenario)
+  is fixed before power-on; other findings are weighed with the owner, who
+  decides. The powered go stays with the owner.
+- Never widen tolerances, gates, or timeouts as a remedy for a failing check.
+  A new operating regime (such as the 1 kHz loop) gets its own limits, agreed
+  with the owner before the first run.
+- Scale validation to the change: affected tests while working, the full suite
+  (with `RTCTRL_SLOW_TESTS=1`) once before a merge and before an operator
+  build. The `slow` tests also run when a change touches the PD app,
+  `JointPd`, the reply-paced loop, the hardware or `dxl` layer, the emulator or
+  the log checker. No sealed packets, host freezes, or tracing unless a
+  specific failure needs diagnosis.
 - Docs prose avoids em dashes: use a colon (explanation/consequence), semicolon
   (independent clauses), comma (light aside), or parentheses (interruptions)
   by clause role. Exempt: fenced code/mermaid content, the overview evidence

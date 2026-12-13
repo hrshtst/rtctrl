@@ -326,6 +326,111 @@ grep -q '^read_stuffing_max_bytes = 0' "$S"
 grep -q 'Fast Sync Read, never stuffed' "$ROOT/fastsync.log"
 grep -q '^read_instruction = "sync"' "$ROOT/motion.csv.summary.toml"
 
+# Reply timing: no host timer grid, the next read follows the write. Its
+# floor and gap need it, and it runs production traffic only; each
+# refusal comes before any bus contact and creates no output.
+grep -q '^timing = "grid"' "$ROOT/run.csv.summary.toml"
+for refused in "--timing reply --confirm-writes" "--timing reply --drain" \
+    "--min-period-us 500" "--write-gap-us 10"; do
+  name=$(echo "$refused" | tr -c 'a-z0-9\n' '-')
+  read -r -a flags <<<"$refused"
+  if "$PROBE" --port "$LINK" --rate-hz 1000 --profile cbp --duration 0.3 \
+      "${flags[@]}" --log "$ROOT/refused$name.csv" \
+      >"$ROOT/refused$name.log" 2>&1; then
+    fail "accepted: $refused"
+  fi
+  test ! -e "$ROOT/refused$name.csv"
+  test ! -e "$ROOT/refused$name.csv.summary.toml"
+done
+grep -q 'are refused' "$ROOT/refused--timing-reply---drain.log"
+grep -q 'need --timing reply' "$ROOT/refused--write-gap-us-10.log"
+# The emulator serves the pty on its own ~1 ms poll loop (dxl_emu), so a
+# reply-paced loop locks to that tick and the default floor (half the
+# nominal period) rarely binds at 1000 Hz; at 200 Hz the default floor
+# (2.5 ms) is above the tick and binds. Either way the floor caps the rate
+# at twice the nominal rate. The CSV must follow the pacing rule exactly:
+# each start is max(write return + gap, previous start + floor) or later,
+# a floor wait is a floor-bound start still ahead at the cycle's end, and
+# the missed ticks count start to start (the last cycle, to its end).
+for case in "1000" "200 --write-gap-us 100"; do
+  read -r -a flags <<<"$case"
+  rate=${flags[0]}
+  "$PROBE" --port "$LINK" --read-path bounded --read-instruction fast \
+    --timing reply --rate-hz "$rate" "${flags[@]:1}" --profile cbp \
+    --duration 0.3 --feedback motion --aux-interval-ms 50 \
+    --log "$ROOT/reply-$rate.csv" >"$ROOT/reply-$rate.log" 2>&1 ||
+    fail "reply-paced run at $rate Hz failed" "$ROOT/reply-$rate.log"
+  grep -q '^timing: reply (no host timer' "$ROOT/reply-$rate.log"
+  python3 - "$ROOT/reply-$rate.csv.summary.toml" "$ROOT/reply-$rate.csv" \
+    <<'EOF_PY'
+import csv
+import math
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as stream:
+    s = tomllib.load(stream)
+r, h = s["result"], s["histogram"]
+with open(sys.argv[2], newline="") as stream:
+    rows = list(csv.DictReader(stream))
+rate = s["rate_hz"]
+assert s["timing"] == "reply", s["timing"]
+assert s["min_period_us"] == 0.5e6 / rate, s["min_period_us"]
+assert r["cycles"] > 0 and len(rows) == r["cycles"], (len(rows), r["cycles"])
+assert r["read_failures"] == 0 and r["write_failures"] == 0, r
+assert s["log_complete"] and r["torque_off_after"], r
+assert r["cycles"] <= s["duration_s"] * 2 * rate + 2, r["cycles"]
+assert h["feedback_interval"]["count"] == r["cycles"] - 1, h
+period_ns = 1e9 / rate
+floor_ns = round(s["min_period_us"] * 1e3)
+gap_ns = round(s["write_gap_us"] * 1e3)
+deadline_ns = s["duration_s"] * 1e9
+col = {k: [int(row[k]) for row in rows] for k in
+       ("wake_ns", "scheduled_wake_ns", "write_return_ns", "cycle_end_ns",
+        "skipped_periods")}
+wake, sched = col["wake_ns"], col["scheduled_wake_ns"]
+ret, end, skipped = col["write_return_ns"], col["cycle_end_ns"], \
+    col["skipped_periods"]
+assert all(w < deadline_ns for w in wake), "a cycle started past the deadline"
+floor_waits = 0
+for k in range(1, len(rows)):
+    after_write, after_floor = ret[k - 1] + gap_ns, wake[k - 1] + floor_ns
+    assert sched[k] == max(after_write, after_floor), (k, sched[k])
+    assert wake[k] >= sched[k] and wake[k] - wake[k - 1] >= floor_ns, k
+    if after_floor > after_write and sched[k] > end[k - 1]:
+        floor_waits += 1
+assert floor_waits == r["floor_waits"], (floor_waits, r["floor_waits"])
+spans = [wake[k + 1] - wake[k] for k in range(len(rows) - 1)]
+spans.append(end[-1] - wake[-1])
+want = [max(0, math.floor(d / period_ns + 0.5) - 1) for d in spans]
+assert skipped == want, "skipped_periods do not count start to start"
+assert sum(skipped) == r["skipped_periods"], r["skipped_periods"]
+assert sum(1 for n in skipped if n > 0) == r["overruns"], r["overruns"]
+if rate == 200:
+    assert s["write_gap_us"] == 100, s["write_gap_us"]
+    assert r["floor_waits"] > 0, "the 2.5 ms floor never bound"
+print(f"reply {rate:g} Hz: {r['cycles']} cycles, "
+      f"{r['floor_waits']} floor waits")
+EOF_PY
+done
+
+# --baud overrides the config file's baudrate: the inventory records it,
+# and the bounded read's profile check holds the servos to it (the
+# emulated ones keep the 4 Mbps register, so 1 Mbps is refused).
+"$PROBE" --port "$LINK" --baud 1000000 --inventory \
+  --out "$ROOT/inventory-baud.toml" >"$ROOT/inventory-baud.log" 2>&1 ||
+  fail "inventory with --baud failed" "$ROOT/inventory-baud.log"
+grep -q '^baudrate = 1000000' "$ROOT/inventory-baud.toml"
+grep -q '^config_baudrate = 4000000' "$ROOT/inventory-baud.toml"
+if "$PROBE" --port "$LINK" --baud 1000000 --read-path bounded \
+    --timing reply --rate-hz 1000 --profile cbp --duration 0.3 \
+    --log "$ROOT/baud.csv" >"$ROOT/baud.log" 2>&1; then
+  fail "the bounded read accepted servos at another baudrate"
+fi
+grep -q 'bounded read: id 2 has Baud Rate register 6, not the 3 of 1000000' \
+  "$ROOT/baud.log"
+test ! -e "$ROOT/baud.csv"
+
 # Firmware v47 in operating mode 0 overwrites a torque-off goal write with
 # present values (observed on the arm), so a goal read-back cannot
 # acknowledge a write. The Model Number read still does, for every write.

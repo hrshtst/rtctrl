@@ -20,7 +20,12 @@ Run the steps **in order**; do not skip ahead.
   A dropped command is reported and makes the run exit nonzero even if
   communication recovers before the host deadman expires.
 - First motion is the **wrist (canonical joint 6, DXL id 8)** only,
-  small and slow, before any multi-joint motion.
+  small and slow, before any multi-joint motion. The rule covers commanded
+  motion: a trajectory, a setpoint change, or a new feedback controller,
+  which each start on the wrist alone. The gravity float (`x7_float`, on
+  either loop) commands no motion and is not a first motion in this sense:
+  it puts every joint in current mode under its own protocol, with the
+  operator supporting the arm until they release it themselves.
 
 ## One-time host setup
 
@@ -120,9 +125,15 @@ described in the
 [computed-torque theory notes](../theory/computed-torque.md#what-the-hardware-taught-us).
 Feature coverage is mapped in [parity.md](../records/parity.md).
 
-Hardware loops run at 100 Hz, the only validated rate. Measuring and
-qualifying higher rates follows [control-rate qualification](control-rate.md),
-starting with the torque-off `x7_bus_timing` probe.
+Hardware loops on the host timer run at 100 Hz, the only rate validated for
+them. Measuring and qualifying higher rates for those loops follows
+[control-rate qualification](control-rate.md), starting with the torque-off
+`x7_bus_timing` probe. Current-mode control at 1 kHz runs on a separate,
+reply-paced loop (`x7_float --loop reply` and `x7_pd --loop reply`), which
+has run on the arm with torque on since 2026-11-30. Its prerequisites,
+limits and run procedure are on [near-1 kHz control](near-1khz.md); its runs
+are demonstrations, not acceptance evidence, and every rule of this
+checklist applies to them.
 
 `x7_follow_sim` and `x7_follow` are the servo-side trajectory-following route.
 They do not unpark `x7_track`: feedback remains inside the Dynamixel servo.
@@ -202,6 +213,13 @@ final Enter confirms that the arm is supported before shutdown. See the
 >     --config config/crane_x7_vendor_scale.toml \
 >     --log float_demo.csv --evaluation-time 20 30
 >   ```
+>
+>   **Release procedure (owner decision 2026-11-29):** the app no longer
+>   prints a cue to let go. The operator presses ENTER as they release the
+>   arm themselves, and a second ENTER, pressed once they hold the arm
+>   again, ends the run; the evaluation window is the backstop when no
+>   second ENTER comes. A run ended by the second ENTER is never acceptance
+>   evidence (see [usage](../guide/usage.md)).
 >
 >   The archived M-GC3 evidence used its original 5 s protocol. Keep the
 >   power cutoff within reach. Full record:

@@ -597,6 +597,606 @@ its own, which has its own section below.
 | `replay-20261113-002953/trial_4/manifest.toml` | Replay of offset 4 for the video, not part of the result | `2a78bbdd7051be13c5b09fa5a6160638b03ab83718a107451f361de23811edaa` |
 | `replay-20261113-002953/trial_5/manifest.toml` | Replay of offset 5 for the video, not part of the result | `00720095224c53968f9fd4d738f396d2bff3f09704ff55bb4ef8b52068072a7e` |
 
+## `near1k-20261128/` — near-1 kHz sitting 1, torque off (2026-11-28)
+
+`x7_bus_timing` runs on the arm with torque off (profile `current`, bounded
+read path, Fast Sync Read, motion-only feedback, SCHED_FIFO 80 on CPU 3):
+the host-timer baseline and the reply-paced loop at 3 Mbps, the reply-paced
+loop at 4 Mbps after the servos were switched with `dxl_set_baud`, and four
+15 s reply-paced runs at 4 Mbps with a pause of 100, 200, 300 and 400 us
+after each write. Kept on the same volume as the control-rate sections;
+checksums taken 2026-11-28.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 14 files (seven per-cycle logs and their probe summaries, 33 MiB); verified against the originals after copying | `2626be72dc49d822deb6b0485d21b9b0413b457e5902c683ff12a9f4bd102824` |
+| `r1-grid-3m.csv` | Host timer at 1000 Hz, 3 Mbps, 60 s: mean 658.1 Hz | `8a71c34e151ad4d1e3d8694bc2a699ebe6574a51671b73773f61f21a0752c100` |
+| `r2-reply-3m.csv` | Reply-paced, 3 Mbps, 60 s: mean 999.994 Hz, two gaps near 2 ms (both on full-feedback cycles) | `90476a82669b9052df1e77cab89c9ae7c3efdb70817402b26051128a79a5f664` |
+| `r3-reply-4m.csv` | Reply-paced, 4 Mbps, 60 s: mean 1000.025 Hz, largest gap 1.126 ms | `9233ba5fab4baa2568907e5a1d405621747bea86fead8e2164c02af4e01966ef` |
+| `s-gap400-4m.csv` | Reply-paced, 4 Mbps, 400 us pause, 15 s: mean 944.5 Hz (the pause no longer fits) | `6cbb247aefe782d959701b9502df51dbf3db3ad167e30c812190c5903807310a` |
+
+## `near1k-s2-20261130/` (near-1 kHz sitting 2, first torque on, 2026-11-30)
+
+The first powered runs of the reply-paced loop: a 60 s torque-off probe at
+the float's read deadline (`x7_bus_timing`, budget 3 ms, guard 2 ms), a
+100 Hz float as the reference, and five gravity floats on the reply-paced
+loop (`x7_float --loop reply`, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor
+calibration). One earlier 8 s supported run without a release marker was
+not kept. Kept on the same volume as the control-rate sections; checksums
+taken 2026-11-30.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 8 files (99 MiB); verified against the originals after copying | `87840350d36055595d06e1d8bae91e474616b8d97b915dfc2a043c4d7bf14ab3` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 999.9 Hz, largest gap 2.182 ms, no failures | `f9cf4ac42c8543cf33721d00625b61e932a7008469f425b0ed25ca05a32e338d` |
+| `p1-probe.summary.toml` | Probe summary of the above | `276a939d0bf03fb62a245201f7fa610c9617e57f2463d7b0ec4b7737dfc18296` |
+| `f1-grid-100hz.csv` | 100 Hz float, the reference: 14.6 s, ended by the operator 10.99 s after the marker | `054710e3882cd57e7590307e9ea6248853cc1b2d1182d4f1ec4c0430266a1c90` |
+| `f2-reply-supported.csv` | 1 kHz float 1: 14.2 s, marker at 4.67 s, ended by the operator; largest gap 1.155 ms. Despite its name the run has a release marker; whether the hands were off was not recorded | `d3eb54b91bb3248149a86aa69300d2ba9e10b5015a4dc7ba0d6e2ab97a72dd68` |
+| `f3-reply-1khz.csv` | 1 kHz float 2: 23.5 s, ended by the operator; the arm moved by hand; largest gap 1.164 ms | `f069aabff629582897c2ca03259771f1182dd7dbf2ac518cc1a6a585fc5a7366` |
+| `f4-reply-1khz-long.csv` | 1 kHz float 3: 53.3 s, 50 s window completed; the arm moved by hand; largest gap 1.234 ms | `7231651381a6ee748270071f47d762f1e69a8d0b3d98c1c6a7f3835a6108e890` |
+| `f4-reply-1khz-long-2.csv` | 1 kHz float 4: 52.6 s, 50 s window completed; the arm moved by hand; largest gap 1.111 ms | `9c5df0cc2d2ac17c240bd4c762d9d55740b13fc6c6567ee6c955e851547d38d7` |
+| `f4-reply-1khz-long-3.csv` | 1 kHz float 5: 49.7 s, ended by the operator; the arm moved by hand; largest gap 1.101 ms | `1efc5b9ff68c1d787254abe87f23487bcaebaf7108d11474804fa6ef69bbb788` |
+
+## `near1k-s3-20261130/` (near-1 kHz sitting 3, wrist PD, 2026-11-30)
+
+The first feedback controller on the reply-paced loop: a 60 s torque-off
+probe, then `x7_pd` on the wrist rotation joint (canonical joint 6, servo
+id 8) at gain levels 1 to 3 on the reply-paced loop (SCHED_FIFO 80 on
+CPU 3, 4 Mbps, vendor calibration) and at level 1 on the 100 Hz loop. Hold
+runs have no reference motion; move runs carry one 0.3 rad motion out and
+back. Every run was ended by the operator unless noted. Kept on the same
+volume as the control-rate sections; checksums taken 2026-11-30.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 16 files (90 MiB); verified against the originals after copying | `7f44c3f7bb87486827646317572aa88cec4e8a62ea40dfa3168433a21594c823` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 1000.0 Hz, largest gap 1.173 ms, no failures | `9565b34f34a6806796e7bc68586e31af45baf61d1db047d3cee28fffeb4737d8` |
+| `p1-probe.summary.toml` | Probe summary of the above | `266267e34d351f836401f04dff6594eed3f8b9d0c0d0975c537c5fe7855ce1af` |
+| `w1-hold-l1.csv` | Level 1 hold, 14.2 s: the wrist was not twisted; timing data only | `9b25b428aac0b6710b27b6c66137d1af8ef608a4a974439d11f1ab6d2c7fe691` |
+| `w1-hold-l1-2.csv` | Level 1 hold, 24.1 s: the operator moved the wrist bend joint (joint 5), not the controlled one; timing data only; one interval of 1.629 ms | `69198f9af73f1b6e9222e4e1480b3f5266ed07ee40f76a22f3a3c45b41af6394` |
+| `w1-hold-l1-3.csv` | Level 1 hold, 22.2 s: six twists of 7 to 18 degrees, feedback torque up to 0.44 Nm | `55b792991a9eb1fa4e5985d932d7e8c7cf1325a56459f048420787321e8dc4d6` |
+| `w2-move-l1.csv` | Level 1 move, 8.0 s: ended on the marker timeout, the motion never started | `c7507f77248543c3a7584d0c693bbc32b17f12e6a135570376bffee5c027f16a` |
+| `w2-move-l1-2.csv` | Level 1 move, 9.9 s: largest error 1.9 degrees; ended 0.85 s after the motion | `5b8dbb474924ac4b8d84c41cf8e4a6db9a519a8c279a60263ee9b926f3ba6f27` |
+| `w2-move-l1-3.csv` | Level 1 move, 12.7 s: largest error 2.0 degrees, 0.8 degrees at rest afterwards | `cded2b67450e6a50e605da96e574a031a99ea5ed8540159f1da3f2d9e9394c89` |
+| `w3-hold-l2.csv` | Level 2 hold, 8.6 s: no twist; rest data | `c2c464fef7a57af9783aaccfd47441bbc86d5f57f09675a771085842aeb92724` |
+| `w3-hold-l2-2.csv` | Level 2 hold, 16.5 s: no twist; rest data (a rest position with almost no encoder flicker) | `60f4da792db82690209f3b6437191f0d3e1472b457f7fbf1e383b0c67165b64c` |
+| `w3-hold-l2-3.csv` | Level 2 hold, 13.2 s: five twists of 3.7 to 5.3 degrees, feedback torque up to 0.29 Nm | `d262151267f664b4ab13e48e8c524e926ea45b4d3fc6f635d50669b690369159` |
+| `w4-move-l2.csv` | Level 2 move, 11.1 s: largest error 1.25 degrees, 0.44 degrees at rest afterwards | `96b7d6d234e4a6ac51625e5da7c54b2d5e89a615ae4ffe2b04e3681d014f67bb` |
+| `w5-hold-l3.csv` | Level 3 hold, 12.1 s: four twists of 2.6 to 2.8 degrees, feedback torque up to 0.34 Nm | `fb179c54166295a2a2cf50c42744690de8c5c2a7e0ed546be626ec8d05294efe` |
+| `w6-move-l3.csv` | Level 3 move, 8.9 s: largest error 0.77 degrees, 0.18 degrees at rest afterwards | `9f791c2c13a4d0d2ec3206e1e7315d258bcf5a972da8fc2a76dc52a44f85e280` |
+| `w7-hold-l1-100hz.csv` | Level 1 hold on the 100 Hz loop, 13.2 s: five twists of 4.8 to 9.3 degrees | `5bcbb93878dd16856f51e73d61370b6ca51d66c069d208f7d9d45b3f6e3fbb4b` |
+| `w8-move-l1-100hz.csv` | Level 1 move on the 100 Hz loop, 10.1 s: largest error 2.0 degrees, 0.6 degrees at rest afterwards | `2893411cf4d570d3f9352330497c49dd4a038fb55dd940e6cfe129160c55964c` |
+
+## `near1k-s4-20261130/` (near-1 kHz sitting 4, wrist PD with the velocity hysteresis, 2026-11-30)
+
+The second wrist sitting of the day: a 60 s torque-off probe, then `x7_pd`
+on the wrist rotation joint with `--velocity-hysteresis` at gain levels 1
+to 3 (a hold run with twists by hand and a move run each), and two level 3
+rest runs with the default velocity estimate. Reply-paced loop, SCHED_FIFO
+80 on CPU 3, 4 Mbps, vendor calibration. Every run was ended by the
+operator unless noted. Kept on the same volume as the control-rate
+sections; checksums taken 2026-11-30.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 11 files (82 MiB); verified against the originals after copying | `d586f617365e008c706c29e8a3c6d21cf7f6e9e1719f556f7955540472bac067` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 1000.0 Hz, largest gap 1.162 ms, no failures | `5285cae97c27c249bd5d642c5dd6103f34fffa84287b33a092984a77c48df243` |
+| `p1-probe.summary.toml` | Probe summary of the above | `ab43cd3f76266418e968a4fd93279ad5d4df9c3eff5ca616b2473f13af92d54e` |
+| `v1-hold-l1-hyst.csv` | Level 1 hold with the option, 27.6 s: six twists of 5.5 to 6.9 degrees | `fcb53af64b1622661a75e888665c2f2d81005795016c18b6754112cd41275007` |
+| `v2-move-l1-hyst.csv` | Level 1 move with the option, 16.7 s: largest error 1.9 degrees, 0.5 degrees at rest afterwards | `2e972831812e8807bf78b46d2bbb96a00d9f252ae0af60407acb0205fa964848` |
+| `v3-hold-l2-hyst.csv` | Level 2 hold with the option, 28.0 s: six twists of 2.7 to 3.3 degrees | `b98edfb503cd927f4e638c84d902d4c876a7c257b1ab4e8c9d6f06e06f6336f6` |
+| `v4-move-l2-hyst.csv` | Level 2 move with the option, 12.8 s: largest error 1.2 degrees, 0.1 degrees at rest afterwards | `8b38433f032ab17452eaa65415b5da13bb544f2910817d2e3d59cc4ef59954da` |
+| `v5-rest-l3-default.csv` | Level 3 rest, default estimate, 8.0 s: ended on the marker timeout; rest data in a position with almost no encoder flicker | `37811b7a1ee18b0fc9e7a9733cdbd28b8ee339b7a69c11626d3c4836ddf4b61a` |
+| `v5-rest-l3-default-1.csv` | Level 3 rest, default estimate, 13.5 s: no twist; a rest position with little encoder flicker (16 to 40 changes per second) | `c204641e9b5f404cb33583ef9997aece2e3f8865e58489b538efdae710206aed` |
+| `v6-hold-l3-hyst.csv` | Empty: the start was refused (shoulder tilt outside its start range) before the log header was written | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `v6-hold-l3-hyst-1.csv` | Level 3 hold with the option, 27.4 s: six twists of 2.3 to 3.1 degrees, then 7 s at rest within one count | `4b2c1fff7322aea9e8299633c75aa8e8bcb252b200694b6d33588d7bc8ec4b7b` |
+| `v7-move-l3-hyst.csv` | Level 3 move with the option, 13.8 s: largest error 0.8 degrees, 0.1 degrees at rest afterwards | `c44aa6a822dfea2780c571c5aa000c2c42c0ef3554c1aa9cbdad2b87552b98a1` |
+
+## `near1k-s5-20261201/` (near-1 kHz sitting 5, elbow PD, 2026-12-01)
+
+The first sitting on the elbow: a 60 s torque-off probe, then `x7_pd
+--joint elbow` at gain levels 1 to 3, one run at a time (a hands-off hold,
+then pushes by hand). Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps,
+vendor calibration. The elbow never returned after a push (requests up to
+the 0.5 Nm cap did not start a return), one run was ended by the motion stop,
+and seven launches failed before the control loop started. Kept on the same
+volume as the control-rate sections; checksums taken 2026-12-01.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 17 files (68 MiB); verified against the originals after copying | `3b7ba1963d0743fb6a49b68b571a0322e4bb435c4f1d443d1d58e17cab7f3694` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 999.9 Hz, largest gap 1.863 ms, no failures | `6d4dc3add8897b7c6ef9cc864a8ea748141944f73dfea3df769621724bd19526` |
+| `p1-probe.summary.toml` | Probe summary of the above | `b69b89d165796ea42cbd6d43186ca7893c0359e4a362514bffc7efe1110db749` |
+| `e1-hold-l1.csv` | Level 1 hold, hands off, 21.3 s: every joint within 0.26 degrees after the marker, elbow within one count | `d3e38809f60aabee7c0e78536991f74f600995edf3c7cf142310dda0c9fb700c` |
+| `e2-nudge-l1.csv` | Level 1, 18.2 s: elbow pushed 20.7 degrees down and stayed; ended by the motion stop (forearm twist 30.1 degrees from the release posture) | `d4402a8af5df35e558c21b40290aba8659253b8367b977799a6541baea1f77ad` |
+| `e2-nudge-l1-2.csv` | Header only: activation failed (`P-gain write failed on id 2`) | `fa0a57c480c0370a11b1ea30c5b320b6c5d409b65d5e7603f0a9b7a3fabfee57` |
+| `e2-nudge-l1-3.csv` | Level 1, 8.0 s: no release marker (timeout), the elbow floated throughout | `a9a4aba67ba0009450d16cebf7c63de487d2a21f6ab3cf38e119fdeec556aba4` |
+| `e2-nudge-l1-4.csv` | Header only: the switch to current mode failed mid-sequence, release confirmed (same bytes as `e2-nudge-l1-2.csv`) | `fa0a57c480c0370a11b1ea30c5b320b6c5d409b65d5e7603f0a9b7a3fabfee57` |
+| `e2-nudge-l1-5.csv` | Level 1, 13.5 s: elbow pushed 13.5 degrees down and stayed | `fabf9a9f563a83b79fdd3661e34c22ab39c45a0399a0c64f663889a044045090` |
+| `e5-hold-l2.csv` | Header only: the switch to current mode failed mid-sequence, release confirmed | `dd08baca0e0608ad637ac90d30b538d3d9ae88fd051a631f462ccac02edeebde` |
+| `e5-hold-l2-2.csv` | Header only: activation failed (`P-gain write failed on id 3`); same bytes as `e5-hold-l2.csv` | `dd08baca0e0608ad637ac90d30b538d3d9ae88fd051a631f462ccac02edeebde` |
+| `e5-hold-l2-3.csv` | Header only: the switch failed mid-sequence, release confirmed; same bytes | `dd08baca0e0608ad637ac90d30b538d3d9ae88fd051a631f462ccac02edeebde` |
+| `e5-hold-l2-4.csv` | Header only: activation failed (`P-gain write failed on id 7`); same bytes | `dd08baca0e0608ad637ac90d30b538d3d9ae88fd051a631f462ccac02edeebde` |
+| `e5-hold-l2-5.csv` | Header only: the switch failed mid-sequence, release confirmed; same bytes | `dd08baca0e0608ad637ac90d30b538d3d9ae88fd051a631f462ccac02edeebde` |
+| `e5-hold-l2-6.csv` | Level 2, 10.9 s, after a servo power cycle: 2.6 s hands off, then elbow pushed 4.3 degrees down and stayed | `5b430f45194fc6863dca05dee7b41dcfda36fef57bb96b00c30d687b063454b0` |
+| `e6-nudge-l2.csv` | Level 2, 11.9 s: elbow pushed 21.4 degrees down and stayed against a 0.37 Nm request | `52c9440d3f9d44bb96353d441f11ac4a6ab9f3688ed4d07c5007c21cf181d237` |
+| `e6-nudge-l2-up.csv` | Level 2, 16.5 s: elbow lifted 21.4 degrees and stayed against a 0.37 Nm request | `e65b192615fb944d8230f56717dac7b30e7e8ece4970a088431951951b95f6d3` |
+| `e9-nudge-l3.csv` | Level 3, 19.0 s: 5.5 s hands off, then elbow pushed 20 degrees down and stayed with the PD at its 0.5 Nm cap for 8 s | `32c20caf8e188c721e0f41341b5725d88cf778d6d33a826d36f090b3b0c3612a` |
+
+## `near1k-s6-20261201/` (near-1 kHz sitting 6, elbow breakaway probe, 2026-12-01)
+
+The first sitting of the breakaway probe: a 60 s torque-off probe, then
+ten launches of `x7_pd --joint elbow --loop reply --breakaway`, one at a
+time, hands off, at ceilings of 0.6, 0.8 and 1.0 Nm. Reply-paced loop,
+SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration. Every run was at its
+own posture (the posture of an earlier run could not be reproduced by
+hand). Kept on the same volume as the control-rate sections; checksums
+taken 2026-12-01.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 12 files (134 MiB); verified against the originals after copying | `71261d549c1d3bd1eeb22ccaa92f24e403ff060cc7a1f1ab8e81c2147bd46f60` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 999.8 Hz, largest gap 2.355 ms, no failures | `1889cb73f26d3921a38958143aaaae8e0ed0474f5cbee26581a2e55f582bab3e` |
+| `p1-probe.summary.toml` | Probe summary of the above | `26405a7d38db17bf4983de47d486d49e470f1683f8825e99fab1c8d83f80df21` |
+| `b1-pos-06.csv` | Positive, ceiling 0.6 Nm, 42.5 s (ended at the window's end): none detected through 0.600 Nm; the forearm twist rolled 2.7 degrees right after the release | `96527e41f01473fd8ea69f69d70c70fadd24e14a22813ed01bfb41f6a26aa643` |
+| `b2-neg-06.csv` | Negative, ceiling 0.6 Nm, 24.2 s: none detected through 0.600 Nm | `f96056abc71ce33c53d6c181b2a4d4b89638f4fef497c23e62abfaaf0fa7dfd3` |
+| `b7-pos-08.csv` | Positive, ceiling 0.8 Nm, 25.6 s: none detected through 0.800 Nm. Refused by `check_float_log.py --pd` as it stood that day, at its second row (the reference held from the first row before the marker); validates since the rule was corrected | `270bb9b3b9039817d3674f4fcf78cd6e84f93e84a8db68ba48bf2a6ad00ee740` |
+| `b8-neg-08.csv` | Negative, ceiling 0.8 Nm, 37.9 s: detected at 0.525 Nm (none through 0.500); the elbow moved 2 counts and stayed | `4b9dddf35f41d73b20d529e67f43cff26cc8b4ac5d73af42bdeb299f1068bafd` |
+| `b8-neg-08-2.csv` | Negative, ceiling 0.8 Nm, 15.9 s: detected at 0.525 Nm (none through 0.500), 4 counts; ended 1.2 s later by the 10 ms feedback limit (an 11.7 ms stall, `stop=feedback_gap`). Refused by the checker as it stood that day (`read_failed` without a counted failure); validates since the rule was corrected | `5b2b6301edc29ca9d774d71e90578a98c55b6fa1873e71e0a00c4d0489cf9f4b` |
+| `b9-pos-10.csv` | Positive, ceiling 1.0 Nm, 28.8 s: detected at 0.925 Nm (none through 0.900); the elbow moved 9 counts (0.79 degrees) and stayed | `613d8f7b05312e660231f37eb21f8aa6ed63706ce5f24d09b8dc6447a0b6e65f` |
+| `b9-pos-10-2.csv` | Positive, ceiling 1.0 Nm, 24.7 s, elbow bent 136 degrees, approached from above: detected at 0.625 Nm (none through 0.600), 4 counts | `93a09a539a521ca14e4b85aef0e8a164f1e2b94f9f040f7b74699322db2a2efa` |
+| `b9-pos-10-3.csv` | Void, 8.0 s: no release marker (timeout), no bias applied | `b06715fef62446a27252a1e01efef381b24afccad5d919fe7121b52b60e3e877` |
+| `b9-pos-10-4.csv` | No result, 4.6 s: ended by the motion stop 0.53 s after the marker (forearm twist 30.1 degrees from the release posture), no bias applied | `5999fc58e7f91fd9d8b860a3638cb940f85a7884ac8033f5d51e3482784bacdb` |
+| `b9-pos-10-5.csv` | Positive, ceiling 1.0 Nm, 28.1 s: detected at 0.925 Nm (none through 0.900) after two counts of slow drift; 5 counts in all | `d545555c5716a663d98ee3e57210d59a1e5520d13aa896a81528aee50a8fc5b5` |
+
+## `near1k-s7-20261202/` (near-1 kHz sitting 7, breakaway probe in both directions, 2026-12-02)
+
+The first sitting of the two-direction probe: a 60 s torque-off probe,
+then seven launches of `x7_pd --joint elbow --loop reply --breakaway
+positive-negative` or `negative-positive`, one at a time, hands off, at
+ceilings of 0.6 and 0.8 Nm. Reply-paced loop, SCHED_FIFO 80 on CPU 3,
+4 Mbps, vendor calibration. Each launch at its own posture; the two
+staircases of a launch share one. Kept on the same volume as the
+control-rate sections; checksums taken 2026-12-02.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 9 files (135 MiB); verified against the originals after copying | `bc34b3481b003947243564d4c1dc9fb91bbeeb5fa26e0977ab27b282257e2fdc` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 1000.0 Hz, largest gap 1.133 ms, no failures | `10ae1bb398e81020d600a860b41e53974cb84f893d8dce8bed649435f410d84a` |
+| `p1-probe.summary.toml` | Probe summary of the above | `f56e87a0d38e856c63909aed650aa2585d525913e4f080c8d957e4af5049d299` |
+| `two1-pn-06.csv` | Positive then negative, ceiling 0.6 Nm, 41.1 s: none detected through 0.600 Nm in either direction; the upper-arm twist reached the other-joint limit exactly (6.5 counts) during the first staircase | `cb9202244729bb02e4c23064b7ef5223f90745f2b48f901595ee696726c707c3` |
+| `two2-np-06.csv` | Negative then positive, ceiling 0.6 Nm, 34.8 s: none detected through 0.600 Nm in either direction; every joint within one count | `4d715e17efec9889a34917baa59ae2804c544e0997e08d8477b3eeae8acb2511` |
+| `two3-pn-08.csv` | No result, 6.9 s: ended by the motion stop 3.27 s after the marker (forearm twist 30.1 degrees from the release posture; it was turning at 5 degrees per second at the marker), no bias applied | `2c017d8907b915f06d0591c1f0050e8aef6d2183ae7af233c2b39b526ae77934` |
+| `two3-pn-08-2.csv` | Positive then negative, ceiling 0.8 Nm, 41.4 s: positive none detected through 0.800 Nm; negative detected at 0.725 Nm (none through 0.700) after one count of drift from 0.625 Nm | `a3dc0b4bf3a0f647a701bef05ea46e19103bb9e5fef7c83b7eba3d59e91f4e44` |
+| `two4-np-08.csv` | Negative then positive, ceiling 0.8 Nm, 49.0 s: negative detected at 0.700 Nm (none through 0.675); positive none detected through 0.800 Nm; the upper-arm twist stood 6.0 counts from its still value for the last 6 s of the first staircase | `c86d7d35207ff762bbb3920cb5cb6f62a035c0fe022f8ed034dfe3fa07907431` |
+| `two5-pn-08.csv` | Positive then negative, ceiling 0.8 Nm, forearm 46 degrees from vertical, 33.3 s: positive detected at 0.675 Nm (none through 0.650), but the elbow had stepped 2.7 counts at 0.375 Nm and stayed there, under the threshold; negative detected at 0.500 Nm (none through 0.475) | `2bf04f5a9bc1cb6602f0cb24afcf830384f612f9f7fd9bb8fc4677f8e1fb3bcb` |
+| `two6-np-08.csv` | Negative then positive, ceiling 0.8 Nm, forearm 48 degrees from vertical, 37.0 s: negative detected at 0.575 Nm (none through 0.550); positive detected at 0.650 Nm (none through 0.625) | `999a4d693040f7db6f10a2e1db3392a469e22c1dd16aa19dd41b51c5ae89331d` |
+
+## `near1k-s8-20261202/` (near-1 kHz sitting 8, the two-direction probe under the count rule, 2026-12-02)
+
+The first sitting of the probe with its comparisons in encoder counts
+(`compare=counts` on every log's probe line): a 60 s torque-off probe,
+then seven launches of `x7_pd --joint elbow --loop reply --breakaway
+positive-negative` or `negative-positive --breakaway-ceiling 0.8`, one at
+a time, hands off. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps,
+vendor calibration. Four launches with the forearm raised (48 to 52
+degrees from vertical), three with it near level (82 to 86 degrees).
+Kept on the same volume as the control-rate sections; checksums taken
+2026-12-02.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 9 files (143 MiB); taken from the originals and verified on the copies | `20baadb4116636515a493f1f6b275ec7b32ab7d3d9c71f1a858e3e847336e607` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: lowest 10 s window 1000.0 Hz, largest gap 1.193 ms, no failures | `2082074953515ea04cc0fa8c957b32c53da53f63e65c81b3b11dd6e88656d5c6` |
+| `p1-probe.summary.toml` | Probe summary of the above | `73e786beaa9aa6e77ceb82da3a55e94035ad597965ea483f350581e7a0cc3fc0` |
+| `rep1-pn-08.csv` | Positive then negative, forearm raised, 32.3 s: positive detected at 0.525 Nm (none through 0.500); negative detected at 0.525 Nm (none through 0.500) | `94c6a9e6144255bd5309bb0204568bf855d49fe6d8834bec3633710451b5c411` |
+| `rep2-np-08.csv` | Negative then positive, forearm raised, 33.0 s: negative detected at 0.525 Nm (none through 0.500); positive detected at 0.650 Nm (none through 0.625) after 1.5 counts held from 0.525 Nm | `c32b058677afe87ffe19052e511307fec77ee5cb207e1bbebcebd0c343f3698b` |
+| `rep3-pn-08.csv` | Positive then negative, forearm raised, 27.9 s: positive detected at 0.425 Nm (none through 0.400); negative detected at 0.400 Nm (none through 0.375) | `6a53fa927cb3608d88cfe9e9cff75839faddab7c00876029244c2c641a132bfd` |
+| `rep4-np-08.csv` | Negative then positive, forearm raised, 38.6 s: negative detected at 0.650 Nm (none through 0.625); positive detected at 0.675 Nm (none through 0.650) after one count held from 0.475 Nm | `47250853394651eef5a0e5bfaa67335d8d5889e53c0f158b1d20eaacb8071854` |
+| `rep5-pn-08.csv` | Positive then negative, forearm near level, 38.0 s: positive none detected through 0.800 Nm; negative detected at 0.625 Nm (none through 0.600) | `2039c80d02580700e678378e982e53249ff0d3ca5501036b8cf98025fb7d82a0` |
+| `rep6-np-08.csv` | Negative then positive, forearm near level, 43.1 s: negative detected at 0.700 Nm (none through 0.675); positive no result, ended at 0.575 Nm by the other-joint limit (the upper-arm twist, one sample at 7 counts after creeping to 6) | `e2a4a0d1673be577ca60539209f3bb9403e2c1be03ec78f0b982a9eca2814075` |
+| `rep6-np-08-2.csv` | Negative then positive, forearm near level, 44.0 s: negative none detected through 0.800 Nm; positive detected at 0.725 Nm (none through 0.700) | `b2270210f5fa47fd7107db48c7575f07e1c911e162014f6101ee6638f8c82f69` |
+
+## `near1k-s9-20261203/` (near-1 kHz sitting 9, elbow PD candidate A, hands-off hold, 2026-12-03)
+
+The first run of candidate A (8 Nm/rad, 0.25 Nm s/rad, feedback capped
+at 1.0 Nm) on the arm: a 60 s torque-off probe, then one launch of
+`x7_pd --joint elbow --loop reply --level A`, hands off, on the program
+built at `2437b4a`. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps,
+vendor calibration. Kept on the same volume as the control-rate
+sections; checksums taken 2026-12-03.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 3 files (21 MiB); taken from the originals and verified on the copies | `260a9f11a47dccccded5f44c330fb24ee1f5d9553ce10821cab25934a9fea1fa` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: 60,003 cycles, mean 1000.04 Hz, largest period 1.256 ms, no failures | `73482aee5bdc1e13378d2a9d9fdab1b6817467abe46f526a15e58fa5b60d8864` |
+| `p1-probe.summary.toml` | Probe summary of the above | `1553e46bb9908bae32ebb790cb780b78c07f8dfb563ace134b4cbfed592d058e` |
+| `h1-hold-a.csv` | Hold at candidate A, hands off for 21.07 s, ended by the operator: the scored window passes (1 count, 0.108 Nm, RMS ratio 1.00); the cap, the limiter and the motion stop never acted | `d41e201fcbf517eabeeee3eb8615580012229a3192df230e6b44e0262e920661` |
+
+## `near1k-s10-20261203/` (near-1 kHz sitting 10, elbow PD candidate A, 10 degree reference step, 2026-12-04)
+
+The first commanded motion at candidate A on the arm: two launches of
+`x7_pd --joint elbow --loop reply --level A --step`, one in each
+direction, on the program built at `4f116bd`. Reply-paced loop,
+SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration. The directory
+carries the date of its shell setup and of the torque-off probe
+(2026-12-03); the two step runs are of 2026-12-04. Kept on the same
+volume as the control-rate sections; checksums taken 2026-12-04.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 4 files (34 MiB); taken from the originals and verified on the copies | `5a1a34a94cc97d4aad17b72094b56b8db92c82dde4bba95da6a7024822e7c03a` |
+| `p1-probe.csv` | Torque-off probe of 2026-12-03, reply-paced, 60 s: 60,002 cycles, mean 1000.03 Hz, largest period 1.528 ms, no read or write failures | `1d30bca54e2e05f5827abce242632562b99dfc09545af3d58dc40c8a920d433b` |
+| `p1-probe.summary.toml` | Probe summary of the above | `2e6f0f3a239cfcc0cfed0930fb66bf713177df960cd862c09c637ace2cef4e45` |
+| `s1-step-pos.csv` | Positive step (the elbow straightens), ended by the operator 8.70 s after it: the step passes (peak 10 ms encoder speed 1.53 rad/s, at rest after 0.23 s, overshoot 1.43 deg, 1.34 deg past); the hold before it misses the ripple figure (ratio 1.504); no motion stop | `867babd1f9fe4e57534e4c22a298b9575d2b9d6a84d933b4f07362508be3e6cf` |
+| `s2-step-neg.csv` | Negative step (the elbow bends further), ended by the operator 12.65 s after it: the hold passes (1 count, 0.109 Nm, RMS ratio 0.93) and the step passes (1.53 rad/s, at rest after 0.17 s, no overshoot, 0.16 deg short); no motion stop | `de19cf7f74311c7389c63dd984f8c9f2a5fb1f1037fa856688b9f2c736acef5f` |
+
+## `near1k-s11-20261204/` (near-1 kHz sitting 11, the elbow alone follows the taught motion, 2026-12-04)
+
+The first moving reference on the arm in current mode: one launch of
+`x7_pd --joint elbow --loop reply --level A --track` with
+`--speed-stop 2`, on the program built at `1bc26cf`. The elbow follows
+its own column of the motion taught on 2026-09-01, at the recorded
+speed; the other six joints float. Reply-paced loop, SCHED_FIFO 80 on
+CPU 3, 4 Mbps, vendor calibration. Kept on the same volume as the
+control-rate sections; checksums taken 2026-12-04.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 4 files (29 MiB); taken from the originals and verified on the copies | `c172cd239425156503ac4ec507af505b638139c35cbc47301524e47fc7782c83` |
+| `motion.zvs` | The recorded motion the run followed (1405 frames, 0.01 s apart): a copy of the `teaching/trajectory.zvs` of the 2026-09-01 tracking session; the log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `p1-probe.csv` | Torque-off probe, reply-paced, 60 s: 59,994 cycles, mean 999.90 Hz, one read timeout (recovered; largest period 5.025 ms) while the host was doing other work | `8d5f46060371cdd8d4fd1f2a59ab31a3c1172ae3c6803a79ab5427f67213353c` |
+| `p1-probe.summary.toml` | Probe summary of the above | `846f0893606aee7d521fa3cada45a5bf7ce5108d2bf263ab1aab1346b4d5d790` |
+| `t1-track.csv` | The elbow follows the taught motion after a home move of 26.3 deg, ended by the operator 5.9 s after the motion's end: completed (arrival +1.05 deg, tracking error at most 4.86 deg, RMS 2.02 deg, fastest 50 ms mean 0.83 rad/s against the 2 rad/s stop, no bound acting, 1000.04 Hz with no read or write failure); no motion stop | `fc0c6336c3beb6a6940a82ba1a9416a3a83f183e4e53bce719b85925c5ef4b15` |
+
+## `near1k-s12-20261204/` (near-1 kHz sitting 12, the elbow's repeat with the friction feedforward at 0.2 Nm, 2026-12-04)
+
+The repeat of sitting 11's run with one setting changed: one launch of
+`x7_pd --joint elbow --loop reply --level A --track` with
+`--speed-stop 2`, on the program built at `94a100e` (friction
+feedforward 0.2 Nm instead of 0.5 Nm). The same motion file, window and
+speed stop; the other six joints float. Reply-paced loop, SCHED_FIFO 80
+on CPU 3, 4 Mbps, vendor calibration. Kept on the same volume as the
+control-rate sections; checksums taken 2026-12-04.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 7 files (37 MiB); taken from the originals and verified on the copies | `ea5c10865bce89a57bd2210e77c3cb1f1ab1780882cf5510fdfa1bb361ab7bf8` |
+| `motion.zvs` | The recorded motion the run followed: the same file as sitting 11's, copied from that sitting's directory; the log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `p1-probe.csv` | Torque-off probe at 18:46, reply-paced, 60 s: 60,002 cycles, mean 1000.03 Hz, largest period 1.278 ms, no read or write failures | `d6afe12e07d52eb9393d57162bb6c4095f15866b4dadeda022d16a3aba325d83` |
+| `p1-probe.summary.toml` | Probe summary of the above | `f14bfaf5ee4f0d2d8628ddb383c0023d9fecad0c5ea151de45d117208ace41a0` |
+| `p1-probe-2.csv` | Empty (0 bytes): a retyped probe command whose summary name already existed; the tool created the log, then refused. No bus traffic was recorded | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `p1-probe-3.csv` | Torque-off probe at 19:22, right before the run, reply-paced, 60 s: 60,002 cycles, mean 1000.03 Hz, largest period 1.323 ms, no read or write failures | `787ca81f7e807beb323459a9e1ffa4b09176bc154e94cf0d82d686e0842df481` |
+| `p1-probe-3.summary.toml` | Probe summary of the above | `a760ef76f348fa19fcee64424243ef7d6a00ab274d84b7a96e791b943e607ee8` |
+| `t2-track.csv` | The elbow follows the taught motion after a home move of 32.8 deg, ended by the operator 4.5 s after the motion's end: completed (arrival -0.97 deg, tracking error at most 3.29 deg, RMS 1.30 deg, fastest 50 ms mean 0.77 rad/s against the 2 rad/s stop, no bound acting, 1000.03 Hz with no read or write failure); no motion stop | `ec5d227a167a96ab683feb7a88b7ae3f221b564ac63222bb901ed3aaa23fd084` |
+
+## `near1k-s13-20261207/` (near-1 kHz sitting 13, the three small joints: a hold, a step each way and the taught motion, 2026-12-07)
+
+Thirteen launches of `x7_pd --loop reply --level A` on the program
+built at `931447a`, with `--joint wrist`, `flex` and `forearm` in turn:
+a hold, `--step positive`, `--step negative` (5 degrees) and `--track`
+with `--speed-stop 2 --evaluation-time 35`. One joint under the PD in
+each run; the other six float. No run had a read or write failure or a
+capped update. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor
+calibration. Kept on the same volume as the control-rate sections;
+checksums taken 2026-12-07.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 16 files (168 MiB); taken from the originals and verified on the copies | `a81822a1622c079ea8c67b87c5b98e8e6f1d2ce85a408aac79c8ccb083c7b8b5` |
+| `motion.zvs` | The recorded motion the three track runs followed: the same file as sitting 11's, copied from sitting 12's directory; each log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `p1-probe.csv` | Torque-off probe at 10:19, right before the first run, reply-paced, 60 s: 60,001 cycles, mean 1000.01 Hz, largest period 1.709 ms, one overrun, no read or write failures | `14b58d8f8e50a658a33a367f9e3dd7e3cedfde970f71118546b9b1ee6b75fc43` |
+| `p1-probe.summary.toml` | Probe summary of the above | `4db8b89f7319c4533cb2dbb0a43ae986e49b7be57e7a8f1e1589f49bbfcd55bd` |
+| `w1-hold.csv` | Wrist rotation (servo ID 8), hold: ended by the motion stop 15.2 s after the marker, the floating forearm twist (servo ID 6) 30.1 deg from the release posture; the wrist rotation itself within one count. A valid log of an unsuccessful run | `de52e5432ab4dad52b1f1236f32c84dcea31bf40709186ec48384d3de8ffe9c8` |
+| `w1-hold-2.csv` | Wrist rotation, the hold repeated: 18.0 s after the marker, within one count, every other arm joint within one count; ended by the operator | `fc4461904ee76eb84fdcce4cbc8fdcad22c1b6edf0f2c7254c48dd95fb717b4f` |
+| `w2-step-pos.csv` | Wrist rotation, +5 deg step 8 s after the marker: 90 percent in 0.17 s, no overshoot, rests 0.08 deg short, feedback at most 0.49 Nm, fastest 50 ms mean 0.96 rad/s | `91fff25c273d0e60469027271e4079c6078dde0a277b86afbd7de6f558b76d42` |
+| `w3-step-neg.csv` | Wrist rotation, -5 deg step: 90 percent in 0.19 s, no overshoot, rests 0.09 deg short, feedback at most 0.44 Nm, 0.98 rad/s | `dc963dd7d338a4b2e992d287964ae47936a86e13c540b92147debe65f90beb06` |
+| `w4-track.csv` | Wrist rotation follows its column of the taught motion after a home move of 16.1 deg: completed (tracking error at most 0.40 deg, RMS 0.10 deg, no bound acting) | `15baf06b40bbc44379d4945c65ee503eaa74c1e8d37d0500caa564a7c280a9e9` |
+| `f1-hold.csv` | Wrist flex (servo ID 7), hold: 17.7 s after the marker, within one count; ended by the operator | `b960f24b9cf8459ffd14c3ba72efc5fb74a2d0ed264d324970d34bff9b985378` |
+| `f2-step-pos.csv` | Wrist flex, +5 deg step: moves 4.13 deg and rests 0.87 deg short with the feedback near 0.08 Nm, no overshoot, feedback at most 0.44 Nm, 0.86 rad/s | `2fe9c9731876a5e69b46e6ea81a12b6bc730a319eb4865c4d4e4a1b01bc1ef88` |
+| `f3-step-neg.csv` | Wrist flex, -5 deg step: moves 4.39 deg and rests 0.60 deg short, no overshoot, feedback at most 0.43 Nm, 0.77 rad/s | `867b850199cc2fdf55e0bb5a0558f98eafd727da7d553ca5963168c47d4e8454` |
+| `f4-track.csv` | Wrist flex follows its column of the taught motion after a home move of 24.5 deg: completed (tracking error at most 1.29 deg, RMS 0.53 deg, no bound acting), ended by its 35 s window. The floating forearm twist rolled to +81 deg (at most 1.14 rad/s over 50 ms) and back during the run | `45f5445e1029e4e4de97ea80bae7b7d9300abce50a56b3b706c3a74808abdcb8` |
+| `r1-hold.csv` | Forearm twist (servo ID 6), hold: 22.9 s after the marker, one count off its reference with flickers to two; ended by the operator | `cadcceff7a81c38f6ccd8aef999cc50f3e871e9e5da23cd40eaf7f6cb9f99144` |
+| `r2-step-pos.csv` | Forearm twist, +5 deg step: 90 percent in 0.12 s, overshoot 0.19 deg, on its reference from 0.2 s, feedback at most 0.44 Nm, 1.17 rad/s | `9b65a2edcaad057386867db1eb9286e309b30857907f986b41a1fad95683209e` |
+| `r3-step-neg.csv` | Forearm twist, -5 deg step: 90 percent in 0.18 s, no overshoot, rests 0.17 deg short, feedback at most 0.45 Nm, 0.98 rad/s | `b42dab917d9d4b690147b7fed0fab7b95177bb5e1c0512624af425d2b6c3d944` |
+| `r4-track.csv` | Forearm twist follows its column of the taught motion after a home move of 0.4 deg: completed (tracking error at most 0.80 deg, RMS 0.34 deg, no bound acting), ended by the operator 7.7 s after the motion's end | `1f23f96b1235a2542cfb4632ab86ed4afebf52699096eae9730b924fbc61c053` |
+
+## `near1k-s14-20261207/` (near-1 kHz sitting 14, the three large joints: the shoulder pan, the upper-arm twist and the shoulder tilt, 2026-12-07 and 2026-12-08)
+
+Fourteen launches of `x7_pd --loop reply --level A` with `--joint pan`,
+`twist` and `tilt`: holds, `--step positive` and `--step negative` (5
+degrees on the pan and the twist, 10 on the tilt) and `--track` with
+`--speed-stop 2`. The first hold ran with the default velocity estimate;
+every later run with `--velocity-hysteresis` (the option of `fe2c1ce`);
+the steps from `p2g-step-pos.csv` on also with `--rest-on-grid`, on the
+operator's build of `eef3a69`. The pan's negative step with the grid was
+not run. One joint under the PD in each run; the other six float. Two
+runs have one failed read each; no run has a write failure. Reply-paced
+loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration. Kept on the
+same volume as the control-rate sections; checksums taken 2026-12-08.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 25 files (234 MiB); taken from the originals and verified on the copies | `251b171529b4293cc1cd20b927bb9a52da9a92b1fd1d88ec7b18a7ae10353762` |
+| `motion.zvs` | The recorded motion the three track runs followed: the same file as sitting 11's, copied from sitting 13's directory; each log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `probe1.csv` | Torque-off probe on 2026-12-07 at 14:07, before the first run, reply-paced, 60 s: 60,002 cycles, largest period 1.331 ms, no read or write failures | `d8efcb3edec02eaef96889c5a52023d6109cf36a337bfcc682313207e32101e6` |
+| `probe1.summary.toml` | Probe summary of the above | `267ab4f86f11c61892be7366e7aa845f1c665e6b4ecc8ff791b30d725c5d2a0f` |
+| `p1-hold.csv` | Shoulder pan (servo ID 2), hold with the default velocity estimate (2026-12-07): the reading swings over three to four counts about four times a second (47 percent of the rows off the reference, ripple 37 mNm, 0.123 Nm at the most); ended by the operator. The sitting paused here | `67e6dbf6738238bc911d19fa48563ef8147b3e0c353198e3d9c4335c10fcd685` |
+| `probe2.csv` | Torque-off probe on 2026-12-08 at 11:28, 60 s: 60,002 cycles, largest period 1.321 ms, no read or write failures | `39ecbbd93f5c0e4dd4434cb03bfe745b7577c49b5548bb9c48d8d3383bfeb200` |
+| `probe2.summary.toml` | Probe summary of the above | `01666d57e80ad6ed0c46f2b6aa4f7e81adce871d4b40c59c8f8f79cc08ee3103` |
+| `p1h-hold.csv` | Shoulder pan, hold with `--velocity-hysteresis`: quiet (0.7 percent of the rows off the reference, ripple 2.0 mNm, 0.025 Nm at the most); one failed read 8.35 s after the marker (a feedback interval of 6.03 ms), the run went on | `08f3628b4e52b177e83f90ecc62dd95525839fae7e538aabc5a0ac2c4809ee73` |
+| `probe3.csv` | Torque-off probe at 11:51, after the failed read, 60 s: 60,002 cycles, largest period 1.280 ms, no read or write failures | `b33e68deabb1fba53ff009140c09db862fe942aceba1879f36ac2c6c2107cda3` |
+| `probe3.summary.toml` | Probe summary of the above | `3bee73a77ba3c35198a5db193d8195591c2c1829e0c046a83c4c5b2b25b8930a` |
+| `p2h-step-pos.csv` | Shoulder pan, +5 deg step with the hysteresis: 90 percent in 0.107 s, overshoot 0.89 deg, 0.92 rad/s, feedback at most 0.698 Nm; then swings over three to four counts until the run's end (ripple 24 mNm, 0.127 Nm at the most); one failed read 15.73 s after the marker (7.00 ms) | `98d60d913240f8b99ad26640e7ca01ddd4aa8a8826f47704600302fdedb746b5` |
+| `p3h-step-neg.csv` | Shoulder pan, -5 deg step with the hysteresis: 90 percent in 0.100 s, overshoot 0.98 deg, 0.92 rad/s, 0.698 Nm; then swings as after the positive step (ripple 24.1 mNm, 0.131 Nm at the most) | `da03d85d5644cf18f1fe8151cadbae16af916d3192dd28e2d66b065cd90b0011` |
+| `probe4.csv` | Torque-off probe at 13:50, on the build of `eef3a69`, 60 s: 60,002 cycles, largest period 1.584 ms, one overrun, no read or write failures | `30e44f544a941d303e2079186e9f13644d5039f3aa2847988910de2247740e9f` |
+| `probe4.summary.toml` | Probe summary of the above | `1e07c8b14609d4365fc5544b536a4e8c86872c8fb8265ac713c86fcd4e8fb7d3` |
+| `p2g-step-pos.csv` | Shoulder pan, +5 deg step with the hysteresis and `--rest-on-grid`: the step is not taken (the pan was not within one count of its anchor before it); a 30 s hold with the reference on a reading that swings over three to four counts (ripple 22 to 24 mNm, 0.141 Nm at the most); ended by its window | `7b74aaf100a888b1ef959aa9a3495bb7f31782fb9b613d849d694bf812d67cb5` |
+| `u1h-hold.csv` | Upper-arm twist (servo ID 4), hold with the hysteresis: quiet (0.7 percent of the rows off the reference, ripple 2.1 mNm, 0.025 Nm at the most); ended by the operator | `9627afc2ea157d50fc8e9ef44c97e7c66faf7bde11108f68f4f7461bb1bd1356` |
+| `u2g-step-pos.csv` | Upper-arm twist, +5 deg step with both options: at rest in 0.38 s, overshoot 1.49 deg, 0.75 rad/s, feedback at most 0.687 Nm, rests one count short | `116a4b1e3d3fcb94d9e05d552d6413cc1b80c373f2ef474382ee0b2d0c29f07b` |
+| `u3g-step-neg.csv` | Upper-arm twist, -5 deg step with both options: at rest in 0.35 s, overshoot 0.97 deg, 0.80 rad/s, 0.712 Nm, rests five counts short | `0d5640fec9cde68d616d906bd128c354c427f3ef2f31bc45b8f4e2bd03430c7d` |
+| `u4h-track.csv` | Upper-arm twist follows its column of the taught motion after a home move of 13.6 deg: completed (tracking error at most 1.25 deg, RMS 0.57 deg, no bound acting). The floating forearm twist (servo ID 6) rolled 91.5 deg, from 17 to 92 deg in about 1.6 s (1.04 rad/s over 50 ms), and stayed there | `f6cd376027fa64a6afdac92634defa47f4f66c409c2e8de9fbfd8fccd2f3e53a` |
+| `t1h-hold.csv` | Shoulder tilt (servo ID 3), hold with the hysteresis, released 58 deg back: the reading alternates between the reference and one count below it, 0.023 Nm at the most; ended by the operator | `535ced54e8e0f1130e401ce51f7eb142b87e6daacf024c54218f40b49dd172fe` |
+| `t3g-step-neg.csv` | Shoulder tilt, -10 deg step with both options, from 39 to 29 deg back (lifting): at rest in 1.01 s, overshoot 3.16 deg, 0.92 rad/s, the 1.0 Nm cap on 101 rows, rests on the reference | `b6e0f04a0aed7041b9be34b6ab9a557ae5dcae97b45d27969c92094b3cc27d06` |
+| `t2g-step-pos.csv` | Shoulder tilt, +10 deg step with both options, from 5 to 15 deg back: at rest in 0.89 s, overshoot 2.37 deg, 0.64 rad/s, the cap on 207 rows, rests two to three counts past, `at-the-cap` raised; three feedback intervals of 1.54, 1.64 and 3.03 ms 1.5 s after the step, no failed read | `d269aaf5a09974df56b2368523640ed36cb58ddb9298ab6abe40c5cc5c33588e` |
+| `probe5.csv` | Torque-off probe at 15:27, before the tilt's track, 60 s: 60,002 cycles, largest period 1.235 ms, no read or write failures | `5e4ff87b42e87791bba3b5a88a5f3a4a95fd2107d0079a4ca7f992fb1fd47d48` |
+| `probe5.summary.toml` | Probe summary of the above | `a16e562e016d9ac98c6934d39808e2140b59ba4afc902b4811dbc51121968ebc` |
+| `t4h-track.csv` | Shoulder tilt's column of the taught motion after a home move of 15.8 deg: the program completed, but the tilt stood still for nearly all of it (15.3 deg forward for 11.3 s with -0.93 to +1.21 Nm applied beyond the gravity term and the 1.0 Nm cap on 641 rows, one slip of 6.3 deg, then 21.6 deg forward for 12.8 s); the reference left it by at most 8.20 deg (RMS 3.70 deg) and ended 4.13 deg away (description corrected after the archive, 2026-12-08) | `00cc7798cce784b09db3bab192206f055e67f419b6d799c404a0a61b84ba8691` |
+| `p4h-track.csv` | Shoulder pan follows its column of the taught motion after a home move of 83.1 deg: completed (tracking error at most 1.08 deg, RMS 0.53 deg, no bound acting); swings over three to four counts in both rests (0.145 Nm at the most) | `233894f9c78d43e5c825d78631ea03fec1ac290d91d97cde9fe0b897459e7a1d` |
+
+## `near1k-s15-20261208/` (near-1 kHz sitting 15, the shoulder pan with half the damping and the shoulder tilt's lift with a 1.5 Nm cap, 2026-12-08)
+
+Eleven launches of `x7_pd --loop reply --level A --gains` on the
+operator's build of `9c2631e`, after two torque-off probes: the pan's
+hold and `--step positive` with `kd=0.125` and `--velocity-hysteresis`
+(three holds, three steps), and the tilt's `--step positive` of 10
+degrees with `kp=10,cap=1.5`, `--velocity-hysteresis` and
+`--rest-on-grid` (five runs, the first released leaning back). One
+joint under the PD in each run; the other six float. One run was ended
+by the arm's feedback-gap stop and one by the motion stop; no run has a
+failed bus read or a write failure. Reply-paced loop, SCHED_FIFO 80 on
+CPU 3, 4 Mbps, vendor calibration. In the order the files were made.
+Kept on the same volume as the control-rate sections; checksums taken
+2026-12-08.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 15 files (144 MiB); taken from the originals and verified on the copies | `66e58b011931fbba581446847eb55bfb1b1007ca1b28c0250630cf6fc3da7210` |
+| `probe1.csv` | Torque-off probe at 18:57, reply-paced, 60 s: 59,981 cycles, two failed reads (timeouts 15.5 s and 19.7 s into the run), largest period 5.021 ms, no write failures; the developer's self-tests ran on the host in those seconds | `370214b5af99ca6a307bc8d6f5851e8b4432dcdd49918a38cfac5c67e07c48a9` |
+| `probe1.summary.toml` | Probe summary of the above | `1cd7f0eef7e88dae17673b403ebce2e841e7bde6d5e10f24fe651bd86a87a85c` |
+| `probe2.csv` | Torque-off probe at 19:06, on a host left alone, 60 s: 60,000 cycles, largest period 2.016 ms, no read or write failures | `11750c4cc8673becbb418498fcb6fc4263a62613b1aab7c00c505833de535f57` |
+| `probe2.summary.toml` | Probe summary of the above | `1b2acc23608569b48edbf79c3c936bfd3549976d60a96b99fea58f175f7b8a3d` |
+| `p5k-hold.csv` | Shoulder pan (servo ID 2), hold with `kd=0.125` and the hysteresis: swings over three to four counts for seconds 1 to 5 after the release (ripple 16 to 18 mNm), then quiet for 18 s; ended by the operator | `6bf859418d031ba4b59a6352dd2a9dcc8bb7611dcb4dec4605914df1c65e08b2` |
+| `p6k-step-pos.csv` | Shoulder pan, +5 deg step with `kd=0.125`: the step is not taken (the pan was not within one count of its anchor before it); the pan swings for the whole 30 s (ripple about 20 mNm); ended by its window | `4a86de758b5a096d09bfa8fb182cae586c9330967a0ea4d59264ee487177b48a` |
+| `t5-lift-cap15.csv` | Shoulder tilt (servo ID 3), +10 deg step with `kp=10,cap=1.5` and both options, released 43.7 deg BACK (gravity term -0.51 Nm): the step goes with gravity, 13.8 deg at the peak, 1.29 rad/s, the cap on 28 rows, at rest 3.34 deg past its reference against 0.58 Nm for 9.5 s. Not a lift | `6e188107f3c7c3613333c58869320d8f036976379a1865a24b0d4fccb2b470d2` |
+| `t5-lift-cap15-2.csv` | Shoulder tilt, the same step from 28.8 deg forward (gravity term 2.25 Nm, the cap 0.67 of it): lifts 6.94 deg in 0.46 s, 0.46 rad/s, the cap on 126 rows, then stands 3.12 deg short against 0.54 Nm for 7.7 s; the floating upper-arm twist travels 5.7 deg afterwards | `3f1bd877cab8e4a692ee7d9138323a515e1d77c545e800a962526a9726d4351d` |
+| `t5-lift-cap15-3.csv` | Shoulder tilt, the same step from 38.1 deg forward (gravity term 2.51 Nm, the cap 0.60 of it): creeps 5 counts in 0.1 s, then stands 9.9 s with the feedback at the cap (9,970 rows) | `97aaa3546112701a2ed5ef18aa970e7f64fb4afa601b8d1090efcc01e60b1608` |
+| `p5k-hold-2.csv` | Shoulder pan, hold with `kd=0.125`: quiet for 16.6 s, then ended by the arm's feedback-gap stop (19.6 ms from a write to the next read's start; no bus read timed out) | `80e520eea5cefa5a7a18111ecb931ae7f24d9156965cd5b92661f8f77575ab1b` |
+| `p5k-hold-3.csv` | Shoulder pan, hold with `kd=0.125`: quiet for 16 s; ended by the operator | `abf67e2d4775d65f6f70a0d80bd1c16b8e0d2d023ee4e16a01b0484862338f39` |
+| `p6k-step-pos-2.csv` | Shoulder pan, +5 deg step with `kd=0.125`: taken, 1.86 deg too far, 1.20 rad/s; swings for about 7 s after it, then a one-count flicker to the run's end | `d32277b522ea4df5495a11709c43689be4b0eccb942d27a6dd281ef2d6d75eb0` |
+| `p6k-step-pos-3.csv` | Shoulder pan, +5 deg step with `kd=0.125`: taken, 2.03 deg too far, 1.14 rad/s; swings for about 6 s after it, then quiet | `d06d532260af133b8138fc553c56080433fe66ba4b82561b13f4e25fb85d3786` |
+| `t5-lift-cap15-4.csv` | Shoulder tilt, the same step from 21.6 deg forward (gravity term 1.82 Nm, the cap 0.82 of it): lifts 9.49 deg, 0.68 rad/s, the cap on 77 rows, 0.55 deg short at rest; ended by the motion stop 7.05 s after the step, when the floating forearm twist (servo ID 6) was 30.1 deg from its release reading (the upper-arm twist 18.7 deg) | `543720c454a5bc7b01ba63ca9efd8633e90afaf0be7551d91d1c80903fb7d10e` |
+| `t5-lift-cap15-5.csv` | Shoulder tilt, the same step from 23.9 deg forward (gravity term 1.95 Nm, the cap 0.77 of it): lifts 9.40 deg, 0.74 rad/s, the cap on 94 rows, 0.71 deg short at rest; the other joints stand | `e9d76a3aebf745da31368d9c746a24ab05b01d724d01dc9981c26cbb9d8319cb` |
+
+## `near1k-s16-20261209/` (near-1 kHz sitting 16, the shoulder tilt's lifting step with a 2.0 Nm cap, 2026-12-09)
+
+Three launches of `x7_pd --loop reply --joint tilt --level A --gains
+kp=12,cap=2 --velocity-hysteresis --rest-on-grid --step positive
+--lift-only` on the operator's build of `26d7a95`, after one torque-off
+probe. The tilt under the PD, the other six joints floating; every run
+ended by the operator, none with a failed bus read, a write failure or
+a motion stop. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor
+calibration. In the order the files were made. Kept on the same volume
+as the control-rate sections; checksums taken 2026-12-09.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 5 files (42 MiB); taken from the originals and verified on the copies | `e10b36e5b27a55c23bb89f99ac18fd48815cc02d9521aec6ab7fde9d4057ce15` |
+| `probe1.csv` | Torque-off probe at 11:52, reply-paced, 60 s: 60,002 cycles, largest period 1.300 ms, no read or write failures | `8be6933a84497fb3e97ad7eaa234d99e7a35ce55f03ad8bf3a9d75bb34b25d1a` |
+| `probe1.summary.toml` | Probe summary of the above | `594526876ffc3328bf55136325fed082b94ff0522cb275b0bff35101e79595a1` |
+| `t6-lift-cap20.csv` | Shoulder tilt (servo ID 3), +10 deg step from 24.7 deg forward (gravity term 1.77 Nm): peak 2.38 deg past the reference after 0.33 s, 1.07 rad/s, the cap on 15 rows, at rest 1.76 deg past against 0.37 Nm; the floating forearm twist (servo ID 6) still rolling at the release, the floating upper-arm twist (servo ID 4) travels 18.4 deg after the lift | `d01b09b77724051f5757d548861d83d3a3fe96e6b50ed3013fd79e0d8f0c87bb` |
+| `t6-lift-cap20-2.csv` | Shoulder tilt, the same step from 22.0 deg forward (1.79 Nm), every joint still at the release: peak 1.93 deg past after 0.31 s, 1.01 rad/s, the cap on 14 rows, at rest 1.57 deg past against 0.33 Nm; the upper-arm twist travels 9.9 deg after the lift | `3c3fede2cfda3677c9cfc27251fbe88089ef2c322bea3e1cca049ff46a636053` |
+| `t6-lift-cap20-3.csv` | Shoulder tilt, the same step from 40.1 deg forward (2.52 Nm): no overshoot, 0.67 rad/s, the cap on 31 rows, at rest 0.79 deg short with 0.17 Nm; the reading at rest has single rows two counts lower across a count that is never read | `760df6799aa42f40dc20555fe57dc13a812f4e14dddab480433e0a882714140f` |
+
+## `near1k-s17-20261209/` (near-1 kHz sitting 17, one step per large joint with more damping, 2026-12-09)
+
+Eight launches of `x7_pd --loop reply --level A --gains ...` on the
+operator's build of `26d7a95`, after one torque-off probe: the shoulder
+pan with `kd=0.375`, the upper-arm twist and the elbow with
+`kd=0.3125`, the shoulder tilt's lift with `kp=12,kd=0.5,cap=2` and
+`--lift-only`. One joint under the PD, the other six floating; every
+run ended by the operator, none with a failed bus read, a write failure
+or a motion stop. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps,
+vendor calibration. In the order the files were made. Kept on the same
+volume as the control-rate sections; checksums taken 2026-12-09.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 10 files (85 MiB); taken from the originals and verified on the copies | `cff5d25a72460332cb2ad39585850059bc84d44dd2d90ebe4d328ba9b141f0d0` |
+| `probe1.csv` | Torque-off probe at 13:35, reply-paced, 60 s: 60,002 cycles, largest period 1.475 ms, no read or write failures | `6068ca10d8f4a2d0ba4fed76056f89d2f78ae2e9a827471dccf22d01bb824a33` |
+| `probe1.summary.toml` | Probe summary of the above | `d3a04ebba913332ebf6942d0a7bb4450581298ece0c733ad0cf520e505d3986b` |
+| `d1-pan-pos.csv` | Shoulder pan (servo ID 2), `kd=0.375`, velocity hysteresis, +5 deg step: 0.19 deg past the reference after 0.17 s, 0.77 rad/s; quiet before the step, the known swing after it (span 3 counts, 47 of 2,000 rows outside the rest band) | `3b51afb175c74ced440290f3e7ac0e6bd2d27955ca1aa99cabad81e6c4b652ed` |
+| `d2-pan-neg.csv` | Shoulder pan, the same setting, -5 deg step: 0.54 deg past after 0.17 s, 0.89 rad/s; a weak swing after the step (21 of 2,001 rows outside the rest band, longest run 2) | `12fe9112db8438e79b5e06f78fdab22852c09b81c9ed9c40b0840d7498036434` |
+| `d3-twist-pos.csv` | Upper-arm twist (servo ID 4), `kd=0.3125`, velocity hysteresis, references on the grid, +5 deg step: 1.05 deg past after 0.21 s, 0.77 rad/s, at rest 0.28 deg short | `865599b67315a5989f5f070c8f5d9aea44a899a39ba96a0055365ce1f88e35c3` |
+| `d4-twist-neg.csv` | Upper-arm twist, the same setting, -5 deg step: 0.53 deg past after 0.22 s, 0.71 rad/s, at rest 0.11 deg short | `cf459940fb19e98678ee2dbdc47d9fe5db44967065903c84d0305a050da50966` |
+| `d5-elbow-pos.csv` | Elbow (servo ID 5), `kd=0.3125`, +10 deg step (straightening): 1.34 deg past after 0.25 s, 1.20 rad/s, the cap on 45 rows, at rest 1.24 deg past against 0.17 Nm | `b85855736239e1aa73307f5fb526072dfa3aeec7730976d8457434d5bebb25b6` |
+| `d6-elbow-neg.csv` | Elbow, the same setting, -10 deg step (bending): no overshoot, 1.26 rad/s, the cap on 31 rows, at rest 1.12 deg short with 0.16 Nm | `1a7d04676694c9f73b3840c1a7ba9ab0aa0e91bbd8490867248be3fe2a51ef23` |
+| `d7-tilt-shallow.csv` | Shoulder tilt (servo ID 3), `kp=12,kd=0.5,cap=2`, velocity hysteresis, references on the grid, `--lift-only`, +10 deg step from 15.7 deg forward (gravity term 1.26 Nm): 1.32 deg past after 0.29 s, 1.11 rad/s, the cap on 12 rows, at rest 0.99 deg past against 0.21 Nm; the floating upper-arm twist travels 24.8 deg after the lift (25.4 deg from its place at the release) | `889489a36aa5aff023e747c60b4d4b5c65994d81035952dd4670722781a15655` |
+| `d8-tilt-deep.csv` | Shoulder tilt, the same setting, the same step from 45.2 deg forward (2.67 Nm): lifts 7.2 deg without overshoot, 0.52 rad/s, the cap on 29 rows, at rest 2.90 deg short with 0.61 Nm | `0e196c28eaf316d290bbbe42669fa1d7966041b99bb9a3dcf4b65b27283bbd60` |
+
+## `near1k-s18-20261209/` (near-1 kHz sitting 18, the shoulder tilt on the taught motion with a fixed and a load-following friction level, 2026-12-09)
+
+Four launches of `x7_pd --loop reply --joint tilt --level A --gains
+kp=12,kd=0.5,cap=2,effort=2.5 ... --velocity-hysteresis --track
+motion.zvs --speed-stop 2` on the operator's build of `9b85972`, after
+a torque-off probe, with a second probe after the run that reported a
+failed read: twice the fixed 0.2 Nm friction level, twice
+`ff_friction=0.05,ff_lift=0.33,ff_lower=0.33`. The tilt under the PD,
+the other six joints floating; every run completed its track and was
+ended by the operator, none with a write failure or a motion stop.
+Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration.
+The sheet planned three runs; the second load-following run and the
+second fixed run were made outside it, on the owner's decision. In the
+order the files were made. Kept on the same volume as the control-rate
+sections; checksums taken 2026-12-09.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 9 files (85 MiB); taken from the originals and verified on the copies | `58ec1c5efd5b49a2986b4d18bab8d1aac14e886238a60366f52c63ca8c434a5c` |
+| `motion.zvs` | The recorded motion the four track runs followed: the same file as sitting 11's, copied from sitting 14's directory; each log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `probe1.csv` | Torque-off probe at 17:41, reply-paced, 60 s: 60,002 cycles, largest period 1.322 ms, no read or write failures | `72f6841cb6e4beebbdd05c54c451e4a0b59627941239b62743913cd760d418c4` |
+| `probe1.summary.toml` | Probe summary of the above | `8fe43a0c89a8cc0ab1ee338f389d6130e24d2edf8c8debdf74ea7632064d191f` |
+| `f1-tilt-fixed.csv` | F1, the fixed 0.2 Nm level: over the motion largest error 6.12 deg, rms 2.16 deg, stalled 3.87 s, +1.49 deg at the end; gravity term on the first posture 1.82 Nm; no flag, no failed read | `9347250df31545a168a7fcf2fe6783523a009385683124d37336b4835d95ea26` |
+| `f2-tilt-load.csv` | F2, the level following the load (0.05 Nm + 0.33 of the gravity term): largest 3.78 deg, rms 1.10 deg, stalled 2.71 s, -0.94 deg at the end; 1.86 Nm. One failed read (one feedback interval of 5.84 ms, 13.7 s into the motion); the floating forearm twist (servo ID 6) travels 46.8 deg (`passive-travel` flag). The between-run check pauses on both | `d88905f80f39ae67807639a6e47b5b212086c7b5fb0d44d661dc26dd402d287c` |
+| `probe2.csv` | Torque-off probe at 17:50 after the failed read, 60 s: 60,001 cycles, largest period 1.343 ms, no read or write failures | `6443ab1c71bcca8d31f81c1568de48ddb933da3b95d4dcdfeb8edc2aec3d017a` |
+| `probe2.summary.toml` | Probe summary of the above | `6200cce57c1a67e29e26998ed107d62237d7eddd651ea04671e67a06ab260410` |
+| `f2-tilt-load-2.csv` | F2's command once more (outside the sheet): largest 3.54 deg, rms 1.15 deg, stalled 2.85 s, -1.15 deg at the end; 1.79 Nm; no flag, no failed read, the forearm twist does not move | `e1435a283649163e92d93e20953922a69a68837b1f333c64553ff9f35cad6d07` |
+| `f3-tilt-fixed.csv` | F3, the fixed level again (made after the pause, outside the sheet's order): largest 4.27 deg, rms 2.00 deg, stalled 3.67 s, +2.63 deg at the end; 1.77 Nm; one flag (`off-reference: after`), no failed read | `20e0d05b18ba54fae0ba429046c90631e910c7e39011e3a72a65ecde4568d8da` |
+
+## `near1k-s19-20261210/` (near-1 kHz sitting 19, all seven arm joints under the PD: a hold, the home move with a dwell, the taught motion twice, 2026-12-10)
+
+Four launches of `x7_pd --loop reply --joint all --level A
+--velocity-hysteresis` on the operator's build of `96b3f96`, after a
+torque-off probe, from the upright release: a hold (`--gains
+pan:kd=0.375 --gains tilt:kp=12,kd=0.5,cap=2 --gains twist:kd=0.3125`),
+then three tracks with `--speed-stop 2` and, beside those gains,
+`tilt:effort=2.5`, `forearm:ff_friction=0.02` and
+`flex:ff_friction=0.08`: one on `dwell.zvs`, two on `motion.zvs`. All
+seven arm joints under the PD, the gripper floating; every track
+completed (`DONE`, `bad_sample=0`), no update at any bound, no failed
+read or write, no motion stop. Reply-paced loop, SCHED_FIFO 80 on CPU
+3, 4 Mbps, vendor calibration. The sheet's check paused after the
+dwell run (the elbow at rest 4.04 degrees off, the case the sheet
+leaves to the owner and the developer) and after the first track (the
+pan swinging over 4 counts while it waited); the second track was made
+outside the sheet's condition, on the owner's decision. In the order
+the files were made. Kept on the same volume as the control-rate
+sections; checksums taken 2026-12-10.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 8 files (146 MiB); taken from the originals and verified on the copies | `c54069a2c9651278a07cb477a53f3fe2e4fbcc6549b99e7aca42548eb53ccdf1` |
+| `probe1.csv` | Torque-off probe at 11:18, reply-paced, 60 s: 59,999 cycles, largest period 2.636 ms, no read or write failures | `bd9d38d27e61d055ff4e603111271ab5df1044878afff56d572fbf50954c5353` |
+| `probe1.summary.toml` | Probe summary of the above | `c8dd692be56614a278adc169f2c3d6a646d7567504594ec7e0b620ae715afd33` |
+| `motion.zvs` | The recorded motion the two track runs followed: the same file as sitting 11's, copied from sitting 14's directory; each log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `dwell.zvs` | The dwell run's motion: the recorded motion's first frame 500 times (5.39 s with the rests) | `04826bb681e6eee908e370b036ee3a2e545eb6a248c5ffa1a249627ea4c4767a` |
+| `a1-hold.csv` | A1, the hold of all seven joints, 20 s (119 columns): every joint within 0.2 deg of its release, largest feedback 0.15 Nm (the pan); 1000.03 Hz, largest feedback interval 1.106 ms; no flag; ended at the window's end | `15887909a01418d94269b6ff33124997dce48a8fe090a1525a247248dd8ee1a1` |
+| `a2-dwell.csv` | A2, the home move (12.77 s, the pan's 97.6 deg) and the dwell (148 columns): the elbow moves in five slips of 1 to 5 deg and rests 4.04 deg short through the dwell and after it, held by its friction against 0.56 Nm of feedback; the tilt +1.97 deg, the others within 0.65 deg; 1000.03 Hz, largest interval 1.193 ms; one flag (`off-reference` on the elbow, dwell and after) | `b2e9be03a7edda93436792f9b192b5b3017691b27b69b4d4d9450b69236483c5` |
+| `a3-track.csv` | A3, the home move and the taught motion: over the motion largest error and rms pan 1.02 and 0.48 deg, tilt 4.15 and 1.88, twist 1.22 and 0.42, elbow 3.83 and 1.99, forearm twist 0.75 and 0.17, wrist flex 1.13 and 0.45, wrist rotation 0.44 and 0.14; standing 3.80 s (tilt) and 2.28 s (elbow); the elbow 2.90 deg short on arriving; fastest joint 0.83 rad/s; 1000.03 Hz, largest interval 1.138 ms; one flag (`swinging-at-rest` on the pan while it waited: 4 counts across a code its reading skips) | `f11a2a372a37005fb1eed1d37a54c77c2e50078b3dd26034c5e3f38750405532` |
+| `a4-track.csv` | A4, A3's command once more (outside the sheet's condition): pan 1.06 and 0.48 deg, tilt 4.27 and 1.70, twist 1.21 and 0.42, elbow 4.55 and 1.91, forearm twist 0.72 and 0.17, wrist flex 1.05 and 0.43, wrist rotation 0.43 and 0.14; standing 3.49 s (tilt) and 2.32 s (elbow); the elbow 2.29 deg short on arriving; the pan quiet while it waited; 999.98 Hz, one interval over 1.5 ms (1.603 ms); one flag (`rings`: the pan early in the home move, 22 reversals in one second over 7 counts, and the forearm twist in the motion, 16 over 10 counts) | `a453371f573f6a148bed5c5af979fbe729bf6e432b42a71384ff29cc14c3c530` |
+
+## `near1k-s20-20261210/` (near-1 kHz sitting 20, all seven arm joints with friction feedforward levels inferred from sitting 19, the elbow's level in two stages, 2026-12-10)
+
+Six launches of `x7_pd --loop reply --joint all --level A
+--velocity-hysteresis` on the operator's build of `96b3f96`, after a
+torque-off probe, from the upright release. Two holds with sitting
+19's gains (`--gains pan:kd=0.375 --gains tilt:kp=12,kd=0.5,cap=2
+--gains twist:kd=0.3125`), the second a repeat on the owner's decision
+after the first one's pan swung. Then three tracks with `--speed-stop
+2` and, beside those gains, `tilt:effort=2.5` and the friction
+feedforward levels `pan:ff_friction=0.03`, `tilt:ff_friction=0.45`,
+`twist:ff_friction=0.03`, `forearm:ff_friction=0.02`,
+`flex:ff_friction=0.08`, `wrist:ff_friction=0.02`: one on `dwell.zvs`,
+one on `motion.zvs`, and two on `motion.zvs` with
+`elbow:ff_friction=0.3` (0.2 before), the second of them after the
+owner had closed the sitting, behind a second probe. All seven arm joints under the
+PD, the gripper floating; every track completed (`DONE`,
+`bad_sample=0`), no update at any bound, no write failure, no motion
+stop; one failed read in the fifth launch, at rest after its motion.
+Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration.
+Under the sheet's fourth version the owner decided each start; the
+check's verdict for every run is in its row. In the order the files
+were made. Kept on the same volume as the control-rate sections;
+checksums taken 2026-12-10.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 12 files (211 MiB); taken from the originals and verified on the copies. The first nine were archived first (their inventory then: `744885e7...`); the second probe and the repeat of B4 were added the same day, the nine rechecked | `ed089891ca6affedc824c7d235ba89daf4d7c418908030858d76e0de99959185` |
+| `probe1.csv` | Torque-off probe at 14:22, reply-paced, 60 s: 60,003 cycles, largest period 1.187 ms, no read or write failures | `5f19a91debb4c688c42a20096ca580fec4b50c265ba13171c0d419a11315939e` |
+| `probe1.summary.toml` | Probe summary of the above | `ba83e612748e97a2b723d4404a29fabcbbce59ec939dceab64a9d5055f890432` |
+| `motion.zvs` | The recorded motion the two track runs followed: the same file as sitting 19's, copied from its directory; each log's `# track:` line carries this hash | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `dwell.zvs` | The dwell run's motion: the recorded motion's first frame 500 times (5.39 s with the rests); the same file as sitting 19's | `04826bb681e6eee908e370b036ee3a2e545eb6a248c5ffa1a249627ea4c4767a` |
+| `b1-hold.csv` | B1, the hold of all seven joints, ended by the operator 17.6 s after the release: the pan, released at -29 counts (3 from the code -32 its reading skips), swings from t=4.4 to 10.9 s over 6 to 8 counts at 13 to 23 reversals a second, its feedback over 0.57 to 0.70 Nm; the upper-arm twist with it over 4 counts (0.31 to 0.35 Nm); both stop by themselves and are quiet for the last 10 s; the other joints within 3 counts; no update at any bound; 1000.03 Hz, largest feedback interval 1.177 ms. The check pauses (`swinging-at-rest`: pan, twist, and two reversals of the wrist rotation) | `5cfa830211f02799790a0e4403fb35abb413c56fa41df356c0d46984d3518ea7` |
+| `b1b-hold.csv` | B1's command once more, on the owner's decision (outside the sheet, which plans no repeat), to the window's end at 20 s: the pan released at +21 counts (11 from the skipped code 32); every joint within 2 counts, no flag; 1000.03 Hz, largest interval 1.068 ms. The check allows the next run | `dbfac4e53a9040f666d55aaa9df0382fa3bba47e9e7adedbbd04bc1edb604c4c` |
+| `b2-dwell.csv` | B2, the home move (12.87 s, the pan's 98.3 deg) and the dwell with the new friction feedforward levels on the pan, the tilt, the twist and the wrist rotation: `DONE`; the elbow 2.37 deg short on arriving and 2.42 deg off through the dwell and after it; the tilt +2.03 deg; largest error in the home move pan 0.30 deg, tilt 2.11, twist 0.37, elbow 3.91, wrist rotation 0.29; no update at any bound; 1000.03 Hz, largest interval 1.207 ms. The check pauses for the elbow's rest error alone | `ec364f1c1db2d9e168a9c1f85be9a1935f3d41c650e8ac67a71fc4a0b17450b6` |
+| `b3-track.csv` | B3, the home move and the taught motion with B2's settings (the elbow's level 0.2 Nm): `DONE`; over the motion largest error and rms pan 0.43 and 0.15 deg, tilt 4.08 and 1.16, twist 0.68 and 0.21, elbow 4.83 and 2.11, forearm twist 0.64 and 0.17, wrist flex 1.06 and 0.43, wrist rotation 0.26 and 0.06; standing 2.63 s (tilt) and 2.67 s (elbow); the elbow 4.75 deg short on arriving (the limit is 5) and 0.62 deg off at the end; no update at any bound; 1000.01 Hz, one interval over 1.5 ms (1.654 ms). The check pauses (`rings`: the forearm twist, 13 reversals of the error in the second from t=26.57 s, over 6 counts) | `9077396c5b37060928daaa906ea4611ae29b3d4d10bd4e83b4e8385035fede65` |
+| `b4-track.csv` | B4, B3's command with the elbow's level at 0.3 Nm, on the owner's decision after B3's pause: `DONE`; pan 0.47 and 0.15 deg, tilt 2.91 and 1.05, twist 0.61 and 0.19, elbow 3.64 and 1.43, forearm twist 0.73 and 0.17, wrist flex 1.18 and 0.42, wrist rotation 0.22 and 0.05; standing 2.73 s (tilt) and 2.13 s (elbow); the elbow 2.11 deg short on arriving and 1.14 deg off at the end; no flag, no update at any bound. One failed read at t=36.67 s, 2.7 s after the motion's end with the arm at rest (one feedback interval of 6.027 ms, no joint moved by more than a count); 999.90 Hz. The check pauses for that read and interval | `16799d27ed2e8a4eaa05bc85140f32712d3b4351576031daa1222fb004e0a346` |
+| `probe2.csv` | Second torque-off probe at 14:57, before the repeat of B4 and because of B4's failed read: 60,000 cycles, no read or write failures; the probe counts 3 overruns and 3 skipped periods (none in the first probe), largest period 2.435 ms | `ee5e6d79d81d457a7ecb01fed618eb4e3a0f245c9beeda3f84d6450d141ec1ed` |
+| `probe2.summary.toml` | Probe summary of the above | `5fa895dc7a02fada6b596cf056714c00b17e6ecb9a3e29df7bf79d71b32a2f06` |
+| `b4b-track.csv` | B4's command once more, on the owner's decision after the sitting's end and the clean second probe (the sheet ends a sitting on a failed read): `DONE`; pan 0.43 and 0.15 deg, tilt 3.44 and 1.14, twist 0.67 and 0.21, elbow 3.49 and 1.38, forearm twist 0.66 and 0.17, wrist flex 1.06 and 0.47, wrist rotation 0.26 and 0.06; standing 2.79 s (tilt) and 1.78 s (elbow); the elbow 2.11 deg short on arriving and 0.97 deg off at the end; no update at any bound, no failed read; 1000.04 Hz, largest interval 1.235 ms. The check pauses (`rings`: the forearm twist, 12 reversals in the second from t=26.26 s) | `7b170628b52b7cc5f7a6ee9a0f5b2604a96fdad2d5a62ce2cbd04e85f0764422` |
+
+## `near1k-baseline-20261210/` (the taught motion under the servos' own 100 Hz modes: position mode and current-based position mode, a fresh baseline for the near-1 kHz study, 2026-12-10)
+
+Nine launches of `x7_follow --bundle` on the operator's build of
+`96b3f96` (`--filter low-pass --interpolation shape-preserving-cubic`,
+the reference `motion.zvs`), each a complete bundle directory (source
+and effective TOML, model and meshes, reference, `hardware.csv`,
+`result.toml`, its own `manifest.toml`). Five position-mode starts
+under the example's home tolerance of 0.01 rad, of which one completed
+and four ended in `home_not_converged` (the elbow sticking inside the
+tolerance after the home correction); then, on the owner's decision,
+three position-mode runs and one current-based position run under a
+home tolerance of 0.03 rad, all completed. No bus failure and no
+shutdown fault in any launch; every run ended at its prompt. The
+servos' operating mode was read before, written back to 0 afterwards
+with the torque read as off, and read again. The table lists the
+inventory, the motion, the readouts and each bundle's `manifest.toml`;
+every other file is in `SHA256SUMS` and in its bundle's manifest. In
+the order the files were made. Kept on the same volume as the
+control-rate sections; checksums taken 2026-12-10.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 205 files (89 MiB): nine `x7_follow --bundle` directories, the motion and five servo-state readouts; taken from the originals and verified on the copies | `4c331d83bd529077f4098e1c8a0f76715421641470bc04810a40ce7621954469` |
+| `motion.zvs` | The recorded motion every run followed: the same file as sittings 19 and 20, copied from sitting 20's directory | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `servo-state-before.txt` | Before the first run, 18:09: operating mode, torque switch and the three position gains of servos 2 to 9 (40 reads, complete): mode 0, torque 0, gains 800/0/0 on all eight | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
+| `position/manifest.toml` | First position-mode start, 18:14, home tolerance 0.01 rad (`config/follow_example.toml`): `home_not_converged` at 0.0123 rad (the elbow), 3408 cycles, ended at the abort prompt | `9747c659aa09a8d67bea8471ba611e9b4f18c2c2f4dcd1d4f71f1c5945b3bc18` |
+| `position-2/manifest.toml` | Second start, 18:15, same command: `success`, home 0.0061 rad, 2818 cycles; over the motion largest error and rms pan 1.95 and 0.69 deg, tilt 2.82 and 1.16, twist 1.43 and 0.42, elbow 5.94 and 2.86, forearm twist 1.20 and 0.30, wrist flex 2.57 and 0.74, wrist rotation 0.32 and 0.08 | `132d6e6fc47c938d1ee6abb8cb13a50b352f3908d677589cea2e8a9c7b057c74` |
+| `position-3/manifest.toml` | Third start, 18:16: `home_not_converged` at 0.0153 rad (the elbow, 10 counts past the goal), 1488 cycles | `affc6bee992f9b839ef515153190770758e7626ad7a001bc331a553df5138314` |
+| `position-4/manifest.toml` | Fourth start, 18:16: `home_not_converged` at 0.0153 rad (the elbow), 1400 cycles | `015a0a59e2a46cee43d6cd7f2a87dc3fe2530ab9ada837ebc52c10c01b674719` |
+| `position-5/manifest.toml` | Fifth start, 18:18: `home_not_converged` at 0.0153 rad (the elbow), 1209 cycles | `9b3345416091b578c67695f56583c4f336ca6f5a60cd047862e16ac1043dd217` |
+| `servo-state-before-f2.txt` | Before the runs under the 0.03 rad home tolerance, 18:48: mode 3 (as position mode left it), torque 0, gains 800/0/0 on all eight | `9a87d72c8f7ec32687842aa8490090382698071f51e2784a62629cf6674b341a` |
+| `pos03/manifest.toml` | Position mode under `config/follow_near1k_baseline.toml` (home tolerance 0.03 rad), 18:49: `success`, home 0.0123 rad at the second measurement, 2678 cycles; pan 1.95 and 0.71 deg, tilt 2.80 and 1.16, twist 1.48 and 0.42, elbow 5.72 and 2.78, forearm twist 1.20 and 0.30, wrist flex 2.57 and 0.74, wrist rotation 0.33 and 0.08 | `f0b9324cc12eedd1df55ecaf4711d5937bc810cea36d18f49264cf94a0bde4b4` |
+| `pos04/manifest.toml` | The same command once more, 18:54 (the owner's repeat and name): `success`, home 0.0138 rad, 4259 cycles (22 s at the end prompt); tilt 2.77 and 1.14 deg, elbow 5.72 and 2.77 | `6f43729eaaccc1f26e01c01384de4da78ad4c33247eb16865cee2c47f0b2a318` |
+| `pos05/manifest.toml` | The same command a third time, 18:54 (the owner's repeat and name): `success`, home 0.0153 rad, 2765 cycles; tilt 2.82 and 1.16 deg, elbow 5.94 and 2.87 | `0644db2f997694e62bd7a988dad3f11ecb8535aa7f2de908964164349f1d311b` |
+| `cbp/manifest.toml` | Current-based position mode, 18:56, the tuning `config/follow_cbp_75pct_d_id5_p900_params.toml`, every joint limited to 2.5 Nm, home tolerance 0.03 rad: `success`, home 0.0015 rad, 2307 cycles; pan 0.64 and 0.19 deg, tilt 5.99 and 2.69, twist 1.11 and 0.24, elbow 4.41 and 2.34, forearm twist 0.42 and 0.10, wrist flex 0.79 and 0.33, wrist rotation 0.23 and 0.07 | `79c1db7f4e71c01e8e7d9f797cd52f51c76e8a19d729e74fc6efad5b8ddc29a2` |
+| `servo-state-after-runs.txt` | After the last run, 18:58: mode 5, torque 0, the tuning's gains (position gain 900 on ID 5, damping gain 3525, 6375 on ID 3) | `dfd22bc33513c632448476f51f546464af003706e4263476dcf4ce27bfb45dcb` |
+| `servo-state-restored.txt` | After operating mode 0 was written back with the torque read as off: the same 40 values as before the first run (the file is byte-identical to `servo-state-before.txt`) | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
+| `servo-state-after-power.txt` | The handoff's last readout: the same 40 values again (byte-identical). Despite its name it was taken without a power cycle between it and the readout before (the owner's account); the servos were switched off only after sitting 21 | `220f4cfc227be7998b8e3d3e8e1ddaab9615b1cb66c2a883ac8abb0b1e038ed0` |
+
+## `near1k-s21-20261210/` (near-1 kHz sitting 21, the arm pushed by hand under the all-joint PD: a hold and the taught motion, 2026-12-10)
+
+Eight launches of `x7_pd --loop reply --joint all --level A
+--velocity-hysteresis` after a torque-off probe, from the upright
+release, with sitting 20's gains and friction feedforward levels (the
+elbow's 0.3 Nm): one hold, then seven of the taught motion, the first
+five on the operator's build of `96b3f96` with `--speed-stop 2`, the
+last two on a build of `82e2aeb` with `--speed-stop 6` (that commit
+raises the option's upper bound from 4 to 6 rad/s and changes nothing
+else in the program). The owner pushed the arm by hand in the hold and
+in four of the tracks, to feel its reaction; where and how is his and
+is not recorded. No read or write failure in any launch. Reply-paced
+loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor calibration. The reviewer
+had recommended holding the manual runs; running them, and the 6 rad/s
+bound, were the owner's decisions. In the order the files were made.
+Kept on the same volume as the control-rate sections; checksums taken
+2026-12-10.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 11 files (254 MiB); taken from the originals and verified on the copies | `579d372b470882e5db351255cf5ce73541fac896af65372674b15fd3887fe7fc` |
+| `motion.zvs` | The recorded motion every track followed: the same file as sittings 19 and 20 | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `probe1.csv` | Torque-off probe at 19:25, reply-paced, 60 s: 60,003 cycles, largest period 1.203 ms, no overruns, no read or write failures | `fe80230c57a3c1610e6df88d1b4fd7f6ffc17def6c8b895c1d2d7a7589c2898a` |
+| `probe1.summary.toml` | Probe summary of the above | `0d9243fbc68cd97f91f191df78094238c313edef8f8be9ddf9de06774948db95` |
+| `c1-hold.csv` | C1, the hold of all seven joints from the upright release, pushed by hand: three pushes in the log, the elbow up to 14.7 deg off its reference at 1.26 rad/s, the tilt 6.2, the pan 6.1, the twist 6.2; the elbow's feedback at its cap in 1287 updates (the pan's and the twist's in one each); no stop; ended by the operator 17.9 s after the release | `10918b0bf8af01b540f4fd3847b9c5b0d7a1ac3b517c875a4effb354c3b42964` |
+| `c2-track.csv` | C2's first launch: the track refused at the release (the home move and the motion did not fit the 40 s window), the arm held at its release posture; one interval of 1.98 ms; ended by the operator | `25cf8c3b171e7926b070f9f70adc4d02b219540c212359a41ae5adfd5c7d6bc6` |
+| `c2-track-2.csv` | The home move and the taught motion, not pushed: `DONE`, no update at a cap; 1000.05 Hz, largest interval 1.212 ms; over the motion largest error and rms pan 0.50 and 0.16 deg, tilt 4.26 and 1.10, twist 0.70 and 0.21, elbow 3.97 and 1.53, forearm twist 0.71 and 0.18, wrist flex 1.12 and 0.43, wrist rotation 0.20 and 0.05 | `0b02b901038d79df8661ee9324e23bcc760decc699cae2602c202e3ff98c1ed4` |
+| `c2-track-2-2.csv` | The same once more, not pushed: `DONE`, no update at a cap; 1000.04 Hz, largest interval 1.155 ms; pan 0.49 and 0.17 deg, tilt 2.92 and 1.05, twist 0.61 and 0.21, elbow 3.55 and 1.49, forearm twist 0.70 and 0.18, wrist flex 1.15 and 0.37, wrist rotation 0.21 and 0.06 | `39cfe57f02ee4a9db8e74d8684afea974a3438bed096a110bdb6a679698462bd` |
+| `c2-track-3.csv` | Pushed 3.4 s into the motion: the elbow 40 deg off its reference with its feedback at the cap (940 updates), back at 2.02 rad/s after the release: the 2 rad/s speed stop at t=26.28 s | `d2b1ed555e942d835511976f6b8841241b9396eb23e39415847a9b6766942664` |
+| `c2-track-4.csv` | A first push survived (the elbow 6.0 deg off, the tilt 5.4); then the pan held 15 deg behind its reference for 0.8 s, back at 2.02 rad/s: the 2 rad/s speed stop at t=23.56 s | `caf6d09854825b95e38fccc8e564ace9f6f674153a8e171cdedb05b91b61cd80` |
+| `c2-track-stop-6.csv` | The build of `82e2aeb` with `--speed-stop 6` (the owner's name for the log): two pushes survived (the elbow 9.3 deg off; then 21.6 deg off, back at 2.02 rad/s and within 2 deg after 0.22 s); a third carried the elbow 33.7 deg past its reference: TRACK LOST at t=31.59 s, the arm holding powered after it; ended by the operator | `01a74129cd048ba613e5464fb599eb43bbd4acd6535d425ea5b60d6fba7cad50` |
+| `c2-track-stop-6-2.csv` | The same command once more: the first push carried the elbow 28.4 deg behind its reference: TRACK LOST at t=25.52 s; ended by the operator | `e2d2acbe5860a7d4c1b40a05a5e64adb4cc87b26d49850d7b9d4fb219ae61d59` |
+
 ## `learning-fel-20261119-220423/`: learning trials, third series, H2 (2026-12-11)
 
 The third series of the

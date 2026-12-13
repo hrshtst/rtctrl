@@ -266,10 +266,10 @@ inline ArmEndState captureArmEnd(const rtctrl::hw::CraneX7& arm) {
 }
 
 // Why a run ended, from the runner's report (nothing is printed during
-// the run), then the arm's state at that moment and every CycleStats
-// field.
-inline void printRunEnd(const rtctrl::arm::RunReport& report,
-                        const ArmEndState& arm) {
+// the run), then the arm's state at that moment. A run with no background
+// thread (arm::ReplyPacedArm) prints this alone: its CycleStats stay zero.
+inline void printRunEndReason(const rtctrl::arm::RunReport& report,
+                              const ArmEndState& arm) {
   std::printf("run ended: %s in cycle %ld; last accepted sample seq "
               "%llu at %.6f s (run time %.3f s); final sample seq %llu "
               "at %.6f s; %llu duplicate samples\n",
@@ -282,6 +282,13 @@ inline void printRunEnd(const rtctrl::arm::RunReport& report,
   std::printf("arm at the end: %s, last error: %s\n",
               arm.escalated ? "escalated" : "not escalated",
               arm.last_error.empty() ? "(none)" : arm.last_error.c_str());
+}
+
+// printRunEndReason, then every CycleStats field of the background
+// thread.
+inline void printRunEnd(const rtctrl::arm::RunReport& report,
+                        const ArmEndState& arm) {
+  printRunEndReason(report, arm);
   printCycleStats(arm.stats);
 }
 

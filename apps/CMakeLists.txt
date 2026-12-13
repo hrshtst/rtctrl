@@ -16,6 +16,10 @@ add_executable(dxl_load_params bus/dxl_load_params.cpp)
 target_link_libraries(dxl_load_params PRIVATE rtctrl::rtctrl)
 target_include_directories(dxl_load_params PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+add_executable(dxl_set_baud bus/dxl_set_baud.cpp)
+target_link_libraries(dxl_set_baud PRIVATE rtctrl::rtctrl)
+target_include_directories(dxl_set_baud PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 add_executable(x7_bus_timing bus/x7_bus_timing.cpp)
 target_link_libraries(x7_bus_timing PRIVATE rtctrl::rtctrl)
 target_include_directories(x7_bus_timing PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -98,11 +102,20 @@ target_link_libraries(x7_follow_learn PRIVATE rtctrl::rtctrl)
 target_include_directories(x7_follow_learn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 foreach(src bringup/x7_onoff bringup/x7_read bringup/x7_set_param
-        bringup/x7_move_simple bringup/x7_pose gravity/x7_float
+        bringup/x7_move_simple bringup/x7_pose
         gravity/x7_gravity_demo
         ident/x7_ident_sim)
   get_filename_component(app ${src} NAME)
   add_executable(${app} ${src}.cpp)
+  target_link_libraries(${app} PRIVATE rtctrl::rtctrl)
+  target_include_directories(${app} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endforeach()
+
+# The gravity float and the wrist PD on its skeleton: one implementation
+# (gravity/float_app.cpp), compiled into both binaries; each main only
+# names its program.
+foreach(app x7_float x7_pd)
+  add_executable(${app} gravity/${app}.cpp gravity/float_app.cpp)
   target_link_libraries(${app} PRIVATE rtctrl::rtctrl)
   target_include_directories(${app} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endforeach()

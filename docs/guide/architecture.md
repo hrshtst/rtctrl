@@ -9,6 +9,7 @@ flowchart TB
     subgraph ARM["arm/ — L3 · the sim⇄real bridge"]
         SIM["SimArm"]
         REAL["RealArm"]
+        PACED["ReplyPacedArm"]
     end
 
     MODEL["model/ — L2<br>roki wrappers: ChainModel, JointMap,<br>IkSolver, Cartesian PTP, trajectories"]
@@ -30,8 +31,10 @@ flowchart TB
 
     C --> SIM
     C --> REAL
+    C --> PACED
     SIM --> MODEL
     REAL --> HW
+    PACED --> HW
     MODEL --> MILIB
     LEARN --> MODEL
     HW --> DXL
@@ -107,24 +110,104 @@ flowchart TB
   in the control path uses voltage or temperature. With `instruction`
   `kFastSync` (Phase B3) the feedback reads become Fast Sync Reads from
   the arming on; activation then also checks firmware v45 on every servo.
+- **The inline cycle (near 1 kHz).** `CraneX7` also runs without its
+  background thread: after `beginInlineCycles()` the calling thread does
+  one `readCycle()` and one `writeCycleCurrents()` per cycle itself, in
+  current mode only. The read honours `feedback_read` as the thread
+  does, and the write goes through the same current limiter as
+  `writeCurrents`. Each successful write feeds the host deadman
+  (`host_command_timeout_s`, default 0.25 s), which the caller checks
+  with `checkDeadman()` every cycle; the servo Bus Watchdog
+  (`bus_watchdog_timeout_s`, default 0.1 s) stays armed.
+  `switchToCurrentModeWithPreload` takes an arm held in position mode to
+  current mode in place, with the preload currents in the goal registers
+  before torque comes back on; it refuses, with nothing written, a
+  preload that the limiter would clip or gate. `requestQuiesce()`
+  silences the bus from any thread, one-way; the Bus Watchdog then stops
+  the servos.
 - **`model/`: kinematics and dynamics.** RAII wrappers over mi-lib's
   C API: `ChainModel` (load `.ztk`, FK, gravity torque, inverse
   dynamics), `JointMap` (coordinate/force mappings), `IkSolver`
   (error-damped LM with structured `IkResult`), continuation-seeded
   Cartesian PTP planning, trajectories, and `.zvs` motion logging for
-  `rk_anim`.
+  `rk_anim`. `SplineTrajectory` (`model/spline_trajectory.hpp`) makes
+  one function of time from evenly spaced frames such as a taught `.zvs`
+  motion: rest frames added at both ends, moving-average smoothing, then
+  a cubic spline, so position, rate and acceleration agree everywhere.
+  `speed` rescales its time, and `sample()` does not allocate. It checks
+  no joint limit and no speed.
 - **`arm/`: the bridge.** `Arm` (activate/deactivate/setMode/
-  readState/writeCommand/step), `Controller` + `run()`, the two
-  implementations `SimArm`/`RealArm`, and the shipped controllers
-  `GravityComp`, textbook `ComputedTorque`, and the retained historical
-  `PracticalComputedTorque`.
+  readState/writeCommand/step), `Controller` + `run()`, the three
+  implementations `SimArm`/`RealArm`/`ReplyPacedArm`, and the shipped
+  controllers `GravityComp`, `JointPd`, textbook `ComputedTorque`, and
+  the retained historical `PracticalComputedTorque`.
+- **`arm::ReplyPacedArm`** (`arm/reply_paced_arm.hpp`): the real robot at
+  near 1 kHz, current mode only. It has no background thread and no host
+  timer: the calling thread does the bus IO through the inline cycle,
+  and the bus reply paces the loop. `readState()` returns when the reply
+  is in, `writeCommand()` writes against that read's feedback, and
+  `step()` checks the deadman without waiting. `dt()` is a nominal 1 ms,
+  never slept on; `min_period_s` (0.5 ms, decided in
+  `hw/reply_pacing.hpp`) is a floor between read starts, for an emulator
+  that answers at once. It stops on one freshness deadline,
+  `max_feedback_gap_s` (10 ms) after the last good feedback: no read is
+  sent that could not leave by then, a sample stamped later is refused,
+  and so is a command whose feedback is older. `max_read_failures` (3)
+  failed reads in a row stop it too; a failed read is retried at once, a
+  failed write never. `stop()` names the first such condition, and
+  `Stats` holds the counts, the feedback intervals and the host-work
+  spans. It does not bound the arm's motion, set a real-time policy, or
+  prepare a current-mode start: see
+  [the near-1 kHz loop](#the-near-1-khz-loop).
+- **`arm::run` and its sample policy** (`arm/runner.hpp`). `run()` drives
+  any `Arm` and passes the controller `t`, the measured time of each
+  sample (from `JointState::t`, never from a loop counter).
+  `SamplePolicy` holds the stale-feedback limits: the default is the
+  100 Hz policy, and `replyPaced1kHzPolicy()` ends the run on an
+  interval above 10 ms (`RunEnd::kSampleInterval`) and counts one above
+  5 ms (`RunReport::long_intervals`). It is a second layer:
+  `ReplyPacedArm`'s own stop rules do not depend on the runner.
+- **`arm::GravityComp`** (`arm/gravity_comp.hpp`): the model's gravity
+  torque at the measured posture, in current mode, and nothing else.
+  The arm floats: it holds against gravity and can be pushed freely.
+- **`arm::JointPd`** (`arm/joint_pd.hpp`): a per-joint PD added to that
+  gravity term on the joints enabled with `setJoint()`; the other joints
+  get gravity alone. The feedback torque has a per-joint cap, the
+  gravity term has none, and there is no integral term. It estimates
+  velocity itself (a backward difference of the encoder position over
+  the measured interval, then a low-pass) and does not use the servo's
+  velocity reading. The reference starts at the position in the sample
+  that engages the feedback, and the gains ramp up from zero. It then
+  holds, moves out and back (`startMove`), steps (`startStep`), or
+  follows a `model::Trajectory` on every enabled joint (`startTrack`)
+  with a bounded feedforward. A track is a state machine: a minimum-jerk
+  home move to the motion's first frame, a rest there, an arrival check
+  (every enabled joint near its first frame and slow), the motion, then
+  its last frame. A failed arrival, a joint far off its moving reference
+  for too long (the loss watch) or one pushing at its cap without
+  travelling (the optional stall watch) ends the track in a powered hold
+  where the arm is. `JointPd` stops no run by itself. It is an ordinary
+  `Controller`: it runs on `SimArm`, `RealArm` (`x7_pd --loop grid`) and
+  `ReplyPacedArm` (`x7_pd --loop reply`). The law is on the
+  [joint PD page](../theory/joint-pd.md).
+- **`arm::tuning`** (`arm/crane_x7_tuning.hpp`): compile-time figures,
+  one source for the apps, the sim acceptance and the tests. Besides the
+  100 Hz computed-torque tuning: the 1 kHz `JointPd` gains, caps and
+  track settings per joint (`wrist_pd`, `elbow_pd`, `arm_pd`), and
+  `arm_pd::kGainLimits`, the bounds of `x7_pd --gains`: a gate on what
+  may be typed for one run, not a recommendation.
 - **`hw/`: the real robot.** `Config` (TOML), `CraneX7` (activation
-  sequence, mode-checked limited writers, background RW thread,
-  deadman), consumed by `RealArm`.
+  sequence, mode-checked limited writers, background RW thread or the
+  inline cycle, deadman), consumed by `RealArm` and `ReplyPacedArm`.
 - **`util/`: support.** `AsyncWriter` keeps row-oriented file logging
   off control threads: rows go into a bounded in-memory queue that its
   own writer thread drains. Every app run log goes through it, and
   `x7_wave`'s `.zvs` export through `model::AsyncZvsWriter`, built on it.
+  `applyRealtimePolicy` (`util/realtime.hpp`) applies an opt-in policy
+  to the calling thread (SCHED_FIFO priority, CPU pin, memory lock,
+  timer slack): granted completely, or refused with the previous
+  settings restored. A SCHED_FIFO priority requires a pinned CPU,
+  because the Dynamixel receive path busy-polls.
 - **`learn/`: learning between follow trials.** The command offset of the
   servo-side follower (its tracking grid, limits and file format) and the two
   offline updates that produce one, iterative learning control and
@@ -137,50 +220,80 @@ flowchart TB
   build simplicity, so the emulator is *linked* everywhere, but no
   controller or production header ever *includes* it; only tests and
   the standalone `dxl_emu` do.
+- **`apps/`: the programs.** `x7_float` and `x7_pd` are one program:
+  `apps/gravity/float_app.cpp` is compiled into both binaries
+  (`apps/CMakeLists.txt`), and each `main` only names its variant.
+  `x7_pd` puts one arm joint, or all seven, under `JointPd` while the
+  others float; `--loop reply` selects the reply-paced loop and
+  `--loop grid` the 100 Hz `RealArm` session. `dxl_set_baud`
+  (`apps/bus/`) switches the config's servos to another line speed by
+  writing their Baud Rate register, with checks before and verification
+  after; every servo must be torque-off. The apps hold more than command
+  lines: see
+  [what lives in the apps](#what-lives-in-the-apps-not-in-the-library).
 
 Include-dependency rule (what may `#include` what; the build is one
 library, so this, not linkage, is the real boundary): `dxl` and
 `model` are independent of each other; `hw` depends on `dxl` +
 `model`, plus `arm/types.hpp` for the shared bridge DATA types
 (command records and snapshots: types only, no behavior); `arm`'s
-bridge types and `SimArm` depend on `model`, and its `RealArm` adapter
-additionally on `hw` (the arm→hw edge exists solely there); `emu`
-depends only on `dxl` types; `util` depends on nothing else in the
-library; `learn` depends only on `model` (the canonical joint count, and
-`ChainModel` for the regressors' model terms), and only apps include it.
-Controllers depend on `arm` (and `model` for dynamics), never on
-`dxl`/`hw`/`emu` directly.
+bridge types and `SimArm` depend on `model`, and its `RealArm` and
+`ReplyPacedArm` adapters additionally on `hw` (the arm→hw edge exists
+only in those two); `emu` depends only on `dxl` types; `util` depends on
+nothing else in the library; `learn` depends only on `model` (the
+canonical joint count, and `ChainModel` for the regressors' model terms),
+and only apps include it. Controllers depend on `arm` (and `model` for
+dynamics), never on `dxl`/`hw`/`emu` directly.
 
 ## Directory map
 
 ```
 include/rtctrl/{dxl,model,arm,hw,emu,util,learn}/   public headers (src/ mirrors)
 apps/         sources by domain: bus/ (dxl_emu, dxl_inspect,
-              dxl_load_params),
+              dxl_load_params, dxl_set_baud, x7_bus_timing),
               bringup/ (x7_onoff, x7_read, x7_set_param,
-              x7_move_simple, x7_pose), gravity/ (x7_float,
-              x7_gravity_demo), track/ (x7_track, x7_track_sim),
+              x7_move_simple, x7_pose), gravity/ (x7_float and x7_pd
+              from float_app.cpp, x7_gravity_demo),
+              track/ (x7_track, x7_track_sim),
               plan/ (x7_plan_ptp), follow/ (x7_follow, x7_follow_sim),
               learn/ (x7_follow_learn, x7_model_torque),
-              ident/ (x7_ident_sim),
-              study/ (x7_efl_study, x7_adaptive_follow_study),
+              teach/ (x7_teach), ident/ (x7_ident_sim),
+              study/ (x7_efl_study, x7_controller_bench,
+              x7_adaptive_follow_study),
               disturb/ (x7_force_budget),
               common/ (shared app headers); binaries land flat in
               build/apps/
 examples/     make_motion, make_pose (kinematic .zvs), x7_wave
-              (bridge demo), x7_ct_mass_error (offline study)
+              (bridge demo), x7_ct_mass_error (offline study),
+              x7_float_1khz (a minimal program on the 1 kHz loop)
 models/crane_x7/   crane_x7.ztk + meshes + contactinfo.ztk  (generated, committed),
               crane_x7.init.ztk (hand-written rk_pen posture)
 config/       crane_x7.toml (bus, joints, limits, margins),
-              ptp_example.toml, link_force_example.toml,
-              force_budget_example.toml, versioned postures/*.toml,
-              follow_learn_example.toml, follow_sim_servo_like.toml,
-              learn_study/ (simulation study plans)
+              crane_x7_vendor_scale.toml (the command scales x7_float
+              and x7_pd require), ptp, follow, teach, track, link-force
+              and force-budget example and session files,
+              versioned postures/*.toml, follow_learn_example.toml,
+              follow_sim_servo_like.toml, learn_study/ (simulation
+              study plans)
+data/         tracked .dwells.json sidecars and offline study results
 tools/        port_model.py, ident_analysis.py, replay_compare.py,
               ct_mass_error_study.py, follow_learnability.py,
               follow_learn_study.py, plot/{ptp_trajectory,
-              follow_tracking,follow_mode_comparison,track_comparison}.py (uv),
-              bootstrap_milib.sh
+              follow_tracking,follow_bundle_tracking,
+              follow_mode_comparison,track_comparison}.py (uv),
+              bootstrap_milib.sh, gen_compile_db.sh, zvs_to_mp4.sh;
+              control-rate timing: timing_summary.py, e1_cal.sh,
+              e1_prod.sh; near-1 kHz logs (uv):
+                rate_limits.py    feedback rate and gap limits of a log
+                pd_phases.py      per-phase joint excursions (x7_pd log)
+                pd_hold.py        scores a hands-off hold
+                pd_step.py        scores a reference-step response
+                pd_track.py       plain report of a --track run
+                pd_osc.py         second-by-second swing and cap trace
+                pd_between.py     the check between two powered runs
+                breakaway.py      the breakaway-probe runs
+                near1k_report.py  the study report's figures and numbers
+              test_*.py: script regressions, run under ctest
 tests/{unit,integration}/   Catch2; integration = pty emulator + sim
 docs/         this documentation
 third_party/  pinned submodules (mi-lib metapackage, DynamixelSDK, URDF source)
@@ -207,7 +320,7 @@ provides `expand` ($q_9 = E q_8$), `reduce`, and `reduceTorque`
 ($\tau_8 = E^\mathsf{T}\tau_9$); see
 [dynamics foundations](../theory/dynamics-foundations.md). Every
 `JointState`/`JointCommand` on the bridge is canonical 8-DOF; only
-`SimArm`/`RealArm` translate at their boundaries.
+the `Arm` implementations translate at their boundaries.
 
 The model also carries one virtual fixed link, `crane_x7_tcp_link`:
 the tool-center frame at the closed-fingertip midpoint, aligned with
@@ -228,7 +341,8 @@ class Arm {
   bool setMode(ControlMode);    // Position=3 / Velocity=1 / Current=0
   bool readState(JointState&);  // q, dq, tau (est.), t
   bool writeCommand(const JointCommand&);
-  bool step();                  // sim: integrate dt; real: wait feedback
+  bool step();                  // sim: integrate dt; RealArm: wait feedback;
+                                // ReplyPacedArm: deadman check, no wait
 };
 ```
 
@@ -264,6 +378,141 @@ milliseconds, long enough to miss command windows, trip `arm::run`'s 25 ms
 feedback-gap abort, or reach the 250 ms deadman. The apps therefore queue their
 CSV rows through `util::AsyncWriter` and close the log only after the arm is
 released.
+
+## The near-1 kHz loop
+
+The third `Arm`, `ReplyPacedArm`, runs a current-mode controller once per
+bus reply: on the arm, once per 1 ms tick of the USB adapter. This section
+is for someone who writes a controller for it; the step-by-step guide,
+with the example program, is
+[Writing your own 1 kHz controller](own-1khz-controller.md). Running the
+shipped programs is on the [near-1 kHz page](../hardware/near-1khz.md), the study
+behind the loop is in its [dated record](../records/near-1khz.md), and the
+shipped controller's law is on the [joint PD page](../theory/joint-pd.md).
+
+### Rules for code on the control thread
+
+One thread reads, computes, writes and logs.
+
+- **One call per feedback sample, with its measured time.** `arm::run`
+  calls `Controller::update(state, cmd, t)` once per accepted sample; `t`
+  is the sample's stamp relative to the run's first fresh sample. The
+  first two calls both carry `t = 0`, so a controller needs a
+  first-sample branch and a duplicate-time branch (`arm/runner.hpp`). The
+  command must be in current mode.
+- **About 200 microseconds of host work per cycle.** The time from the
+  reply to the next read request (controller, limiter, write, observer)
+  must stay near 200 us, or the reply misses the adapter's next tick
+  (`arm/reply_paced_arm.hpp`; `Stats` shows both parts of it).
+- **No allocation in the cycle.** The arm's cycle path allocates nothing
+  after the first cycle (`tests/unit/alloc_free_test.cpp`), and neither
+  do `JointPd::update()` and `SplineTrajectory::sample()`. `ChainModel`
+  allocates its scratch vectors on its first dynamics call.
+- **No blocking output.** Log rows go through `util::AsyncWriter`, whose
+  `commitRow()` only appends to memory; its `close()` blocks and comes
+  after the arm is released. Console lines during the run go through
+  `util::OperatorConsole` (`util/operator_console.hpp`), which never
+  waits and refuses a regular file as standard output; the ENTER key is
+  read with `util/key_reader.hpp`.
+- **A missed tick is a 2 ms cycle.** The runner carries on with the
+  measured time up to 10 ms, so filters and differences must use the
+  measured interval, never a constant period (`arm/runner.hpp`; `JointPd`
+  does this).
+- **A controller ends no run.** A stop condition of your own belongs in a
+  `CycleObserver`: `observe()` returning false ends the run.
+
+### The call sequence of a hardware session
+
+`arm::CurrentSession` (`arm/current_session.hpp`) performs the start and
+the stop in this order; `examples/x7_float_1khz.cpp` is the smallest
+program that uses it. `x7_float` and `x7_pd` perform the same steps with
+the same library checks in `apps/gravity/float_app.cpp`, interleaved with
+their operator protocol.
+
+1. `arm::replyPaced1kHz()` gives the loop's numbers: the
+   `CraneX7::Options` (a 1 ms cycle, the motion-only Fast Sync Read with
+   the full window every 0.1 s, the bounded read with a 3 ms budget and a
+   2 ms guard), the default `ReplyPacedArm::Options`,
+   `replyPaced1kHzPolicy()`, and a log queue sized for the whole session.
+2. Before any bus contact the program creates its other threads: the
+   log's `util::AsyncWriter` above all. It also sets up
+   `util::OperatorConsole` and `util::StopSignal` if it uses them.
+3. `CurrentSession::open()`: the config is loaded and its command torque
+   scale compared with the one the program states (`arm::TorqueScale`);
+   then `util::applyRealtimePolicy` on this thread (a thread created
+   later would inherit the policy and the CPU pin); then the `dxl::Port`
+   and the `hw::CraneX7` in position mode on every joint, with the
+   escalation hook (`onEscalate`) that closes the port.
+4. `CurrentSession::hold()`: `CraneX7::activate()` holds the arm in
+   position mode and arms the bounded read. From here on
+   `hw::ShutdownGuard` guards every exit. The held posture is read
+   (`lastFeedback()`) and refused within the buffer of a soft limit
+   (`arm::startLimitViolation`).
+5. `arm::gravityPreload`: the preload currents at the held posture (or
+   the program's own). Nothing else happens between the hold and the
+   switch: nothing talks to the bus there, the Bus Watchdog halts the
+   servos after 100 ms of silence, and a halted servo refuses the preload.
+   `CurrentSession` refuses a switch later than half that time.
+6. So the program has constructed the controller and the observers,
+   printed what the operator must read and flushed stdio before step 4
+   (`x7_float` and `x7_pd` do part of this between steps 4 and 7, with
+   short, fixed work). After the switch no thread retransmits the
+   preload either.
+7. `arm::runReplyPaced()` does the rest without anything that can wait:
+   it constructs the `arm::ReplyPacedArm`, calls
+   `CurrentSession::enterCurrentMode(preload)`
+   (`CraneX7::switchToCurrentModeWithPreload`; on false the guard runs),
+   then `ReplyPacedArm::activate()` (the `CraneX7` is already active, so
+   it only begins the inline cycles; the first read must bring feedback
+   within 10 ms), then `arm::run(arm, controller, duration, &observer,
+   &report, replyPaced1kHzPolicy())`.
+8. It copies `stats()` and `stop()` and runs the verified shutdown:
+   `deactivate()` checked, and `requestQuiesce()` when that is unclean
+   (also when the controller or an observer throws). Only then
+   `AsyncWriter::close()` and ordinary output.
+
+A program that skips steps 3 to 5 and activates a current-mode config
+directly (as `tests/integration/reply_paced_pty_test.cpp` does against
+the emulator) would, on the arm, turn torque on at zero current: the arm
+unsupported until the first command.
+
+### What the library provides, and what stays in the apps
+
+For a program of your own the library provides, beyond the loop, its stop
+rules on feedback and bus health, the current limiter and the two
+watchdog layers:
+
+- the 1 kHz session numbers: `arm::replyPaced1kHz()`
+  (`arm/reply_paced_1khz.hpp`; the library's `CraneX7::Options` default
+  to the 100 Hz session);
+- the start and the verified shutdown: `arm::CurrentSession`, with the
+  stated torque scale, the start-limit check and the gravity preload
+  (`arm/current_start.hpp`) and `hw::ShutdownGuard`
+  (`hw/shutdown_guard.hpp`);
+- the motion stop: `arm::MotionEnvelope` (displacement from the posture
+  at its arming, mean speed over a window, per joint) and
+  `arm::MotionStopObserver` (`arm/motion_envelope.hpp`);
+- the stop on Ctrl-C: `util::StopSignal` and `arm::SignalStopObserver`;
+- a `JointPd` from the tuning table: `arm::configureJointPd`
+  (`arm/joint_pd_setup.hpp`), and the track pre-checks and start decision
+  (`arm/track_start.hpp`);
+- the simulation wrappers `arm::GapArm` (missed ticks) and
+  `arm::LaggedArm` (command latency, encoder quantization);
+- the non-blocking console and key reader, and the per-cycle log
+  `arm::CycleLog`.
+
+`ReplyPacedArm` stops on stale or missing feedback and on bus failures,
+not on where or how fast the arm moves, and `JointPd` stops no run: a
+program without the motion stop has none.
+
+This stays app code: the operator protocol of `x7_float` and `x7_pd`
+(the release marker, READY, the console texts, their log format and its
+checker), the `--gains` parsing (`apps/gravity/pd_gains_option.hpp`), the
+breakaway probe, and the apps' own copy of the start sequence. The
+headers under `apps/common/` and `apps/gravity/` that used to hold the
+moved code (`gap_arm.hpp`, `lagged_arm.hpp`, `operator_console.hpp`,
+`gravity_support.hpp`, `motion_envelope.hpp`, the track part of
+`track_support.hpp`) now only forward to the library.
 
 ## Safety architecture (hardware)
 
@@ -502,7 +751,9 @@ the bus.
 |---|---|---|
 | unit | `ctest -L unit` | pure logic + in-process emulator |
 | integration | `ctest -L integration` | wire-level emulator through the real SDK; roki dynamics sim |
+| slow | `RTCTRL_SLOW_TESTS=1 ctest -L slow` | `x7_pd` end to end on the emulator at the 1 kHz loop's limits (four tests, each alone; skipped without the variable) |
 | hardware | staged apps | the physical checklist + controller phases |
 
 CI runs the first two from a clean clone, including the mi-lib
-bootstrap.
+bootstrap, and so skips the slow tests: they are run on the development
+machine, with nothing else loading it.

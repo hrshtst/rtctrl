@@ -5,11 +5,23 @@
 
 #include "rtctrl/dxl/control_table.hpp"
 #include "rtctrl/dxl/conversions.hpp"
+#include "rtctrl/dxl/error.hpp"
 #include "rtctrl/hw/cycle_timing.hpp"
 
 namespace rtctrl::hw {
 
 namespace reg = rtctrl::dxl::reg;
+
+namespace {
+
+// "<what> failed on id N (<what the servo did>)": every setup write's
+// error says whether the servo was silent, garbled or refused.
+std::string failedOn(const char* what, int id, const dxl::IoResult& r) {
+  return std::string(what) + " failed on id " + std::to_string(id) + " (" +
+         dxl::describeFailure(r) + ")";
+}
+
+}  // namespace
 
 CraneX7::CraneX7(dxl::PacketIO& io, Config config)
     : CraneX7(io, std::move(config), Options()) {}
@@ -98,6 +110,10 @@ bool CraneX7::verifyDriveModes() {
   }
   drive_modes_verified_ = true;
   return true;
+}
+
+double CraneX7::busWatchdogProgrammedS() const {
+  return watchdogUnits() * dxl::kBusWatchdogUnitSeconds;
 }
 
 std::uint8_t CraneX7::watchdogUnits() const {
@@ -224,6 +240,7 @@ bool CraneX7::activate() {
   bus_discovery_ = BusDiscovery{};
   passive_feedback_ready_ = false;
   drive_modes_verified_ = false;
+  inline_cycles_ = false;  // a fresh session begins its inline cycles anew
   const bool current_based_position = std::all_of(
       config_.joints.begin(), config_.joints.end(),
       [](const auto& joint) { return joint.operating_mode == 5; });
@@ -249,7 +266,7 @@ bool CraneX7::activate() {
     // A mid-sequence failure must not leave a partially torqued arm:
     // best-effort release of everything the sequence may have touched
     // (preserves last_error_ from the failing step).
-    bestEffortRelease();
+    (void)bestEffortRelease();
     disarmBoundedRead();
     return false;
   }
@@ -302,7 +319,8 @@ bool CraneX7::readPassiveFeedback(std::vector<dxl::Feedback>& out) {
   return true;
 }
 
-void CraneX7::bestEffortRelease() {
+bool CraneX7::bestEffortRelease() {
+  bool confirmed = true;
   for (const auto& joint : config_.joints) {
     // Until Drive Mode is verified, a goal write could itself enable
     // torque: torque off alone releases the servo.
@@ -314,8 +332,13 @@ void CraneX7::bestEffortRelease() {
     // clear it only after a confirmed torque-off (and zero goal current,
     // when one is written). A servo whose stop is unconfirmed keeps its
     // watchdog, so bus silence still stops it.
-    if (zeroed && off) io_.write8(joint.id, reg::kBusWatchdog.addr, 0);
+    if (zeroed && off) {
+      io_.write8(joint.id, reg::kBusWatchdog.addr, 0);
+    } else {
+      confirmed = false;
+    }
   }
+  return confirmed;
 }
 
 bool CraneX7::verifyFeedbackRead() {
@@ -364,13 +387,14 @@ bool CraneX7::activateSteps() {
   // the goal snap below, so write 0 first — verified on hardware after
   // a real USB-pull trip.
   for (const auto& joint : config_.joints) {
-    if (!io_.write8(joint.id, reg::kTorqueEnable.addr, 0).ok()) {
-      last_error_ = "torque-off failed on id " + std::to_string(joint.id);
+    if (const auto r = io_.write8(joint.id, reg::kTorqueEnable.addr, 0);
+        !r.ok()) {
+      last_error_ = failedOn("torque-off", joint.id, r);
       return false;
     }
-    if (!io_.write8(joint.id, reg::kBusWatchdog.addr, 0).ok()) {
-      last_error_ = "bus-watchdog clear failed on id " +
-                    std::to_string(joint.id);
+    if (const auto r = io_.write8(joint.id, reg::kBusWatchdog.addr, 0);
+        !r.ok()) {
+      last_error_ = failedOn("bus-watchdog clear", joint.id, r);
       return false;
     }
   }
@@ -382,10 +406,10 @@ bool CraneX7::activateSteps() {
   limit_hi_.clear();
   servo_current_limit_amps_.clear();
   for (const auto& joint : config_.joints) {
-    if (!io_.write8(joint.id, reg::kOperatingMode.addr,
-                    joint.operating_mode).ok()) {
-      last_error_ = "operating-mode write failed on id " +
-                    std::to_string(joint.id);
+    if (const auto r = io_.write8(joint.id, reg::kOperatingMode.addr,
+                                  joint.operating_mode);
+        !r.ok()) {
+      last_error_ = failedOn("operating-mode write", joint.id, r);
       return false;
     }
   }
@@ -475,9 +499,10 @@ bool CraneX7::activateSteps() {
 
   const std::uint8_t watchdog_units = watchdogUnits();
   for (const auto& joint : config_.joints) {
-    if (!io_.write8(joint.id, reg::kBusWatchdog.addr, watchdog_units).ok()) {
-      last_error_ = "bus-watchdog arm failed on id " +
-                    std::to_string(joint.id);
+    if (const auto r =
+            io_.write8(joint.id, reg::kBusWatchdog.addr, watchdog_units);
+        !r.ok()) {
+      last_error_ = failedOn("bus-watchdog arm", joint.id, r);
       return false;
     }
   }
@@ -518,8 +543,9 @@ bool CraneX7::activateSteps() {
   }
 
   for (const auto& joint : config_.joints) {
-    if (!io_.write8(joint.id, reg::kTorqueEnable.addr, 1).ok()) {
-      last_error_ = "torque-on failed on id " + std::to_string(joint.id);
+    if (const auto r = io_.write8(joint.id, reg::kTorqueEnable.addr, 1);
+        !r.ok()) {
+      last_error_ = failedOn("torque-on", joint.id, r);
       return false;
     }
   }
@@ -567,6 +593,7 @@ bool CraneX7::deactivate() {
   }
   activated_ = false;
   drive_modes_verified_ = false;  // the session's check ends with it
+  inline_cycles_ = false;
   disarmBoundedRead();  // no transmission: safe even when quiesced
   return ok && !quiesced_.load();
 }
@@ -773,6 +800,88 @@ bool CraneX7::writeCurrentBasedPositions(
     const std::vector<double>& current_limit_amps, WriteOutcome* out) {
   return writeCurrentBasedPositionsWithFeedback(
       rad, current_limit_amps, lastFeedback(), out);
+}
+
+bool CraneX7::requireInline(const char* what, bool begun) {
+  if (escalated_) {
+    last_error_ = std::string(what) + " rejected: escalated";
+    return false;
+  }
+  if (quiesced_.load()) {
+    // The bus must stay silent so the servo Bus Watchdogs stop the arm.
+    last_error_ = std::string(what) + " rejected: quiesced";
+    return false;
+  }
+  if (!requireActive(what)) return false;
+  if (thread_.joinable()) {
+    last_error_ = std::string(what) +
+                  " rejected: the background thread is running";
+    return false;
+  }
+  if (!requireMode(0, what)) return false;
+  if (begun && !inline_cycles_) {
+    last_error_ = std::string(what) +
+                  " rejected: inline cycles not begun in this activation";
+    return false;
+  }
+  return true;
+}
+
+bool CraneX7::beginInlineCycles() {
+  inline_cycles_ = false;
+  if (!requireInline("inline cycles", /*begun=*/false)) return false;
+  // As the background thread seeds its own: voltage and temperature for
+  // the motion-only read come from the last feedback (activation's or a
+  // later read's) until the first inline full read refreshes them. Reserved
+  // here, so the full reads' copies into it never allocate.
+  inline_auxiliary_.reserve(config_.joints.size());
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    inline_auxiliary_ = feedback_;
+  }
+  inline_full_due_in_ = 0;  // the first inline read is a full one
+  inline_cycles_ = true;
+  return true;
+}
+
+CraneX7::CycleRead CraneX7::readCycle(std::vector<dxl::Feedback>& out) {
+  CycleRead result;
+  if (!requireInline("inline read", /*begun=*/true)) return result;
+  // The full window every read (1), every n reads from the first, or never
+  // (0); inline_full_due_in_ counts the reads until the next one. The
+  // background thread's schedule, kept apart from it.
+  const std::uint64_t full_every = fullReadEvery();
+  const bool full =
+      full_every == 1 || (full_every > 1 && inline_full_due_in_ == 0);
+  result.full = full;
+  const bool fresh =
+      readFeedback(out, full,
+                   options_.feedback_read.motion_only ? &inline_auxiliary_
+                                                      : nullptr);
+  if (full_every > 1) {
+    // A failed full read stays due.
+    if (!full) {
+      --inline_full_due_in_;
+    } else if (fresh) {
+      inline_full_due_in_ = full_every - 1;
+    }
+  }
+  if (!fresh) {
+    last_error_ = "inline read failed";
+    return result;
+  }
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  result.ok = true;
+  result.time = feedback_time_;
+  result.seq = feedback_seq_;
+  return result;
+}
+
+bool CraneX7::writeCycleCurrents(const std::vector<double>& amps,
+                                 const std::vector<dxl::Feedback>& feedback,
+                                 WriteOutcome* out) {
+  if (!requireInline("inline current command", /*begun=*/true)) return false;
+  return writeCurrentsWithFeedback(amps, feedback, out);
 }
 
 bool CraneX7::writeCurrentBasedPositionsWithFeedback(
@@ -1426,27 +1535,51 @@ bool CraneX7::switchToCurrentModeWithPreload(
   // Everything already programmed at activation (verification,
   // indirect maps, limits, gains, Bus Watchdogs) is deliberately NOT
   // repeated.
+  // The first transaction that failed is kept for the error: which step,
+  // which servo, and what the servo did. Nothing after it is sent (the
+  // sequence short-circuits exactly as before).
   bool ok = true;
+  std::string first_failure;
+  const auto step = [&first_failure](const char* what, int id,
+                                     const dxl::IoResult& r) {
+    if (r.ok()) return true;
+    first_failure = std::string(what) +
+                    (id >= 0 ? " on id " + std::to_string(id) : "") + ": " +
+                    dxl::describeFailure(r);
+    return false;
+  };
   for (const auto& joint : config_.joints) {
-    ok = ok && io_.write8(joint.id, reg::kTorqueEnable.addr, 0).ok();
+    ok = ok && step("torque-off", joint.id,
+                    io_.write8(joint.id, reg::kTorqueEnable.addr, 0));
   }
   for (const auto& joint : config_.joints) {
-    ok = ok && io_.write8(joint.id, reg::kOperatingMode.addr, 0).ok();
+    ok = ok && step("operating-mode write", joint.id,
+                    io_.write8(joint.id, reg::kOperatingMode.addr, 0));
   }
   std::vector<double> zeros(config_.joints.size(), 0.0);
   std::vector<double> positions(config_.joints.size());
   for (std::size_t i = 0; i < present.size(); ++i) {
     positions[i] = present[i].position;
   }
-  ok = ok && group_.writeGoals(limited, zeros, positions).ok();
+  ok = ok && step("goal preload write", -1,
+                  group_.writeGoals(limited, zeros, positions));
   if (ok) {
     for (const auto& joint : config_.joints) {
-      ok = ok && io_.write8(joint.id, reg::kTorqueEnable.addr, 1).ok();
+      ok = ok && step("torque-on", joint.id,
+                      io_.write8(joint.id, reg::kTorqueEnable.addr, 1));
     }
   }
   if (!ok) {
-    last_error_ = "mode switch failed mid-sequence — releasing";
-    bestEffortRelease();
+    // Whether the release took is part of the error: a caller must not
+    // report a released arm when a stop write failed.
+    last_error_ =
+        bestEffortRelease()
+            ? "mode switch failed mid-sequence; release confirmed (every "
+              "servo acknowledged zero current and torque off)"
+            : "mode switch failed mid-sequence; release NOT confirmed (a "
+              "stop write failed; those servos keep their Bus Watchdog "
+              "armed)";
+    last_error_ += "; first failure: " + first_failure;
     activated_ = false;
     return false;
   }
@@ -1510,8 +1643,9 @@ void CraneX7::limitCurrentMagnitudes(
 bool CraneX7::writePositionPGain(std::uint16_t gain) {
   for (const auto& joint : config_.joints) {
     if (quiesced_.load()) return false;
-    if (!io_.write16(joint.id, reg::kPositionPGain.addr, gain).ok()) {
-      last_error_ = "P-gain write failed on id " + std::to_string(joint.id);
+    if (const auto r = io_.write16(joint.id, reg::kPositionPGain.addr, gain);
+        !r.ok()) {
+      last_error_ = failedOn("P-gain write", joint.id, r);
       return false;
     }
   }

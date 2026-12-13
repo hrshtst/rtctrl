@@ -41,6 +41,36 @@ class CycleObserver {
 inline constexpr std::uint64_t kMaxSeqGap = 2;      // <=1 missed sample
 inline constexpr double kMaxSampleInterval = 0.025;  // [s]
 
+// The stale-feedback limits of one operating regime. The defaults are
+// the policy above, exactly: run() without a policy behaves as before.
+// Every comparison is strict: a value equal to a limit is accepted, and
+// an interval equal to long_sample_interval is not counted.
+struct SamplePolicy {
+  // The run aborts when the sequence advances by more than this.
+  std::uint64_t max_seq_gap = kMaxSeqGap;
+  // [s] The run aborts when a measured interval exceeds this.
+  double max_sample_interval = kMaxSampleInterval;
+  // [s] An accepted interval above this counts as a long interval
+  // (RunReport::long_intervals): a run-quality figure, never a stop.
+  // Infinity (the default) counts none.
+  double long_sample_interval = std::numeric_limits<double>::infinity();
+};
+
+// The reply-paced 1 kHz regime: feedback arrives on a 1 ms adapter tick,
+// and a missed tick makes an interval of 2 ms (rarely 3 to 4 ms). These
+// are the owner-approved limits for this regime (new limits, not a
+// widening of the 100 Hz policy above):
+//  * an interval up to 10 ms: the controller carries on with the
+//    measured time;
+//  * an interval above 5 ms counts as a long interval (reported, not a
+//    stop);
+//  * an interval above 10 ms stops the run (RunEnd::kSampleInterval).
+// The sequence-gap limit is the 100 Hz one: a reply-paced arm bumps its
+// sequence once per successful read.
+inline constexpr SamplePolicy replyPaced1kHzPolicy() {
+  return {kMaxSeqGap, 0.010, 0.005};
+}
+
 // Why run() returned. Each value is one distinct return of run(), so a
 // caller can say which condition ended a run.
 enum class RunEnd {
@@ -48,8 +78,8 @@ enum class RunEnd {
   kInvalidDuration,  // rejected before the arm was touched
   kReadFailed,       // arm.readState() returned false
   kBackwardClock,    // a sample's timestamp was earlier than the last one
-  kSequenceGap,      // the sequence advanced by more than kMaxSeqGap
-  kSampleInterval,   // the measured interval exceeded kMaxSampleInterval
+  kSequenceGap,      // the sequence advanced by more than max_seq_gap
+  kSampleInterval,   // the measured interval exceeded max_sample_interval
   kCommandRejected,  // arm.writeCommand() returned false
   kObserverVeto,     // the observer returned false
   kStepFailed,       // arm.step() returned false
@@ -89,22 +119,33 @@ struct RunReport {
   double final_sample_t = std::numeric_limits<double>::quiet_NaN();
   // Samples skipped as duplicates (sequence unchanged) over the run.
   std::uint64_t duplicates = 0;
+  // Accepted intervals above the policy's long_sample_interval (an
+  // interval that aborts the run is not counted).
+  std::uint64_t long_intervals = 0;
+  // [s] The largest accepted measured interval between consecutive
+  // fresh samples (from the origin sample on); 0 until one exists.
+  double max_interval = 0.0;
 };
 
 // Drives `arm` for `duration` seconds of MEASURED time:
 // readState(+snapshot) -> update -> writeCommand(+receipt) ->
-// observer -> step. Policy per cycle:
+// observer -> step. Policy per cycle (limits from `policy`; the default
+// is the 100 Hz policy, kMaxSeqGap and kMaxSampleInterval):
 //  * duplicate sample (seq unchanged): skip update/write, still step()
 //    (no busy wait);
 //  * backward timestamp: abort (clock fault);
-//  * sequence gap > kMaxSeqGap or interval > kMaxSampleInterval: abort;
+//  * sequence gap > max_seq_gap or interval > max_sample_interval:
+//    abort;
+//  * an accepted interval > long_sample_interval is counted
+//    (RunReport::long_intervals) and the run carries on;
 //  * an iteration cap (~4x the expected cycles) is the final backstop
 //    against a clock that never advances.
 // Returns false on any arm failure, policy abort, or observer veto. If
 // report is given, it says which (RunReport).
 inline bool run(Arm& arm, Controller& controller, double duration,
                 CycleObserver* observer = nullptr,
-                RunReport* report = nullptr) {
+                RunReport* report = nullptr,
+                const SamplePolicy& policy = {}) {
   RunReport local;
   RunReport& r = report != nullptr ? *report : local;
   r = RunReport{};
@@ -167,12 +208,15 @@ inline bool run(Arm& arm, Controller& controller, double duration,
       have_t0 = true;
     } else {
       if (state.t < t_prev) return end(RunEnd::kBackwardClock, cycle);
-      if (state.seq - seq_prev > kMaxSeqGap) {
+      if (state.seq - seq_prev > policy.max_seq_gap) {
         return end(RunEnd::kSequenceGap, cycle);
       }
-      if (state.t - t_prev > kMaxSampleInterval) {
+      const double interval = state.t - t_prev;
+      if (interval > policy.max_sample_interval) {
         return end(RunEnd::kSampleInterval, cycle);
       }
+      if (interval > policy.long_sample_interval) ++r.long_intervals;
+      r.max_interval = std::max(r.max_interval, interval);
       t_prev = state.t;
       seq_prev = state.seq;
       t = state.t - t0;

@@ -68,20 +68,24 @@ nav:
       - Getting started: guide/getting-started.md
       - Architecture: guide/architecture.md
       - Usage: guide/usage.md
+      - Your own 1 kHz controller: guide/own-1khz-controller.md
       - Teaching playback: guide/teaching-playback.md
       - Host-side controller comparison: guide/host-side-controller-comparison.md
   - Theory:
       - Dynamics foundations: theory/dynamics-foundations.md
       - Gravity compensation: theory/gravity-compensation.md
       - Computed torque: theory/computed-torque.md
+      - Joint PD with model feedforward: theory/joint-pd.md
       - Flexible-mode identification: theory/identification.md
       - Position-based learning control: theory/learning-control.md
   - Hardware:
       - Bring-up checklist: hardware/bringup.md
       - Control-rate qualification: hardware/control-rate.md
+      - Near-1 kHz control: hardware/near-1khz.md
       - Gravity demo (x7_gravity_demo): hardware/gravity-demo.md
       - Learning trials: hardware/learning-trials.md
   - Project records:
       - Project history: records/history.md
+      - Near-1 kHz study record: records/near-1khz.md
       - Data archive manifest: records/data-archive.md
       - Vendor parity: records/parity.md

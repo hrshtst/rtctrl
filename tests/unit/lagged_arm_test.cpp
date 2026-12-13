@@ -10,7 +10,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "common/lagged_arm.hpp"
+#include "rtctrl/arm/lagged_arm.hpp"
 #include "rtctrl/arm/sim_arm.hpp"
 
 namespace arm = rtctrl::arm;
@@ -55,7 +55,7 @@ struct RecorderArm : arm::Arm {
 };
 
 // One impulse sequence: command tau[0] = k at cycle k (1-based).
-std::vector<double> appliedSchedule(x7::LaggedArm& lagged,
+std::vector<double> appliedSchedule(arm::LaggedArm& lagged,
                                     RecorderArm& rec, int cycles) {
   arm::JointState state;
   arm::JointCommand cmd;
@@ -74,7 +74,7 @@ std::vector<double> appliedSchedule(x7::LaggedArm& lagged,
 TEST_CASE("legacy lag: first command passes through, then one cycle",
           "[lagged_arm]") {
   RecorderArm rec;
-  x7::LaggedArm lagged(rec, 0.12);  // defaults = x7_track_sim semantics
+  arm::LaggedArm lagged(rec, 0.12);  // defaults = x7_track_sim semantics
   const auto applied = appliedSchedule(lagged, rec, 5);
   // cmd1 applies immediately AND as the first pending command; cmd k
   // (k >= 2) applies at cycle k+1. cmd5 is still pending at the end.
@@ -84,10 +84,10 @@ TEST_CASE("legacy lag: first command passes through, then one cycle",
 TEST_CASE("study lag: zero-preloaded queue applies cmd k at cycle k+2",
           "[lagged_arm]") {
   RecorderArm rec;
-  x7::LaggedArmOptions opt;
+  arm::LaggedArmOptions opt;
   opt.delay_cycles = 2;
   opt.first_passthrough = false;
-  x7::LaggedArm lagged(rec, 0.12, opt);
+  arm::LaggedArm lagged(rec, 0.12, opt);
   const auto applied = appliedSchedule(lagged, rec, 6);
   // two preloaded zero-current commands first, then cmd k at k+2
   REQUIRE(applied == std::vector<double>{0.0, 0.0, 1.0, 2.0, 3.0, 4.0});
@@ -98,15 +98,51 @@ TEST_CASE("position and velocity quantization to the encoder LSBs",
   RecorderArm rec;
   rec.q_val = 0.01;   // not a kPosLsb multiple
   rec.dq_val = 0.05;  // filtered then rounded to kVelLsb
-  x7::LaggedArm lagged(rec, 0.12);
+  arm::LaggedArm lagged(rec, 0.12);
   arm::JointState state;
   lagged.readState(state);
   const double expect_q =
-      std::round(0.01 / x7::LaggedArm::kPosLsb) * x7::LaggedArm::kPosLsb;
+      std::round(0.01 / arm::LaggedArm::kPosLsb) * arm::LaggedArm::kPosLsb;
   REQUIRE_THAT(zVecElemNC(state.q.get(), 0), WithinAbs(expect_q, 1e-15));
   // first sample: filt = alpha*0.05 with alpha = 0.01/0.13, which
   // rounds to ZERO velocity LSBs — the lag visibly suppresses dq
   REQUIRE_THAT(zVecElemNC(state.dq.get(), 0), WithinAbs(0.0, 1e-15));
+}
+
+TEST_CASE("the flicker option reads one count high at random, and is off "
+          "by default",
+          "[lagged_arm]") {
+  RecorderArm rec;
+  rec.q_val = 0.01;
+  const double base =
+      std::round(0.01 / arm::LaggedArm::kPosLsb) * arm::LaggedArm::kPosLsb;
+  arm::LaggedArm plain(rec, 0.12);
+  arm::LaggedArmOptions opt;
+  opt.pos_flicker = 0.5;
+  arm::LaggedArm flickering(rec, 0.12, opt);
+  arm::LaggedArm again(rec, 0.12, opt);  // same seed: the same sequence
+  int high = 0;
+  int changes = 0;
+  double previous = base;
+  for (int k = 0; k < 1000; ++k) {
+    arm::JointState state;
+    plain.readState(state);
+    REQUIRE_THAT(zVecElemNC(state.q.get(), 0), WithinAbs(base, 1e-15));
+    flickering.readState(state);
+    const double q = zVecElemNC(state.q.get(), 0);
+    const double counts = (q - base) / arm::LaggedArm::kPosLsb;
+    REQUIRE((std::fabs(counts) < 1e-9 || std::fabs(counts - 1.0) < 1e-9));
+    if (counts > 0.5) ++high;
+    if (k > 0 && q != previous) ++changes;
+    previous = q;
+    arm::JointState repeat;
+    again.readState(repeat);
+    REQUIRE(zVecElemNC(repeat.q.get(), 0) == q);
+  }
+  CHECK(high > 400);
+  CHECK(high < 600);
+  CHECK(changes > 400);  // about 500 per 1000 readings
+  CHECK(changes < 600);
 }
 
 TEST_CASE("exact-velocity option passes dq through unfiltered",
@@ -114,15 +150,15 @@ TEST_CASE("exact-velocity option passes dq through unfiltered",
   RecorderArm rec;
   rec.q_val = 0.01;
   rec.dq_val = 0.05;
-  x7::LaggedArmOptions opt;
+  arm::LaggedArmOptions opt;
   opt.exact_velocity = true;  // EFL-ideal's velocity source
-  x7::LaggedArm lagged(rec, 0.12, opt);
+  arm::LaggedArm lagged(rec, 0.12, opt);
   arm::JointState state;
   lagged.readState(state);
   REQUIRE_THAT(zVecElemNC(state.dq.get(), 0), WithinAbs(0.05, 1e-15));
   // position quantization is independent and stays on by default
   const double expect_q =
-      std::round(0.01 / x7::LaggedArm::kPosLsb) * x7::LaggedArm::kPosLsb;
+      std::round(0.01 / arm::LaggedArm::kPosLsb) * arm::LaggedArm::kPosLsb;
   REQUIRE_THAT(zVecElemNC(state.q.get(), 0), WithinAbs(expect_q, 1e-15));
 }
 
@@ -140,8 +176,8 @@ struct PositionRecorderArm : RecorderArm {
   std::vector<std::uint64_t> written_cycle;
 };
 
-x7::LaggedArmOptions holdOptions(int delay_cycles) {
-  x7::LaggedArmOptions opt;
+arm::LaggedArmOptions holdOptions(int delay_cycles) {
+  arm::LaggedArmOptions opt;
   opt.delay_cycles = delay_cycles;
   opt.first_passthrough = false;
   opt.hold_preload = true;
@@ -149,7 +185,7 @@ x7::LaggedArmOptions holdOptions(int delay_cycles) {
 }
 
 // Position command q[0] = k at cycle k (1-based); returns the receipts.
-std::vector<arm::CommandReceipt> positionSchedule(x7::LaggedArm& lagged,
+std::vector<arm::CommandReceipt> positionSchedule(arm::LaggedArm& lagged,
                                                   int cycles) {
   std::vector<arm::CommandReceipt> receipts;
   arm::JointState state;
@@ -191,7 +227,7 @@ void requireSameArmState(arm::Arm& a, arm::Arm& b) {
 TEST_CASE("hold lag: position command k applies at cycle k+2, none before",
           "[lagged_arm]") {
   PositionRecorderArm rec;
-  x7::LaggedArm lagged(rec, 0.12, holdOptions(2));
+  arm::LaggedArm lagged(rec, 0.12, holdOptions(2));
   const auto receipts = positionSchedule(lagged, 6);
   // cycles 1 and 2 meet the hold slots and write nothing; cmd k follows
   // at cycle k+2; cmd5 and cmd6 are still in the queue at the end
@@ -208,7 +244,7 @@ TEST_CASE("hold lag: position command k applies at cycle k+2, none before",
 TEST_CASE("hold lag without delay passes every command through",
           "[lagged_arm]") {
   PositionRecorderArm rec;
-  x7::LaggedArm lagged(rec, 0.12, holdOptions(0));
+  arm::LaggedArm lagged(rec, 0.12, holdOptions(0));
   positionSchedule(lagged, 4);
   REQUIRE(rec.written_q == std::vector<double>{1.0, 2.0, 3.0, 4.0});
   REQUIRE(rec.written_cycle == std::vector<std::uint64_t>{1, 2, 3, 4});
@@ -219,8 +255,8 @@ TEST_CASE("hold lag refuses the legacy startup and a negative delay",
   RecorderArm rec;
   auto legacy = holdOptions(1);
   legacy.first_passthrough = true;
-  CHECK_THROWS_AS(x7::LaggedArm(rec, 0.12, legacy), std::invalid_argument);
-  CHECK_THROWS_AS(x7::LaggedArm(rec, 0.12, holdOptions(-1)),
+  CHECK_THROWS_AS(arm::LaggedArm(rec, 0.12, legacy), std::invalid_argument);
+  CHECK_THROWS_AS(arm::LaggedArm(rec, 0.12, holdOptions(-1)),
                   std::invalid_argument);
 }
 
@@ -238,7 +274,7 @@ TEST_CASE("hold lag keeps a SimArm at its activation posture until cmd 1",
     auto opt = holdOptions(kDelay);
     opt.quantize_pos = false;
     opt.exact_velocity = true;
-    x7::LaggedArm lagged(sim, 0.12, opt);
+    arm::LaggedArm lagged(sim, 0.12, opt);
 
     arm::JointState start;
     REQUIRE(sim.readState(start));
@@ -302,9 +338,9 @@ TEST_CASE("hold lag reads exact or quantized feedback as configured",
   auto exact_opt = holdOptions(1);
   exact_opt.quantize_pos = false;
   exact_opt.exact_velocity = true;
-  x7::LaggedArm exact(sim, 0.12, exact_opt);
+  arm::LaggedArm exact(sim, 0.12, exact_opt);
   auto quantized_opt = holdOptions(1);  // quantize_pos, filtered velocity
-  x7::LaggedArm quantized(sim, 0.12, quantized_opt);
+  arm::LaggedArm quantized(sim, 0.12, quantized_opt);
 
   arm::JointState start;
   REQUIRE(sim.readState(start));
@@ -333,10 +369,10 @@ TEST_CASE("hold lag reads exact or quantized feedback as configured",
       const auto lsbs = [](double value, double lsb) {
         return std::round(value / lsb) * lsb;
       };
-      CHECK(b.q[i] == lsbs(b.q[i], x7::LaggedArm::kPosLsb));
+      CHECK(b.q[i] == lsbs(b.q[i], arm::LaggedArm::kPosLsb));
       CHECK(std::fabs(b.q[i] - truth.q[i]) <=
-            0.5 * x7::LaggedArm::kPosLsb + 1e-12);
-      CHECK(b.dq[i] == lsbs(b.dq[i], x7::LaggedArm::kVelLsb));
+            0.5 * arm::LaggedArm::kPosLsb + 1e-12);
+      CHECK(b.dq[i] == lsbs(b.dq[i], arm::LaggedArm::kVelLsb));
     }
     if (std::fabs(truth.dq[1]) > 0.1) moving = true;
     exact.writeCommand(cmd);  // only the exact wrapper drives the arm

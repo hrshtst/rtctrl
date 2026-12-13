@@ -30,7 +30,7 @@ git submodule update --init third_party/mi-lib \
     third_party/DynamixelSDK third_party/crane_x7_description
 ./tools/bootstrap_milib.sh
 cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
-ctest --test-dir build
+ctest --test-dir build   # RTCTRL_SLOW_TESTS=1 adds the four slow 1 kHz tests
 
 # no robot? rehearse everything against the emulator:
 ./build/apps/dxl_emu --link /tmp/ttyDXL &

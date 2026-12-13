@@ -381,7 +381,12 @@ RunResult runGravity(const teach::Config& config, hw::Config hardware,
     std::fprintf(stderr, "mode switch failed: %s\n",
                  crane.lastError().c_str());
     result.status = "mode_switch_failed";
-    result.clean_shutdown = crane.activated() ? shutdown.run() : true;
+    // The verified shutdown in both cases: a pre-sequence refusal leaves
+    // the arm held in position mode, and after a mid-sequence failure the
+    // switch's own release may be unconfirmed (its error says). A clean
+    // shutdown is never assumed unchecked.
+    result.clean_shutdown = shutdown.run();
+    if (!result.clean_shutdown) result.status = "shutdown_fault";
     return result;
   }
   arm::RealArm robot(crane);

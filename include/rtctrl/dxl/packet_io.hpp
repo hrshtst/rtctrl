@@ -100,6 +100,15 @@ class PacketIO {
     (void)flag;
   }
 
+  // How much longer a transmission attempted now would be held before it
+  // leaves (dxl::Port: the bounded read's quiet guard still to run); zero
+  // when nothing holds it (the default). A remaining duration rather than
+  // a time point, so a caller can add it to a clock of its own. Read by the
+  // thread that transmits.
+  virtual std::chrono::nanoseconds transmitHold() const {
+    return std::chrono::nanoseconds::zero();
+  }
+
   // The bounded grouped read for rates above 100 Hz. armBoundedSyncRead
   // returns whether this transport armed it (the default cannot);
   // disarming returns to the plain path.

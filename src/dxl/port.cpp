@@ -174,6 +174,14 @@ bool Port::clearToTransmit() {
   return !transmitInhibited();
 }
 
+std::chrono::nanoseconds Port::transmitHold() const {
+  if (!quiet_pending_) return std::chrono::nanoseconds::zero();
+  const Clock::duration left = quiet_until_ - Clock::now();
+  return left > Clock::duration::zero()
+             ? std::chrono::duration_cast<std::chrono::nanoseconds>(left)
+             : std::chrono::nanoseconds::zero();
+}
+
 IoResult Port::inhibitedResult() {
   ++stats_.inhibited;
   IoResult r;
