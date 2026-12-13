@@ -20,6 +20,12 @@ site/
 # reading; it never enters the shared history.
 /resource/
 
+# The exchange with the external reviewer (messages, run sheets, review
+# packets) is kept outside the repository; this entry at the repo root is
+# a local link to it (no trailing slash: it matches the link as well as a
+# directory).
+/review-notes
+
 # Locally installed skills are personal tooling, not shared with the
 # team: the payload (.agents/), the .claude/skills symlink, and the
 # install lock all stay out of the shared history. Only the
