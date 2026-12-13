@@ -948,3 +948,36 @@ TEST_CASE("SimArm friction that follows the load: a sliding elbow meets the "
     CHECK(off > 1e-3);
   }
 }
+
+// Two friction models from two studies live in SimArm: the dry one with
+// sticking (static_friction8, kinetic_friction8) and the smooth one of the
+// servo-like follower simulation (fc8, fv8: a torque added before the
+// solve). Nothing defines their sum, so the constructor refuses both
+// together; each alone is accepted.
+TEST_CASE("SimArm friction: the dry and the smooth model cannot be combined",
+          "[sim_friction]") {
+  const std::vector<double> some(rtctrl::model::kCanonicalDof, 0.02);
+  CHECK_NOTHROW(SimArm{frictionOptions()});  // dry alone
+  {
+    SimArm::Options smooth = frictionOptions();
+    smooth.static_friction8.clear();
+    smooth.kinetic_friction8.clear();
+    smooth.fc8 = some;
+    smooth.fv8 = some;
+    CHECK_NOTHROW(SimArm{smooth});  // smooth alone
+  }
+  for (const bool coulomb : {true, false}) {
+    SimArm::Options both = frictionOptions();
+    (coulomb ? both.fc8 : both.fv8) = some;
+    CAPTURE(coulomb);
+    CHECK_THROWS_AS(SimArm{both}, std::invalid_argument);
+  }
+  // an all-zero dry vector is no dry friction: the smooth model stands
+  {
+    SimArm::Options zero_dry = frictionOptions();
+    zero_dry.static_friction8.assign(rtctrl::model::kCanonicalDof, 0.0);
+    zero_dry.kinetic_friction8.assign(rtctrl::model::kCanonicalDof, 0.0);
+    zero_dry.fc8 = some;
+    CHECK_NOTHROW(SimArm{zero_dry});
+  }
+}
