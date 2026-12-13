@@ -656,7 +656,7 @@ flowchart LR
 - `follow_sim_plant.hpp`: the simulated plant of `x7_follow_sim`, built from
   a follow configuration: the `SimArm` options (per-joint servo gains and
   optional joint friction among them) and, for a command delay or encoder
-  quantization, the `LaggedArm` of `apps/common/lagged_arm.hpp` in its
+  quantization, the library's `arm::LaggedArm` (`arm/lagged_arm.hpp`) in its
   hold-preloaded mode. `x7_adaptive_follow_study` shares it, so the study runs
   on exactly the plant the follower simulates. The servo-like keys and
   `config/follow_sim_servo_like.toml` are described in
