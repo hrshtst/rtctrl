@@ -8,9 +8,11 @@
 #  3. tests/packaging/consumer, copied out of the tree, configures against
 #     the moved prefix alone (CMAKE_PREFIX_PATH) and finds rtctrl there,
 #     builds, and its program prints "consumer OK" (it opens no port).
-# BUILD_DIR must be built. mi-lib's bin/ must be on PATH (the package finds
-# mi-lib through its <lib>-config scripts); the consumer finds mi-lib's and
-# the installed DynamixelSDK library by its build RPATH.
+# BUILD_DIR must be built. The package finds mi-lib through its <lib>-config
+# scripts on PATH: the check puts the directories of the scripts BUILD_DIR
+# was configured with first on PATH, so the consumer gets the mi-lib the
+# library was built with whatever the caller's PATH holds. The consumer
+# finds mi-lib's and the installed DynamixelSDK library by its build RPATH.
 # Everything is created in one fresh child of SCRATCH_DIR (mktemp -d), and
 # only that child is removed. CMAKE overrides the cmake executable.
 set -euo pipefail
@@ -71,6 +73,16 @@ if grep -rlF -e "$SRC_DIR" -e "$BUILD_DIR" -- "$PKG_DIR"; then
 fi
 
 # ---- 3. the consumer, out of the tree, against the prefix alone
+# mi-lib as BUILD_DIR found it (the MILIB_<lib>_CONFIG cache entries).
+while IFS= read -r milib_config; do
+  milib_bin=$(dirname -- "$milib_config")
+  case ":$PATH:" in
+    *":$milib_bin:"*) ;;
+    *) PATH="$milib_bin:$PATH" ;;
+  esac
+done < <(sed -n 's/^MILIB_[A-Za-z0-9_-]*_CONFIG:FILEPATH=//p' \
+           "$BUILD_DIR/CMakeCache.txt")
+export PATH
 cp -R -- "$SRC_DIR/tests/packaging/consumer" "$WORK/consumer"
 CONFIGURE=(-S "$WORK/consumer" -B "$WORK/consumer-build"
            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PREFIX")
