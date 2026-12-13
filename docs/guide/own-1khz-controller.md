@@ -391,7 +391,7 @@ cmake --install build --prefix "$HOME/rtctrl-install"
 ```
 
 ```cmake
-find_package(rtctrl 0.1 CONFIG REQUIRED)
+find_package(rtctrl 0.2 CONFIG REQUIRED)
 add_executable(my_controller main.cpp)
 target_link_libraries(my_controller PRIVATE rtctrl::rtctrl)
 target_compile_definitions(my_controller PRIVATE
@@ -419,7 +419,7 @@ Limits to know:
 - Only the default static build of the library is tested
   (`packaging_consumer_check` installs the tree into a scratch prefix,
   moves it, and builds and runs a small program against it).
-- The version is 0.x: `find_package(rtctrl 0.1)` accepts 0.1.x only, and
+- The version is 0.x: `find_package(rtctrl 0.2)` accepts 0.2.x only, and
   a minor release may change the interface.
 
 ## What this page does not cover
