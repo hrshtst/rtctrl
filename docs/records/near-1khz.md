@@ -8109,3 +8109,102 @@ Left as they are:
 - **Hardware sessions** keep following [bring-up](../hardware/bringup.md); every
   powered start stays the owner's decision.
 
+
+### Sitting 22: the taught motion again on the build of `main` (2026-12-16)
+
+**Result:** on the merged library the arm repeated the demonstration.
+Both tracks of sitting 20's B4 command completed, at 1000.03 and
+1000.06 Hz, with no failed read and no update at any bound, and their
+errors lie within the spread of the four earlier tracks with these
+settings. The between-run check paused both for the forearm twist's
+known ring.
+
+**Why the sitting.** The owner wanted the demonstrated tracking run
+again with the updated library. Since the last powered build
+(`82e2aeb`, sitting 21) the near-1 kHz and learning branches were
+merged and `x7_pd` took its loop preset, PD setup and track pre-checks
+from the library (`0782d1a`); its own start sequence and `x7_pd.cpp`
+did not change. The sitting ran a build of `fcc2a9c` (version 0.2.0).
+Before the sheet: the full suite with the slow tests passed on that
+build (1121 of 1121) with the build's own mi-lib libraries, and the
+paste blocks ran on the emulator; their console text was sitting 21's
+line for line, apart from the hold's window and the emulator's timing.
+The owner confirmed the sheet (a hold, then the track twice); no
+reviewer reading was asked for (the owner: the reviewer is gone).
+
+| Run | Outcome | The check |
+|---|---|---|
+| Probe | 1000.009 Hz, one overrun (largest period 1.521 ms), no failure | |
+| D1 hold, first launch | Void: no ENTER within 8 s of `READY` (the owner was reading the console); the arm floated and the timeout's verified shutdown followed | |
+| D1 hold | Every joint within 0.18 degree of its release, fastest 0.06 rad/s | Allowed |
+| D2 taught motion | `DONE`; 1000.03 Hz, largest interval 1.523 ms | Pause: `rings`, the forearm twist, 12 reversals in one second |
+| D2 again | `DONE`; 1000.06 Hz, largest interval 1.150 ms | Pause: `rings`, the forearm twist, 16 reversals in one second |
+
+The second D2 started 12 s after the first ended, on the owner's
+decision at the arm, before the check had read the first; its pause
+was one the sheet lets the owner go on from. Neither run showed
+anything unusual to the owner.
+
+**The taught motion beside the earlier tracks of these settings,**
+largest error and rms over the motion's 14.44 s with its rests
+[deg] (`pd_track.py` on every log; up to 0.03 degree from the closing
+table's figures, which leave the rests out):
+
+| Joint | B4 | B4 again | Sitting 21, first | Sitting 21, second | D2 | D2 again |
+|---|---|---|---|---|---|---|
+| Shoulder pan | 0.47 / 0.15 | 0.43 / 0.15 | 0.50 / 0.16 | 0.49 / 0.16 | 0.53 / 0.16 | 0.50 / 0.16 |
+| Shoulder tilt | 2.91 / 1.05 | 3.44 / 1.14 | 4.26 / 1.10 | 2.92 / 1.06 | 3.92 / 1.20 | 2.89 / 1.05 |
+| Upper-arm twist | 0.61 / 0.19 | 0.67 / 0.21 | 0.70 / 0.21 | 0.61 / 0.21 | 0.83 / 0.22 | 0.65 / 0.20 |
+| Elbow | 3.64 / 1.43 | 3.49 / 1.38 | 3.97 / 1.57 | 3.55 / 1.52 | 4.24 / 1.68 | 3.38 / 1.45 |
+| Forearm twist | 0.73 / 0.17 | 0.66 / 0.17 | 0.71 / 0.18 | 0.70 / 0.18 | 0.67 / 0.17 | 0.67 / 0.18 |
+| Wrist flex | 1.18 / 0.42 | 1.06 / 0.47 | 1.12 / 0.43 | 1.15 / 0.37 | 1.04 / 0.35 | 1.09 / 0.37 |
+| Wrist rotation | 0.22 / 0.05 | 0.26 / 0.06 | 0.20 / 0.05 | 0.26 / 0.06 | 0.26 / 0.06 | 0.20 / 0.05 |
+
+- **The second D2 lies within the earlier spread on every joint.** The
+  first has the largest elbow error of the six (4.24 degrees, rms
+  1.68) and a tilt rms 0.06 degree above the earlier range; its elbow
+  began the motion 4.22 degrees short (2.11 to 3.34 before, 2.29 in
+  the second D2). Sitting 20 already showed this run-to-run spread
+  with unchanged settings.
+- **The elbow's error in the home move was larger** (6.01 and 5.54
+  degrees against 3.41 to 4.58), with the elbow standing 3.9 s in each
+  move. The release left it 58 and 32 degrees from the motion's first
+  posture, against 5 to 22 in the earlier runs, so its slow stick and
+  slip went on over a longer move.
+- **The forearm twist's ring** came 5.6 to 5.8 s into the motion, where
+  it came in sittings 19 and 20 (8 to 16 reversals there).
+
+**The pan's flicker.** The owner saw the pan flicker without pause in
+the home move and the motion, and stop at rest. The logs show a
+component with that pattern, the same in the earlier build's runs:
+
+| Band | Applied torque, moving [mNm rms] | At rest | Its D part, moving | Error, moving [counts rms] |
+|---|---|---|---|---|
+| 2 to 10 Hz | 21.6 | 1.5 | 10.5 | 0.70 |
+| 10 to 40 Hz | 21.5 | 3.0 | 18.0 | 0.29 |
+| 40 to 150 Hz | 27.9 | 5.4 | 26.0 | 0.18 |
+| 150 to 500 Hz | 31.6 | 8.9 | 29.1 | 0.26 |
+
+(The second D2; B4 again gives 20.9, 21.3, 28.1 and 31.7 mNm moving.)
+
+- **Above 10 Hz most of the pan's torque ripple is the damping term**
+  (Kd times the velocity error). While the pan moves its reading steps
+  by a count about 200 times a second and the velocity estimate steps
+  with it; at rest the estimate's hysteresis holds it, and the ripple
+  stops.
+- **At the encoder it is small:** 0.2 to 0.3 counts above 10 Hz, about
+  0.02 degree. Whether the torque shakes the arm visibly beyond the
+  encoder the log cannot show; nothing else in it matches the
+  owner's account as well.
+- **The pan's worst second** of the 4 to 40 Hz error comes 10 to 11 s
+  into the motion in every run, where its reference turns back and
+  forth near -15 degrees: about 6 reversals in that second over 8
+  counts, under the flag. It is the tremor the owner saw in sitting
+  20's B3.
+- **The lever,** if the flicker is to go, is the velocity estimate
+  (more filtering while moving, for example). Nothing is planned.
+
+**State.** Sitting 22 is over and archived (`near1k-s22-20261216/` in
+the manifest, 7 files). The demonstration's settings stay those of
+the closing section; the program that runs them is now the library's
+build.

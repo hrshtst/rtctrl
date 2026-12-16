@@ -1257,3 +1257,29 @@ no hardware telemetry.
 | `trial_3/manifest.toml` | H2 trial 3 (offset 3): success, aggregate RMS 4.857 mrad | `336a7045bd1056b67c3810f03cd02efbb674d3a5794cdf94753791b8470177c3` |
 | `trial_4/manifest.toml` | H2 trial 4 (offset 4): success, aggregate RMS 4.137 mrad | `9ef2b58d434cd982963b4356286c2c10418ea391ef5ce6cddf5037c7522ed92b` |
 | `trial_5/manifest.toml` | H2 trial 5 (offset 5): success, aggregate RMS 3.838 mrad | `79e8550371b9cd80548343c429d9211e8c3a9c9701bc07d905f8944a772da248` |
+
+## `near1k-s22-20261216/` (near-1 kHz sitting 22, the taught motion again on the build of `main`: a hold and two tracks, 2026-12-16)
+
+Sitting 20's B1 and B4 commands once more, from the upright release,
+on a build of `fcc2a9c` (`main`, version 0.2.0; `x7_pd` sha256
+`4c4f770dcfda...`), the first powered runs since the near-1 kHz and
+learning branches were merged and `x7_pd` took its loop preset, PD
+setup and track checks from the library. `x7_pd --loop reply --joint
+all --level A --velocity-hysteresis` with sitting 20's gains; the two
+tracks with its friction feedforward levels (the elbow's 0.3 Nm) and
+`--speed-stop 2`. No read or write failure and no update at a bound in
+any launch. Reply-paced loop, SCHED_FIFO 80 on CPU 3, 4 Mbps, vendor
+calibration. Track figures are `pd_track.py`'s, over the motion's
+14.44 s with its rests. In the order the files were made. Kept on the
+same volume as the control-rate sections; checksums taken 2026-12-16.
+
+| file | role | sha256 |
+|---|---|---|
+| `SHA256SUMS` | Inventory of the 7 files (114 MiB); taken from the originals and verified on the copies | `9148d0d57be6053bdf4741c9906cfcfb819d7370a364621b1a73d8ee094e723d` |
+| `motion.zvs` | The recorded motion both tracks followed: the same file as sittings 19 to 21 | `fdbd9f6f3c3f67338d6573396c5a20f84b869a693e6442afbeda933854c0709a` |
+| `probe1.csv` | Torque-off probe at 16:56, reply-paced, 60 s: 60,001 cycles, mean 1000.009 Hz, one overrun (largest period 1.521 ms), no read or write failures | `0bdec355c270a17da4f6ed1d19154c433805fa432ac3011bd6e45ddbefbdeefa` |
+| `probe1.summary.toml` | Probe summary of the above | `84aa953b5fda7f6d6379e99d08bcc26cb63b3b473d5f7d6c2c18a75f43d15ce6` |
+| `d1-hold.csv` | VOID attempt, never to enter analysis: no release marker within 8 s of `READY` (the operator was reading the console); the PD never engaged, the arm floated until the timeout's verified shutdown; 8003 cycles at 1000.03 Hz | `be8fc94685c7a2c628c2b30900583402d231964ffb8d0ffe7ca2d3a350a5a8e8` |
+| `d1-hold-2.csv` | D1, the hold of all seven joints with sitting 19's gains: no flag, every joint within 0.18 deg of its release, fastest 0.06 rad/s; 1000.03 Hz, largest interval 1.163 ms; ended by the operator 14.07 s after the release | `8a3047a87a1e64cdf2bd760317f782ae97283eca5537a3c5547b5cd51dbb0178` |
+| `d2-track.csv` | D2, the home move and the taught motion: `DONE`; the elbow arrived 4.22 deg short; the forearm twist's `rings` (12 reversals in the second from t=27.09 s); 1000.03 Hz, largest interval 1.523 ms; over the motion largest error and rms pan 0.53 and 0.16 deg, tilt 3.92 and 1.20, twist 0.83 and 0.22, elbow 4.24 and 1.68, forearm twist 0.67 and 0.17, wrist flex 1.04 and 0.35, wrist rotation 0.26 and 0.06 | `dedd2eb9c3db629578275ddfcf08005df0ac58e3431167ccec98776a075a68db` |
+| `d2-track-2.csv` | D2 once more, 12 s after the first ended: `DONE`; the elbow arrived 2.29 deg short; the forearm twist's `rings` (16 reversals in the second from t=27.42 s); 1000.06 Hz, largest interval 1.150 ms; pan 0.50 and 0.16 deg, tilt 2.89 and 1.05, twist 0.65 and 0.20, elbow 3.38 and 1.45, forearm twist 0.67 and 0.18, wrist flex 1.09 and 0.37, wrist rotation 0.20 and 0.05 | `0684d237a9ef518fbd97840c395d9d34176249f142bd05863f60aeb36d97ae6f` |
